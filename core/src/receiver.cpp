@@ -487,6 +487,7 @@ void Receiver::reset() {
     level_ = 0.0;
     frames_.clear();
     earlier_.clear();
+    hq_ = {};
     frames_decoded_ = 0;
     frames_failed_ = 0;
     frames_skipped_ = 0;
@@ -1034,6 +1035,7 @@ void Receiver::begin_frame(const Acquisition& found) {
     // （要趁這一幀還沒處理）。沒補救成的話，留著的照原樣交出去。
     const bool mended = mend_.valid && mend_frame(found);
     drop_mend();
+    if (found.mode->groups == 1 && hq_.received()) hq_ = {};
     // 這一幀如果不是接在剛才那一幀後面不遠（同一個模式、差不到 kMendMaxStep），就是另一次發射：取樣時脈差多少要重新量
     if (found.mode != last_mode_ || std::llabs(found.t0 - last_end_) > kMendMaxStep) trend_sum_ = trend_weight_ = 0.0;
     from_previous_ = false;
@@ -1889,6 +1891,25 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
     const LearnedCodec* model = models_.find(mode);
     const bool usable = model != nullptr && learned_model_matches(l, *model);
     frame.model_missing = whole && !usable;
+    if (mode.groups > 1) {
+        earlier_.clear();
+        frame.hq_groups = l.header_ok ? hq_group_count(l.header) : 0;
+        if (!whole) return;
+        if (!usable) {
+            hq_ = {};
+            return;
+        }
+        if (!hq_.receive(mode, l, frame.start_sample)) return;
+        frame.hq_received = hq_.received();
+        frame.skipped = tuning_.skip_pictures;
+        if (frame.skipped) return;
+        std::vector<float> values, weight;
+        const float snr = hq_.decoder_input(mode, model->min_snr_db(), values, weight);
+        frame.rgb.resize(static_cast<std::size_t>(model->rgb_bytes()));
+        frame.decoded = model->decode(values, weight, snr, frame.rgb);
+        return;
+    }
+    if (whole && hq_.received()) hq_ = {};
     frame.decoded = whole && usable;
     if (frame.decoded && tuning_.skip_pictures) {
         // 設定成先不解畫面：這一幀收到的值照樣記下來，之後的幀合併時用得到

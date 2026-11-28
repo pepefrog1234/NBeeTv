@@ -24,21 +24,80 @@ void test_clean() {
         const auto rgb = test_images::load("coffee", m.image_width, m.image_height);  // 畫面的大小跟著模式
         sim::ChannelParams p;
         p.add_noise = false;
-        const LinkResult r = run_link(m, 3, rgb, p);
-        CHECK_EQ(r.decoded, 3);
-        CHECK_EQ(static_cast<int>(r.frames.size()), 3);
+        const int pictures = m.groups > 1 ? 1 : 3;
+        const LinkResult r = run_link(m, pictures, rgb, p);
+        CHECK_EQ(r.decoded, pictures * m.groups);
+        CHECK_EQ(static_cast<int>(r.frames.size()), pictures * m.groups);
         for (std::size_t i = 0; i < r.frames.size(); ++i) {
             const RxFrame& f = r.frames[i];
             CHECK_EQ(f.mode_id, m.id);
             CHECK_EQ(f.sequence, static_cast<int>(i));
+            if (m.groups > 1) {
+                CHECK_EQ(f.hq_groups, m.groups);
+                CHECK_EQ(f.hq_received, static_cast<int>(i) + 1);
+            }
             CHECK(!f.model_missing);
             CHECK(f.image_width == m.image_width && f.image_height == m.image_height && f.rgb.size() == rgb.size());
             CHECK_NEAR(f.freq_offset_hz, 0.0, 0.3);
             CHECK(f.snr_db > 18.0);  // 只剩削波失真
         }
         CHECK(!r.final_status.synced);  // 訊號結束後回到搜尋
-        std::printf("  模式 %d 乾淨通道：%d/3，量到的訊雜比 %.1f dB\n", m.id, r.decoded, r.frames.empty() ? 0.0 : r.frames[0].snr_db);
+        std::printf("  模式 %d 乾淨通道：%d/%d，量到的訊雜比 %.1f dB\n", m.id, r.decoded, pictures * m.groups,
+                    r.frames.empty() ? 0.0 : r.frames[0].snr_db);
     }
+}
+
+// 一段連續的真實 OFDM 波形。故意讓整幀的導頻與 S1 都正常，但兩幀的標頭 CRC 不成立。
+// 其中一幀夾在同圖的有效標頭中，另一幀後面換圖；來不及解 RGB 時仍須累計已確認的組。
+void test_hq_header_loss() {
+    const Mode& mode = *find_mode(10);
+    const auto& positions = learned_cell_order(mode);
+    Rng rng(701);
+    std::vector<float> values(mode.group_values());
+    for (auto& value : values) value = static_cast<float>(rng.gauss() * 0.70710678);
+    std::vector<float> audio(3000, 0);
+    auto send = [&](int seq, bool valid_crc, int tag) {
+        FrameHeader h;
+        h.format = kHqFrameFormat;
+        h.sequence = seq;
+        h.callsign = "N0CALL";
+        h.model_tag = tag;
+        auto cells = learned_pack_group(mode, h, values);
+        if (!valid_crc) {
+            // 全零迴旋碼對應全零標頭位元組，CRC-16 不符。
+            for (int i = 0; i < kHeaderCells; ++i) cells[positions[i]] = cf(0.70710678f, 0.70710678f);
+        }
+        auto wave = ofdm_modulate(mode, cells, kDefaultPaprDb);
+        audio.insert(audio.end(), wave.begin(), wave.end());
+    };
+    send(0xF0, true, 0x82);
+    send(0xF1, false, 0x82);
+    send(0xF2, true, 0x82);
+    send(0xF3, false, 0x82);
+    send(0x01, true, 0x82);   // 新圖的組 0 掉了
+    send(0x02, true, 0x83);   // 同模式、不同模型
+    send(0x03, true, 0x82);
+    audio.insert(audio.end(), 10000, 0);
+    Receiver rx;
+    rx.tuning().skip_pictures = true;
+    attach_models(rx);
+    const auto frames = run_receiver(rx, audio);
+    std::vector<int> groups, sequence;
+    int bad_header = 0, mismatch = 0;
+    for (const auto& f : frames) {
+        if (f.skipped) {
+            CHECK(f.header_ok && f.mode_id == 10 && f.hq_groups == 4);
+            sequence.push_back(f.sequence);
+            groups.push_back(f.hq_received);
+        }
+        bad_header += !f.header_ok;
+        if (f.model_missing) CHECK(f.hq_groups == 4 && f.hq_received == 0);
+        mismatch += f.model_missing;
+    }
+    CHECK((sequence == std::vector<int>{0xF0, 0xF2, 0x01, 0x03}));
+    CHECK((groups == std::vector<int>{1, 3, 1, 1}));
+    CHECK_EQ(bad_header, 2);
+    CHECK_EQ(mismatch, 1);
 }
 
 // 白雜訊：每一幀都要收到（標頭也要解得出來），量到的訊雜比要接近設定值
@@ -398,14 +457,14 @@ std::vector<float> foreign_burst(int id, int payload_symbols, int frames, Rng& r
     return signal;
 }
 
-// 別的模式的幀：S1 用的是模式表裡沒有的編號（0–2、8–10：草案裡的數位與類比模式用過，已經移除）。
+// 別的模式的幀：S1 用的是模式表裡沒有的編號（0–2、8–9）。
 // S0 與導頻和我們的一模一樣，只有 S1 不同。接收機要認得出那不是自己的模式：不同步、不回報任何幀，
 // 也不能因此漏掉緊接著來的、自己認得的發射。
 void test_foreign_modes() {
     const Mode& ours = *find_mode(12);
     const std::vector<float>& own = burst(ours, 2, "N0CALL");
     int runs = 0, bad = 0;
-    for (int id : {0, 1, 2, 9, 10}) {
+    for (int id : {0, 1, 2, 8, 9}) {
         CHECK(find_mode(id) == nullptr);
         for (int payload_symbols : {100, 37}) {
             for (double snr : {99.0, 12.0, 3.0}) {  // 99：不加雜訊
@@ -1367,6 +1426,7 @@ int main() {
     test_impulse_noise();
     test_flat_pictures();
     test_clean();
+    test_hq_header_loss();
     test_awgn();
     test_frequency_offset();
     test_clock_offset();

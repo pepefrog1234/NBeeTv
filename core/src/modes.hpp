@@ -1,6 +1,6 @@
 // 模式表與幀結構算術。
 // OFDM 參數、前導符號與導頻沿用規格草案；模式本身都是學習式的（畫面由類神經網路變成通道上的實數，見 learned_frame.hpp）。
-// 草案裡的數位模式（編號 0–5）與相干類比模式（8–10）已經移除，那些編號不再使用。
+// 草案裡的數位與類比模式已經移除；部分編號已分配給新的學習式模式。
 #pragma once
 
 #include <array>
@@ -26,6 +26,8 @@ struct Mode {
     // 估通道與取樣時脈的漂移，每個符號的雜訊改聽頻帶上方沒用到的頻率（receiver.cpp 的 process_frame_free）。
     // 這種幀不能有頻偏（FM 解調出來的音訊沒有），也禁不起一幀之內就變的通道，所以不適合短波。
     bool scattered_pilots = true;
+    int groups = 1;          // 一張畫面有幾組；每幀傳一組，通道順序與編碼器輸出相同
+    int clean_channels = 0;  // 各組前面幾個通道優先使用頻帶兩端的資料格
 
     constexpr int tail_symbols() const { return scattered_pilots ? 0 : 1; }  // 結尾的參考符號
     constexpr int frame_symbols() const { return kPreambleSymbols + payload_symbols + tail_symbols(); }
@@ -43,6 +45,8 @@ struct Mode {
     constexpr int image_rgb_bytes() const { return image_width * image_height * 3; }
     // 模型的潛在通道數：潛在張量的格子是畫面縮小 8 倍，實數個數 = 通道數 × 格子的列數 × 行數
     constexpr int latent_channels() const { return learned_values / ((image_height / 8) * (image_width / 8)); }
+    constexpr int group_channels() const { return latent_channels() / groups; }
+    constexpr int group_values() const { return learned_values / groups; }
 
     // 交錯前的第 i 個格點（標頭在前、畫面的值在後）在酬載資料格裡的位置。
     constexpr int interleaved_position(int i) const {
@@ -68,7 +72,8 @@ struct Mode {
 // 編號只能是 0..15（S1 只有 16 條序列），11–15 用掉了，所以用前面空著的；這幾個編號草案裡原來的模式早就移除了。
 // 乘數取約 0.31·N、與 N 互質的數（模式 14 的 N = 935 = 5·11·17；模式 6 的 N = 5145 = 3·5·7³，模式 7 的 N = 7987 = 7²·163；
 // 模式 3 的 N = 1078 = 2·7²·11，模式 4 的 N = 1715 = 5·7³）。
-inline constexpr std::array<Mode, 10> kModes{{
+inline constexpr Mode kHqMode{10, 100, 1255, 85536, 32, 288, 216, true, 11, 2};
+inline constexpr std::array<Mode, 11> kModes{{
     // id  酬載符號  乘數  實數個數  模型寬度  畫面寬  畫面高  散佈導頻
     {11, 100, 1255, 7776, 32, 96, 72},
     {12, 37, 464, 2592, 32, 96, 72},
@@ -80,6 +85,7 @@ inline constexpr std::array<Mode, 10> kModes{{
     {7, 163, 2476, 15552, 32, 192, 144, false},
     {3, 22, 335, 1728, 64, 96, 72, false},
     {4, 35, 531, 3024, 64, 192, 144, false},
+    kHqMode,  // 短波高畫質：每幀 8 個通道，共 11 幀
 }};
 
 constexpr const Mode* find_mode(int id) {
@@ -94,12 +100,14 @@ constexpr bool mode_table_is_consistent() {
     for (const Mode& m : kModes) {
         if (std::gcd(m.cell_multiplier, m.data_cells()) != 1) return false;
         if (m.value_cells() <= 0) return false;
-        if (m.learned_values <= 0 || m.learned_values % 2 != 0 || m.learned_values > m.value_capacity()) return false;
+        if (m.groups <= 0 || m.groups > 16 || m.learned_values <= 0 || m.learned_values % m.groups != 0) return false;
+        if (m.group_values() % 2 != 0 || m.group_values() > m.value_capacity()) return false;
         if (m.learned_width <= 0) return false;
         // 畫面的寬與高是 8 的倍數、不超過核心處理的最大畫面，而且實數個數剛好是整數個潛在通道
         if (m.image_width <= 0 || m.image_height <= 0 || m.image_width % 8 != 0 || m.image_height % 8 != 0) return false;
         if (m.image_width > kMaxImageWidth || m.image_height > kMaxImageHeight) return false;
         if (m.learned_values % ((m.image_height / 8) * (m.image_width / 8)) != 0) return false;
+        if (m.latent_channels() % m.groups != 0 || m.clean_channels < 0 || m.clean_channels > m.group_channels()) return false;
     }
     return true;
 }

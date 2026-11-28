@@ -18,17 +18,18 @@ int main(int argc, char** argv) {
         std::printf(
             "用法：nbtv-tx [選項] 影像.ppm [影像2.ppm …]\n"
             "  --out 檔名      輸出的 WAV（預設 nbtv.wav）\n"
-            "  --mode N        模式編號 11–15 或 3–7（預設 11）。15 是給 FM 語音通道用的大畫面；4 到 7 也是，\n"
+            "  --mode N        模式編號 10–15 或 3–7（預設 11）。10 是 288×216 的短波 HQ。15 是給 FM 語音通道用的大畫面；4 到 7 也是，\n"
             "                  但幀裡沒有導頻（同樣的時間多送 2 成的資料；只給訊號穩定、沒有頻偏的 FM 用）。\n"
             "                  3 是同一種幀裡最快的（每張 0.67 秒），畫面是 96×72；4 是每張 1 秒的大畫面\n"
             "  --model 檔名    權重檔（預設用 models/ 裡給那個模式的）\n"
             "  --call 呼號     最多 9 個字元\n"
-            "  --frames N      總共送幾幀，影像輪流使用（預設：每張影像一幀）\n"
+            "  --frames N      總共送幾張圖，影像輪流使用（預設每張影像送一次）\n"
+            "  --hq-groups K   模式 10 每張圖送 4–11 個空中幀，每幀 2.72 秒（預設 11）\n"
             "  --rate N        取樣率 12000 或 48000（預設 48000）\n"
             "  --lead 秒       開頭的靜音（預設 0.5）\n"
             "  --tail 秒       結尾的靜音（預設 0.5）\n"
             "  --papr dB       包絡峰均比目標；0 用預設值，負值不削波\n"
-            "影像必須是二進位 PPM，大小和模式的畫面相同：模式 3 與 11–14 是 96×72，模式 4–7 與 15 是 192×144。\n"
+            "影像必須是二進位 PPM，大小和模式的畫面相同：模式 3 與 11–14 是 96×72，模式 4–7 與 15 是 192×144，模式 10 是 288×216。\n"
             "例如：ffmpeg -i 照片.jpg -vf scale=96:72 -pix_fmt rgb24 影像.ppm\n"
             "權重檔預設從執行檔旁邊的 models/ 找，沒有的話用建置時專案的 models/；環境變數 NBTV_MODEL_DIR 可以另外指定目錄。\n");
         return args.has("help") ? 0 : 2;
@@ -43,6 +44,11 @@ int main(int argc, char** argv) {
     nbtv_mode_info mode{};
     if (nbtv_tx_set_mode(tx, mode_id) != 0 || nbtv_mode_by_id(mode_id, &mode) != 0) {
         std::fprintf(stderr, "沒有模式 %d\n", mode_id);
+        return 2;
+    }
+    const int groups = mode.id == 10 ? args.integer("hq-groups", 11) : 1;
+    if (args.has("hq-groups") && (mode.id != 10 || nbtv_tx_set_hq_groups(tx, groups) != 0)) {
+        std::fprintf(stderr, "--hq-groups 適用模式 10，可選 4–11 組\n");
         return 2;
     }
     {
@@ -82,7 +88,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         audio.insert(audio.end(), frame.begin(), frame.begin() + n);
-        std::printf("第 %d 幀：序號 %d，%d 個實數\n", i, info.sequence, mode.learned_values);
+        std::printf("第 %d 張：起始幀序號 %d，%d 個空中幀\n", i, info.sequence, groups);
     }
     std::vector<float> tail(256);
     const int tail_n = nbtv_tx_finish(tx, tail.data(), 256);
@@ -95,7 +101,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "寫不了 %s\n", out.c_str());
         return 1;
     }
-    std::printf("%s：模式 %d，畫面 %d×%d，%d 幀，每幀 %.2f 秒，共 %.1f 秒\n", out.c_str(), mode_id, mode.image_width, mode.image_height, frames,
+    std::printf("%s：模式 %d，畫面 %d×%d，%d 個空中幀，每幀 %.2f 秒，共 %.1f 秒\n", out.c_str(), mode_id, mode.image_width, mode.image_height, frames * groups,
                 mode.frame_seconds, static_cast<double>(audio.size()) / rate);
     return 0;
 }

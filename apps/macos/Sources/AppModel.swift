@@ -87,11 +87,13 @@ final class AppModel: ObservableObject {
 
     /// 收到的一張畫面。
     struct ReceivedFrame: Identifiable {
-        let id = UUID()
+        var id = UUID()
         let image: CGImage
         let modeID: Int
         let callsign: String
         let sequence: Int    // 幀序號；不知道時是 -1
+        var hqGroups = 0
+        var hqReceived = 0
         let time: Date
         let snrDb: Double    // 收到這一張時接收機量到的訊雜比（3 kHz 雜訊頻寬）
     }
@@ -614,10 +616,19 @@ final class AppModel: ObservableObject {
         }
         lastResult = .ok
         if frame.headerOK, !frame.callsign.isEmpty { syncCallsign = frame.callsign }
-        history.insert(ReceivedFrame(image: image, modeID: frame.modeID,
-                                     callsign: frame.headerOK ? frame.callsign : "", sequence: frame.headerOK ? frame.sequence : -1, time: time,
-                                     snrDb: frame.snrDb),
-                       at: 0)
+        let hq = frame.headerOK && frame.hqGroups > 0
+        let sequence = hq ? frame.sequence >> 4 : frame.headerOK ? frame.sequence : -1
+        let callsign = frame.headerOK ? frame.callsign : ""
+        var received = ReceivedFrame(image: image, modeID: frame.modeID, callsign: callsign, sequence: sequence,
+                                     hqGroups: frame.hqGroups, hqReceived: frame.hqReceived, time: time, snrDb: frame.snrDb)
+        if hq, let last = history.first, sequence >= 0, last.sequence == sequence, last.modeID == frame.modeID,
+           last.callsign == callsign, last.hqGroups == frame.hqGroups,
+           last.hqReceived <= frame.hqReceived, time.timeIntervalSince(last.time) <= (Modes.find(frame.modeID)?.pictureSeconds(groups: frame.hqGroups) ?? 0) {
+            received.id = last.id
+            history[0] = received
+        } else {
+            history.insert(received, at: 0)
+        }
         if history.count > AppModel.historyLimit { history.removeLast(history.count - AppModel.historyLimit) }
         // 有新的畫面進來：主畫面一律換成它。先前點選來看的那一張還在「最近收到」裡，要看可以再點
         selectedID = nil
@@ -688,7 +699,7 @@ final class AppModel: ObservableObject {
         guard let index = history.firstIndex(where: { $0.id == id }) else { return [] }
         /// older 收完之後到 newer 開始送，中間的空檔夠不夠短
         func contiguous(_ older: ReceivedFrame, _ newer: ReceivedFrame) -> Bool {
-            let started = newer.time.addingTimeInterval(-(Modes.find(newer.modeID)?.frameSeconds ?? 0))
+            let started = newer.time.addingTimeInterval(-(Modes.find(newer.modeID)?.pictureSeconds(groups: max(1, newer.hqGroups)) ?? 0))
             return started.timeIntervalSince(older.time) < sequenceGapSeconds
         }
         // 1. 時間上接在一起的那一串（history 是新的在前：往後是更早的，往前是更晚的）
@@ -734,7 +745,7 @@ final class AppModel: ObservableObject {
             SequenceVideo.Picture(image: $0.image, start: $0.time.timeIntervalSince(first.time),
                                   label: stampSNR ? "SNR " + AppModel.snrText($0.snrDb) : nil)
         }
-        return (pictures, max(1, Modes.find(last.modeID)?.frameSeconds ?? 1))
+        return (pictures, max(1, Modes.find(last.modeID)?.pictureSeconds(groups: max(1, last.hqGroups)) ?? 1))
     }
 
     /// 把主畫面顯示的那一張所在的一段存成影片檔（.mp4、H.264、每秒 24 格）。只有一張的不存。
@@ -1295,6 +1306,7 @@ final class AppModel: ObservableObject {
         txVoiceActive = false
         txVoiceFinished = false
         let callsign = settings.callsign
+        let hqGroups = settings.hqGroups
         DebugTap.log("按下發射：模式 \(mode.id)、來源 \(settings.sourceKind.rawValue)\(duplex != nil ? "、和語音一起送" : "")")
         let encodeFirst = { [weak self] in
             guard let self, session == self.txSession else { return }
@@ -1317,6 +1329,7 @@ final class AppModel: ObservableObject {
                     _ = self.transmitter.finish()
                     self.transmitter.setDuplex(duplex)   // 和語音一起送：發射機給的是放慢、搬好位置的「畫面那一半」
                     self.transmitter.setMode(mode.id)
+                    if mode.progressive { self.transmitter.setHQGroups(hqGroups) }
                     self.transmitter.setCallsign(callsign)
                     let began = Date()
                     let frame = self.transmitter.encode(rgb: picture, previewApart: apart)
@@ -1916,7 +1929,7 @@ final class AppModel: ObservableObject {
         video.loop = false   // 不管有沒有勾循環播放，定時發射只播一次；結束時改回來
         // 和語音一起送的時候每一張比較久
         let slow = voiceWithTransmit ? settings.voiceLayout.slowFactor : 1
-        scheduleLimit = video.duration + 2 * mode.frameSeconds * slow + AppModel.scheduleMarginSeconds
+        scheduleLimit = video.duration + 2 * mode.pictureSeconds(groups: settings.hqGroups) * slow + AppModel.scheduleMarginSeconds
         startTransmit(fromStart: true)
         // 不應該發生（能不能發射上面都檢查過了）：真的沒有開始的話，把狀態收乾淨
         if txPhase == .idle { finishScheduledRun(failure: notice ?? L("沒有開始"), sent: 0) }

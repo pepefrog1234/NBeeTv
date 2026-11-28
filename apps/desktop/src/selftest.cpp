@@ -299,6 +299,8 @@ void test_settings(Check& c, const std::string& work) {
     fresh.window_width = 1400;
     fresh.window_height = 900;
     c.expect(!fresh.loop_images && fresh.image_paths.empty() && !fresh.stamp_video_snr, "圖片序列與「存影片時印上訊雜比」的預設值");
+    c.expect(fresh.hq_groups == 11, "HQ 預設每張 11 組");
+    fresh.hq_groups = 6;
     fresh.loop_images = true;
     fresh.image_paths = {work + "/相片 photos/IMG_0002.jpg", work + "/相片 photos/IMG_0010.jpg", "C:\\Users\\me\\Pictures\\a=b.png"};
     fresh.stamp_video_snr = true;
@@ -309,7 +311,7 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(back.callsign == "BX4ACP" && back.input_device == "USB Audio CODEC" && back.output_device == "喇叭 (USB Audio)", "呼號、裝置");
     c.expect(back.output_level_db == -12 && back.ptt_mode == PTTMode::cat && back.serial_port == "COM7" && back.serial_line == SerialLine::dtr, "音量、PTT、序列埠");
     c.expect(back.rig_host == "radio.local" && back.rig_port == "4533" && back.rig_model == 3073 && back.rig_model_name == "Icom IC-7300" && back.serial_baud == 19200, "電台");
-    c.expect(back.tx_mode_id == 13 && back.source_kind == SourceKind::camera && back.scale_mode == ScaleMode::fit && back.camera_name == "HD Webcam", "模式、來源");
+    c.expect(back.hq_groups == 6 && back.tx_mode_id == 13 && back.source_kind == SourceKind::camera && back.scale_mode == ScaleMode::fit && back.camera_name == "HD Webcam", "模式、來源");
     c.expect(!back.loop_video && back.video_path == work + "/影片 video.mp4" && back.schedule_interval_minutes == 30 && !back.schedule_skip_when_busy, "影片、定時");
     c.expect(back.show_frame_snr && back.canvas_enabled && back.canvas_text == "CQ CQ de BX4ACP" && back.canvas_position == CanvasPosition::bottom, "顯示、畫布");
     c.expect(back.language == "ja" && back.window_width == 1400 && back.window_height == 900, "語言、視窗大小");
@@ -371,20 +373,20 @@ void test_models(Check& c) {
     c.expect(missing.empty() && static_cast<int>(modes::all().size()) == nbtv_mode_count(),
              "核心的模式表有 " + std::to_string(nbtv_mode_count()) + " 個模式，這裡有模型的是 " + joined(ids_of(modes::all())) + "；沒有模型的：" + joined(missing) +
                  "（權重檔要在 models/ 裡，哪個模式用哪一份寫在 tools/model_file.hpp）");
-    for (const int id : {11, 12, 13, 14, 15, 3, 4, 5, 6, 7}) c.expect(modes::find(id) != nullptr, "少了模式 " + std::to_string(id));
+    for (const int id : {11, 12, 13, 14, 10, 15, 3, 4, 5, 6, 7}) c.expect(modes::find(id) != nullptr, "少了模式 " + std::to_string(id));
     c.expect(modes::default_id() == 11, "預設是模式 11");
     // 選單的順序與分組：只看現在這十個模式之間的先後與各自在哪一組。之後模式表多了別的模式，夾在裡面不影響這幾條
     const auto known = [&ids_of](const std::vector<ModeInfo>& list) {
         std::vector<int> ids;
         for (const int id : ids_of(list)) {
-            for (const int wanted : {11, 12, 13, 14, 15, 3, 4, 5, 6, 7}) {
+            for (const int wanted : {11, 12, 13, 14, 10, 15, 3, 4, 5, 6, 7}) {
                 if (id == wanted) ids.push_back(id);
             }
         }
         return ids;
     };
     const std::vector<int> order = known(modes::menu_order());
-    c.expect(order == std::vector<int>({14, 12, 11, 13, 3, 15, 4, 5, 6, 7}), "選單的順序應該是 14 12 11 13 3 15 4 5 6 7，得到 " + joined(order));
+    c.expect(order == std::vector<int>({14, 12, 11, 13, 10, 3, 15, 4, 5, 6, 7}), "選單的順序應該是 14 12 11 13 10 3 15 4 5 6 7，得到 " + joined(order));
     // 選單的四組：每個模式剛好在其中一組，接起來就是選單的順序；分組只看畫面的大小與有沒有導頻
     const modes::MenuGroups groups = modes::menu_groups();
     std::vector<int> grouped = ids_of(groups.standard);
@@ -392,13 +394,13 @@ void test_models(Check& c) {
     for (const int id : ids_of(groups.large)) grouped.push_back(id);
     for (const int id : ids_of(groups.pilot_free)) grouped.push_back(id);
     c.expect(grouped == ids_of(modes::menu_order()), "四組接起來是 " + joined(grouped) + "，選單的順序是 " + joined(ids_of(modes::menu_order())));
-    for (const ModeInfo& mode : groups.standard) c.expect(!mode.large_picture() && !mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不是 96×72、有導頻的，卻在第一組");
+    for (const ModeInfo& mode : groups.standard) c.expect(!mode.fm() && !mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在短波模式裡");
     for (const ModeInfo& mode : groups.quick) c.expect(!mode.large_picture() && mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「FM 快速」那一組");
     for (const ModeInfo& mode : groups.large) c.expect(mode.large_picture() && !mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「FM 大畫面」那一組");
     for (const ModeInfo& mode : groups.pilot_free) c.expect(mode.large_picture() && mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「沒有導頻」那一組");
-    c.expect(known(groups.standard) == std::vector<int>({14, 12, 11, 13}) && known(groups.quick) == std::vector<int>({3}) && known(groups.large) == std::vector<int>({15}) &&
+    c.expect(known(groups.standard) == std::vector<int>({14, 12, 11, 13, 10}) && known(groups.quick) == std::vector<int>({3}) && known(groups.large) == std::vector<int>({15}) &&
                  known(groups.pilot_free) == std::vector<int>({4, 5, 6, 7}),
-             "四組應該是 14 12 11 13｜3｜15｜4 5 6 7，得到 " + joined(ids_of(groups.standard)) + "｜" + joined(ids_of(groups.quick)) + "｜" + joined(ids_of(groups.large)) + "｜" +
+             "四組應該是 14 12 11 13 10｜3｜15｜4 5 6 7，得到 " + joined(ids_of(groups.standard)) + "｜" + joined(ids_of(groups.quick)) + "｜" + joined(ids_of(groups.large)) + "｜" +
                  joined(ids_of(groups.pilot_free)));
     std::vector<std::string> used;
     for (const ModeInfo& mode : modes::all()) {
@@ -440,6 +442,15 @@ void test_loopback(Check& c) {
         const Picture coffee = picture_or_gray("coffee", mode.picture);
         CoreTransmitter tx;
         c.expect(tx.set_mode(mode.id) && tx.picture_size() == mode.picture, "模式 " + std::to_string(mode.id) + " 設定不了");
+        const int groups = mode.progressive() ? 4 : 1;
+        std::unique_ptr<App> history;
+        if (mode.progressive()) {
+            history = std::make_unique<App>(Settings{}, false);
+            c.expect(mode.picture == PictureSize{288, 216} && mode.model_name == "261128-1" &&
+                         voice::supports(&mode, VoiceLayout::overlay) && !voice::supports(&mode, VoiceLayout::standard),
+                     "模式 10 的模型、解析度或語音版面不對");
+            c.expect(tx.set_hq_groups(groups) && !tx.set_hq_groups(3) && !tx.set_hq_groups(12), "HQ 的組數應在 4–11 之間");
+        }
         tx.set_callsign("BX4ACP");
         const double encode_began = uptime_seconds();
         const std::optional<EncodedFrame> first = tx.encode(coffee), second = tx.encode(coffee);
@@ -448,7 +459,7 @@ void test_loopback(Check& c) {
             c.expect(false, "模式 " + std::to_string(mode.id) + " 編碼失敗");
             continue;
         }
-        c.expect(std::fabs(static_cast<double>(first->samples.size()) / kSampleRate - mode.frame_seconds) < 0.05, "模式 " + std::to_string(mode.id) + " 一幀的長度不對");
+        c.expect(std::fabs(static_cast<double>(first->samples.size()) / kSampleRate - mode.picture_seconds(groups)) < 0.05, "模式 " + std::to_string(mode.id) + " 一幀的長度不對");
         std::vector<float> audio = demo::silence(0.4);
         audio.insert(audio.end(), first->samples.begin(), first->samples.end());
         audio.insert(audio.end(), second->samples.begin(), second->samples.end());
@@ -457,20 +468,29 @@ void test_loopback(Check& c) {
         const double receive_began = uptime_seconds();
         const std::vector<DecodedFrame> frames = decode(audio);
         const double receive_seconds = (uptime_seconds() - receive_began) / 2;
-        c.expect(frames.size() == 2, "模式 " + std::to_string(mode.id) + "：送兩幀應該收到兩幀，收到 " + std::to_string(frames.size()));
+        c.expect(static_cast<int>(frames.size()) == 2 * groups, "模式 " + std::to_string(mode.id) + "：送兩張畫面的空中幀數不對，收到 " + std::to_string(frames.size()));
         c.expect(first->preview != nullptr && first->preview->size == mode.picture, "模式 " + std::to_string(mode.id) + "：發射端的預覽不是 " + mode.picture.text());
         for (std::size_t i = 0; i < frames.size(); ++i) {
             const DecodedFrame& frame = frames[i];
-            c.expect(frame.decoded && frame.picture != nullptr && frame.header_ok && frame.callsign == "BX4ACP" && frame.mode_id == mode.id && frame.sequence == static_cast<int>(i),
+            const int index = static_cast<int>(i);
+            const int seq = mode.progressive() ? (index / groups) * 16 + index % groups : index;
+            if (history) {
+                c.expect(frame.hq_groups == groups && frame.hq_received == index % groups + 1, "HQ 漸進組數不對");
+                history->add(frame, i * mode.frame_seconds);
+                const auto* shown = history->displayed_frame();
+                c.expect(history->history.size() == i / groups + 1 && shown && shown->sequence == index / groups && shown->picture == frame.picture &&
+                             shown->hq_received == index % groups + 1, "HQ 追加組應該更新同一張圖與歷史記錄");
+            }
+            c.expect(frame.decoded && frame.picture != nullptr && frame.header_ok && frame.callsign == "BX4ACP" && frame.mode_id == mode.id && frame.sequence == seq,
                      "模式 " + std::to_string(mode.id) + " 第 " + std::to_string(i + 1) + " 幀的內容不對");
             if (frame.picture) {
                 c.expect(frame.picture->size == mode.picture, "模式 " + std::to_string(mode.id) + "：收到的畫面是 " + frame.picture->size.text() + "，應該是 " + mode.picture.text());
                 const double same = demo::psnr(*frame.picture, *first->preview), like = demo::psnr(*frame.picture, coffee);
-                c.expect(same > 30, "模式 " + std::to_string(mode.id) + "：沒有雜訊時收到的應該和發射端的預覽幾乎一樣，PSNR " + number(same, 1));
+                if (!mode.progressive() || frame.hq_received == groups) c.expect(same > 30, "模式 " + std::to_string(mode.id) + "：沒有雜訊時收到的應該和發射端的預覽幾乎一樣，PSNR " + number(same, 1));
                 // 每一幀要算多久也印出來（這台電腦上）：發射端是編碼加上算預覽，接收端是解調加上解碼。
                 // 算一幀的時間比一幀的長度還長的話，連續發射時會接不上、接收會愈落愈後
-                if (i == 0) {
-                    c.info("模式 " + std::to_string(mode.id) + "（" + mode.picture.text() + "，每張 " + number(mode.frame_seconds) + " 秒）：和預覽 " + number(same, 1) + " dB，和原圖 " + number(like, 1) +
+                if (i == static_cast<std::size_t>(groups - 1)) {
+                    c.info("模式 " + std::to_string(mode.id) + "（" + mode.picture.text() + "，每張 " + number(mode.picture_seconds(groups)) + " 秒）：和預覽 " + number(same, 1) + " dB，和原圖 " + number(like, 1) +
                            " dB；發射端算一幀 " + number(encode_seconds * 1000, 0) + " 毫秒，接收端 " + number(receive_seconds * 1000, 0) + " 毫秒");
                 }
             }
@@ -815,6 +835,31 @@ void test_serial(Check& c) {
     SerialPort port;
     std::string error;
     c.expect(!port.open("/definitely/not/a/serial/port", &error) && !port.is_open() && !error.empty(), "不存在的序列埠開不起來，而且有原因");
+}
+
+void test_hq_transmit(Check& c) {
+    const ModeInfo* mode = modes::find(10);
+    if (!mode) return c.expect(false, "欠缺 HQ 模型");
+    constexpr int groups = 9;
+    Rig rig(mode->id);
+    rig.app->settings.hq_groups = groups;
+    rig.set_still(picture_or_gray("rocket", mode->picture));
+    rig.app->start_transmit();
+    if (!rig.wait(10, [&] { return rig.app->tx_phase == App::TxPhase::transmitting && rig.app->tx_preview && rig.app->tx_elapsed > 0.2; }))
+        return c.expect(false, "HQ 第一張沒有進入模擬輸出：" + rig.app->notice.value_or(""));
+    const PicturePtr preview = rig.app->tx_preview;
+    rig.app->stop_transmit();
+    c.expect(rig.wait_idle(mode->picture_seconds(groups) + 8), "送出完整一張之後應回到待機");
+    const auto frames = decode(rig.sink->take());
+    c.expect(frames.size() == groups && rig.app->tx_frames_sent == 1 && rig.ptt->keys() == std::vector<bool>({true, false}), "模擬輸出應完整送出一張九組圖");
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        const auto& frame = frames[i];
+        c.expect(frame.decoded && frame.header_ok && frame.mode_id == mode->id && frame.callsign == "BX4ACP" &&
+                     frame.hq_groups == groups && frame.hq_received == static_cast<int>(i + 1), "HQ 模擬輸出的組數或標頭不對");
+    }
+    if (!frames.empty() && frames.back().picture)
+        c.expect(demo::psnr(*preview, *frames.back().picture) > 30, "整張送完時的顯示應接近發射預覽");
+    c.info("模擬音訊收到 " + std::to_string(frames.size()) + "/9 組，時長 " + number(mode->picture_seconds(groups)) + " 秒");
 }
 
 void test_transmit(Check& c) {
@@ -2780,6 +2825,14 @@ void test_ui_click(Check& c) {
         c.expect(!screen.ui().rect_of("##moderow/" + std::to_string(id)).has_value(), "選了之後選單要關掉");
     }
     keep_screen(screen, "mode-chosen-large");
+    c.expect(screen.click("##mode"), "選 HQ 發射模式");
+    screen.frames(2);
+    c.expect(screen.click("##moderow/10") && app->tx_picture_size() == PictureSize{288, 216}, "模式 10 應送出 288×216");
+    screen.frames(2);
+    c.expect(screen.click("##hqgroups"), "打開每張組數");
+    screen.frames(2);
+    c.expect(screen.click("##hqgroups/4") && app->settings.hq_groups == 4, "設定 HQ 每張四組");
+    screen.frames(2);
     c.expect(screen.click("##mode"), "再按一次發射模式的鈕");
     screen.frames(2);
     c.expect(screen.click("##moderow/12") && app->settings.tx_mode_id == 12 && app->tx_picture_size() == kStandardPicture, "換回模式 12：送出的大小變回 96×72");
@@ -3553,6 +3606,7 @@ int run(const Options& options) {
         {"settings", "設定檔的讀寫", [&work](Check& c) { test_settings(c, work); }},
         {"schedule", "定時發射的時刻", test_schedule},
         {"models", "模型與模式", test_models},
+        {"hq-transmit", "HQ 模式的整張模擬音訊與漸進接收", test_hq_transmit},
         {"loopback", "每個模式的收發", test_loopback},
         {"channel", "有雜訊、有頻偏的收訊", test_channel},
         {"fm", "FM 大畫面（模式 15）：畫面的大小跟著模式", [&work](Check& c) { test_large_picture(c, work); }},

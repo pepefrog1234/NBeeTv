@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,7 @@
 #include "fft.hpp"
 #include "frame_header.hpp"
 #include "frame_map.hpp"
+#include "learned_frame.hpp"
 #include "ofdm_tx.hpp"
 #include "rng.hpp"
 
@@ -264,13 +266,15 @@ std::vector<cf> ideal_demod(const Mode& m, const std::vector<float>& samples, do
 std::vector<cf> synthetic_cells(const Mode& m, Rng& rng) {
     std::vector<cf> plain(static_cast<std::size_t>(m.data_cells()));
     FrameHeader h;
-    h.format = 1;
+    h.format = m.groups > 1 ? kHqFrameFormat : kLearnedFrameFormat;
     h.sequence = m.id;
+    if (m.groups > 1) h.version = m.groups - kMinHqGroups;
     h.callsign = "N0CALL";
     header_encode(h, std::span<cf>(plain.data(), static_cast<std::size_t>(kHeaderCells)));
-    for (int k = 0; k < m.learned_values / 2; ++k) plain[static_cast<std::size_t>(kHeaderCells + k)] = cf(rng.cgauss());
+    for (int k = 0; k < m.group_values() / 2; ++k) plain[static_cast<std::size_t>(kHeaderCells + k)] = cf(rng.cgauss());
     std::vector<cf> cells(plain.size());
-    for (int i = 0; i < m.data_cells(); ++i) cells[static_cast<std::size_t>(m.interleaved_position(i))] = plain[static_cast<std::size_t>(i)];
+    const auto& pos = learned_cell_order(m);
+    for (int i = 0; i < m.data_cells(); ++i) cells[pos[i]] = plain[i];
     return cells;
 }
 
@@ -340,13 +344,127 @@ void test_ofdm_modulator() {
         CHECK(peak <= 1.0);
         CHECK(mer_db > 24.0);  // 削波的失真比畫面的值低 24 dB 以上
         std::vector<cf> header(static_cast<std::size_t>(kHeaderCells));
-        for (int i = 0; i < kHeaderCells; ++i) header[static_cast<std::size_t>(i)] = rx[static_cast<std::size_t>(m.interleaved_position(i))];
+        for (int i = 0; i < kHeaderCells; ++i) header[i] = rx[learned_cell_order(m)[i]];
         FrameHeader back;
         CHECK(header_decode(header, std::vector<float>(header.size(), static_cast<float>(std::pow(10.0, -mer_db / 10.0))), back));
         CHECK(back.sequence == m.id && back.callsign == "N0CALL");
         std::printf("  模式 %d：未削波峰均比 %.1f dB；削到 %.0f dB 後調變誤差比 %.1f dB、峰值 %.2f、均方根 %.1f dBFS\n", m.id,
                     measure_envelope_papr_db(m, cells), static_cast<double>(kDefaultPaprDb), mer_db, peak, rms_db);
     }
+}
+
+void test_hq_allocation() {
+    const Mode& mode = *find_mode(10);
+    const auto physical = data_cell_positions(mode);
+    const auto& pos = learned_cell_order(mode);
+    // 空中格式 2 的固定排列。獨立依規則產生的 little-endian uint16 表，防止收發同改時悄悄失去錄音相容性。
+    auto table_crc = [](std::span<const std::uint16_t> indices) {
+        std::vector<std::uint8_t> bytes;
+        for (auto i : indices) {
+            bytes.push_back(static_cast<std::uint8_t>(i));
+            bytes.push_back(static_cast<std::uint8_t>(i >> 8));
+        }
+        return crc32(bytes);
+    };
+    CHECK_EQ(table_crc(pos), 0x1541B649u);
+    CHECK_EQ(table_crc(learned_value_order(mode)), 0x33F96397u);
+    std::vector<int> counts(pos.size());
+    for (auto i : pos) ++counts.at(i);
+    CHECK(std::all_of(counts.begin(), counts.end(), [](int n) { return n == 1; }));
+
+    FrameHeader header;
+    header.format = kHqFrameFormat;
+    header.version = 7;
+    header.sequence = 0xFA;
+    header.model_tag = 0x82;
+    std::vector<float> values(mode.group_values()), noise(pos.size());
+    std::iota(values.begin(), values.end(), 1.0f);
+    std::iota(noise.begin(), noise.end(), 1.0f);
+    auto cells = learned_pack_group(mode, header, values);
+    const auto is_edge = [&](std::size_t i) { return physical[i].bin < 16 || physical[i].bin >= 48; };
+    int header_edge = 0, clean_edge = 0, spill_edge = 0, unused_edge = 0;
+    std::vector<float> expected_noise(values.size());
+    const int clean_values = mode.clean_channels * (mode.image_width / 8) * (mode.image_height / 8);
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        // 通道值 = 原始索引 + 1，可以直接看出是哪一類；標頭與空格都小於 1。
+        if (!cells[i].real()) {
+            unused_edge += is_edge(i);
+        } else if (std::abs(cells[i].real()) < 1.0f) {
+            header_edge += is_edge(i);
+        } else {
+            const int a = static_cast<int>(cells[i].real()) - 1, b = static_cast<int>(cells[i].imag()) - 1;
+            CHECK_EQ(a < clean_values, b < clean_values);
+            expected_noise.at(a) = expected_noise.at(b) = noise[i];
+            if (a < clean_values) clean_edge += is_edge(i);
+            else spill_edge += is_edge(i);
+        }
+    }
+    CHECK_EQ(header_edge, 176);
+    CHECK_EQ(clean_edge, 972);
+    CHECK_EQ(spill_edge, 249);
+    CHECK_EQ(unused_edge, 3);
+    const auto parsed = learned_unpack(mode, cells, noise);
+    CHECK(parsed.header_ok && parsed.header.format == 2 && parsed.header.version == 7 && parsed.header.sequence == 0xFA);
+    CHECK(parsed.values == values && parsed.noise_var == expected_noise);
+    for (int i = 0; i < kHeaderCells; ++i) cells[pos[i]] = {};
+    CHECK(!learned_unpack(mode, cells, noise).header_ok);
+}
+
+void test_hq_assembly() {
+    const Mode& mode = *find_mode(10);
+    const int period = mode.frame_samples(), n = mode.group_values();
+    auto frame = [&](int id, int group, float value, float noise) {
+        LearnedUnpacked f;
+        f.header_ok = true;
+        f.header.format = kHqFrameFormat;
+        f.header.version = 2;  // 六組
+        f.header.sequence = id * 16 + group;
+        f.header.model_tag = 0x82;
+        f.header.callsign = "N0CALL";
+        f.values.assign(n, value);
+        f.noise_var.assign(n, noise);
+        return f;
+    };
+    std::vector<float> values, weight;
+    HqPicture picture;
+    auto unknown = frame(15, 1, 2, 1);
+    unknown.header_ok = false;
+    CHECK(!picture.receive(mode, unknown, -period));
+    auto first = frame(15, 0, 1, 4);
+    std::fill_n(first.noise_var.begin(), n / 10, 0.001f);
+    first.noise_var[n / 10] = 0.1f;
+    CHECK(picture.receive(mode, first, 0));
+    CHECK_NEAR(picture.decoder_input(mode, -6, values, weight), 10.0, 1e-5);
+    CHECK_NEAR(weight[n / 10 + 1], 1.1 / 5, 1e-6);
+    CHECK_EQ(weight[0], 1);
+    CHECK(std::all_of(weight.begin() + n, weight.end(), [](float w) { return w == 0; }));
+    CHECK(std::all_of(values.begin() + n, values.end(), [](float v) { return v == 0; }));
+    CHECK(!picture.receive(mode, unknown, period + 3));
+    CHECK_EQ(picture.received(), 1);
+    CHECK(picture.receive(mode, frame(15, 3, 1, 1), 3 * period));
+    CHECK_EQ(picture.received(), 3);  // 兩側標頭確認組 1；組 2 完全沒收到
+    picture.decoder_input(mode, -6, values, weight);
+    CHECK(weight[n] > 0 && weight[2 * n] == 0 && weight[3 * n] > 0);
+    CHECK(picture.receive(mode, frame(15, 3, 3, 3), 4 * period));
+    CHECK_EQ(picture.received(), 3);
+    picture.decoder_input(mode, -6, values, weight);
+    CHECK_NEAR(values[3 * n] / weight[3 * n], 1.5, 1e-6);  // 獨立兩次，依雜訊倒數加權
+    CHECK(!picture.receive(mode, frame(15, 3, 3, 3), 4 * period));  // 同一時刻重處理不能重複加權
+    CHECK(!picture.receive(mode, unknown, 5 * period));
+    CHECK(picture.receive(mode, frame(0, 1, 4, 0.1f), 6 * period)); // 15→0 換圖；即使丟了新圖組 0 仍可從組 1 起
+    CHECK_EQ(picture.received(), 1);
+    picture.decoder_input(mode, -6, values, weight);
+    CHECK(weight[0] == 0 && weight[n] == 1 && weight[4 * n] == 0);
+    CHECK(!picture.receive(mode, unknown, 7 * period + period / 3)); // 不合節拍
+    CHECK(picture.receive(mode, frame(0, 3, 2, 1), 8 * period));
+    CHECK_EQ(picture.received(), 2);
+    auto other = frame(0, 4, 2, 1);
+    other.header.callsign = "OTHER";
+    CHECK(picture.receive(mode, other, 9 * period));
+    CHECK_EQ(picture.received(), 1);
+    other.header.sequence = 9; // CRC 雖對，超過選定的 6 組
+    CHECK(!picture.receive(mode, other, 10 * period));
+    CHECK_EQ(picture.received(), 0);
 }
 
 }  // namespace
@@ -356,5 +474,7 @@ int main() {
     test_header();
     test_frame_map();
     test_ofdm_modulator();
+    test_hq_allocation();
+    test_hq_assembly();
     return check::finish("frame");
 }

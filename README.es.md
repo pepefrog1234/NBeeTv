@@ -47,6 +47,8 @@ De arriba abajo están los modos 14, 12 y 11, que tardan 0.67, 1.04 y 2.72 segun
 Las tres columnas numéricas son la calidad de imagen (PSNR, en dB): la media de 16 fotos que no se usaron en el entrenamiento, pasando por toda la cadena de transmisión y recepción y por el canal «pobre» simulado descrito arriba.
 Los resultados con el canal de ruido blanco y con otras SNR, y cómo se midieron, están en las [notas técnicas](docs/TECHNICAL.md).
 
+**HF HQ (modo 10)** transmite imágenes de 288×216. Selecciona el modo 10 y entre 4 y 11 grupos por imagen en la aplicación. Cada grupo dura 2,72 segundos y la imagen completa tarda entre 10,88 y 29,92 segundos. El receptor muestra la imagen al recibir el primer grupo y la actualiza con los siguientes. Ambas estaciones necesitan una versión que incluya `261128-1`. Para enviar cuatro grupos, usa `nbtv-tx --mode 10 --hq-groups 4`.
+
 Hay además un **modo 15** experimental para canales de voz en FM de VHF/UHF: la imagen crece a 192×144 y cada una tarda 2.72 segundos.
 En FM la SNR del audio es alta, y enviar una imagen más grande con la misma cantidad de valores la hace claramente más nítida;
 con señal débil rinde peor que los cuatro modos de arriba, así que no es adecuado para HF. Las herramientas de línea de comandos, la app de macOS
@@ -138,7 +140,7 @@ Los paquetes de Windows y Linux incluyen `nbtv-gui` (`nbtv-gui.exe` en Windows):
 
 Todos los paquetes incluyen las herramientas de línea de comandos. Trabajan con archivos, no en directo: para transmitir se reproduce en el equipo el archivo WAV generado; para recibir se graba el audio del equipo en un archivo WAV y se decodifica.
 
-Al descomprimir el paquete, los ejecutables y `models/` quedan en la misma carpeta y se pueden usar ahí mismo. Las imágenes son siempre archivos PPM binarios de 96×72 (192×144 para los modos 4 a 7 y 15), que se pueden generar con ffmpeg (el paquete de Windows incluye `ffmpeg.exe`).
+Al descomprimir el paquete, los ejecutables y `models/` quedan en la misma carpeta y se pueden usar ahí mismo. Las imágenes son siempre archivos PPM binarios de 96×72 (192×144 para los modos 4 a 7 y 15, 288×216 para el modo 10), que se pueden generar con ffmpeg (el paquete de Windows incluye `ffmpeg.exe`).
 
 ```sh
 # Convertir una foto en un PPM de 96×72

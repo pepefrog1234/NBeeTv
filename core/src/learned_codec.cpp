@@ -12,6 +12,7 @@
 
 #include "bits.hpp"
 #include "learned_nn.hpp"
+#include "modes.hpp"
 #include "types.hpp"
 
 namespace nbtv {
@@ -29,6 +30,13 @@ constexpr std::uint32_t kMaxArchitecture = 2;
 constexpr int kStages = 3;
 constexpr int kBlocksPerStage = 2;
 constexpr int kSnrFeatures = 64;
+
+float normalization_scale(std::span<const float> values) {
+    double power = 0.0;
+    for (float v : values) power += static_cast<double>(v) * static_cast<double>(v);
+    power /= static_cast<double>(values.size());
+    return static_cast<float>(std::sqrt(0.5 / (power + 1e-9)));
+}
 
 }  // namespace
 
@@ -167,6 +175,11 @@ std::array<int, 4> LearnedCodec::widths() const {
 
 int LearnedCodec::architecture() const { return impl_->architecture; }
 
+bool LearnedCodec::is_hq() const {
+    return model_id() == 0x20FB1582u && architecture() == 2 && image_width() == kHqMode.image_width &&
+           image_height() == kHqMode.image_height && latent_channels() == kHqMode.latent_channels();
+}
+
 float LearnedCodec::min_snr_db() const { return impl_->architecture >= 2 ? -6.0f : -2.0f; }
 
 bool LearnedCodec::encode(std::span<const std::uint8_t> rgb, std::span<float> values) const {
@@ -188,18 +201,36 @@ bool LearnedCodec::encode(std::span<const std::uint8_t> rgb, std::span<float> va
     Map z;
     conv2d(m.enc_head, a, z);
 
-    // 功率正規化：每個實數的均方值 1/2
-    double power = 0.0;
-    for (float v : z.v) power += static_cast<double>(v) * static_cast<double>(v);
-    power /= static_cast<double>(z.v.size());
-    const float scale = static_cast<float>(std::sqrt(0.5 / (power + 1e-9)));
-
-    // 輸出的順序是 [通道][列][行]，和 PyTorch 把張量攤平的順序相同
+    // 輸出 [通道][列][行]。單幀模型維持整張正規化；HQ 在轉成通道優先後逐塊計算。
+    const bool hq = is_hq();
+    const float scale = hq ? 1.0f : normalization_scale(z.v);
     std::size_t n = 0;
     for (int c = 0; c < m.latent; ++c)
         for (int y = 0; y < grid_h; ++y)
             for (int col = 0; col < grid_w; ++col) values[n++] = z.at(y, col)[c] * scale;
+    if (hq) {
+        const auto group_size = static_cast<std::size_t>(kHqMode.group_values());
+        const auto clean_size = static_cast<std::size_t>(kHqMode.clean_channels * grid_h * grid_w);
+        for (std::size_t start = 0; start < values.size(); start += group_size) {
+            const auto group = values.subspan(start, group_size);
+            for (const auto block : {group.first(clean_size), group.subspan(clean_size)}) {
+                const float block_scale = normalization_scale(block);
+                for (float& value : block) value *= block_scale;
+            }
+        }
+    }
     return true;
+}
+
+bool LearnedCodec::decode_prefix(std::span<const float> full_values, int groups, std::span<std::uint8_t> rgb) const {
+    const int total_groups = is_hq() ? kHqMode.groups : 1;
+    if (groups < 1 || groups > total_groups || full_values.size() != static_cast<std::size_t>(value_count())) return false;
+    if (groups == total_groups) return decode(full_values, kLearnedMaxSnrDb, rgb);
+    const auto received = static_cast<std::size_t>(groups * kHqMode.group_values());
+    std::vector<float> values(full_values.size(), 0.0f), reliability(full_values.size(), 0.0f);
+    std::copy_n(full_values.begin(), received, values.begin());
+    std::fill_n(reliability.begin(), received, 1.0f);
+    return decode(values, reliability, kLearnedMaxSnrDb, rgb);
 }
 
 bool LearnedCodec::decode(std::span<const float> values, std::span<const float> reliability, float snr_db,

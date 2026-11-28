@@ -1,4 +1,4 @@
-// nbtv-rx：解 WAV 檔裡的訊號，把收到的畫面存成 PPM（大小跟著模式：模式 3 與 11–14 是 96×72，模式 4–7 與 15 是 192×144）。
+// nbtv-rx：解 WAV 檔裡的訊號，把每個空中幀收到的畫面存成該模式大小的 PPM。
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -132,16 +132,19 @@ int main(int argc, char** argv) {
             if (json) {
                 // 畫面先存好才印這一行，另一頭讀到這一行時檔案已經在了
                 std::printf("{\"frame\":%d,\"time\":%s,\"mode\":%d,\"picture\":%s,\"header\":%s,\"callsign\":%s,\"sequence\":%d,"
-                            "\"snr_db\":%s,\"offset_hz\":%s,\"model_missing\":%s,\"width\":%d,\"height\":%d}\n",
+                            "\"snr_db\":%s,\"offset_hz\":%s,\"model_missing\":%s,\"width\":%d,\"height\":%d",
                             index, json_number(at, "%.3f").c_str(), f.mode_id, f.decoded ? "true" : "false",
                             f.header_ok ? "true" : "false", f.header_ok ? json_string(f.callsign).c_str() : "null", f.sequence,
                             json_number(f.snr_db, "%.2f").c_str(), json_number(f.freq_offset_hz, "%.2f").c_str(),
                             f.model_missing ? "true" : "false", f.image_width, f.image_height);
+                if (f.mode_id == 10) std::printf(",\"hq_groups\":%d,\"hq_received\":%d", f.hq_groups, f.hq_received);
+                std::printf("}\n");
                 std::fflush(stdout);
             } else {
                 std::printf("%7.2f 秒  模式 %2d  %s  呼號 %-9s 序號 %3d  訊雜比 %5.1f dB  頻偏 %+6.1f Hz", at, f.mode_id,
                             f.decoded ? "有畫面" : "沒畫面", f.header_ok ? f.callsign.c_str() : "?", f.sequence, f.snr_db, f.freq_offset_hz);
                 if (f.model_missing) std::printf("  沒有模型，或權重和對方的不同");
+                if (f.hq_groups) std::printf("  已收 %d/%d 組", f.hq_received, f.hq_groups);
                 std::printf("\n");
             }
             good += f.decoded ? 1 : 0;

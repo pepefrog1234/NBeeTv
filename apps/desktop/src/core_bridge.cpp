@@ -85,7 +85,7 @@ std::string ModeInfo::quality() const {
     return payload_symbols < 30 ? L("快速") : payload_symbols < 60 ? L("粗略") : payload_symbols < 150 ? L("中等") : L("細緻");
 }
 
-std::string ModeInfo::detail() const { return pilot_free() ? L("FM 無導頻") : large_picture() ? L("FM 大畫面") : quality(); }
+std::string ModeInfo::detail() const { return progressive() ? L("短波 HQ") : pilot_free() ? L("FM 無導頻") : large_picture() ? L("FM 大畫面") : quality(); }
 
 std::string ModeInfo::menu_detail() const {
     // 沒有導頻的模式在選單裡自成一組（標題已經說了是哪一種幀），這裡只寫畫面的細緻程度：一張畫面送的值愈多愈細
@@ -96,17 +96,18 @@ std::string ModeInfo::menu_detail() const {
 
 bool ModeInfo::preview_apart() const {
     const double wide = learned_width / 32.0, large = static_cast<double>(picture.rgb_bytes()) / kStandardPicture.rgb_bytes();
-    return 0.054 * wide * wide * large > 0.5 * frame_seconds;
+    return 0.054 * wide * wide * large > 0.5 * picture_seconds(4);
 }
 
 std::string ModeInfo::label() const { return name() + " · " + detail(); }
 
-std::string ModeInfo::seconds_text() const { return LF("%.2f 秒", {frame_seconds}); }
+std::string ModeInfo::seconds_text(int groups) const { return LF("%.2f 秒", {picture_seconds(groups)}); }
 
 std::string ModeInfo::content_text() const { return large_picture() ? picture.text() : large_model ? L("大型網路") : L("類神經網路"); }
 
-std::string ModeInfo::summary() const {
-    const std::string text = large_picture() && pilot_free() ? LF("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text(), picture.text()})
+std::string ModeInfo::summary(int groups) const {
+    const std::string text = progressive() ? LF("每張 %@ · %@，每收到一組就更新畫面", {seconds_text(groups), picture.text()})
+                             : large_picture() && pilot_free() ? LF("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text(), picture.text()})
                              : pilot_free()                  ? LF("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text()})
                              : large_picture()               ? LF("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", {seconds_text(), picture.text()})
                              : large_model                   ? LF("每張 %@ · 大型的類神經網路編碼，實驗中", {seconds_text()})
@@ -149,6 +150,7 @@ const std::vector<ModeInfo>& all() {
 std::vector<ModeInfo> menu_order() {
     std::vector<ModeInfo> list = all();
     std::sort(list.begin(), list.end(), [](const ModeInfo& a, const ModeInfo& b) {
+        if (a.fm() != b.fm()) return !a.fm();
         const bool a_free = a.pilot_free(), b_free = b.pilot_free();
         return std::tie(a.picture.width, a_free, a.payload_symbols, a.learned_width, a.id) < std::tie(b.picture.width, b_free, b.payload_symbols, b.learned_width, b.id);
     });
@@ -158,7 +160,8 @@ std::vector<ModeInfo> menu_order() {
 MenuGroups menu_groups() {
     MenuGroups groups;
     for (const ModeInfo& mode : menu_order()) {
-        if (!mode.large_picture()) (mode.pilot_free() ? groups.quick : groups.standard).push_back(mode);
+        if (!mode.fm()) groups.standard.push_back(mode);
+        else if (!mode.large_picture()) groups.quick.push_back(mode);
         else if (mode.pilot_free()) groups.pilot_free.push_back(mode);
         else groups.large.push_back(mode);
     }
@@ -225,6 +228,8 @@ std::optional<DecodedFrame> CoreReceiver::poll_frame() {
     frame_->callsign[NBTV_CALLSIGN_MAX] = '\0';
     frame.callsign = frame_->callsign;
     frame.sequence = frame_->sequence;
+    frame.hq_groups = frame_->hq_groups;
+    frame.hq_received = frame_->hq_received;
     frame.snr_db = frame_->snr_db;
     frame.offset_hz = frame_->freq_offset_hz;
     if (frame.decoded) {
@@ -250,6 +255,8 @@ bool CoreTransmitter::set_mode(int id) {
     picture_size_ = PictureSize{info.image_width, info.image_height};
     return true;
 }
+
+bool CoreTransmitter::set_hq_groups(int groups) { return nbtv_tx_set_hq_groups(handle_, groups) == 0; }
 
 void CoreTransmitter::set_callsign(const std::string& callsign) { nbtv_tx_set_callsign(handle_, callsign.c_str()); }
 

@@ -63,9 +63,11 @@ struct App::Engine {
     /// 輸出佇列要放得下開頭的靜音、一整張，再加上提早排進去的下一張；照最長的模式算，至少 14 秒。
     static double queue_seconds() {
         double longest = 6;
-        for (const ModeInfo& mode : modes::all()) longest = std::max(longest, mode.frame_seconds);
-        // 和語音一起送的時候畫面是放慢的，每一張更長
-        return std::max(14.0, 2 * longest * (voice::available() ? voice::slowest_factor() : 1.0) + 2);
+        for (const ModeInfo& mode : modes::all()) {
+            const double slow = mode.fm() && voice::available() ? voice::slowest_factor() : 1.0;
+            longest = std::max(longest, mode.picture_seconds(11) * slow);
+        }
+        return std::max(14.0, 2 * longest + 2);
     }
 
     static constexpr double kSkipAbove = 1.0;
@@ -620,14 +622,25 @@ void App::add(const DecodedFrame& frame, double time) {
     last_result = LastResult::ok;
     if (frame.header_ok && !frame.callsign.empty()) sync_callsign = frame.callsign;
     ReceivedFrame received;
-    received.id = next_frame_id_++;
+    const bool hq = frame.hq_groups > 0 && frame.header_ok;
     received.picture = frame.picture;
     received.mode_id = frame.mode_id;
     received.callsign = frame.header_ok ? frame.callsign : std::string();
-    received.sequence = frame.header_ok ? frame.sequence : -1;
+    received.sequence = hq ? frame.sequence >> 4 : frame.header_ok ? frame.sequence : -1;
+    received.hq_groups = frame.hq_groups;
+    received.hq_received = frame.hq_received;
     received.time = time;
     received.snr_db = frame.snr_db;
-    history.push_front(std::move(received));
+    const ModeInfo* mode = hq ? modes::find(frame.mode_id) : nullptr;
+    if (mode && !history.empty() && history.front().mode_id == received.mode_id && history.front().sequence == received.sequence &&
+        history.front().callsign == received.callsign && history.front().hq_groups == received.hq_groups &&
+        history.front().hq_received <= received.hq_received && time - history.front().time <= mode->picture_seconds(received.hq_groups)) {
+        received.id = history.front().id;
+        history.front() = std::move(received);
+    } else {
+        received.id = next_frame_id_++;
+        history.push_front(std::move(received));
+    }
     while (history.size() > kHistoryLimit) history.pop_back();
     // 有新的畫面進來：主畫面一律換成它。先前點選來看的那一張還在「最近收到」裡，要看可以再點
     selected_id.reset();
@@ -685,7 +698,7 @@ std::vector<App::ReceivedFrame> App::sequence(std::uint64_t id, const std::deque
     // older 收完之後到 newer 開始送，中間的空檔夠不夠短
     const auto contiguous = [](const ReceivedFrame& older, const ReceivedFrame& newer) {
         const ModeInfo* mode = modes::find(newer.mode_id);
-        const double started = newer.time - (mode != nullptr ? mode->frame_seconds : 0.0);
+        const double started = newer.time - (mode != nullptr ? mode->picture_seconds(std::max(1, newer.hq_groups)) : 0.0);
         return started - older.time < kSequenceGapSeconds;
     };
     // 1. 時間上接在一起的那一串（history 是新的在前：往後是更早的，往前是更晚的）
@@ -737,7 +750,7 @@ App::VideoTimeline App::video_timeline(const std::vector<ReceivedFrame>& frames,
         timeline.pictures.push_back({frame.picture, frame.time - frames.front().time, stamp_snr ? "SNR " + snr_text(frame.snr_db) : std::string()});
     }
     const ModeInfo* last_mode = modes::find(frames.back().mode_id);
-    timeline.last_hold = std::max(1.0, last_mode != nullptr ? last_mode->frame_seconds : 1.0);
+    timeline.last_hold = std::max(1.0, last_mode != nullptr ? last_mode->picture_seconds(std::max(1, frames.back().hq_groups)) : 1.0);
     return timeline;
 }
 
@@ -1444,10 +1457,11 @@ void App::start_transmit(bool from_start) {
     tx_voice_finished_ = false;
     const std::string callsign = settings.callsign;
     const int mode_id = mode->id;
+    const int hq_groups = settings.hq_groups;
     note("按下發射：模式 " + std::to_string(mode_id) + (duplex ? "、和語音一起送" : ""));
-    const std::function<void()> encode_first = [this, session, callsign, mode_id, duplex] {
+    const std::function<void()> encode_first = [this, session, callsign, hq_groups, mode_id, duplex] {
         if (session != tx_session_) return;
-        capture_source_frame([this, session, callsign, mode_id, duplex](SourceCapture capture) {
+        capture_source_frame([this, session, callsign, hq_groups, mode_id, duplex](SourceCapture capture) {
             if (session != tx_session_) return;
             if (!capture.rgb) {
                 fail_transmit(L("沒有來源畫面可以發射"));
@@ -1461,13 +1475,14 @@ void App::start_transmit(bool from_start) {
             const Picture picture = apply_canvas(*capture.rgb);   // 畫布的字在這裡印上去；tx_last_rgb_ 留的是沒有印字的
             const ModeInfo* sending = modes::find(mode_id);
             const bool apart = sending != nullptr && sending->preview_apart();
-            tx_worker_->post([this, session, callsign, mode_id, picture, apart, duplex] {
+            tx_worker_->post([this, session, callsign, hq_groups, mode_id, picture, apart, duplex] {
                 // 上一次若有編好卻沒送出去的幀（取消、PTT 失敗），先取消它，再把重取樣濾波器清乾淨
                 CoreTransmitter& transmitter = engine_->transmitter;
                 transmitter.discard_last();
                 transmitter.finish();
                 transmitter.set_duplex(duplex);   // 和語音一起送：發射機給的是放慢、搬好位置的「畫面那一半」
                 transmitter.set_mode(mode_id);
+                if (mode_id == 10) transmitter.set_hq_groups(hq_groups);
                 transmitter.set_callsign(callsign);
                 const double began = uptime_seconds();
                 std::optional<EncodedFrame> frame = transmitter.encode(picture, apart);
@@ -2071,7 +2086,7 @@ void App::fire_schedule(const std::string& label) {
         schedule_limit_ = still_schedule_seconds;
         schedule_limit_is_normal_ = true;
     } else {
-        schedule_limit_ = video_.duration() + 2 * mode->frame_seconds + schedule_margin_seconds;
+        schedule_limit_ = video_.duration() + 2 * mode->picture_seconds(settings.hq_groups) + schedule_margin_seconds;
         schedule_limit_is_normal_ = false;
     }
     start_transmit(true);

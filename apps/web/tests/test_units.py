@@ -156,17 +156,18 @@ class ListenerFieldTests(unittest.TestCase):
 
 
 class PictureSizeTests(unittest.TestCase):
-    """畫面的大小跟著模式：96×72，模式 4–7 與 15（給 FM 用的大畫面）是 192×144。"""
+    """畫面的大小跟著模式：三種尺寸共用卡片版面。"""
 
     def test_size_from_length(self):
         self.assertEqual(picture_size(bytes(96 * 72 * 3)), (96, 72))
         self.assertEqual(picture_size(bytes(192 * 144 * 3)), (192, 144))
+        self.assertEqual(picture_size(bytes(288 * 216 * 3)), (288, 216))
         with self.assertRaises(ValueError):
             picture_size(bytes(100))
 
-    def test_ppm_of_both_sizes(self):
+    def test_ppm_of_supported_sizes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for width, height in ((96, 72), (192, 144)):
+            for width, height in ((96, 72), (192, 144), (288, 216)):
                 pixels = bytes(range(256)) * (width * height * 3 // 256)
                 path = Path(tmp) / f"frame_{width}.ppm"
                 path.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + pixels)
@@ -186,6 +187,9 @@ class PictureSizeTests(unittest.TestCase):
         for scale in (1, 2, cardlib.PICTURE_SCALE):
             a, b = cardlib._picture(small, scale), cardlib._picture(large, scale)
             self.assertEqual(a.size, (96 * scale, 72 * scale))
+            hq = cardlib._picture(bytes([200, 30, 30]) * (288 * 216), scale)
+            self.assertEqual(hq.tobytes(), a.tobytes())
+            self.assertEqual(hq.size, a.size)
             self.assertEqual(b.size, a.size)
             self.assertEqual(a.tobytes(), b.tobytes())   # 整張同一個顏色，怎麼縮放都一樣
         # 整數倍放大不內插：左上角的像素原樣放大成 2×2

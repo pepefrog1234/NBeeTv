@@ -19,7 +19,7 @@ std::string layout_title(VoiceLayout layout) {
 }
 
 bool supports(const ModeInfo* mode, VoiceLayout layout) {
-    return mode != nullptr && (mode->pilot_free() || mode->large_picture()) != is_overlay(layout);
+    return mode != nullptr && mode->fm() != is_overlay(layout);
 }
 
 double slow_factor(VoiceLayout layout) { return nbtv_duplex_slow_factor(duplex_code(layout)); }

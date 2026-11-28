@@ -43,7 +43,7 @@ enum VoiceLayout: String, CaseIterable {
     /// 這個模式能不能照這個版面和語音一起送：分頻的兩種只配給 FM 用的模式（沒有導頻的，或大畫面的），疊加只配短波的模式
     func supports(_ mode: ModeInfo?) -> Bool {
         guard let mode else { return false }
-        return (mode.pilotFree || mode.largePicture) != isOverlay
+        return mode.fm != isOverlay
     }
     /// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段），
     /// V1 每段 120 毫秒（墊兩段）

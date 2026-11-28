@@ -107,13 +107,14 @@ struct ModeInfo {
     int payload_symbols = 0;
     int learned_values = 0;   // 一張畫面變成幾個實數
     int learned_width = 0;    // 模型第一層的通道數
-    PictureSize picture;      // 畫面的大小：96×72；模式 4–7 與 15 是 192×144
+    PictureSize picture;      // 畫面的大小：96×72、192×144 或 288×216
     bool scattered_pilots = true;   // 酬載裡有沒有散佈導頻；沒有的是給 FM 用的幀（模式 3–7），同樣的時間多送 2 成的資料
     std::string model_name;   // 用的模型的名稱，例如「261123-1」
     bool large_model = false; // 用的是加寬的大型網路（運算量約四倍）
 
-    /// 畫面比標準的 96×72 大：給 VHF／UHF 的 FM 語音通道用的模式（模式 15，以及沒有導頻的模式 4–7）。
-    /// 它的模型只照訊號好的情形訓練，訊號弱、有衰落時比其他模式差，不適合短波。
+    bool progressive() const { return id == 10; }
+    bool fm() const { return !progressive() && (pilot_free() || large_picture()); }
+    double picture_seconds(int groups) const { return frame_seconds * (progressive() ? groups : 1); }
     bool large_picture() const { return picture != kStandardPicture; }
     /// 幀裡沒有導頻（模式 3–7）。這種幀只能用在訊號穩定、沒有頻偏的 FM 語音通道。
     bool pilot_free() const { return !scattered_pilots; }
@@ -129,9 +130,9 @@ struct ModeInfo {
     std::string detail() const;        // 「中等」；幀裡沒有導頻的模式是「FM 無導頻」，其餘的大畫面模式是「FM 大畫面」
     std::string menu_detail() const;   // 模式選單裡那一列的說明（見 core_bridge.cpp）
     std::string label() const;         // 「模式 11 · 中等」「模式 15 · FM 大畫面」
-    std::string seconds_text() const;  // 「2.72 秒」
+    std::string seconds_text(int groups = 11) const;  // 「2.72 秒」
     std::string content_text() const;  // 「類神經網路」或「大型網路」；大畫面的模式是畫面的大小「192×144」
-    std::string summary() const;       // 右側欄模式鈕下面的說明
+    std::string summary(int groups = 11) const;       // 右側欄模式鈕下面的說明
 };
 
 namespace modes {
@@ -142,9 +143,9 @@ const std::vector<ModeInfo>& all();
 /// 大畫面沒有導頻的（4、5、6、7，由快到慢）。選單裡各自成一組，見 menu_groups。
 std::vector<ModeInfo> menu_order();
 /// 模式選單的四組，各組裡照 menu_order 的順序；每個模式剛好在其中一組。空的那一組選單不畫。
-/// 分組只看模式表裡的兩樣（畫面的大小、有沒有導頻），不看模式編號：核心的模式表多了模式，會自己落在該在的那一組。
+/// 有導頻的短波模式（含 HQ）列在第一組，FM 模式再按畫面大小與有無導頻分組。
 struct MenuGroups {
-    std::vector<ModeInfo> standard;     // 畫面是標準的 96×72、幀裡有導頻（模式 11 到 14）
+    std::vector<ModeInfo> standard;     // 短波 96×72 的模式 11–14 與 288×216 的模式 10
     std::vector<ModeInfo> quick;        // 畫面 96×72、幀裡沒有導頻：給 FM 用的快速模式（模式 3）
     std::vector<ModeInfo> large;        // 大畫面、幀裡有導頻（模式 15）
     std::vector<ModeInfo> pilot_free;   // 大畫面、幀裡沒有導頻（模式 4、5、6、7）
@@ -169,6 +170,7 @@ struct DecodedFrame {
     double snr_db = 0;
     double offset_hz = 0;
     PicturePtr picture;          // 有畫面時才有；大小跟著那一幀的模式（96×72，模式 4–7 與 15 是 192×144）
+    int hq_groups = 0, hq_received = 0;
 };
 
 class CoreReceiver {
@@ -219,6 +221,7 @@ public:
 
     /// 換模式，下一幀生效。模式編號沒有定義時回傳 false，模式與畫面的大小都不變。
     bool set_mode(int id);
+    bool set_hq_groups(int groups);
     void set_callsign(const std::string& callsign);
     /// 一幀最多有幾個取樣（語音＋畫面打開時，實際的個數可能少幾個）
     int frame_samples() const;

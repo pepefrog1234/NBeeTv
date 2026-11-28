@@ -25,6 +25,7 @@ final class AppSettings: ObservableObject {
     @Published var serialBaud: Int { didSet { store?.set(serialBaud, forKey: "serialBaud") } }
     /// 發射模式的編號
     @Published var txModeID: Int { didSet { store?.set(txModeID, forKey: "txModeID") } }
+    @Published var hqGroups: Int { didSet { store?.set(hqGroups, forKey: "hqGroups") } }
     @Published var sourceKind: SourceKind { didSet { store?.set(sourceKind.rawValue, forKey: "sourceKind") } }
     @Published var scaleMode: ScaleMode { didSet { store?.set(scaleMode.rawValue, forKey: "scaleMode") } }
     @Published var cameraID: String { didSet { store?.set(cameraID, forKey: "cameraID") } }
@@ -77,6 +78,7 @@ final class AppSettings: ObservableObject {
         serialBaud = Hamlib.baudRates.contains(baud) ? baud : 0
         let mode = (store?.object(forKey: "txModeID") as? Int) ?? Modes.defaultID
         txModeID = Modes.find(mode) != nil ? mode : Modes.defaultID
+        hqGroups = min(11, max(4, (store?.object(forKey: "hqGroups") as? Int) ?? 11))
         sourceKind = SourceKind(rawValue: store?.string(forKey: "sourceKind") ?? "") ?? .camera
         scaleMode = ScaleMode(rawValue: store?.string(forKey: "scaleMode") ?? "") ?? .fill
         cameraID = store?.string(forKey: "cameraID") ?? ""

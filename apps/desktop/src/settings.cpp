@@ -60,6 +60,7 @@ std::string Settings::serialized() const {
     put("rigModelName", rig_model_name);
     put("serialBaud", std::to_string(serial_baud));
     put("txModeID", std::to_string(tx_mode_id));
+    put("hqGroups", std::to_string(hq_groups));
     put("sourceKind", source_kind == SourceKind::camera ? "camera" : source_kind == SourceKind::images ? "images" : "video");
     put("scaleMode", scale_mode == ScaleMode::fill ? "fill" : "fit");
     put("cameraName", camera_name);
@@ -129,6 +130,8 @@ Settings Settings::load(const std::string& path) {
     s.serial_baud = std::find(hamlib::baud_rates().begin(), hamlib::baud_rates().end(), baud) != hamlib::baud_rates().end() ? baud : 0;
     const int mode = static_cast<int>(number("txModeID", modes::default_id()));
     s.tx_mode_id = modes::find(mode) != nullptr ? mode : modes::default_id();
+    const double groups = number("hqGroups", 11);
+    if (groups >= 4 && groups <= 11) s.hq_groups = static_cast<int>(groups);
     const std::string source = text("sourceKind", "video");
     s.source_kind = source == "camera" ? SourceKind::camera : source == "images" ? SourceKind::images : SourceKind::video;
     s.scale_mode = text("scaleMode", "fill") == "fit" ? ScaleMode::fit : ScaleMode::fill;

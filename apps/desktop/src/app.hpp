@@ -59,6 +59,7 @@ public:
         int sequence = -1;    // 幀序號；不知道時是 -1
         double time = 0;      // 收到的時刻（1970 年起的秒數）
         double snr_db = 0;    // 收到這一張時接收機量到的訊雜比（3 kHz 雜訊頻寬）
+        int hq_groups = 0, hq_received = 0;
     };
 
     /// live 是 false 時不碰任何裝置（算示範圖用）。

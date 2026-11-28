@@ -1,5 +1,5 @@
 // 幀的標頭：每一幀開頭的 kHeaderCells 個資料格（交錯之前的順序），帶著呼號、幀序號，以及畫面是用哪一種排法、哪一份模型編的。
-// 畫面本身不靠標頭也還原得出來；標頭壞了只是少了這些資訊。
+// 單幀模式的畫面不依賴標頭。HQ 用兩端載波傳標頭，組的歸屬要由有效標頭確認。
 #pragma once
 
 #include <span>
@@ -12,9 +12,9 @@ namespace nbtv {
 
 // 11 位元組：版本與格式 1、幀序號 1、呼號 6、模型識別碼的最低 8 位元 1、CRC-16 2。
 struct FrameHeader {
-    int version = 0;       // 0..15，目前是 0
+    int version = 0;       // 單幀模式為 0；HQ（格式 2）用這四位表示選定組數減 4（0..7）
     int format = 0;        // 0..15：畫面的值在幀裡的排法，見 kLearnedFrameFormat（learned_frame.hpp）
-    int sequence = 0;      // 0..255
+    int sequence = 0;      // 0..255；HQ 為高四位圖號、低四位組號，兩者都從 0 起算
     std::string callsign;
     bool callsign_valid = true;
     int model_tag = 0;     // 0..255：發射端所用模型的識別碼（LearnedCodec::model_id）的最低 8 位元

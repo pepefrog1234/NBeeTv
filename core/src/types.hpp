@@ -20,8 +20,8 @@ inline constexpr int kImageHeight = 72;
 inline constexpr int kImagePixels = kImageWidth * kImageHeight;  // 6912
 inline constexpr int kImageRgbBytes = kImagePixels * 3;          // 20736
 // 核心處理的最大畫面：任何模式、任何權重檔的畫面都不超過這個大小
-inline constexpr int kMaxImageWidth = 192;
-inline constexpr int kMaxImageHeight = 144;
-inline constexpr int kMaxImageRgbBytes = kMaxImageWidth * kMaxImageHeight * 3;  // 82944
+inline constexpr int kMaxImageWidth = 288;
+inline constexpr int kMaxImageHeight = 216;
+inline constexpr int kMaxImageRgbBytes = kMaxImageWidth * kMaxImageHeight * 3;  // 186624（模式 10）
 
 }  // namespace nbtv

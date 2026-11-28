@@ -70,6 +70,7 @@ const ModeRow kModeSpec[] = {
     // 同一種幀裡快的兩個，模型是加寬的：3 的畫面是 96×72（和模式 14 一樣是 25 個符號，省下導頻多放 2 個通道），4 是 192×144
     {3, 25, 0.667, 1078, 1804, 16, 64, 96, 72},
     {4, 38, 1.013, 1715, 3078, 7, 64, 192, 144},
+    {10, 102, 2.720, 4067, 7782, 88, 32, 288, 216},
 };
 
 void test_mode_table() {
@@ -96,8 +97,12 @@ void test_mode_table() {
         CHECK_EQ(m->learned_values, row.latent_channels * grid);
         CHECK_EQ(m->latent_channels(), row.latent_channels);
         CHECK_EQ(m->learned_width, row.width);
-        CHECK(m->learned_values <= m->value_capacity());          // 放得進去
-        CHECK(m->learned_values + grid > m->value_capacity());    // 而且再多一個通道就放不下
+        CHECK_EQ(m->groups, row.id == 10 ? 11 : 1);
+        CHECK_EQ(m->clean_channels, row.id == 10 ? 2 : 0);
+        CHECK_EQ(m->group_channels() * m->groups, row.latent_channels);
+        CHECK_EQ(m->group_values() * m->groups, m->learned_values);
+        CHECK(m->group_values() <= m->value_capacity());          // 每幀一組
+        CHECK(m->group_values() + grid > m->value_capacity());    // 再多一個通道就放不下
         // 格點交錯的乘數約是資料格數的 0.31 倍：相鄰的兩個格點在幀裡隔了三成
         CHECK_NEAR(static_cast<double>(m->cell_multiplier) / m->data_cells(), 0.31, 0.005);
     }
@@ -127,13 +132,13 @@ void test_mode_table() {
     CHECK(m11.payload_symbols == m15.payload_symbols && m11.cell_multiplier == m15.cell_multiplier &&
           m11.learned_values == m15.learned_values && m11.learned_width == m15.learned_width);
     CHECK(m15.image_width == 2 * m11.image_width && m15.image_height == 2 * m11.image_height);
-    CHECK(m15.image_width == kMaxImageWidth && m15.image_height == kMaxImageHeight);
+    CHECK(find_mode(10)->image_width == kMaxImageWidth && find_mode(10)->image_height == kMaxImageHeight);
     for (int id : {11, 12, 13, 14}) CHECK(find_mode(id)->image_width == kImageWidth && find_mode(id)->image_height == kImageHeight);
     // 有散佈導頻的是 11–15；3–7 沒有。其中 4–7 是 192×144 的大畫面，3 的畫面是 96×72
-    for (int id : {11, 12, 13, 14, 15}) CHECK(find_mode(id)->scattered_pilots);
+    for (int id : {10, 11, 12, 13, 14, 15}) CHECK(find_mode(id)->scattered_pilots);
     for (int id : {4, 5, 6, 7}) {
         const Mode& m = *find_mode(id);
-        CHECK(!m.scattered_pilots && m.image_width == kMaxImageWidth && m.image_height == kMaxImageHeight);
+        CHECK(!m.scattered_pilots && m.image_width == m15.image_width && m.image_height == m15.image_height);
     }
     // 模式 3 和模式 14 一樣長（都是 25 個符號），畫面也一樣大、模型一樣寬；省下導頻之後資料格多 15%，多放 2 個通道
     const Mode& m3 = *find_mode(3);
@@ -155,15 +160,14 @@ void test_mode_table() {
 }
 
 void test_undefined_ids() {
-    // 0–2、8–10 是已經移除的數位與類比模式用過的編號，現在沒有定義（3–7 後來給了沒有散佈導頻的幀）
-    for (int id : {-1, 0, 1, 2, 8, 9, 10, 16}) CHECK(find_mode(id) == nullptr);
+    for (int id : {-1, 0, 1, 2, 8, 9, 16}) CHECK(find_mode(id) == nullptr);
     // 沒有散佈導頻的幀結尾的參考符號用的是 S1 的第 0 條序列：它不能是任何模式的編號
     CHECK(find_mode(kTailReferenceId) == nullptr);
 }
 
 void test_c_api() {
-    CHECK(std::strcmp(nbtv_version_string(), "0.2.1") == 0);
-    CHECK_EQ(nbtv_mode_count(), 10);
+    CHECK(std::strcmp(nbtv_version_string(), "0.3.0") == 0);
+    CHECK_EQ(nbtv_mode_count(), 11);
     CHECK_EQ(NBTV_IMAGE_MAX_RGB_BYTES, kMaxImageRgbBytes);
     for (int i = 0; i < nbtv_mode_count(); ++i) {
         nbtv_mode_info a{};

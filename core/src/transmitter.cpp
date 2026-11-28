@@ -13,20 +13,35 @@ std::vector<float> Transmitter::learned_frame(const Mode& mode, std::span<const 
     FrameHeader header;
     header.sequence = sequence_;
     header.callsign = callsign_;
-    std::vector<float> local;
-    std::vector<float>* kept = values != nullptr ? values : preview != nullptr ? &local : nullptr;
-    const std::vector<cf> cells = learned_encode(mode, *model, header, rgb, kept);
-    if (cells.empty()) {
+    std::vector<float> latent(static_cast<std::size_t>(mode.learned_values));
+    if (!model->encode(rgb, latent)) {
         if (values != nullptr) values->clear();
         return {};
     }
-    sequence_ = (sequence_ + 1) & 0xFF;
+    const int groups = mode.groups == 1 ? 1 : hq_groups_;
+    header.format = mode.groups == 1 ? kLearnedFrameFormat : kHqFrameFormat;
+    header.model_tag = static_cast<int>(model->model_id() & 0xFFu);
+    const float papr_db = papr_db_ == 0.0f ? kDefaultPaprDb : papr_db_ < 0.0f ? 0.0f : papr_db_;
+    std::vector<float> audio;
+    if (groups > 1) audio.reserve(static_cast<std::size_t>(groups * mode.frame_samples()));
+    const auto per = static_cast<std::size_t>(mode.group_values());
+    for (int group = 0; group < groups; ++group) {
+        if (mode.groups > 1) {
+            header.sequence = ((sequence_ & 15) << 4) | group;
+            header.version = groups - kMinHqGroups;
+        }
+        auto cells = learned_pack_group(mode, header, std::span<const float>(latent).subspan(group * per, per));
+        auto sound = ofdm_modulate(mode, cells, papr_db);
+        if (groups == 1) audio = std::move(sound);
+        else audio.insert(audio.end(), sound.begin(), sound.end());
+    }
     if (preview != nullptr) {
         preview->resize(static_cast<std::size_t>(model->rgb_bytes()));
-        model->decode(*kept, kLearnedMaxSnrDb, *preview);
+        model->decode_prefix(latent, groups, *preview);
     }
-    const float papr_db = papr_db_ == 0.0f ? kDefaultPaprDb : papr_db_ < 0.0f ? 0.0f : papr_db_;
-    return ofdm_modulate(mode, cells, papr_db);
+    if (values != nullptr) *values = std::move(latent);
+    sequence_ = (sequence_ + 1) & 0xFF;
+    return audio;
 }
 
 }  // namespace nbtv

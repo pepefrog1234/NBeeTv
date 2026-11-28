@@ -219,6 +219,12 @@ int nbtv_model_decode(const nbtv_model* model, const float* values, int count, u
     return model->codec->decode(in, nbtv::kLearnedMaxSnrDb, out) ? 0 : -1;
 }
 
+int nbtv_model_decode_prefix(const nbtv_model* model, const float* values, int count, int groups, uint8_t* rgb) {
+    if (model == nullptr || values == nullptr || rgb == nullptr || count != model->codec->value_count()) return -1;
+    return model->codec->decode_prefix({values, static_cast<std::size_t>(count)}, groups,
+                                       {rgb, static_cast<std::size_t>(model->codec->rgb_bytes())}) ? 0 : -1;
+}
+
 /* ---- 合併最近幾幀 ---- */
 
 nbtv_merge* nbtv_merge_load(const uint8_t* data, size_t size) {
@@ -273,6 +279,10 @@ int nbtv_tx_set_mode(nbtv_tx* tx, int mode_id) {
 
 int nbtv_tx_mode(const nbtv_tx* tx) { return tx != nullptr ? tx->mode->id : -1; }
 
+int nbtv_tx_set_hq_groups(nbtv_tx* tx, int groups) {
+    return tx != nullptr && tx->tx.set_hq_groups(groups) ? 0 : -1;
+}
+
 void nbtv_tx_set_callsign(nbtv_tx* tx, const char* callsign) {
     if (tx != nullptr) tx->tx.set_callsign(nbtv::normalize_callsign(callsign != nullptr ? callsign : ""));
 }
@@ -286,7 +296,9 @@ void nbtv_tx_set_papr_db(nbtv_tx* tx, float papr_db) {
 }
 
 int nbtv_tx_frame_samples(const nbtv_tx* tx) {
-    return tx != nullptr ? tx->out_samples(static_cast<std::size_t>(tx->mode->frame_samples())) : 0;
+    if (tx == nullptr) return 0;
+    const int frames = tx->mode->groups > 1 ? tx->tx.hq_groups() : 1;
+    return tx->out_samples(static_cast<std::size_t>(tx->mode->frame_samples()) * frames);
 }
 
 int nbtv_tx_encode_image(nbtv_tx* tx, const uint8_t* rgb, float* samples, int capacity, uint8_t* preview_rgb,
@@ -296,7 +308,7 @@ int nbtv_tx_encode_image(nbtv_tx* tx, const uint8_t* rgb, float* samples, int ca
     if (tx->tx.model_for(mode) == nullptr) return -1;
     nbtv_tx_frame_info local{};
     local.mode_id = mode.id;
-    local.sequence = tx->tx.sequence();
+    local.sequence = mode.groups > 1 ? (tx->tx.sequence() & 15) << 4 : tx->tx.sequence();
     std::vector<std::uint8_t> preview;
     tx->remember();
     const std::vector<float> frame =
@@ -479,6 +491,8 @@ int nbtv_rx_poll_frame(nbtv_rx* rx, nbtv_rx_frame* out) {
     out->header_ok = f.header_ok ? 1 : 0;
     std::strncpy(out->callsign, f.callsign.c_str(), NBTV_CALLSIGN_MAX);
     out->sequence = f.header_ok ? f.sequence : -1;
+    out->hq_groups = f.hq_groups;
+    out->hq_received = f.hq_received;
     out->snr_db = f.snr_db;
     out->freq_offset_hz = f.freq_offset_hz;
     out->image_width = f.image_width;

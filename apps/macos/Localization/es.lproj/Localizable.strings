@@ -378,3 +378,8 @@
 "喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭" = "El altavoz es el mismo dispositivo que la salida hacia el equipo, así que la voz recibida no se reproduce: elija otro altavoz en los ajustes";
 "麥克風和接電台的輸入裝置是同一個，這次發射沒有語音：請到設定裡另外選麥克風" = "El micrófono es el mismo dispositivo que la entrada desde el equipo, así que esta transmisión va sin voz: elija otro micrófono en los ajustes";
 "語音發射中" = "Transmitiendo voz";
+
+"短波 HQ" = "HQ de HF";
+"每張組數" = "Grupos por imagen";
+"已收 %d/%d 組" = "%d/%d grupos recibidos";
+"每張 %@ · %@，每收到一組就更新畫面" = "%@ por imagen · %@, se actualiza con cada grupo";

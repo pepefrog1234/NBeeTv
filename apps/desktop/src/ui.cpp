@@ -828,6 +828,7 @@ void UI::draw_picture_panel(const Rect& rect) {
         x += text_width(mono_bold_, 17, call) + S(14);
         std::string info = LF("模式 %d", {frame->mode_id});
         if (const ModeInfo* mode = modes::find(frame->mode_id)) info = mode->label();
+        if (frame->hq_groups > 0) info += " · " + LF("已收 %d/%d 組", {frame->hq_received, frame->hq_groups});
         if (frame->sequence >= 0) info += " · " + LF("第 %d 張", {frame->sequence + 1});
         info += " · " + schedule::time_text(frame->time);
         text(dl, regular_, 12, x, caption_y + (caption - S(12)) / 2 - S(1.5f), kSecondary, fitted(regular_, 12, info, limit - x));
@@ -997,9 +998,9 @@ void UI::draw_side_panel(const Rect& rect) {
     const bool is_images = settings.source_kind == SourceKind::images && !app_.image_files.empty();
 
     // 先把會折行的兩段字準備好：它們有多高，決定預覽可以多大
-    const ModeInfo* mode = app_.tx_mode();
+    const ModeInfo* mode = busy ? app_.tx_mode() : modes::find(settings.tx_mode_id);
     const std::string mode_label = mode != nullptr ? mode->label() : L("沒有可以用的模式");
-    const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary() : L("app 裡找不到模型的權重檔");
+    const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(settings.hq_groups) : L("app 裡找不到模型的權重檔");
     const float summary_h = paragraph_height(regular_, 12, summary, width);
     std::string hint;
     if (app_.tx_phase == App::TxPhase::stopping) hint = L("正在送完這張；再按一次立刻停止（這張不完整）");
@@ -1027,7 +1028,7 @@ void UI::draw_side_panel(const Rect& rect) {
         } else if (!voice::supports(chosen, settings.voice_layout)) {
             voice_note = voice::is_overlay(settings.voice_layout) ? L("「疊加」要配短波的模式；FM 用的請選「標準」或「窄」") : L("「標準」「窄」要配 FM 用的模式；短波的請選「疊加」");
         } else if (voice::is_overlay(settings.voice_layout)) {
-            voice_note = LF("語音疊在畫面上：每張 %@，兩邊都比單獨送差", {LF("%.2f 秒", {chosen->frame_seconds})});
+            voice_note = LF("語音疊在畫面上：每張 %@，兩邊都比單獨送差", {LF("%.2f 秒", {chosen->picture_seconds(settings.hq_groups)})});
         } else {
             const double slow = voice::slow_factor(settings.voice_layout);
             char factor[16];
@@ -1039,7 +1040,8 @@ void UI::draw_side_panel(const Rect& rect) {
     const float voice_h = voice_row ? S(10) + S(30) + (voice_note.empty() ? 0 : S(4) + voice_note_h) : 0;
     // 底下那一塊（輸出音量、發射鈕、說明）與預覽以外的每一列加起來要多高
     const float bottom_block = S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
-    const float below_preview = S(8) + (is_video || is_images ? S(34) : 0) + S(26) + S(38) + S(42) + S(14) + S(24) + S(40) + summary_h + voice_h + S(14);
+    const bool hq = mode && mode->progressive();
+    const float below_preview = (hq ? S(32) : 0) + S(8) + (is_video || is_images ? S(34) : 0) + S(26) + S(38) + S(42) + S(14) + S(24) + S(40) + summary_h + voice_h + S(14);
     float y = rect.y + S(18);
 
     // ---- 發射來源
@@ -1245,6 +1247,24 @@ void UI::draw_side_panel(const Rect& rect) {
     if (popup_button("##mode", mode_anchor_, mode_label, mode != nullptr, nullptr, busy)) want_mode_menu_ = true;
     tooltip(busy ? LF("發射模式：%@，發射中不能更換", {mode_label}) : LF("選擇發射模式：%@", {mode_label}));
     y += S(40);
+    if (hq) {
+        const Rect selector{rect.right() - S(82), y, S(66), S(26)};
+        text(dl, regular_, 12, left, y + S(5), kSecondary, L("每張組數"));
+        if (popup_button("##hqgroups", selector, std::to_string(settings.hq_groups), !busy))
+            ImGui::OpenPopup("##hqgroupmenu");
+        ImGui::SetNextWindowPos(ImVec2(selector.x, selector.bottom() + S(2)));
+        if (ImGui::BeginPopup("##hqgroupmenu")) {
+            close_popup_on_escape();
+            for (int count = 4; count <= 11; ++count) {
+                if (ImGui::Selectable(std::to_string(count).c_str(), count == settings.hq_groups, 0, ImVec2(S(48), 0)))
+                    settings.hq_groups = count;
+                const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                note_hit("##hqgroups/" + std::to_string(count), Rect{a.x, a.y, b.x - a.x, b.y - a.y});
+            }
+            ImGui::EndPopup();
+        }
+        y += S(32);
+    }
     paragraph(dl, regular_, 12, left, y, width, kTertiary, summary);
 
     // ---- 同時送語音：開關與版面，下面一行說明。模式要配得上版面才有作用（「標準」「窄」配 FM 用的模式，「疊加」配短波的）；
@@ -1407,7 +1427,7 @@ void UI::draw_mode_menu() {
                 if (selected) icon(dl, Icon::check, row.x + S(10), row.y + S(8), S(14), S(14), kRx, 2.0f);
                 const float ty = row.y + S(7);
                 text(dl, bold_, 13, col_name, ty, kText, mode.name());
-                const std::string seconds = mode.seconds_text(), content = mode.content_text();
+                const std::string seconds = mode.seconds_text(app_.settings.hq_groups), content = mode.content_text();
                 const float seconds_x = col_time - text_width(mono_, 13, seconds);
                 // 中間那一欄放不下時截短（別的語言的說法比較長），不要蓋到每張幾秒
                 text(dl, regular_, 12.5f, col_quality, ty, kSecondary, fitted(regular_, 12.5f, mode.menu_detail(), seconds_x - S(8) - col_quality));

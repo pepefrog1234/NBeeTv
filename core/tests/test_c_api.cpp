@@ -57,6 +57,47 @@ nbtv_model* load_model(const char* name) {
     return model;
 }
 
+void test_hq_picture() {
+    nbtv_mode_info mode{};
+    CHECK_EQ(nbtv_mode_by_id(10, &mode), 0);
+    nbtv_model* model = load_model("261128-1");
+    CHECK(model != nullptr);
+    if (!model) return;
+    CHECK_EQ(nbtv_model_id(model), 0x20fb1582u);
+    nbtv_tx* tx = nbtv_tx_create(48000);
+    nbtv_tx_set_model(tx, model);
+    CHECK_EQ(nbtv_tx_set_mode(tx, 10), 0);
+    CHECK_EQ(nbtv_tx_frame_samples(tx), 11 * mode.frame_samples * 4);
+    CHECK_EQ(nbtv_tx_set_hq_groups(nullptr, 4), -1);
+    CHECK_EQ(nbtv_tx_set_hq_groups(tx, 3), -1);
+    CHECK_EQ(nbtv_tx_set_hq_groups(tx, 12), -1);
+    CHECK_EQ(nbtv_tx_set_hq_groups(tx, 4), 0);
+    const int samples = nbtv_tx_frame_samples(tx);
+    CHECK_EQ(samples, 4 * mode.frame_samples * 4);
+    const auto rgb = test_images::load("coffee", mode.image_width, mode.image_height);
+    CHECK_EQ(rgb.size(), static_cast<std::size_t>(288 * 216 * 3));
+    std::vector<float> audio(samples), retry(samples), values(mode.learned_values);
+    std::vector<std::uint8_t> preview(rgb.size()), separate(rgb.size());
+    nbtv_tx_frame_info first{}, repeated{}, next{};
+    CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), audio.data(), samples - 1, nullptr, nullptr), -1);
+    CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), audio.data(), samples, preview.data(), &first), samples);
+    CHECK_EQ(first.sequence, 0);
+    CHECK_EQ(nbtv_tx_last_values(tx, values.data(), mode.learned_values), 85536);
+    CHECK_EQ(nbtv_model_decode_prefix(model, values.data(), mode.learned_values, 4, separate.data()), 0);
+    CHECK(preview == separate);
+    CHECK_EQ(nbtv_model_decode(model, values.data(), mode.learned_values, separate.data()), 0);
+    CHECK(preview != separate);
+    CHECK_EQ(nbtv_tx_discard_last(tx), 0);
+    CHECK_EQ(nbtv_tx_last_values(tx, values.data(), mode.learned_values), -1);
+    CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), retry.data(), samples, nullptr, &repeated), samples);
+    CHECK_EQ(repeated.sequence, first.sequence);
+    CHECK(retry == audio);
+    CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), retry.data(), samples, nullptr, &next), samples);
+    CHECK_EQ(next.sequence, 16);
+    nbtv_tx_destroy(tx);
+    nbtv_model_destroy(model);
+}
+
 // 一個取樣率、一個模式的完整迴路：兩幀，前後各留一段靜音。min_psnr 是那張圖編了再解回來的下限。
 void loopback(int rate, int mode_id, const char* weights, const char* image_name, double min_psnr) {
     nbtv_mode_info mode{};
@@ -73,7 +114,7 @@ void loopback(int rate, int mode_id, const char* weights, const char* image_name
     nbtv_tx* tx = nbtv_tx_create(rate);
     CHECK(tx != nullptr);
     CHECK_EQ(nbtv_tx_mode(tx), 11);  // 預設是模式表的第一個
-    for (int gone : {0, 1, 2, 8, 9, 10, 16}) CHECK_EQ(nbtv_tx_set_mode(tx, gone), -1);  // 沒有定義，或已經移除的編號
+    for (int gone : {0, 1, 2, 8, 9, 16}) CHECK_EQ(nbtv_tx_set_mode(tx, gone), -1);  // 沒有定義，或已經移除的編號
     CHECK_EQ(nbtv_tx_mode(tx), 11);
     CHECK_EQ(nbtv_tx_set_mode(tx, mode_id), 0);
     CHECK_EQ(nbtv_tx_mode(tx), mode_id);
@@ -1357,6 +1398,7 @@ void test_overlay(int mode_id, const char* weights, double min_psnr) {
 
 int main() {
     test_helpers();
+    test_hq_picture();
     test_inference_settings();
     test_skip_pictures(12, "261122-3", nullptr, 23.5);
     test_skip_pictures(12, "261122-3", "261124-8", 23.5);

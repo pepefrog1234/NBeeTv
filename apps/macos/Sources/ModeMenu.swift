@@ -7,6 +7,7 @@ struct ModeMenuView: View {
     let selectedID: Int
     /// true：自己畫圓角外框與陰影（示範圖）；false：放在系統的彈出面板裡
     var standalone = true
+    var hqGroups = 11
     let onSelect: (Int) -> Void
 
     var body: some View {
@@ -27,9 +28,9 @@ struct ModeMenuView: View {
             if Modes.menuOrder.isEmpty {
                 group(L("沒有可以用的模式"), L("app 裡找不到模型的權重檔"))
             } else {
-                let standard = Modes.menuOrder.filter { !$0.largePicture && !$0.pilotFree }
+                let standard = Modes.menuOrder.filter { !$0.fm }
                 let quick = Modes.menuOrder.filter { !$0.largePicture && $0.pilotFree }
-                let large = Modes.menuOrder.filter { $0.largePicture && !$0.pilotFree }
+                let large = Modes.menuOrder.filter { $0.fm && $0.largePicture && !$0.pilotFree }
                 let free = Modes.menuOrder.filter { $0.largePicture && $0.pilotFree }
                 if !standard.isEmpty {
                     group(L("類神經網路編碼（實驗中）"), L("訊號愈弱畫面愈糊，不會整張收不到；兩邊要用同一份權重"))
@@ -85,7 +86,7 @@ struct ModeMenuView: View {
                 .frame(width: 16)
                 Text(mode.name).font(Theme.ui(13, selected ? .semibold : .regular)).frame(width: 64, alignment: .leading)
                 Text(mode.menuDetail).foregroundColor(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                Text(mode.secondsText).font(Theme.mono(13)).frame(width: 64, alignment: .trailing)
+                Text(mode.secondsText(groups: hqGroups)).font(Theme.mono(13)).frame(width: 64, alignment: .trailing)
                 Text(mode.contentText).foregroundColor(Theme.secondary).frame(width: 84, alignment: .trailing)
             }
             .lineLimit(1)

@@ -1,7 +1,7 @@
 // 畫面 ↔ 一幀的資料格。
 //
-// 幀的安排：開頭 kHeaderCells 格是標頭（frame_header.hpp），之後每格放兩個實數，最後整幀做格點交錯
-// （Mode::interleaved_position）。實數由 LearnedCodec 產生（mode.learned_values 個）；模式多出來的格點是 0。
+// 邏輯順序前 kHeaderCells 格是標頭（frame_header.hpp），之後每格放兩個實數。learned_cell_order 決定
+// 在無線幀中的位置；HQ 的標頭與各組前兩通道都放在頻帶兩端。每幀 mode.group_values() 個值，多出來的格點是 0。
 //
 // 實數放進格點之前先照一個固定的亂數排列打散（learned_value_order）。編碼器的輸出是「通道 × 列 × 行」，
 // 照原來的順序放的話，衰落抹掉的一片格點會集中落在畫面的某幾行上：那一塊在每個通道都沒有資料，
@@ -11,6 +11,7 @@
 // 模型識別碼的最低 8 位元。兩者有一個對不上，接收端就知道解不出來，不交出畫面。
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -25,10 +26,26 @@ namespace nbtv {
 
 // 標頭的「格式」欄：1 是「實數先照 learned_value_order 打散」的排法。（0 是打散之前的試作，已經不用。）
 inline constexpr int kLearnedFrameFormat = 1;
+inline constexpr int kHqFrameFormat = 2;
+inline constexpr int kMinHqGroups = 4;
+inline constexpr int kMaxHqGroups = kHqMode.groups;
+
+// CRC 已驗證的 HQ 標頭宣告幾組；格式或組號不合法時為 0。
+inline int hq_group_count(const FrameHeader& h) {
+    const int groups = kMinHqGroups + h.version;
+    if (h.format != kHqFrameFormat || groups < kMinHqGroups || groups > kMaxHqGroups || (h.sequence & 15) >= groups) return 0;
+    return groups;
+}
 
 // 實數在幀裡的順序：第 k 個傳送位置（兩個一格，接在標頭後面）放的是編碼器輸出的第 order[k] 個實數。
-// 是 0..learned_values−1 的一個排列，由固定種子的亂數洗牌產生，收發兩端算出來的相同。
+// 是 0..group_values()−1 的一個排列，由固定種子的亂數洗牌產生，收發兩端算出來的相同。
 const std::vector<std::uint16_t>& learned_value_order(const Mode& mode);
+
+// 傳送順序的資料格編號：標頭、兩端的值、中間的值、空格。舊模式沿用原有交錯。
+const std::vector<std::uint16_t>& learned_cell_order(const Mode& mode);
+
+// 填入一幀的格點；header 已帶格式與模型標記。group_values 是一組、依通道排列的實數。
+std::vector<cf> learned_pack_group(const Mode& mode, const FrameHeader& header, std::span<const float> group_values);
 
 // 這個模型能不能用在這個模式：實數的個數、寬度（LearnedCodec::base_width）與畫面大小都要和模式的相同。
 bool learned_model_fits(const Mode& mode, const LearnedCodec& codec);
@@ -45,7 +62,7 @@ private:
     std::vector<std::shared_ptr<const LearnedCodec>> models_;
 };
 
-// 畫面（mode.image_rgb_bytes() 個位元組）→ mode.data_cells() 個格點，依傳送順序。header 的 format 與 model_tag 由這裡填。
+// 單幀模式：畫面（mode.image_rgb_bytes() 個位元組）→ mode.data_cells() 個格點。HQ 由 TX 編碼一次再分組傳送。
 // values 不是空指標時，另外交出編碼器產生的實數（發射端做預覽用）。模型和模式不合時回傳空的。
 std::vector<cf> learned_encode(const Mode& mode, const LearnedCodec& codec, const FrameHeader& header,
                                std::span<const std::uint8_t> rgb, std::vector<float>* values = nullptr);
@@ -54,7 +71,7 @@ std::vector<cf> learned_encode(const Mode& mode, const LearnedCodec& codec, cons
 struct LearnedUnpacked {
     bool header_ok = false;
     FrameHeader header;            // header_ok 時有效；model_tag 是對方模型識別碼的最低 8 位元
-    std::vector<float> values;     // mode.learned_values 個實數
+    std::vector<float> values;     // mode.group_values() 個實數，依組內的通道排列
     std::vector<float> noise_var;  // 各實數所在格點的複數雜訊變異數
 };
 
@@ -63,6 +80,26 @@ LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std:
 
 // 標頭說的排法與模型是不是手上這一份。標頭沒解出來時無從比對，當成是。
 bool learned_model_matches(const LearnedUnpacked& frame, const LearnedCodec& codec);
+
+// 只留一張 HQ 圖。缺標頭的組需等後一個有效標頭確認兩端圖號與節拍才納入。
+class HqPicture {
+public:
+    // frame 來自同一模式與本機模型；傳入 CRC 正確但格式／模型不符的幀前，呼叫端須清除此物件。
+    // true 表示本次已確認一組，可產生新的漸進畫面。
+    bool receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start);
+    int received() const;
+    // 依實收各組的第 10 百分位雜訊及可靠度產生完整的解碼器輸入，未收到的組填 0。
+    float decoder_input(const Mode& mode, float min_snr_db, std::vector<float>& values, std::vector<float>& weight) const;
+
+private:
+    struct Group {
+        std::vector<float> values, noise;
+    };
+    void add(int group, std::span<const float> values, std::span<const float> noise);
+    std::array<Group, kMaxHqGroups> groups_{}, pending_{};
+    FrameHeader anchor_;
+    std::int64_t start_ = -1;
+};
 
 // 模型訓練時，一張畫面的每個格點雜訊一樣大；實際上各格點的雜訊不同（衰落、窄頻干擾）。
 // 這裡是交給解碼器之前的處理方式，公開出來讓模擬工具可以比較。

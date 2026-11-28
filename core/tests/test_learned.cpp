@@ -172,7 +172,7 @@ void test_loader(const ModelCase& model, const std::vector<std::uint8_t>& file) 
     }
     // 畫面大小那一欄：寬或高不是 8 的倍數、是 0、或超過核心處理的最大畫面，都拒絕
     for (std::uint32_t size : {std::uint32_t{100} << 16 | 72u, std::uint32_t{96} << 16 | 70u, std::uint32_t{96} << 16, 72u,
-                               std::uint32_t{200} << 16 | 144u, std::uint32_t{192} << 16 | 152u, 0xFFFFFFFFu}) {
+                               std::uint32_t{296} << 16 | 216u, std::uint32_t{288} << 16 | 224u, 0xFFFFFFFFu}) {
         std::vector<std::uint8_t> bad = file;
         for (int i = 0; i < 4; ++i) bad[28 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(size >> (8 * i));
         fix_crc(bad);
@@ -188,8 +188,8 @@ void test_loader(const ModelCase& model, const std::vector<std::uint8_t>& file) 
         const auto resized = LearnedCodec::load(other, &error);
         CHECK(resized != nullptr);
         if (resized != nullptr) {
-            CHECK_EQ(resized->image_width(), big ? kImageWidth : kMaxImageWidth);
-            CHECK_EQ(resized->image_height(), big ? kImageHeight : kMaxImageHeight);
+            CHECK_EQ(resized->image_width(), big ? kImageWidth : 192);
+            CHECK_EQ(resized->image_height(), big ? kImageHeight : 144);
             CHECK_EQ(resized->value_count() * (big ? 4 : 1), codec->value_count() * (big ? 1 : 4));
             CHECK(resized->model_id() != codec->model_id());
             for (const Mode& any : kModes) CHECK(!learned_model_fits(any, *resized));
@@ -331,6 +331,10 @@ void test_round_trip(const ModelCase& model, const LearnedCodec& codec) {
     // 訊雜比超出範圍或不是數值：夾到範圍內，結果和範圍的端點相同
     std::vector<std::uint8_t> a(out.size()), b(out.size());
     CHECK(codec.decode(values, kLearnedMaxSnrDb, a));
+    CHECK(!codec.is_hq());
+    CHECK(codec.decode_prefix(values, 1, b));
+    CHECK(a == b);
+    CHECK(!codec.decode_prefix(values, 2, b));
     CHECK(codec.decode(values, 1e9f, b));
     CHECK(a == b);
     CHECK(codec.decode(values, std::numeric_limits<float>::infinity(), b));
@@ -978,9 +982,57 @@ void test_two_sizes(const std::shared_ptr<const LearnedCodec>& small, const std:
     }
 }
 
+// 模式 10 一張畫面分 11 幀。使用訓練端的分塊正規化產生 PyTorch 對照，另測前 k 組的預覽。
+void test_hq_codec() {
+    auto file = read_file(std::string(NBTV_MODEL_DIR) + "/261128-1.bin");
+    const auto codec = LearnedCodec::load(file);
+    CHECK(codec != nullptr);
+    if (codec == nullptr) return;
+    CHECK(codec->is_hq());
+    CHECK_EQ(codec->model_id(), 0x20FB1582u);
+    CHECK_EQ(codec->architecture(), 2);
+    CHECK_EQ(codec->value_count(), kHqMode.learned_values);
+    CHECK(learned_model_fits(kHqMode, *codec));
+    test_against_pytorch(*codec, read_file(std::string(NBTV_TEST_DATA_DIR) + "/261128-1_ref.bin"));
+
+    // 即使張量形狀相同，這個格式也沒有記分塊規則；只有已知識別碼能配到模式 10。
+    file[66] ^= 1;
+    fix_crc(file);
+    const auto unknown = LearnedCodec::load(file);
+    CHECK(unknown != nullptr);
+    if (unknown) CHECK(!unknown->is_hq() && !learned_model_fits(kHqMode, *unknown));
+
+    auto rgb = test_images::load("cat", codec->image_width(), codec->image_height());
+    std::vector<float> values(static_cast<std::size_t>(codec->value_count()));
+    CHECK(codec->encode(rgb, values));
+    const auto per_group = static_cast<std::size_t>(kHqMode.group_values());
+    const auto clean = per_group * kHqMode.clean_channels / kHqMode.group_channels();
+    for (int g = 0; g < kHqMode.groups; ++g) {
+        const auto group = std::span<const float>(values).subspan(g * per_group, per_group);
+        for (const auto block : {group.first(clean), group.subspan(clean)}) {
+            double power = 0;
+            for (const float v : block) power += static_cast<double>(v) * v;
+            CHECK_NEAR(power / block.size(), 0.5, 1e-5);  // 正規化分母含 1e-9
+        }
+    }
+    std::vector<std::uint8_t> preview(rgb.size()), expected(rgb.size());
+    CHECK(!codec->decode_prefix(values, 0, preview));
+    CHECK(!codec->decode_prefix(values, 12, preview));
+    CHECK(!codec->decode_prefix(std::span<const float>(values).first(per_group), 1, preview));
+    for (int groups : {1, 4, 7, 11}) {
+        std::vector<float> received = values, reliability(values.size(), 1.0f);
+        std::fill(received.begin() + groups * per_group, received.end(), 0.0f);
+        std::fill(reliability.begin() + groups * per_group, reliability.end(), 0.0f);
+        CHECK(codec->decode(received, reliability, kLearnedMaxSnrDb, expected));
+        CHECK(codec->decode_prefix(values, groups, preview));
+        CHECK(preview == expected);
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_hq_codec();
     std::vector<std::shared_ptr<const LearnedCodec>> models;
     std::vector<std::vector<std::uint8_t>> files;
     for (const ModelCase& model : kCases) {

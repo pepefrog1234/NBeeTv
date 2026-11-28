@@ -140,12 +140,15 @@ if __name__ == "__main__":
     args = p.parse_args()
 
     if args.checkpoint.endswith(".bin"):
-        source, source_latent, _, source_arch = read_weights(args.checkpoint)
+        source, source_latent, source_crc, source_arch = read_weights(args.checkpoint)
         picture = read_picture(args.checkpoint)
+        # 部署的結構 2 檔案沒有 HQ 訓練設定；與 C++ 同樣依已發布的完整識別碼辨認。
+        hq_info = dict(groups=11, group_ch=8, clean_ch=2, norm="block", ref_quantile=0.1) if source_crc == 0x20FB1582 else None
     else:
         ckpt = torch.load(args.checkpoint, map_location="cpu")
         source, source_latent, source_arch = ckpt["model"], ckpt["latent"], ckpt.get("architecture", 1)
         picture = tuple(ckpt.get("picture", STANDARD_PICTURE))
+        hq_info = ckpt.get("hq")
     if args.picture:
         picture = tuple(int(v) for v in args.picture.lower().split("x"))
     if len(picture) != 2:
@@ -174,6 +177,20 @@ if __name__ == "__main__":
         model = JSCC(latent, architecture, widths, picture)
         model.load_state_dict(state)
         model.eval()
+        encode, decode = model.encode, model.decode
+        if hq_info:
+            try:                             # 雲端的平面目錄與專案內的 hq 子目錄
+                import hq_common
+            except ModuleNotFoundError:
+                from hq import hq_common
+            layout = hq_common.Layout(hq_info["groups"], hq_info["group_ch"], hq_info["clean_ch"], (picture[1] // 8, picture[0] // 8))
+            def encode(x):
+                return hq_common.normalize(model.enc(x), layout, hq_info["norm"])
+            def decode(y, noise_var):
+                got = torch.ones_like(y[:, :, :1, :1], dtype=torch.bool)
+                ref = hq_common.reference_hq(noise_var, got, hq_info["ref_quantile"],
+                                             10 ** (-hq_info.get("max_snr_db", 30) / 10), 10 ** (-model.min_snr_db / 10))
+                return model.decode(y, noise_var, ref)
         count = model.real_dims
         times = picture[0] // STANDARD_PICTURE[0]               # 測試圖是 96×72：畫面比較大的模型，每個像素重複這麼多次
         if (picture[0], picture[1]) != (STANDARD_PICTURE[0] * times, STANDARD_PICTURE[1] * times):
@@ -185,7 +202,7 @@ if __name__ == "__main__":
             for path in images:
                 rgb = np.ascontiguousarray(read_ppm(path).repeat(times, axis=0).repeat(times, axis=1))
                 x = torch.from_numpy(rgb.copy()).permute(2, 0, 1)[None].float().div(255.0)
-                z = model.encode(x)
+                z = encode(x)
                 weight = torch.rand(z.shape, generator=gen).pow(0.5)                    # 0–1 之間，偏向 1
                 blob += z.flatten().numpy().astype("<f4").tobytes()
                 blob += weight.flatten().numpy().astype("<f4").tobytes()
@@ -197,9 +214,9 @@ if __name__ == "__main__":
                 awgn, fade = [], []
                 for _ in range(32):
                     sigma2 = torch.full(z.shape, 10.0 ** (-10.0 / 10.0))
-                    awgn.append(psnr(to_rgb(model.decode(z + torch.randn(z.shape, generator=gen) * (sigma2 / 2).sqrt(), sigma2)), rgb))
+                    awgn.append(psnr(to_rgb(decode(z + torch.randn(z.shape, generator=gen) * (sigma2 / 2).sqrt(), sigma2)), rgb))
                     faded = sigma2 / torch.empty(z.shape).exponential_(1.0, generator=gen).clamp_min(1e-4)
-                    fade.append(psnr(to_rgb(model.decode(z + torch.randn(z.shape, generator=gen) * (faded / 2).sqrt(), faded)), rgb))
+                    fade.append(psnr(to_rgb(decode(z + torch.randn(z.shape, generator=gen) * (faded / 2).sqrt(), faded)), rgb))
                 awgn_all.append(float(np.mean(awgn)))
                 fade_all.append(float(np.mean(fade)))
                 print(f"  {os.path.basename(path):<12s} 通道值均方 {float(z.pow(2).mean()):.6f}；不加雜訊（訊雜比輸入 30 dB）{clean:.3f} dB；"

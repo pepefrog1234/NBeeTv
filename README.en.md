@@ -47,6 +47,8 @@ From top to bottom are modes 14, 12 and 11, which take 0.67, 1.04 and 2.72 secon
 The three numeric columns are picture quality (PSNR, in dB): the average over 16 photos that were not used in training, through the complete transmit and receive chain and the simulated "poor" channel described above.
 Results for the white-noise channel and other SNRs, and how they were measured, are in the [technical notes](docs/TECHNICAL.md).
 
+**HF HQ (mode 10)** sends a 288×216 picture in 4–11 groups. Select mode 10 and the number of groups in the app. Each group takes 2.72 seconds, for a total of 10.88–29.92 seconds per picture. The receiver displays the first group and updates the picture as more groups arrive. Both stations need a build containing `261128-1`. Use `nbtv-tx --mode 10 --hq-groups 4` for the shortest transmission.
+
 There is also an experimental **mode 15** for FM voice channels on VHF/UHF: the picture grows to 192×144, at 2.72 seconds per picture.
 Audio SNR on FM is high, and sending a larger picture with the same number of values makes it clearly sharper; with a weak signal it does
 worse than the four modes above, so it is not suited to HF. The command-line tools, the macOS app and the Windows and Linux app
@@ -137,7 +139,7 @@ The Windows and Linux packages contain `nbtv-gui` (`nbtv-gui.exe` on Windows): t
 
 Every package includes the command-line tools. They work on files rather than live audio: to transmit, you play the generated WAV file into the radio; to receive, you record the radio's audio to a WAV file and decode it.
 
-After unpacking, the executables and `models/` are in the same folder and can be run right there. Pictures are always 96×72 binary PPM files (192×144 for modes 4–7 and 15), which ffmpeg can produce (the Windows packages include `ffmpeg.exe`).
+After unpacking, the executables and `models/` are in the same folder and can be run right there. Pictures are always 96×72 binary PPM files (192×144 for modes 4–7 and 15, 288×216 for mode 10), which ffmpeg can produce (the Windows packages include `ffmpeg.exe`).
 
 ```sh
 # Convert a photo to a 96×72 PPM

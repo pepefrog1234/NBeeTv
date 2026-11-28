@@ -43,7 +43,7 @@ final class RadioEngine {
 
     /// 輸出佇列要放得下開頭的靜音、一整張，再加上提早排進去的下一張；照最長的模式算，至少 14 秒。
     /// （和語音一起送的時候畫面是放慢的，每一張更長。）
-    let output = AudioOutput(queueSeconds: max(14, 2 * (Modes.all.map(\.frameSeconds).max() ?? 6) * (Voice.available ? VoiceLayout.slowest : 1) + 2))
+    let output = AudioOutput(queueSeconds: max(14, 2 * (Modes.all.map { $0.pictureSeconds(groups: 11) * (Voice.available && $0.fm ? VoiceLayout.slowest : 1) }.max() ?? 6) + 2))
     /// 「同時送語音」開著時，解出來的語音從這裡播。語音是一小段一小段解出來的，先墊一點才開始播。
     let speaker: AudioOutput = {
         let speaker = AudioOutput(queueSeconds: 2)

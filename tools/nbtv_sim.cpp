@@ -51,12 +51,13 @@ std::shared_ptr<const LearnedMerge> g_merge;  // 不是空的：接收機把最�
 bool g_learned_median = true, g_learned_attenuate = true, g_learned_floor = true;
 
 Totals run_round(const Mode& mode, sim::ChannelParams params, int burst, const std::vector<std::uint8_t>& image, std::uint64_t seed,
-                 float papr_db) {
+                 float papr_db, int groups) {
     Rng rng(seed);
     Transmitter tx;
     tx.set_callsign("BX4ACP");
     tx.set_papr_db(papr_db);
     tx.set_model(g_model);
+    if (mode.groups > 1) tx.set_hq_groups(groups);
     std::vector<float> signal;
     for (int i = 0; i < burst; ++i) {
         const std::vector<float> frame = tx.learned_frame(mode, image);
@@ -88,7 +89,7 @@ Totals run_round(const Mode& mode, sim::ChannelParams params, int burst, const s
         rx.tuning().learned_merge = true;
     }
     Totals t;
-    t.sent = burst;
+    t.sent = burst * groups;
     auto drain = [&] {
         RxFrame f;
         while (rx.poll(f)) {
@@ -124,16 +125,17 @@ int main(int argc, char** argv) {
     if (args.has("help")) {
         std::printf(
             "用法：nbtv-sim [選項]\n"
-            "  --mode N          模式編號 11–15 或 3–7（預設 11）。3–7 的幀沒有導頻，是給 FM 用的：\n"
+            "  --mode N          模式編號 10–15 或 3–7（預設 11）。3–7 的幀沒有導頻，是給 FM 用的：\n"
             "                    這裡的衰落通道與頻偏都不適用，只有 awgn 有意義\n"
             "  --channel 名稱    awgn、poor、moderate、slow（預設 awgn）\n"
             "  --snr 清單        訊雜比，可用逗號列出多個，例如 3,4,5（3 kHz 雜訊頻寬）\n"
-            "  --frames N        每個訊雜比送幾幀（預設 200）\n"
-            "  --burst N         每次連續發射幾幀（預設 4）\n"
+            "  --frames N        每個訊雜比送幾張圖（預設 200）\n"
+            "  --burst N         每次連續發射幾張圖（預設 4）\n"
+            "  --hq-groups K     模式 10 每張圖送 4–11 組（預設 11），各次漸進重建均計入平均 PSNR\n"
             "  --offset Hz       頻率偏移；--ppm N 取樣時脈誤差\n"
             "  --tone Hz         單頻載波干擾的頻率；--tone-db dB 它相對於訊號的功率（預設 0）\n"
             "  --impulse N       每秒 N 次脈衝雜訊；--impulse-db dB 脈衝期間的雜訊功率（預設 20）；--impulse-ms 持續時間（預設 20）\n"
-            "  --image 檔.ppm    要送的畫面（大小和模式的畫面相同：96×72，模式 4–7 與 15 是 192×144）\n"
+            "  --image 檔.ppm    要送的畫面（模式 10 為 288×216，其餘依模式為 96×72 或 192×144）\n"
             "  --model 檔名      權重檔（預設用 models/ 裡給那個模式的）\n"
             "  --learned-mean    告訴解碼器的訊雜比用各格點雜訊的平均值，不用中位數（比較用）\n"
             "  --learned-plain   雜訊特別大的格點不壓小（比較用）\n"
@@ -155,6 +157,11 @@ int main(int argc, char** argv) {
         return 2;
     }
     sim::ChannelParams params;
+    const int groups = mode->groups > 1 ? args.integer("hq-groups", mode->groups) : 1;
+    if (args.has("hq-groups") && (mode->groups == 1 || groups < 4 || groups > mode->groups)) {
+        std::fprintf(stderr, "--hq-groups 適用模式 10，可選 4–11 組\n");
+        return 2;
+    }
     const std::string channel_name = args.str("channel", "awgn");
     if (!sim::channel_preset(channel_name, params)) {
         std::fprintf(stderr, "沒有這個通道\n");
@@ -211,7 +218,7 @@ int main(int argc, char** argv) {
     if (params.clock_ppm != 0.0) std::printf("，時脈 %+.0f ppm", params.clock_ppm);
     if (params.tone_hz > 0.0) std::printf("，載波干擾 %.0f Hz／%+.0f dB", params.tone_hz, params.tone_db);
     if (params.impulse_rate > 0.0) std::printf("，脈衝雜訊每秒 %.1f 次／%+.0f dB／%.0f ms", params.impulse_rate, params.impulse_db, params.impulse_ms);
-    std::printf("；每點 %d 幀（每次連續 %d 幀）\n", rounds * burst, burst);
+    std::printf("；每點 %d 個空中幀（每次連續 %d 張，每張 %d 幀）\n", rounds * burst * groups, burst, groups);
     std::printf("  訊雜比   送出   收到   標頭正確   平均 PSNR   量到的訊雜比\n");
     for (double snr : snrs) {
         params.snr_db = snr;
@@ -222,7 +229,7 @@ int main(int argc, char** argv) {
         for (unsigned t = 0; t < threads; ++t) {
             pool.emplace_back([&] {
                 for (int r; (r = next.fetch_add(1)) < rounds;) {
-                    const Totals one = run_round(*mode, params, burst, image, seed * 1000003ULL + static_cast<std::uint64_t>(r), papr);
+                    const Totals one = run_round(*mode, params, burst, image, seed * 1000003ULL + static_cast<std::uint64_t>(r), papr, groups);
                     const std::lock_guard<std::mutex> guard(lock);
                     total.sent += one.sent;
                     total.decoded += one.decoded;

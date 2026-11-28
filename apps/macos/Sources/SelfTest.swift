@@ -32,7 +32,7 @@ enum SelfTest {
         return arguments[index + 1]
     }
 
-    /// --transmit-test --device <名稱> [--mode <編號>] [--frames <張數>] [--callsign <呼號>] [--flat <0–255>]
+    /// --transmit-test --device <名稱> [--mode <編號>] [--frames <張數>] [--groups <每張組數>] [--callsign <呼號>] [--flat <0–255>]
     /// 不開視窗，把內附的測試圖用指定的模式送到指定的輸出裝置（配合另一個行程或真的 app 的接收測試）。
     /// --flat 改送整張同一個亮度的畫面（很暗、過曝或被蓋住的鏡頭拍到的就是這種畫面）。
     static func transmitTest(arguments: [String]) -> Int32 {
@@ -55,8 +55,14 @@ enum SelfTest {
         guard !images.isEmpty else { return 1 }
         let tx = CoreTransmitter()
         tx.setMode(modeID)
+        if let raw = option("--groups", in: arguments) {
+            guard mode.progressive, let groups = Int(raw), tx.setHQGroups(groups) else {
+                print("[transmit-test] --groups 只適用於模式 10，範圍 4–11")
+                return 1
+            }
+        }
         tx.setCallsign(option("--callsign", in: arguments) ?? "N0CALL")
-        let output = AudioOutput()
+        let output = AudioOutput(queueSeconds: max(14, Double(tx.frameSamples) / Double(NBTV.sampleRate) + 2))
         do {
             try output.start(deviceID: device.id)
         } catch {
@@ -67,8 +73,8 @@ enum SelfTest {
         for index in 0..<count {
             guard let frame = tx.encode(rgb: images[index % images.count]) else { return 1 }
             // 佇列快空了才排下一張，和 app 的做法一樣
-            _ = Demo.wait(timeout: 30) { output.queuedSamples < NBTV.sampleRate }
-            output.enqueue(frame.samples)
+            guard Demo.wait(timeout: 35, until: { output.queuedSamples < NBTV.sampleRate }),
+                  output.enqueue(frame.samples) else { output.stop(); return 1 }
             total += frame.samples.count
             print("[transmit-test] 送出第 \(index + 1) 張（\(mode.label)）")
         }
@@ -174,6 +180,7 @@ enum SelfTest {
             if only == nil || key.contains(only ?? "") { test() }
         }
         run("core") { testCoreLoopback(coffee) }
+        run("hq") { testHQ(coffee) }
         run("fm") { testLargePicture(coffee, rocket) }
         run("fm-pilotfree") { testPilotFree(coffee) }
         run("fm-fast") { testFastFM(coffee, rocket) }
@@ -227,8 +234,36 @@ enum SelfTest {
 
     // MARK: 1. 核心
 
+    private static func testHQ(_ image: Data) {
+        guard let mode = Modes.find(10), mode.pictureSize == PictureSize(width: 288, height: 216),
+              let rgb = Demo.enlarge(image, to: mode.pictureSize) else {
+            report("短波 HQ", false, "欠缺 288×216 的模式或測試圖")
+            return
+        }
+        let tx = CoreTransmitter()
+        tx.setCallsign("N0CALL")
+        let valid = tx.setMode(mode.id) && tx.setHQGroups(4) && !tx.setHQGroups(3) && !tx.setHQGroups(12)
+        guard valid, let first = tx.encode(rgb: rgb), let second = tx.encode(rgb: rgb) else {
+            report("短波 HQ", false, "四組的兩張圖片無法編碼")
+            return
+        }
+        let audio = Demo.silence(seconds: 0.3) + first.samples + second.samples + tx.finish() + Demo.silence(seconds: 0.5)
+        let frames = Demo.receive(audio).flatMap(\.frames)
+        let model = AppModel(settings: AppSettings(store: nil), live: false)
+        let start = Date()
+        var ok = frames.count == 8 && mode.modelName == "261128-1" && VoiceLayout.overlay.supports(mode) && !VoiceLayout.standard.supports(mode)
+        for (i, frame) in frames.enumerated() {
+            model.add(frame, time: start.addingTimeInterval(Double(i) * mode.frameSeconds))
+            ok = ok && frame.decoded && frame.headerOK && frame.callsign == "N0CALL" && frame.hqGroups == 4 && frame.hqReceived == i % 4 + 1
+                && frame.sequence == (i / 4) * 16 + i % 4 && model.history.count == i / 4 + 1 && model.displayedFrame?.hqReceived == frame.hqReceived
+            if i % 4 == 3 { ok = ok && difference(frame.rgb ?? Data(), first.preview) < 3 }
+        }
+        ok = ok && abs(Double(first.samples.count) / Double(NBTV.sampleRate) - mode.pictureSeconds(groups: 4)) < 0.05
+        report("短波 HQ", ok, "收到 \(frames.count)/8 組，歷史共有 \(model.history.count)/2 張")
+    }
+
     private static func testCoreLoopback(_ image: Data) {
-        for mode in Modes.all {  // app 裡有權重檔的模式才會列在 Modes 裡
+        for mode in Modes.all where !mode.progressive {  // HQ 的逐組結果由 testHQ 檢查
             let tx = CoreTransmitter()
             tx.setMode(mode.id)
             tx.setCallsign("n0call")
@@ -359,7 +394,7 @@ enum SelfTest {
         let order = Modes.menuOrder.map(\.id)
         if let at = order.firstIndex(of: 3) {
             let before = Modes.menuOrder.prefix(at), after = Modes.menuOrder.suffix(from: at + 1)
-            if before.contains(where: { $0.largePicture || $0.pilotFree }) || after.contains(where: { !$0.largePicture }) {
+            if before.contains(where: { $0.fm }) || after.contains(where: { !$0.largePicture }) {
                 problems.append("選單的順序是 \(order)：模式 3 應該接在一般的模式後面、大畫面的前面")
             }
         } else {
@@ -506,7 +541,7 @@ enum SelfTest {
 
         // 模式表與說明
         if large != PictureSize(width: 192, height: 144) || !mode.largePicture { problems.append("模式 15 的畫面是 \(large.text)") }
-        for standard in Modes.all where standard.id != 15 && !standard.pilotFree && standard.pictureSize != .standard {
+        for standard in Modes.all where standard.id != 15 && !standard.progressive && !standard.pilotFree && standard.pictureSize != .standard {
             problems.append("\(standard.name) 的畫面是 \(standard.pictureSize.text)")
         }
         // 選單裡有導頻的模式排到模式 15 為止，後面只剩幀裡沒有導頻的那一組（見 testPilotFree）
@@ -514,7 +549,7 @@ enum SelfTest {
         if mode.label != "模式 15 · FM 大畫面" || mode.contentText != "192×144" || !mode.summary.contains("192×144") || !mode.summary.contains(mode.modelName) {
             problems.append("說明是「\(mode.label)」「\(mode.contentText)」「\(mode.summary)」")
         }
-        if !NBTV.pictureSizes.contains(.standard) || !NBTV.pictureSizes.contains(large) || NBTV.pictureSizes.count != 2 {
+        if !NBTV.pictureSizes.contains(.standard) || !NBTV.pictureSizes.contains(large) || !NBTV.pictureSizes.contains(PictureSize(width: 288, height: 216)) {
             problems.append("畫面的大小有 \(NBTV.pictureSizes.map(\.text))")
         }
 
@@ -756,7 +791,7 @@ enum SelfTest {
                     audio += frame.samples
                 }
                 audio += tx.finish() + Demo.silence(seconds: 0.5)
-                let good = Demo.receive(audio).flatMap(\.frames).filter { $0.decoded && $0.headerOK && $0.rgb != nil }
+                let good = Demo.receive(audio).flatMap(\.frames).filter { $0.decoded && $0.headerOK && $0.rgb != nil && $0.hqGroups == $0.hqReceived }
                 // 收到的畫面要是原本的亮度：平均每個數值差不到 12／255
                 let error = good.compactMap(\.rgb).map { rgb in
                     rgb.reduce(0.0) { $0 + abs(Double($1) - Double(level)) } / Double(max(rgb.count, 1))
@@ -977,14 +1012,14 @@ enum SelfTest {
                 var audio = Demo.silence(seconds: 0.3)
                 var encoded = 0
                 for _ in 0..<2 {
-                    if let sent = tx.encode(rgb: frame.rgb) {
+                    if let sent = tx.encode(rgb: Demo.enlarge(frame.rgb, to: mode.pictureSize) ?? frame.rgb) {
                         audio += sent.samples
                         encoded += 1
                     }
                 }
                 audio += tx.finish() + Demo.silence(seconds: 0.5)
                 let good = Demo.receive(audio).flatMap(\.frames).filter { $0.decoded && $0.headerOK && $0.rgb != nil }
-                if encoded != 2 || good.count != 2 { ok = false }
+                if encoded != 2 || good.filter({ $0.hqReceived == $0.hqGroups }).count != 2 { ok = false }
                 results.append("\(mode.name) \(good.count)/2")
             }
             detail += "；用這一格收發：" + results.joined(separator: "、")
@@ -2354,7 +2389,7 @@ enum SelfTest {
                     continue
                 }
                 let audio = Demo.silence(seconds: 0.3) + frame.samples + tx.finish() + Demo.silence(seconds: 0.5)
-                guard let received = Demo.receive(audio).flatMap(\.frames).first(where: { $0.decoded })?.rgb else {
+                guard let received = Demo.receive(audio).flatMap(\.frames).last(where: { $0.decoded })?.rgb else {
                     problems.append("\(mode.name)：印了字的畫面沒有收到")
                     continue
                 }

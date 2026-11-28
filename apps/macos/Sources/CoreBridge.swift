@@ -4,7 +4,7 @@ import CNBTV
 import CoreGraphics
 import Foundation
 
-/// 畫面的大小（像素）。由模式決定：模式 3 與 11–14 是 96×72，模式 4–7 與 15（給 FM 用的大畫面）是 192×144。
+/// 畫面的大小（像素）。由模式決定：模式 3 與 11–14 是 96×72，模式 4–7 與 15（給 FM 用的大畫面）是 192×144，短波 HQ 模式 10 是 288×216。
 struct PictureSize: Hashable {
     let width: Int
     let height: Int
@@ -44,7 +44,7 @@ enum NBTV {
         return String(cString: buffer)
     }
 
-    /// 核心的模式表裡有哪幾種畫面大小（96×72 與 192×144）。各種大小的位元組數都不一樣，
+    /// 核心的模式表裡有哪幾種畫面大小（96×72、192×144 與 288×216）。各種大小的位元組數都不一樣，
     /// 所以一張 RGB 的畫面由長度就看得出是哪一種：app 裡的畫面都是一段 Data，不另外帶寬高。
     static let pictureSizes: [PictureSize] = {
         var sizes = [PictureSize.standard]
@@ -76,8 +76,8 @@ enum LearnedModel {
     /// 哪一份給哪個模式用由核心決定：模型的實數個數、寬度與畫面大小都和模式的相同就是。
     /// 依序是模式 11、12、13、14、15 用的；第三、四份是加寬的大型網路（各 46 MB），第五份起的三份畫面是 192×144。
     /// 模式 5 和 15 共用第五份（同一個模型，只是模式 5 的幀沒有導頻）；接著兩份是模式 6、7 用的（23、36 個通道）。
-    /// 最後兩份是模式 3、4 用的，都是加寬的（各 46 MB）：模式 3 的畫面是 96×72，模式 4 是 192×144。
-    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5"]
+    /// 模式 3、4 是加寬模型（各 46 MB），最後一份是短波 HQ 的 288×216 模型。
+    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261128-1"]
 
     /// 載入成功的模型與它的名稱。找不到或損壞的那一份不在裡面：對應的模式不會列在選單裡，收到那種幀也不會有畫面。
     static let loaded: [(name: String, handle: OpaquePointer)] = resourceNames.compactMap { name in
@@ -162,8 +162,11 @@ struct ModeInfo: Identifiable, Hashable {
     var quality = ""        // 快速／粗略／中等／細緻，依每幀的長短
     var largeModel = false  // 用的是加寬的大型網路（運算量約四倍）
 
-    /// 畫面比標準的 96×72 大：給 VHF／UHF 的 FM 語音通道用的模式（模式 15，以及沒有導頻的模式 4–7）。
-    /// 它的模型只照訊號好的情形訓練，訊號弱、有衰落時比其他模式差，不適合短波。
+    var progressive: Bool { id == 10 }
+    var fm: Bool { !progressive && (pilotFree || largePicture) }
+    func pictureSeconds(groups: Int) -> Double { frameSeconds * Double(progressive ? groups : 1) }
+
+    /// 畫面比標準的 96×72 大。
     var largePicture: Bool { pictureSize != .standard }
 
     /// 「模式 11」
@@ -173,7 +176,7 @@ struct ModeInfo: Identifiable, Hashable {
     var pilotFree: Bool { !scatteredPilots }
 
     /// 「中等」；給 FM 用的模式是「FM 大畫面」，幀裡沒有導頻的（不管畫面大小）是「FM 無導頻」
-    var detail: String { pilotFree ? L("FM 無導頻") : largePicture ? L("FM 大畫面") : quality }
+    var detail: String { progressive ? L("短波 HQ") : pilotFree ? L("FM 無導頻") : largePicture ? L("FM 大畫面") : quality }
 
     /// 模式選單裡那一列的說明。沒有導頻的幾個模式自成一組（標題已經說了是哪一種幀），這裡只寫畫面的細緻程度：
     /// 一張畫面送的值愈多愈細（模式 3、4 最少，是「快速」；模式 5 和模式 15 一樣多，是「標準」；模式 6 是「較細」；模式 7 是「細緻」）。
@@ -189,21 +192,24 @@ struct ModeInfo: Identifiable, Hashable {
     /// 超過半幀就分開：編碼的那條佇列只做編碼，預覽晚一點才出來（見 AppModel 的 scheduleTransmitPreview）。
     var previewApart: Bool {
         let wide = Double(learnedWidth) / 32.0, large = Double(pictureSize.rgbBytes) / Double(PictureSize.standard.rgbBytes)
-        return 0.054 * wide * wide * large > 0.5 * frameSeconds
+        return 0.054 * wide * wide * large > 0.5 * pictureSeconds(groups: 4)
     }
 
     /// 「模式 11 · 中等」
     var label: String { detail.isEmpty ? name : "\(name) · \(detail)" }
 
     /// 「2.72 秒」
-    var secondsText: String { L("%.2f 秒", frameSeconds) }
+    var secondsText: String { secondsText(groups: 11) }
+    func secondsText(groups: Int) -> String { L("%.2f 秒", pictureSeconds(groups: groups)) }
 
     /// 「類神經網路」或「大型網路」；大畫面的模式是畫面的大小「192×144」
     var contentText: String { largePicture ? pictureSize.text : largeModel ? L("大型網路") : L("類神經網路") }
 
     /// 右側欄模式鈕下面的說明
-    var summary: String {
-        let text = pilotFree && largePicture ? L("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", secondsText, pictureSize.text)
+    var summary: String { summary(groups: 11) }
+    func summary(groups: Int) -> String {
+        let text = progressive ? L("每張 %@ · %@，每收到一組就更新畫面", secondsText(groups: groups), pictureSize.text)
+            : pilotFree && largePicture ? L("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", secondsText, pictureSize.text)
             : pilotFree ? L("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", secondsText)
             : largePicture ? L("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", secondsText, pictureSize.text)
             : largeModel ? L("每張 %@ · 大型的類神經網路編碼，實驗中", secondsText) : L("每張 %@ · 類神經網路編碼，實驗中", secondsText)
@@ -242,8 +248,8 @@ enum Modes {
     /// 給 FM 用的模式是另外一類，排在後面：畫面 96×72、沒有導頻的（3）；大畫面有導頻的（15）；
     /// 大畫面沒有導頻的（4、5、6、7，由快到慢）。選單裡各自成一組，見 ModeMenuView。
     static let menuOrder: [ModeInfo] = all.sorted {
-        ($0.pictureSize.width, $0.pilotFree ? 1 : 0, $0.payloadSymbols, $0.learnedWidth, $0.id)
-            < ($1.pictureSize.width, $1.pilotFree ? 1 : 0, $1.payloadSymbols, $1.learnedWidth, $1.id)
+        ($0.fm ? 1 : 0, $0.pictureSize.width, $0.pilotFree ? 1 : 0, $0.payloadSymbols, $0.learnedWidth, $0.id)
+            < ($1.fm ? 1 : 0, $1.pictureSize.width, $1.pilotFree ? 1 : 0, $1.payloadSymbols, $1.learnedWidth, $1.id)
     }
     static func find(_ id: Int) -> ModeInfo? { all.first { $0.id == id } }
     /// 沒有選過（或原本選的模式已經不存在）時用的模式：模式 11；app 裡沒有它的模型的話，用手上有的第一個。
@@ -260,6 +266,8 @@ struct DecodedFrame {
     let sequence: Int
     let snrDb: Double
     let offsetHz: Double
+    var hqGroups = 0
+    var hqReceived = 0
     let rgb: Data?          // 有畫面時是「寬×高×3」：96×72，模式 4–7 與 15 是 192×144（見 NBTV.pictureSize(ofRGB:)）
 }
 
@@ -314,6 +322,7 @@ final class CoreReceiver {
             sequence: Int(frame.pointee.sequence),
             snrDb: Double(frame.pointee.snr_db),
             offsetHz: Double(frame.pointee.freq_offset_hz),
+            hqGroups: Int(frame.pointee.hq_groups), hqReceived: Int(frame.pointee.hq_received),
             rgb: decoded ? Data(bytes: nbtv_shim_frame_rgb(frame), count: bytes) : nil)
     }
 }
@@ -347,6 +356,9 @@ final class CoreTransmitter {
         pictureSize = PictureSize(width: Int(info.image_width), height: Int(info.image_height))
         return true
     }
+    @discardableResult
+    func setHQGroups(_ groups: Int) -> Bool { nbtv_tx_set_hq_groups(handle, Int32(groups)) == 0 }
+
     func setCallsign(_ callsign: String) { nbtv_tx_set_callsign(handle, callsign) }
     /// 一幀最多有幾個取樣（語音＋畫面打開時，實際的個數可能少幾個）
     var frameSamples: Int { Int(nbtv_tx_frame_samples(handle)) }

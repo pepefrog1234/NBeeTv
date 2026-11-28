@@ -378,3 +378,8 @@
 "喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭" = "The speaker is the same device as the output to the radio, so received voice is not played: choose another speaker in Settings";
 "麥克風和接電台的輸入裝置是同一個，這次發射沒有語音：請到設定裡另外選麥克風" = "The microphone is the same device as the input from the radio, so this transmission has no voice: choose another microphone in Settings";
 "語音發射中" = "Sending voice";
+
+"短波 HQ" = "HF HQ";
+"每張組數" = "Groups per picture";
+"已收 %d/%d 組" = "%d/%d groups received";
+"每張 %@ · %@，每收到一組就更新畫面" = "%@ per picture · %@, updated with each group";

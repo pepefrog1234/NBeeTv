@@ -197,6 +197,7 @@ struct PictureSection: View {
         let mode = Modes.find(frame.modeID)
         var parts = [(compact ? mode?.name : mode?.label) ?? L("模式 %d", frame.modeID)]
         if frame.sequence >= 0 { parts.append(L("第 %d 張", frame.sequence + 1)) }
+        if frame.hqGroups > 0 { parts.append(L("已收 %d/%d 組", frame.hqReceived, frame.hqGroups)) }
         parts.append(AppModel.timeText(frame.time))
         return parts.joined(separator: " · ")
     }

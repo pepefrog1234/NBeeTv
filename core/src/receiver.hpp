@@ -30,6 +30,8 @@ struct RxFrame {
     bool header_ok = false;      // 標頭（呼號、幀序號）可信。標頭壞了畫面仍可能還原得出來
     std::string callsign;
     int sequence = -1;
+    int hq_groups = 0;          // 格式 2：發射端選了幾組
+    int hq_received = 0;        // 已確認屬於本張畫面的組數（含本次確認的缺標頭組）
     float snr_db = 0.0f;
     float freq_offset_hz = 0.0f;
     int image_width = 0;            // 這個模式的畫面大小（像素）：模式 3 與 11–14 是 96×72，模式 4–7 與 15 是 192×144
@@ -136,7 +138,10 @@ public:
     // 各個模式用的模型。每個模式用「實數個數、寬度與畫面大小都和它相同」的那一個，所以要收幾個模式就設定幾個；
     // 三者都相同的再設定一次會取代前一個，傳空指標表示全部拿掉。某個模式沒有模型時，它的幀只回報
     // 「收到一幀，但沒有畫面」。reset() 不會清掉模型。
-    void set_model(std::shared_ptr<const LearnedCodec> model) { models_.set(std::move(model)); }
+    void set_model(std::shared_ptr<const LearnedCodec> model) {
+        if (!model || model->is_hq()) hq_ = {};
+        models_.set(std::move(model));
+    }
 
     // 合併最近幾幀用的權重，每個畫面模型各一份（以它記的模型識別碼對應）。同一個模型的再設定一次會取代前一個，
     // 傳空指標表示全部拿掉。要 tuning().learned_merge 打開才會用。reset() 不會清掉權重，只清掉記下來的前幾幀。
@@ -241,6 +246,7 @@ private:
         std::vector<float> noise_var;
     };
     std::deque<Earlier> earlier_;
+    HqPicture hq_;
     AnalyticFilter analytic_;
     ChannelEstimator chanest_;
     std::vector<float> clean_;   // push 進來的取樣整理後暫放的地方（非有限值換成 0）

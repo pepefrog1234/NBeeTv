@@ -42,6 +42,21 @@ struct SidePanel: View {
             Rectangle().fill(Theme.separator).frame(height: 1)
             SectionTitle(L("發射模式"))
             modeButton
+            if Modes.find(settings.txModeID)?.progressive == true {
+                HStack {
+                    Text(L("每張組數")).font(Theme.ui(12)).foregroundColor(Theme.secondary)
+                    Spacer()
+                    Button {
+                        showPopupMenu((4...11).map { count in
+                            PopupItem(title: String(count), selected: count == settings.hqGroups) { settings.hqGroups = count }
+                        })
+                    } label: { PopupButtonLabel(title: String(settings.hqGroups)).fixedSize() }
+                    .buttonStyle(.plain)
+                    .disabled(model.txPhase != .idle)
+                    .accessibilityLabel(L("每張組數"))
+                    .accessibilityValue(String(settings.hqGroups))
+                }
+            }
             Text(modeNote)
                 .font(Theme.ui(12))
                 .foregroundColor(Theme.secondary)
@@ -261,7 +276,7 @@ struct SidePanel: View {
             .buttonStyle(.plain)
             .accessibilityLabel(L("選擇發射模式：%@", label))
             .popover(isPresented: Binding(get: { model.showModeMenu }, set: { model.showModeMenu = $0 }), arrowEdge: .leading) {
-                ModeMenuView(selectedID: model.settings.txModeID, standalone: false) { id in
+                ModeMenuView(selectedID: model.settings.txModeID, standalone: false, hqGroups: model.settings.hqGroups) { id in
                     model.settings.txModeID = id
                     model.showModeMenu = false
                 }
@@ -274,7 +289,7 @@ struct SidePanel: View {
 
     private var modeNote: String {
         if model.txPhase != .idle { return L("發射中不能更換模式；來源可以隨時切換，下一張生效") }
-        return Modes.find(model.settings.txModeID)?.summary ?? ""
+        return Modes.find(model.settings.txModeID)?.summary(groups: model.settings.hqGroups) ?? ""
     }
 
     // MARK: 同時送語音
@@ -330,7 +345,7 @@ struct SidePanel: View {
         guard let mode = Modes.find(settings.txModeID), layout.supports(mode) else {
             return layout.isOverlay ? L("「疊加」要配短波的模式；FM 用的請選「標準」或「窄」") : L("「標準」「窄」要配 FM 用的模式；短波的請選「疊加」")
         }
-        if layout.isOverlay { return L("語音疊在畫面上：每張 %@，兩邊都比單獨送差", L("%.2f 秒", mode.frameSeconds)) }
+        if layout.isOverlay { return L("語音疊在畫面上：每張 %@，兩邊都比單獨送差", L("%.2f 秒", mode.pictureSeconds(groups: settings.hqGroups))) }
         return L("和語音一起送時每張 %@（畫面放慢 %@ 倍）", L("%.2f 秒", mode.frameSeconds * layout.slowFactor), String(format: "%.1f", layout.slowFactor))
     }
 

@@ -35,6 +35,7 @@ struct Settings {
     int serial_baud = 0;
     /// 發射模式的編號
     int tx_mode_id = 11;
+    int hq_groups = 11;
     /// 發射來源。第一次啟動時是影片檔（還沒選檔）：不會一打開就把鏡頭開起來
     SourceKind source_kind = SourceKind::video;
     ScaleMode scale_mode = ScaleMode::fill;
