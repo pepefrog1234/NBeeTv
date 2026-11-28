@@ -77,7 +77,7 @@ in the sidebar (in versions after 0.2.1); both ends have to turn it on and pick 
 It has only been checked in simulation, not yet on real radios, and RADE V2 itself is still a pre-release that FreeDV does not yet recommend
 using on the air. Details are in the [technical notes](docs/TECHNICAL.md#語音與畫面共用-fm-語音通道實驗中).
 
-The HF modes (11–14) can carry voice too, in a different way (experimental): choose the "Overlay" layout and the picture is sent at its usual speed
+The HF modes (10–14) can carry voice too, in a different way (experimental): choose the "Overlay" layout and the picture is sent at its usual speed
 while the voice, using FreeDV's RADE V1 (the released version), is laid over the same frequencies at the same power. The two signals interfere
 with each other, so both picture and voice come out clearly worse than when sent alone (in simulation mode 14 pictures lose 4 dB and the voice
 is about as good as RADE V1 alone at an SNR of −1 dB); it is only worth using on a strong signal. In return the picture is not slowed down,

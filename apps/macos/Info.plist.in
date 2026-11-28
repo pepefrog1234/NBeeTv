@@ -27,8 +27,8 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSCameraUsageDescription</key>
-    <string>The camera picture is used as the transmit source: each frame sent is a snapshot taken at that moment, scaled to 96×72.</string>
+    <string>When the camera is selected as the transmit source, NBTV captures each picture and scales it to the resolution of the selected mode.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Receiving requires reading the audio input device (the sound coming from the radio) to decode pictures.</string>
+    <string>NBTV uses audio from your radio to decode received signals. When you enable simultaneous voice, it uses your microphone to transmit your voice with the pictures.</string>
 </dict>
 </plist>

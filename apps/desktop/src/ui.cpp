@@ -1636,9 +1636,10 @@ void UI::draw_settings() {
         return y;
     };
     const float field_w = std::min(S(230), inner * 0.45f), field_x = left + inner - S(14) - field_w;
-    const auto labels = [&](float row_y, const std::string& name, const std::string& note) {
-        text(dl, bold_, 13, left + S(14), row_y + S(9), kText, fitted(bold_, 13, name, field_x - left - S(24)));
-        text(dl, regular_, 11.5f, left + S(14), row_y + S(29), kTertiary, fitted(regular_, 11.5f, note, field_x - left - S(24)));
+    const auto labels = [&](float row_y, const std::string& name, const std::string& note, std::optional<float> control_x = std::nullopt) {
+        const float label_x = left + S(14), label_w = control_x.value_or(field_x) - label_x - S(10);
+        text(dl, bold_, 13, label_x, row_y + S(9), kText, fitted(bold_, 13, name, label_w));
+        text(dl, regular_, 11.5f, label_x, row_y + S(29), kTertiary, fitted(regular_, 11.5f, note, label_w));
     };
     const auto divider = [&](float row_y) { dl->AddLine(ImVec2(left + S(14), row_y), ImVec2(left + inner, row_y), kSeparator); };
     /// 跳出來的選單（裝置、序列埠、速率）
@@ -1813,8 +1814,9 @@ void UI::draw_settings() {
     section(L("顯示"));
     {
         const float top = card(row_h * 2);
-        labels(top, L("在收到的畫面上標示訊雜比"), L("畫面與縮圖的左上角，標出收到那一張當下的訊雜比"));
-        if (checkbox("##snr", left + inner - S(14) - S(15), top + (row_h - S(18)) / 2, "", settings.show_frame_snr)) settings.show_frame_snr = !settings.show_frame_snr;
+        const float checkbox_x = left + inner - S(14) - S(15);
+        labels(top, L("在收到的畫面上標示訊雜比"), L("畫面與縮圖的左上角，標出收到那一張當下的訊雜比"), checkbox_x);
+        if (checkbox("##snr", checkbox_x, top + (row_h - S(18)) / 2, "", settings.show_frame_snr)) settings.show_frame_snr = !settings.show_frame_snr;
         divider(top + row_h);
         labels(top + row_h, L("介面的語言"), L("跟著系統，或自己指定"));
         const Rect anchor{field_x, top + row_h + field_y, field_w, S(32)};

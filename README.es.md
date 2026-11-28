@@ -78,7 +78,7 @@ y desplazada por encima de 1335 Hz, de modo que cada imagen tarda ese tanto más
 y con él desactivado todo funciona como antes. Solo se ha comprobado en simulación, aún no con equipos reales, y el propio RADE V2 sigue siendo
 una versión preliminar que FreeDV todavía no recomienda usar en el aire. Los detalles están en las [notas técnicas](docs/TECHNICAL.md#語音與畫面共用-fm-語音通道實驗中).
 
-Los modos para HF (11 a 14) también pueden llevar voz, de otra manera (experimental): con la disposición «Superpuesta» la imagen se envía a su velocidad normal
+Los modos para HF (10 a 14) también pueden llevar voz, de otra manera (experimental): con la disposición «Superpuesta» la imagen se envía a su velocidad normal
 y la voz, con RADE V1 de FreeDV (la versión publicada), se pone encima en las mismas frecuencias y con la misma potencia. Las dos señales se interfieren
 entre sí, de modo que tanto la imagen como la voz salen claramente peor que enviadas por separado (en simulación las imágenes del modo 14 pierden 4 dB
 y la voz queda más o menos como RADE V1 solo con una SNR de −1 dB); solo compensa con señal fuerte. A cambio la imagen no se ralentiza,
