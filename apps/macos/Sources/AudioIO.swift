@@ -465,6 +465,12 @@ final class AudioOutput {
     /// 語音的佇列裡還有幾個取樣沒有播。
     var voiceQueuedSamples: Int { voiceRing.available }
 
+    /// 測試用：模擬裝置已經播過語音，並在等下一段時實際播出了缺音的取樣。
+    var simulatedVoiceStarved: Bool {
+        guard simulated, isRunning else { return false }
+        return simulationQueue.sync { voiceBegun && !voiceFlowing && voiceGap > 0 }
+    }
+
     /// 取出從上次到現在實際交給裝置的取樣（keepRendered 打開時才有）。
     func takeRendered() -> [Float] {
         let count = renderedRing.available

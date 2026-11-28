@@ -2549,30 +2549,40 @@ enum SelfTest {
         var details: [String] = []
         let rate = Double(NBTV.sampleRate)
 
-        /// 發射到送出 frames 張為止再按停止，回傳送出去的取樣。speak：一邊發射一邊當成麥克風在收音。
-        /// hiccup：麥克風那一頭每 0.9 秒裡有這麼多秒沒有聲音進來，之後一次補上（電腦一時忙不過來的樣子）；0 是照平常。
+        /// 發射到送出 frames 張為止再按停止，回傳送出去的取樣。發射時用測試語音模擬麥克風。
+        /// interruptVoice：先給一段語音，等模擬裝置確實播到缺音，再繼續給。
         /// stall：按了停止、尾巴排進去之後，主執行緒卡住這麼多秒（收尾的那幾步都晚了）；0 是照平常
-        func transmit(_ label: String, frames: Int, speak: Bool, hiccup: Double = 0, stall: Double = 0) -> [Float] {
+        func transmit(_ label: String, frames: Int, interruptVoice: Bool = false, stall: Double = 0) -> [Float] {
             _ = sent.take()
             _ = ptt.take()
             let speech = speechLike(seconds: 30)
-            var spoken = 0
+            model.startTransmit()
+            let prefixCount = interruptVoice ? NBTV.sampleRate : 0
+            if interruptVoice {
+                if Demo.wait(timeout: 10, until: { model.voiceTxOn }) {
+                    // 一秒夠兩種版面開始播，也放得進兩秒的輸出佇列。等播放端遇到缺音，再啟動麥克風計時器。
+                    model.debugSpeak(Array(speech.prefix(prefixCount)))
+                    if !Demo.wait(timeout: 10, until: { model.debugVoiceStarved }) {
+                        problems.append("\(label)：第一段語音送出後，模擬輸出沒有播到缺音")
+                    }
+                } else {
+                    problems.append("\(label)：語音發射沒有啟動")
+                }
+            }
+            var spoken = prefixCount
             let began = DispatchTime.now().uptimeNanoseconds
             let talker = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "nbtv.selftest.voice"))
             talker.schedule(deadline: .now(), repeating: .milliseconds(20))
             talker.setEventHandler {
-                guard speak else { return }
                 // 照實際經過的時間給：計時器晚了就一次補齊。（每次固定給 20 毫秒的話，計時器一晚語音就愈給愈少，
                 // 送出去的語音會一直斷——CI 上比較慢的機器就是這樣。）
                 let elapsed = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
-                if hiccup > 0, elapsed.truncatingRemainder(dividingBy: 0.9) > 0.9 - hiccup { return }
-                let due = min(speech.count, Int(elapsed * rate))
+                let due = min(speech.count, prefixCount + Int(elapsed * rate))
                 guard due > spoken else { return }
                 model.debugSpeak(Array(speech[spoken..<due]))
                 spoken = due
             }
             talker.resume()
-            model.startTransmit()
             if !Demo.wait(timeout: 30, until: { model.txFramesSent >= frames || model.txPhase == .idle }) || model.txPhase == .idle {
                 problems.append("\(label)：發射沒有送到第 \(frames) 張")
             }
@@ -2625,7 +2635,7 @@ enum SelfTest {
 
         // 1. 開關開著、FM 用的模式：和語音一起送
         if !model.voiceWithTransmit { problems.append("開關開著、選的是模式 \(mode.id)，卻不算「和語音一起送」") }
-        let together = transmit("和語音一起送", frames: 3, speak: true) + Demo.silence(seconds: 0.5)
+        let together = transmit("和語音一起送", frames: 3) + Demo.silence(seconds: 0.5)
         let plain = Demo.receive(together).flatMap(\.frames).filter { $0.decoded }
         if !plain.isEmpty { problems.append("和語音一起送的訊號，平常的接收機卻收到了 \(plain.count) 張") }
         let duplexReceiver = CoreReceiver()
@@ -2698,9 +2708,9 @@ enum SelfTest {
         if Demo.power(played) < 1e-7 { problems.append("交給 app 接收：喇叭沒有聲音") }
         details.append(String(format: "app 接收：%d 張進了「最近收到」、右側欄顯示收到語音（訊雜比 %.0f dB）、喇叭有聲音", received, voiceSnr ?? 0))
 
-        // 3. 發射中語音一陣一陣地來不及（電腦一時忙不過來）：送出去的語音會停一下再接著送。停的長度是符號的整數倍，
+        // 3. 發射中語音來不及：送出去的語音會停一下再接著送。停的長度是符號的整數倍，
         //    對方不必重新同步；語音比平常晚了，「結束」的標記還是要送完才放開 PTT（app 會多補一點靜音等它）
-        let choppy = transmit("語音來不及", frames: 3, speak: true, hiccup: 0.25) + Demo.silence(seconds: 0.5)
+        let choppy = transmit("語音來不及", frames: 3, interruptVoice: true) + Demo.silence(seconds: 0.5)
         let gaps = model.debugVoiceGaps
         let choppyResult = listen(choppy)
         if gaps < 1 { problems.append("語音來不及：語音的佇列應該空掉過，卻沒有") }
@@ -2708,10 +2718,10 @@ enum SelfTest {
             problems.append("語音來不及（中途停了 \(gaps) 次）：語音的結尾收到 \(choppyResult?.oversEnded ?? 0) 次「結束」的標記，應該是 1 次")
         }
         if Double(choppyResult?.heard.count ?? 0) / rate < 1.5 { problems.append("語音來不及：對方只解出不到 1.5 秒的語音") }
-        details.append("語音一陣一陣地來不及（中途停了 \(gaps) 次再接上）：對方照樣解得出語音、收到「結束」標記")
+        details.append("語音來不及（中途停了 \(gaps) 次再接上）：對方照樣解得出語音、收到「結束」標記")
 
         // 4. 按了停止、尾巴排進去之後主執行緒卡住兩秒：語音收尾的那一步晚了，「結束」的標記還是要送完才放開 PTT
-        let stalled = transmit("收尾時卡住", frames: 2, speak: true, stall: 2.0) + Demo.silence(seconds: 0.5)
+        let stalled = transmit("收尾時卡住", frames: 2, stall: 2.0) + Demo.silence(seconds: 0.5)
         let stalledEnds = listen(stalled)?.oversEnded ?? 0
         if stalledEnds != 1 { problems.append("收尾時主執行緒卡住兩秒：語音的結尾收到 \(stalledEnds) 次「結束」的標記，應該是 1 次") }
         details.append("收尾時主執行緒卡住兩秒：「結束」標記照樣送完")
@@ -2720,7 +2730,7 @@ enum SelfTest {
         settings.voiceEnabled = false
         Demo.spin(0.1)
         if model.voiceWithTransmit { problems.append("開關關掉了還算「和語音一起送」") }
-        let alone = transmit("開關關掉", frames: 2, speak: true) + Demo.silence(seconds: 0.5)
+        let alone = transmit("開關關掉", frames: 2) + Demo.silence(seconds: 0.5)
         let aloneFrames = Demo.receive(alone).flatMap(\.frames).filter { $0.decoded && $0.headerOK }
         if aloneFrames.count < 2 { problems.append("開關關掉之後，平常的接收機只收到 \(aloneFrames.count) 張") }
         let aloneVoice = share(alone, 340, 1240)
@@ -2735,7 +2745,7 @@ enum SelfTest {
             settings.txModeID = hf.id
             Demo.spin(0.1)
             if model.voiceWithTransmit { problems.append("模式 \(hf.id) 不是 FM 用的，卻算「和語音一起送」") }
-            let other = transmit("模式 \(hf.id)", frames: 1, speak: true) + Demo.silence(seconds: 0.5)
+            let other = transmit("模式 \(hf.id)", frames: 1) + Demo.silence(seconds: 0.5)
             let otherFrames = Demo.receive(other).flatMap(\.frames).filter { $0.decoded && $0.headerOK }
             if otherFrames.isEmpty { problems.append("模式 \(hf.id)（不是 FM 用的）開關開著時，平常的接收機收不到") }
             details.append("模式 \(hf.id) 不是 FM 用的：開關開著也照平常的送，\(otherFrames.count) 張")
@@ -2797,7 +2807,7 @@ enum SelfTest {
             Demo.spin(0.1)
             if !model.voiceWithTransmit { problems.append("版面選「疊加」、選的是短波的模式 \(hf.id)，卻不算「和語音一起送」") }
             let frames = 9   // 六秒：RADE V1 的接收端要半秒多才同步
-            let overlaid = transmit("疊加", frames: frames, speak: true) + Demo.silence(seconds: 0.5)
+            let overlaid = transmit("疊加", frames: frames) + Demo.silence(seconds: 0.5)
             let sentFrames = model.txFramesSent
             // 平常的接收機直接收：語音對它來說是雜訊，畫面都還在（標頭不一定每張都解得出來）
             let pictures = Demo.receive(overlaid).flatMap(\.frames).filter { $0.decoded && $0.modeID == hf.id }
@@ -2844,17 +2854,16 @@ enum SelfTest {
                                   hf.id, sentFrames, pictures.count, pictures.filter(\.headerOK).count, each, heardOverlay, voiceOut?.snrDb ?? 0,
                                   voiceOut?.oversEnded ?? 0, gotOverlay))
 
-            // 語音一陣一陣地來不及：停的長度是 RADE V1 一個數據幀（120 毫秒）的整數倍，對方不必重新同步。
-            // V1 的語音墊了 0.24 秒才送，所以「麥克風」要停久一點（0.45 秒）佇列才會空掉。
+            // 語音來不及：停的長度是 RADE V1 一個數據幀（120 毫秒）的整數倍。
             // 這一步不要求「結束」的標記：V1 的接收端停超過半秒左右就會失去同步、要 0.6 秒才接回來，慢的機器上停的時間拉長、
             // 又剛好在結尾前的話標記就收不到（停的長度對不對，上面第 7 步直接看輸出；停一到三個數據幀標記照樣收到，語音模組的測試看）
-            let choppyOverlay = transmit("疊加、語音來不及", frames: frames, speak: true, hiccup: 0.45) + Demo.silence(seconds: 0.5)
+            let choppyOverlay = transmit("疊加、語音來不及", frames: frames, interruptVoice: true) + Demo.silence(seconds: 0.5)
             let overlayGaps = model.debugVoiceGaps
             let choppyOut = listen(choppyOverlay, layout: overlay)
             if overlayGaps < 1 { problems.append("疊加、語音來不及：語音的佇列應該空掉過，卻沒有") }
             if (choppyOut?.oversEnded ?? 0) > 1 { problems.append("疊加、語音來不及：語音的結尾收到 \(choppyOut?.oversEnded ?? 0) 次「結束」的標記") }
             if Double(choppyOut?.heard.count ?? 0) / rate < 1.5 { problems.append("疊加、語音來不及：對方只解出不到 1.5 秒的語音") }
-            details.append("疊加、語音一陣一陣地來不及（中途停了 \(overlayGaps) 次再接上）：對方照樣解得出語音（「結束」標記 \(choppyOut?.oversEnded ?? 0) 次）")
+            details.append("疊加、語音來不及（中途停了 \(overlayGaps) 次再接上）：對方照樣解得出語音（「結束」標記 \(choppyOut?.oversEnded ?? 0) 次）")
         }
         report(name, problems.isEmpty, problems.isEmpty ? details.joined(separator: "；") : problems.joined(separator: "；"))
     }

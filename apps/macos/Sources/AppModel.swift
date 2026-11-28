@@ -567,6 +567,8 @@ final class AppModel: ObservableObject {
     /// 測試用：正在和語音一起送時，當成麥克風收到了這一段語音。
     func debugSpeak(_ samples: [Float]) { voicePath.speak(samples) }
 
+    var debugVoiceStarved: Bool { engine?.output.simulatedVoiceStarved ?? false }
+
     /// 測試用：最近這一次發射，語音中途停下來又接回去幾次（電腦忙不過來的時候才會有）。
     var debugVoiceGaps: Int { engine?.output.voiceGaps ?? 0 }
 
