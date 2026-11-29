@@ -46,7 +46,7 @@ double picture_stop(DuplexLayout layout) {
 
 // 放慢之後的取樣率，和它與 48 kHz 之間的比例（48000 = 取樣率 × up / down）。疊加的版面不放慢：12 kHz 直接變 4 倍。
 double picture_air_rate(DuplexLayout layout) { return kDuplexPictureRate / duplex_slow_factor(layout); }
-int picture_up(DuplexLayout layout) { return layout == DuplexLayout::Overlay ? 4 : layout == DuplexLayout::Narrow ? 36 : 6; }
+int picture_up(DuplexLayout layout) { return duplex_overlay(layout) ? 4 : layout == DuplexLayout::Narrow ? 36 : 6; }
 int picture_down(DuplexLayout layout) { return layout == DuplexLayout::Narrow ? 5 : 1; }
 
 // 重取樣要留住的範圍（Hz）到畫面的上緣；阻帶從會疊回這個範圍的地方開始
@@ -62,8 +62,8 @@ double voice_resample_pass(DuplexLayout layout) { return duplex_overlay(layout) 
 double voice_resample_stop(DuplexLayout layout) { return kDuplexVoiceRate - voice_resample_pass(layout); }
 // 搬頻的濾波器：分頻的版面把語音在 1500 Hz 與 790 Hz 之間搬來搬去；疊加的版面不搬（from 與 to 相同），
 // 只在接收端用它把實數的音訊變成解析訊號。
-double voice_air_centre(DuplexLayout layout) { return (duplex_overlay(layout) ? kOverlayVoiceCentre : kVoiceCentre) / kDuplexVoiceRate; }
-double voice_codec_centre(DuplexLayout layout) { return (duplex_overlay(layout) ? kOverlayVoiceCentre : kVoiceInputCentre) / kDuplexVoiceRate; }
+double voice_codec_centre(DuplexLayout layout) { return (layout == DuplexLayout::Overlay ? kOverlayVoiceCentre : kVoiceInputCentre) / kDuplexVoiceRate; }
+double voice_air_centre(DuplexLayout layout) { return duplex_overlay(layout) ? voice_codec_centre(layout) : kVoiceCentre / kDuplexVoiceRate; }
 double voice_pass(DuplexLayout layout) { return (duplex_overlay(layout) ? kOverlayVoiceHalfBand : kVoiceHalfBand) / kDuplexVoiceRate; }
 double voice_stop(DuplexLayout layout) { return (duplex_overlay(layout) ? kOverlayVoiceStopBand : kVoiceStopBand) / kDuplexVoiceRate; }
 

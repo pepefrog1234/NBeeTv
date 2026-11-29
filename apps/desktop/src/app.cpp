@@ -570,7 +570,7 @@ void App::start_voice_path(VoiceLayout layout) {
         voice_tx_on = true;
         if (device) microphone_name = device->name;
         note("和語音一起送：麥克風「" + (device ? device->name : std::string("（測試：不開裝置）")) + "」" +
-             (voice::is_overlay(layout) ? "，語音疊在畫面上（RADE V1），畫面不放慢" : ""));
+             (voice::is_overlay(layout) ? "，" + voice::layout_title(layout) + "，畫面不放慢" : ""));
     } else {
         notice = LF("無法開啟麥克風「%@」：%@，這次發射沒有語音", {device ? device->name : std::string("—"), error});
     }

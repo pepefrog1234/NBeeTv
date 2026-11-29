@@ -1,5 +1,5 @@
 // nbtv-duplex：語音與畫面一起送（實驗性）的檔案版：把畫面的數據機訊號與語音的訊號合成一個音檔，
-// 或把錄回來的音檔分成兩路。三種版面：FM 語音通道分頻的兩種，和短波 SSB 的「疊加」。
+// 或把錄回來的音檔分成兩路。支援 FM 分頻及短波 SSB 的 RADE V1、V2 疊加。
 // 只處理檔案，不碰音訊裝置。除了 demux 把 12 kHz 的錄音先換成 48 kHz 的那一步，只用核心的 C API。
 #include <algorithm>
 #include <cmath>
@@ -23,36 +23,40 @@ void usage() {
         "  nbtv-duplex mux [選項] --out 合成.wav        把畫面與語音合成送給電台的音檔（48 kHz）\n"
         "      --picture 畫面.wav   畫面的數據機訊號：nbtv-tx --rate 12000 做的（一定要 12 kHz）\n"
         "      --voice 語音.iq      語音的訊號：8 kHz 的複數（32 位元浮點，I、Q 交錯）、中心 1500 Hz，\n"
-        "                           nbtv-voice encode 給的就是這種格式（overlay 要用 --codec v1 編的）。\n"
+        "                           nbtv-voice encode 選 --codec v1 配 overlay，其餘版面用 --codec v2。\n"
         "                           兩個至少要給一個\n"
         "      --voice-gain dB      語音比畫面大幾 dB（預設 0：兩者功率相同）\n"
         "      --lead 秒、--tail 秒 開頭、結尾的靜音（預設各 0.5）\n"
         "  nbtv-duplex demux [選項] 錄音.wav            把收到的音檔分成兩路（48 kHz；12 kHz 的也可以，例如網路 SDR 的錄音）\n"
         "      --picture 畫面.wav   畫面那一路（12 kHz）：交給 nbtv-rx，要加上這裡印出來的 --band-shift\n"
         "      --voice 語音.iq      語音那一路：8 kHz 的複數、中心 1500 Hz，交給語音的解碼器\n"
-        "  nbtv-duplex info                             印出三種版面的數字\n"
+        "  nbtv-duplex info                             印出各版面的數字\n"
         "共用的選項：\n"
-        "      --layout standard|narrow|overlay   版面（預設 standard）\n"
+        "      --layout standard|narrow|overlay|overlay-v2   版面（預設 standard）\n"
         "          standard  給 FM：語音（RADE V2）佔 360–1220 Hz，畫面放慢 1.5 倍、佔 1335–2866 Hz\n"
         "          narrow    給 FM：畫面放慢 1.8 倍、只佔到 2611 Hz，給音訊上緣比較窄的電台\n"
-        "          overlay   疊加，給短波的 SSB：畫面原樣（不放慢、不移頻），語音（RADE V1，728–2228 Hz）原樣加在\n"
-        "                    同一個頻帶上。兩邊互相當成雜訊，功率要差不多（--voice-gain 留在 0）才都解得出來；\n"
-        "                    demux 給的畫面就是整段音訊（直接給 nbtv-rx 也一樣），語音是整段音訊的解析訊號\n");
+        "          overlay   短波疊加 RADE V1，語音佔 728–2228 Hz，畫面保持原速。\n"
+        "          overlay-v2  短波疊加 RADE V2，語音在約 1500 Hz，畫面保持原速。預設兩路等功率。\n"
+        "          短波兩種版面均可將合成音訊直接交給 nbtv-rx 收圖。\n");
 }
 
-const char* layout_name(int layout) {
-    return layout == NBTV_DUPLEX_OVERLAY ? "overlay" : layout == NBTV_DUPLEX_NARROW ? "narrow" : "standard";
-}
+constexpr struct {
+    int id;
+    const char* name;
+} kLayouts[] = {
+    {NBTV_DUPLEX_STANDARD, "standard"}, {NBTV_DUPLEX_NARROW, "narrow"},
+    {NBTV_DUPLEX_OVERLAY, "overlay"}, {NBTV_DUPLEX_OVERLAY_V2, "overlay-v2"},
+};
 
 bool parse_layout(const Args& args, int& layout) {
     const std::string name = args.str("layout", "standard");
-    for (int candidate : {NBTV_DUPLEX_STANDARD, NBTV_DUPLEX_NARROW, NBTV_DUPLEX_OVERLAY}) {
-        if (name == layout_name(candidate)) {
-            layout = candidate;
+    for (const auto& candidate : kLayouts) {
+        if (name == candidate.name) {
+            layout = candidate.id;
             return true;
         }
     }
-    std::fprintf(stderr, "--layout 只能是 standard、narrow 或 overlay\n");
+    std::fprintf(stderr, "--layout 只能是 standard、narrow、overlay 或 overlay-v2\n");
     return false;
 }
 
@@ -77,15 +81,20 @@ bool write_iq(const std::string& path, const std::vector<float>& iq) {
 double level_db(double rms) { return 20.0 * std::log10(std::max(rms, 1e-9)); }
 
 int info() {
-    for (int layout : {NBTV_DUPLEX_STANDARD, NBTV_DUPLEX_NARROW, NBTV_DUPLEX_OVERLAY}) {
+    for (const auto& [layout, name] : kLayouts) {
         if (nbtv_duplex_slow_factor(layout) > 1.0) {
-            std::printf("%-8s 畫面放慢 %.1f 倍，佔 %.0f–%.0f Hz；", layout_name(layout), nbtv_duplex_slow_factor(layout),
+            std::printf("%-8s 畫面放慢 %.1f 倍，佔 %.0f–%.0f Hz；", name, nbtv_duplex_slow_factor(layout),
                         nbtv_duplex_picture_low_hz(layout), nbtv_duplex_picture_high_hz(layout));
         } else {
-            std::printf("%-8s 畫面原樣，佔 %.0f–%.0f Hz；", layout_name(layout), nbtv_duplex_picture_low_hz(layout), nbtv_duplex_picture_high_hz(layout));
+            std::printf("%-8s 畫面原樣，佔 %.0f–%.0f Hz；", name, nbtv_duplex_picture_low_hz(layout), nbtv_duplex_picture_high_hz(layout));
         }
-        std::printf("語音（RADE V%d）佔 %.0f–%.0f Hz；nbtv-rx 的 --band-shift 是 %.1f\n", nbtv_duplex_voice_codec(layout),
-                    nbtv_duplex_voice_low_hz(layout), nbtv_duplex_voice_high_hz(layout), nbtv_duplex_band_shift_hz(layout));
+        if (layout == NBTV_DUPLEX_OVERLAY_V2) {
+            std::printf("語音（RADE V2）約 860 Hz 寬，14 個載波的中心從 1062.5 到 1875 Hz；");
+        } else {
+            std::printf("語音（RADE V%d）佔 %.0f–%.0f Hz；", nbtv_duplex_voice_codec(layout),
+                        nbtv_duplex_voice_low_hz(layout), nbtv_duplex_voice_high_hz(layout));
+        }
+        std::printf("nbtv-rx 的 --band-shift 是 %.1f\n", nbtv_duplex_band_shift_hz(layout));
     }
     return 0;
 }

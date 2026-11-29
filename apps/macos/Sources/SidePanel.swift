@@ -318,9 +318,9 @@ struct SidePanel: View {
             HStack(spacing: 8) {
                 CheckBox(isOn: Binding(get: { settings.voiceEnabled }, set: { settings.voiceEnabled = $0 }), title: L("同時送語音"))
                     .disabled(!idle)
-                    .help(L("發射時把麥克風的語音和畫面一起送，接收時也聽得到對方這樣送的語音。FM 用的模式選「標準」或「窄」：語音用 FreeDV 的 RADE V2（還是測試版），畫面會放慢，每張比較久。短波的模式選「疊加」：語音用 FreeDV 的 RADE V1，直接疊在畫面上"))
+                    .help(L("發射時把麥克風語音和畫面一起送，接收時播放對方的語音。短波可選疊加 V1 或疊加 V2，收發兩端須選相同版本。"))
                 Spacer(minLength: 0)
-                // 版面是下拉選單：三個選項排成一列的話，名稱比較長的語言放不下
+                // 版面是下拉選單：選項排成一列的話，名稱比較長的語言放不下
                 Button {
                     showPopupMenu(VoiceLayout.allCases.map { layout in
                         PopupItem(title: layout.title, selected: layout == settings.voiceLayout) { settings.voiceLayout = layout }
@@ -333,7 +333,7 @@ struct SidePanel: View {
                 .opacity(settings.voiceEnabled ? 1 : 0.45)
                 .accessibilityLabel(L("和語音一起送時的版面"))
                 .accessibilityValue(settings.voiceLayout.title)
-                .help(L("標準、窄：給 FM 用的模式，語音與畫面各佔一段頻率。標準把畫面放慢 1.5 倍，佔到 2866 Hz；窄放慢 1.8 倍，只佔到 2611 Hz，電台的音訊上緣比較窄時用。疊加：給短波的模式，畫面不放慢，語音直接疊在同一段頻率上；兩個訊號互相干擾，畫面與語音都比單獨送差，訊號夠強才值得用。只用 FreeDV 的人聽得到語音，沒有開這個功能的人照樣收得到畫面。收發兩邊要選一樣的"))
+                .help(L("短波的疊加 V1、V2 將 RADE 語音混在原速畫面上。V2 是實驗波形，收發兩端請使用相同版本。FM 的標準、窄版面將語音與畫面分頻，畫面分別放慢 1.5 倍與 1.8 倍。"))
             }
             .opacity(usable || settings.voiceEnabled ? 1 : 0.6)
             if settings.voiceEnabled {
@@ -357,9 +357,13 @@ struct SidePanel: View {
         }
         let layout = settings.voiceLayout
         guard let mode = Modes.find(settings.txModeID), layout.supports(mode) else {
-            return layout.isOverlay ? L("「疊加」要配短波的模式；FM 用的請選「標準」或「窄」") : L("「標準」「窄」要配 FM 用的模式；短波的請選「疊加」")
+            return layout.isOverlay ? L("FM 請選標準或窄版面") : L("短波請選疊加 V1 或疊加 V2")
         }
-        if layout.isOverlay { return L("語音疊在畫面上：每張 %@，兩邊都比單獨送差", L("%.2f 秒", mode.pictureSeconds(groups: settings.hqGroups))) }
+        if layout.isOverlay {
+            let duration = mode.secondsText(groups: settings.hqGroups)
+            return layout == .overlayV2 ? L("實驗波形，每張 %@。收發兩端請選疊加 V2。", duration)
+                : L("語音與畫面同頻，每張 %@。收發兩端請選相同的 RADE 版本。", duration)
+        }
         return L("和語音一起送時每張 %@（畫面放慢 %@ 倍）", L("%.2f 秒", mode.frameSeconds * layout.slowFactor), String(format: "%.1f", layout.slowFactor))
     }
 

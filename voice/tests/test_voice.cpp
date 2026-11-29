@@ -1,6 +1,6 @@
 // 語音模組（voice/include/nbtv/voice.h）。沒有把編解碼器編進來時只檢查空殼；
 // 有的話用 rade_c 附的一小段語音走一遍：語音 → 訊號 → 語音，單獨走，以及和畫面一起經過合成與分離（duplex.hpp）。
-// 兩版的 RADE 都走：V2 配分頻的兩種版面，V1 配「疊加」。
+// 兩版的 RADE 都走：兩版都測短波疊加，V2 也測兩種 FM 分頻版面。
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -320,20 +320,20 @@ void test_codec(const CodecFacts& facts) {
     nbtv_voice_rx_destroy(rx);
 }
 
-// 「疊加」的版面：RADE V1 的語音原樣加在畫面上（DuplexLayout::Overlay）。
-void test_overlay() {
+// 實際編解碼器透過原頻率短波疊加，同時收回圖像與語音。
+void test_overlay(DuplexLayout layout, const CodecFacts& codec) {
     const std::vector<float> speech = sample_speech();
     if (speech.empty()) return;
     const double seconds = static_cast<double>(speech.size()) / NBTV_VOICE_SPEECH_RATE;
-    const DuplexLayout layout = DuplexLayout::Overlay;
-    nbtv_voice_tx* tx = nbtv_voice_tx_create(NBTV_VOICE_RADE_V1);
-    nbtv_voice_rx* rx = nbtv_voice_rx_create(NBTV_VOICE_RADE_V1);
+    CHECK_EQ(duplex_voice_codec(layout), codec.codec);
+    nbtv_voice_tx* tx = nbtv_voice_tx_create(duplex_voice_codec(layout));
+    nbtv_voice_rx* rx = nbtv_voice_rx_create(duplex_voice_codec(layout));
     CHECK(tx != nullptr && rx != nullptr);
     if (tx == nullptr || rx == nullptr) return;
     const std::vector<float> iq = encode(tx, speech, 960);
     const std::vector<cf> voice = to_complex(iq);
 
-    // 合成、分離之後語音那一路交出來的訊號，交給 V1 的解碼器
+    // 合成、分離之後語音那一路交出來的訊號，交給相應的解碼器
     auto through = [&](std::span<const float> air) {
         DuplexRx demux(layout);
         demux.enable(false, true);
@@ -357,12 +357,12 @@ void test_overlay() {
     const std::vector<float> voice_air = mix({}, 0.0f);
     const Decoded alone = through(voice_air);
     const double alone_match = loudness_match(speech, alone.speech);
-    CHECK(alone.synced_share > 0.8 * (seconds - kV1.sync_seconds) / (seconds + 1.0));
+    CHECK(alone.synced_share > 0.8 * (seconds - codec.sync_seconds) / (seconds + 1.0));
     CHECK(alone.snr_db > 15.0);
     CHECK(alone_match > 0.8);
     CHECK_EQ(alone.last.overs_ended, 1);
     std::printf("  疊加、只有語音：同步 %.0f%%、訊雜比 %.1f dB、音量起伏的相關 %.2f\n", 100.0 * alone.synced_share, alone.snr_db, alone_match);
-    // 送出去的就是 RADE V1 訊號的實部，沒有濾過也沒有移過：只用 FreeDV 的人收到的是它認得的波形。
+    // 送出去的就是 RADE 訊號的實部，沒有濾過也沒有移過：只用 FreeDV 的人收到的是它認得的波形。
     // 拿原來的訊號的實部比（差一個固定的延遲與增益；延遲不是 48 kHz 取樣的整數倍，所以相關係數到不了 1）
     {
         const std::size_t ratio = static_cast<std::size_t>(kDuplexRate / NBTV_VOICE_SIGNAL_RATE);
@@ -377,7 +377,7 @@ void test_overlay() {
             }
             best = std::max(best, ab / std::sqrt(aa * bb));
         }
-        std::printf("  疊加：送出去的語音和 RADE V1 給的訊號的實部，相關係數 %.4f\n", best);
+        std::printf("  疊加：送出去的語音和 RADE V%d 訊號的實部，相關係數 %.4f\n", codec.codec, best);
         CHECK(best > 0.98);
     }
 
@@ -401,7 +401,7 @@ void test_overlay() {
         const Decoded shared = through(air);
         const double shared_match = loudness_match(speech, shared.speech);
         // 語音：大部分的時間同步著，解出來的音量起伏還認得出是同一段話
-        CHECK(shared.synced_share > 0.6 * (seconds - kV1.sync_seconds) / (seconds + 1.0));
+        CHECK(shared.synced_share > 0.6 * (seconds - codec.sync_seconds) / (seconds + 1.0));
         CHECK(shared_match > 0.6);
         // 畫面：平常的接收機直接收合成的音訊（換成 12 kHz），不必分
         DuplexRx demux(layout);
@@ -450,6 +450,7 @@ int main() {
     CHECK(std::string(nbtv_voice_description()).find("RADE V1 + V2") != std::string::npos);
     test_codec(kV2);
     test_codec(kV1);
-    test_overlay();
+    test_overlay(DuplexLayout::Overlay, kV1);
+    test_overlay(DuplexLayout::OverlayV2, kV2);
     return check::finish("voice");
 }

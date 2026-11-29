@@ -34,9 +34,9 @@ static_assert(NBTV_CALLSIGN_MAX == nbtv::kCallsignMaxChars);
 static_assert(NBTV_SPECTRUM_BINS == nbtv::kSpectrumBins);
 static_assert(NBTV_DUPLEX_STANDARD == static_cast<int>(nbtv::DuplexLayout::Standard) && NBTV_DUPLEX_NARROW == static_cast<int>(nbtv::DuplexLayout::Narrow));
 static_assert(NBTV_DUPLEX_OVERLAY == static_cast<int>(nbtv::DuplexLayout::Overlay));
+static_assert(NBTV_DUPLEX_OVERLAY_V2 == static_cast<int>(nbtv::DuplexLayout::OverlayV2));
 static_assert(NBTV_DUPLEX_RATE == nbtv::kDuplexRate && NBTV_DUPLEX_PICTURE_RATE == nbtv::kDuplexPictureRate && NBTV_DUPLEX_VOICE_RATE == nbtv::kDuplexVoiceRate);
 static_assert(NBTV_DUPLEX_PICTURE_RATE == nbtv::kSampleRate);
-static_assert(NBTV_DUPLEX_OFF != NBTV_DUPLEX_STANDARD && NBTV_DUPLEX_OFF != NBTV_DUPLEX_NARROW && NBTV_DUPLEX_OFF != NBTV_DUPLEX_OVERLAY);
 
 namespace {
 
@@ -62,8 +62,10 @@ void fill(const Mode& m, nbtv_mode_info* out) {
 constexpr bool valid_rate(int sample_rate) { return sample_rate == 12000 || sample_rate == 48000; }
 
 constexpr bool valid_layout(int layout) {
-    return layout == NBTV_DUPLEX_STANDARD || layout == NBTV_DUPLEX_NARROW || layout == NBTV_DUPLEX_OVERLAY;
+    return layout == NBTV_DUPLEX_STANDARD || layout == NBTV_DUPLEX_NARROW || nbtv::duplex_overlay(static_cast<nbtv::DuplexLayout>(layout));
 }
+
+static_assert(!valid_layout(NBTV_DUPLEX_OFF));
 
 // 這個模式的一張畫面
 std::span<const std::uint8_t> rgb_span(const std::uint8_t* rgb, const Mode& mode) {
@@ -435,7 +437,7 @@ void nbtv_rx_reset(nbtv_rx* rx) {
 
 int nbtv_rx_set_duplex(nbtv_rx* rx, int layout) {
     if (rx == nullptr) return -1;
-    if (layout == NBTV_DUPLEX_OFF || layout == NBTV_DUPLEX_OVERLAY) {
+    if (layout == NBTV_DUPLEX_OFF || nbtv::duplex_overlay(static_cast<nbtv::DuplexLayout>(layout))) {
         // 疊加的版面：畫面沒有放慢也沒有搬過，照平常收就是了（語音疊在上面，接收機把它當成雜訊）
         rx->duplex.reset();
         rx->rx.tuning().band_shift_hz = 0.0;

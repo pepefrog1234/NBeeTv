@@ -1,8 +1,7 @@
-// 同時送語音（實驗性）：一邊送畫面，一邊送即時的語音。兩種做法、三種版面：
+// 同時送語音（實驗性）：一邊送畫面，一邊送即時的語音。兩種做法、四種版面：
 //   標準、窄  給 FM 用的模式。通道的音訊頻帶切成兩段，語音在低的一段（360–1220 Hz），畫面放慢之後搬到高的一段（1335 Hz 起）。
 //             語音的編解碼器是 FreeDV 的 RADE V2。
-//   疊加      給短波的模式（SSB）。畫面原樣，FreeDV RADE V1 的語音原樣加在同一個頻帶上：兩邊互相當成雜訊，都比單獨送差，
-//             但畫面不必放慢，而且和只用 FreeDV（聽語音）或沒有語音功能的 NBeeTv（收畫面）互通。
+//   疊加 V1、V2  給短波的模式（SSB）。語音維持 RADE 原頻率，畫面維持原來的速度；收音雙方要選同一版。
 // 編解碼器在核心之外的 voice 模組；建置時沒有把它編進來的話，Voice.available 是 false，介面上不會出現這個功能。
 // 合成與分離由核心做（nbtv.h 的 nbtv_duplex_*）。
 import CNBTV
@@ -13,13 +12,15 @@ import Foundation
 enum VoiceLayout: String, CaseIterable {
     case standard   // 畫面放慢 1.5 倍，佔到 2866 Hz
     case narrow     // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
-    case overlay    // 疊加：畫面原樣，RADE V1 的語音原樣加在同一個頻帶上（短波的模式用）
+    case overlay    // 短波 V1 保留舊設定的 rawValue
+    case overlayV2 = "overlay-v2"
 
     var code: Int32 {
         switch self {
         case .standard: return NBTV_DUPLEX_STANDARD
         case .narrow: return NBTV_DUPLEX_NARROW
         case .overlay: return NBTV_DUPLEX_OVERLAY
+        case .overlayV2: return NBTV_DUPLEX_OVERLAY_V2
         }
     }
     /// 介面上的名稱
@@ -27,11 +28,12 @@ enum VoiceLayout: String, CaseIterable {
         switch self {
         case .standard: return L("標準")
         case .narrow: return L("窄")
-        case .overlay: return L("疊加")
+        case .overlay: return L("疊加 V1")
+        case .overlayV2: return L("疊加 V2")
         }
     }
     /// 語音是直接疊在畫面上的（不是分頻）：畫面沒有動過，平常的接收機就收得到，不必另外用一個接收機
-    var isOverlay: Bool { self == .overlay }
+    var isOverlay: Bool { self == .overlay || self == .overlayV2 }
     /// 這個版面的語音用哪一版的編解碼器（NBTV_VOICE_RADE_V1 或 NBTV_VOICE_RADE_V2）
     var codec: Int32 { nbtv_duplex_voice_codec(code) }
     /// 一幀在空中的時間是原來的幾倍（疊加是 1：沒有放慢）
@@ -47,10 +49,10 @@ enum VoiceLayout: String, CaseIterable {
     }
     /// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段），
     /// V1 每段 120 毫秒（墊兩段）
-    var startSeconds: Double { isOverlay ? 0.24 : 0.12 }
+    var startSeconds: Double { codec == NBTV_VOICE_RADE_V1 ? 0.24 : 0.12 }
     /// 和語音一起送時，結尾留這麼久的靜音（平常是 0.1 秒）：語音的「結束」標記要在放開 PTT 之前送完。
     /// 要放得下墊著的那些、最後不滿一段補滿的、和標記本身（V2 是 120 毫秒，V1 是 144 毫秒）
-    var endSeconds: Double { isOverlay ? 0.70 : 0.45 }
+    var endSeconds: Double { codec == NBTV_VOICE_RADE_V1 ? 0.70 : 0.45 }
     /// 語音的佇列中途空掉之後，輸出要等到停的長度是這麼多個取樣（48 kHz）的整數倍才接回去，對方的接收端才不必重新同步
     /// （見 AudioOutput.voiceGapStep）。RADE V2 是一個符號（960 個，20 毫秒），V1 是一個數據幀（5760 個，120 毫秒）
     var gapSamples: Int { Int(nbtv_voice_gap_samples(codec)) * NBTV.sampleRate / Int(NBTV_VOICE_SIGNAL_RATE) }

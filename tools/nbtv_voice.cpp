@@ -24,8 +24,7 @@ void usage() {
         "                                       （16 位元 PCM 或 32 位元浮點，多聲道取第一個聲道）\n"
         "  nbtv-voice decode [--codec v1|v2] 訊號.iq 語音.wav   語音的訊號 → 語音（48 kHz 的 WAV）\n"
         "  nbtv-voice info                      印出編解碼器的名稱\n"
-        "--codec：v2（預設）是 RADE V2，給 nbtv-duplex 的 standard、narrow 兩種版面；v1 是 RADE V1（FreeDV 正式發布的\n"
-        "那一版，和 FreeDV 互通），給 overlay。\n"
+        "--codec：v2（預設）配短波 overlay-v2 或 FM standard、narrow；v1 配短波 overlay。收發兩邊的版本要相同。\n"
         "訊號是 8 kHz 的複數（32 位元浮點，I、Q 交錯，沒有檔頭）、中心 1500 Hz：nbtv-duplex mux 的 --voice 要的、\n"
         "demux 的 --voice 給的就是這種檔案。\n");
 }

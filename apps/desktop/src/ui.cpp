@@ -1099,9 +1099,12 @@ void UI::draw_side_panel(const Rect& rect) {
         } else if (app_.voice_rx_synced) {
             voice_note = app_.voice_rx_snr_db ? LF("收到語音 · 訊雜比 %@", {App::snr_text(*app_.voice_rx_snr_db)}) : L("收到語音");
         } else if (!voice::supports(chosen, settings.voice_layout)) {
-            voice_note = voice::is_overlay(settings.voice_layout) ? L("「疊加」要配短波的模式；FM 用的請選「標準」或「窄」") : L("「標準」「窄」要配 FM 用的模式；短波的請選「疊加」");
+            voice_note = voice::is_overlay(settings.voice_layout) ? L("FM 請選標準或窄版面") : L("短波請選疊加 V1 或疊加 V2");
         } else if (voice::is_overlay(settings.voice_layout)) {
-            voice_note = LF("語音疊在畫面上：每張 %@，兩邊都比單獨送差", {LF("%.2f 秒", {chosen->picture_seconds(settings.hq_groups)})});
+            const auto seconds = LF("%.2f 秒", {chosen->picture_seconds(settings.hq_groups)});
+            voice_note = settings.voice_layout == VoiceLayout::overlay_v2
+                ? LF("實驗波形，每張 %@。收發兩端請選疊加 V2。", {seconds})
+                : LF("語音與畫面同頻，每張 %@。收發兩端請選相同的 RADE 版本。", {seconds});
         } else {
             const double slow = voice::slow_factor(settings.voice_layout);
             char factor[16];
@@ -1372,7 +1375,7 @@ void UI::draw_side_panel(const Rect& rect) {
     paragraph(dl, regular_, 12, left, y, width, kTertiary, summary);
 
     // ---- 同時送語音：開關與版面，下面一行說明。模式要配得上版面才有作用（「標準」「窄」配 FM 用的模式，「疊加」配短波的）；
-    //      發射中不能改（這一次怎麼送，按下發射時就定了）。版面是下拉選單：三個選項排成一列的話，名稱比較長的語言放不下
+    //      發射中不能改（這一次怎麼送，按下發射時就定了）。版面是下拉選單：所有選項排成一列的話，名稱比較長的語言放不下
     if (voice_row) {
         y += summary_h + S(10);
         float layout_w = 0;   // 照最長的那個名稱留寬度：換版面時這個鈕不會忽大忽小
@@ -1385,9 +1388,9 @@ void UI::draw_side_panel(const Rect& rect) {
             app_.voice_settings_changed();
         }
         ImGui::EndDisabled();
-        tooltip(L("發射時把麥克風的語音和畫面一起送，接收時也聽得到對方這樣送的語音。FM 用的模式選「標準」或「窄」：語音用 FreeDV 的 RADE V2（還是測試版），畫面會放慢，每張比較久。短波的模式選「疊加」：語音用 FreeDV 的 RADE V1，直接疊在畫面上"));
+        tooltip(L("發射時把麥克風語音和畫面一起送，接收時播放對方的語音。短波可選疊加 V1 或疊加 V2，收發兩端須選相同版本。"));
         if (popup_button("##voicelayout", layout_rect, voice::layout_title(settings.voice_layout), !busy && settings.voice_enabled)) ImGui::OpenPopup("##voicelayoutmenu");
-        tooltip(L("標準、窄：給 FM 用的模式，語音與畫面各佔一段頻率。標準把畫面放慢 1.5 倍，佔到 2866 Hz；窄放慢 1.8 倍，只佔到 2611 Hz，電台的音訊上緣比較窄時用。疊加：給短波的模式，畫面不放慢，語音直接疊在同一段頻率上；兩個訊號互相干擾，畫面與語音都比單獨送差，訊號夠強才值得用。只用 FreeDV 的人聽得到語音，沒有開這個功能的人照樣收得到畫面。收發兩邊要選一樣的"));
+        tooltip(L("短波的疊加 V1、V2 將 RADE 語音混在原速畫面上。V2 是實驗波形，收發兩端請使用相同版本。FM 的標準、窄版面將語音與畫面分頻，畫面分別放慢 1.5 倍與 1.8 倍。"));
         ImGui::SetNextWindowPos(ImVec2(layout_rect.x, layout_rect.bottom() + S(4)));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(6), S(6)));
         ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, S(8));
@@ -1404,6 +1407,8 @@ void UI::draw_side_panel(const Rect& rect) {
                     settings.voice_layout = each;
                     app_.voice_settings_changed();
                 }
+                const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                note_hit(std::string("##voicelayout/") + voice::layout_key(each), Rect{a.x, a.y, b.x - a.x, b.y - a.y});
             }
             ImGui::PopFont();
             ImGui::EndPopup();

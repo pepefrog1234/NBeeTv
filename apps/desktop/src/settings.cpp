@@ -10,6 +10,7 @@
 
 #include "i18n.hpp"
 #include "model_file.hpp"
+#include "voice.hpp"
 
 namespace nbtvgui {
 
@@ -77,7 +78,7 @@ std::string Settings::serialized() const {
     put("canvasText", canvas_text);
     put("canvasPosition", canvas_position == CanvasPosition::top ? "top" : "bottom");
     put("voiceEnabled", voice_enabled ? "1" : "0");
-    put("voiceLayout", voice_layout == VoiceLayout::overlay ? "overlay" : voice_layout == VoiceLayout::narrow ? "narrow" : "standard");
+    put("voiceLayout", voice::layout_key(voice_layout));
     put("microphone", microphone);
     put("speaker", speaker);
     put("language", language);
@@ -154,8 +155,7 @@ Settings Settings::load(const std::string& path) {
     s.canvas_text = text("canvasText", "");
     s.canvas_position = text("canvasPosition", "top") == "bottom" ? CanvasPosition::bottom : CanvasPosition::top;
     s.voice_enabled = flag("voiceEnabled", false);
-    const std::string voice_layout = text("voiceLayout", "standard");
-    s.voice_layout = voice_layout == "overlay" ? VoiceLayout::overlay : voice_layout == "narrow" ? VoiceLayout::narrow : VoiceLayout::standard;
+    s.voice_layout = voice::layout_from_key(text("voiceLayout", "standard"));
     s.microphone = text("microphone", "");
     s.speaker = text("speaker", "");
     const std::string language = text("language", "");

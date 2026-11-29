@@ -61,13 +61,14 @@ using PicturePtr = std::shared_ptr<const Picture>;
 
 /// 同時送語音（見 voice.hpp）的版面：語音與畫面怎麼放在同一個音訊通道裡。
 enum class VoiceLayout {
-    standard,   // 畫面放慢 1.5 倍，佔到 2866 Hz
-    narrow,     // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
-    overlay,    // 疊加：畫面原樣，RADE V1 的語音原樣加在同一個頻帶上（短波的模式用）
+    standard = NBTV_DUPLEX_STANDARD,  // 畫面放慢 1.5 倍，佔到 2866 Hz
+    narrow = NBTV_DUPLEX_NARROW,      // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
+    overlay = NBTV_DUPLEX_OVERLAY,    // 短波疊加 RADE V1
+    overlay_v2 = NBTV_DUPLEX_OVERLAY_V2,  // 短波疊加 RADE V2
 };
 /// 核心的 C API 用的版面代碼
 constexpr int duplex_code(VoiceLayout layout) {
-    return layout == VoiceLayout::overlay ? NBTV_DUPLEX_OVERLAY : layout == VoiceLayout::narrow ? NBTV_DUPLEX_NARROW : NBTV_DUPLEX_STANDARD;
+    return static_cast<int>(layout);
 }
 
 /// 把輸入整理成可以傳送的呼號（轉大寫、去掉不能用的字元、最多 9 個字元）。

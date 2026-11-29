@@ -1,5 +1,7 @@
 #include "snapshot.hpp"
 
+#include "voice.hpp"
+
 #include <SDL3/SDL.h>
 
 #include <cmath>
@@ -68,10 +70,10 @@ Settings demo_settings(SourceKind source) {
     }
     settings.show_frame_snr = std::getenv("NBTV_SNAPSHOT_SNR") != nullptr;
     // 開發用：NBTV_SNAPSHOT_VOICE=1 時「同時送語音」是勾著的（程式裡要有語音的編解碼器；配 NBTV_SNAPSHOT_FM=1 看 FM 用的模式下的樣子）；
-    // NBTV_SNAPSHOT_VOICE=overlay 時版面選「疊加」（配短波的模式）
+    // 短波版面可指定 overlay（V1）或 overlay-v2。
     if (const char* voice = std::getenv("NBTV_SNAPSHOT_VOICE")) {
         settings.voice_enabled = true;
-        if (std::string(voice) == "overlay") settings.voice_layout = VoiceLayout::overlay;
+        settings.voice_layout = voice::layout_from_key(voice);
     }
     return settings;
 }

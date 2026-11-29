@@ -16,6 +16,7 @@
 //   5. 經 BlackHole 自發自收（另外需要麥克風權限）
 import AppKit
 import AVFoundation
+import CNBTV
 import Foundation
 import SwiftUI
 
@@ -258,6 +259,7 @@ enum SelfTest {
         run("safety") { testTransmitSafety(rocket) }
         run("cat-pulse") { testCATPulse() }
         run("voice") { testVoice(rocket) }
+        run("voice-hf-v2") { testVoice(rocket, hfV2: true) }
         run("l10n") { testLocalization() }
         if only != nil {
             run("serial") { testSerialErrors() }
@@ -2756,14 +2758,15 @@ enum SelfTest {
     ///   * 開關關掉、或選的不是 FM 用的模式：照平常的送
     ///   * 版面選「疊加」、短波的模式：畫面照平常的速度送，RADE V1 的語音疊在上面——平常的接收機收得到畫面，
     ///     語音那一路解得出語音；交給 app 接收時每張畫面只進「最近收到」一次
-    private static func testVoice(_ image: Data) {
-        let name = "同時送語音：發射、接收、開關"
+    private static func testVoice(_ image: Data, hfV2: Bool = false) {
+        let name = hfV2 ? "模式 10 疊加 RADE V2 的發射與接收" : "同時送語音：發射、接收、開關"
         guard Voice.available else {
             report(name, nil, "這份 app 沒有把語音的編解碼器編進來（建置時要加 -DNBTV_VOICE=ON）")
             return
         }
-        guard let mode = Modes.find(3) else {
-            report(name, nil, "app 裡沒有模式 3 的模型")
+        let modeID = hfV2 ? 10 : 3
+        guard let mode = Modes.find(modeID) else {
+            report(name, nil, "app 裡沒有模式 \(modeID) 的模型")
             return
         }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("nbtv-selftest-voice-\(getpid()).mp4")
@@ -2779,7 +2782,7 @@ enum SelfTest {
         settings.loopVideo = true
         settings.txModeID = mode.id
         settings.voiceEnabled = true
-        settings.voiceLayout = .standard
+        settings.voiceLayout = hfV2 ? .overlayV2 : .standard
         let ptt = RecordingPTT()
         settings.debugPTTDriver = { ptt }
         let model = AppModel(settings: settings, live: true)
@@ -2803,7 +2806,7 @@ enum SelfTest {
         func transmit(_ label: String, frames: Int, interruptVoice: Bool = false, stall: Double = 0) -> [Float] {
             _ = sent.take()
             _ = ptt.take()
-            let speech = speechLike(seconds: 30)
+            let speech = speechLike(seconds: hfV2 ? 34 : 30)
             model.startTransmit()
             let prefixCount = interruptVoice ? NBTV.sampleRate : 0
             if interruptVoice {
@@ -2831,7 +2834,8 @@ enum SelfTest {
                 spoken = due
             }
             talker.resume()
-            if !Demo.wait(timeout: 30, until: { model.txFramesSent >= frames || model.txPhase == .idle }) || model.txPhase == .idle {
+            // 長達 29.92 秒的模式 10 在第一張開始後就按停止，讓它完整送完這張。
+            if !Demo.wait(timeout: 30, until: { (hfV2 ? model.txFrameProgress > 0 : model.txFramesSent >= frames) || model.txPhase == .idle }) || model.txPhase == .idle {
                 problems.append("\(label)：發射沒有送到第 \(frames) 張")
             }
             model.stopTransmit()
@@ -2839,8 +2843,8 @@ enum SelfTest {
                 Demo.spin(0.15)   // 讓尾巴排進輸出佇列
                 Thread.sleep(forTimeInterval: stall)
             }
-            _ = Demo.wait(timeout: 15) { model.txPhase == .idle }
-            if model.txPhase != .idle { problems.append("\(label)：按了停止之後 15 秒還沒有回到待機") }
+            let stopTimeout = hfV2 ? mode.pictureSeconds(groups: settings.hqGroups) + 5 : 15
+            if !Demo.wait(timeout: stopTimeout, until: { model.txPhase == .idle }) { problems.append("\(label)：按了停止之後還沒有回到待機") }
             talker.cancel()
             Demo.spin(0.3)   // PTT 的放開在背景佇列上做
             let keyed = ptt.take()
@@ -2879,6 +2883,42 @@ enum SelfTest {
                 }
             }
             return total > 0 ? inside / total : 0
+        }
+
+        if hfV2 {
+            let layout = settings.voiceLayout
+            let compatible = (9...14).allSatisfy { layout.supports(Modes.find($0)) }
+                && !layout.supports(Modes.find(3)) && VoiceLayout(rawValue: "overlay") == .overlay
+                && layout.codec == NBTV_VOICE_RADE_V2 && layout.gapSamples == 960
+                && layout.startSeconds == VoiceLayout.standard.startSeconds && layout.endSeconds == VoiceLayout.standard.endSeconds
+            if !model.voiceWithTransmit || !compatible { problems.append("短波 V2 的模式、語音時序或舊版設定對應有誤") }
+            let signal = transmit("模式 10 疊加 V2", frames: 1) + Demo.silence(seconds: 0.5)
+            let duration = Double(signal.count) / rate - AppModel.pttLeadSeconds - layout.endSeconds - 0.5
+            if abs(duration - 29.92) > 0.15 { problems.append(String(format: "畫面傳送長度 %.2f 秒，預期 29.92", duration)) }
+            let voice = listen(signal, layout: layout)
+            let heard = Double(voice?.heard.count ?? 0) / rate
+            if voice?.everSynced != true || voice?.oversEnded != 1 || heard < 25 {
+                problems.append("V2 語音解出 \(heard) 秒，收到 \(voice?.oversEnded ?? 0) 次結束標記")
+            }
+            let speaker = SampleCollector()
+            model.debugStartReceiving { speaker.append($0) }
+            var sawVoice = false
+            let step = NBTV.sampleRate / 5
+            for at in stride(from: 0, to: signal.count, by: step) {
+                model.debugReceive(Array(signal[at..<min(at + step, signal.count)]))
+                Demo.spin(0.015)
+                sawVoice = sawVoice || model.voiceRxSynced
+            }
+            model.debugReceive(Demo.silence(seconds: 4))
+            Demo.spin(0.3)
+            let frame = model.history.first
+            let groups = frame?.hqReceived ?? 0
+            if model.history.count != 1 || frame?.modeID != modeID || frame?.callsign != settings.callsign || groups != 11 {
+                problems.append("收到 \(model.history.count) 張，最新一張 \(groups)/11 組")
+            }
+            if !sawVoice || model.voiceRxSynced || Demo.power(speaker.take()) < 1e-7 { problems.append("接收時的語音狀態或喇叭輸出有誤") }
+            report(name, problems.isEmpty, problems.isEmpty ? String(format: "畫面 %d/11 組、%.2f 秒，語音解出 %.2f 秒並收到結束標記", groups, duration, heard) : problems.joined(separator: "；"))
+            return
         }
 
         // 1. 開關開著、FM 用的模式：和語音一起送

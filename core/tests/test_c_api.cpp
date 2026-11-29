@@ -176,10 +176,12 @@ void test_short_hq_packet() {
         std::vector<float> tail(nbtv_tx_tail_samples(tx));
         CHECK_EQ(nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size())), 0);
         if (rate == 48000) {
-            CHECK_EQ(nbtv_tx_set_duplex(tx, NBTV_DUPLEX_OVERLAY, 0), 0);
-            CHECK_EQ(nbtv_tx_frame_samples(tx), 480000);
-            CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), audio.data(), 480000, nullptr, nullptr), 480000);
-            CHECK_EQ(nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size())), 0);
+            for (int layout : {NBTV_DUPLEX_OVERLAY, NBTV_DUPLEX_OVERLAY_V2}) {
+                CHECK_EQ(nbtv_tx_set_duplex(tx, layout, 0), 0);
+                CHECK_EQ(nbtv_tx_frame_samples(tx), 480000);
+                CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), audio.data(), 480000, nullptr, nullptr), 480000);
+                CHECK_EQ(nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size())), 0);
+            }
             CHECK_EQ(nbtv_tx_set_duplex(tx, NBTV_DUPLEX_OFF, 0), 0);
         }
         CHECK_EQ(nbtv_tx_set_mode(tx, 10), 0);
@@ -1130,7 +1132,7 @@ void test_bad_samples(int rate) {
 // 接收機直接收合成的訊號。語音用一個單音代替（核心不含語音的編解碼器）。
 void test_duplex(int mode_id, const char* weights, double min_psnr) {
     // 不對的參數、空指標
-    CHECK(nbtv_duplex_tx_create(3) == nullptr);
+    CHECK(nbtv_duplex_tx_create(4) == nullptr);
     CHECK(nbtv_duplex_rx_create(NBTV_DUPLEX_OFF) == nullptr);
     CHECK_NEAR(nbtv_duplex_slow_factor(7), 0.0, 0.0);
     CHECK_NEAR(nbtv_duplex_slow_factor(NBTV_DUPLEX_STANDARD), 1.5, 1e-12);
@@ -1327,19 +1329,19 @@ void test_duplex(int mode_id, const char* weights, double min_psnr) {
 
 // 語音疊在畫面上（NBTV_DUPLEX_OVERLAY），即時用的那一種接法：發射機給的是畫面那一半（沒有放慢、沒有搬，只是照比例調小），
 // 語音那一半另外做、播放時相加；平常的接收機直接收。語音用一個幾乎等幅的替身（RADE V1 的訊號就是幾乎等幅的）。
-void test_overlay(int mode_id, const char* weights, double min_psnr) {
-    const int layout = NBTV_DUPLEX_OVERLAY;
-    CHECK_EQ(nbtv_duplex_voice_codec(layout), 1);
+void test_overlay(int layout, int mode_id, const char* weights, double min_psnr) {
+    const bool v2 = layout == NBTV_DUPLEX_OVERLAY_V2;
+    CHECK_EQ(nbtv_duplex_voice_codec(layout), v2 ? 2 : 1);
     CHECK_EQ(nbtv_duplex_voice_codec(NBTV_DUPLEX_STANDARD), 2);
     CHECK_EQ(nbtv_duplex_voice_codec(NBTV_DUPLEX_NARROW), 2);
     CHECK_EQ(nbtv_duplex_voice_codec(NBTV_DUPLEX_OFF), 0);
-    CHECK_EQ(nbtv_duplex_voice_codec(3), 0);
+    CHECK_EQ(nbtv_duplex_voice_codec(4), 0);
     CHECK_NEAR(nbtv_duplex_slow_factor(layout), 1.0, 0.0);
     CHECK_NEAR(nbtv_duplex_picture_low_hz(layout), 352.0, 1e-9);
     CHECK_NEAR(nbtv_duplex_picture_high_hz(layout), 2648.0, 1e-9);
     CHECK_NEAR(nbtv_duplex_picture_low_hz(NBTV_DUPLEX_STANDARD), 1335.0, 1e-9);
-    CHECK_NEAR(nbtv_duplex_voice_low_hz(layout), 727.5, 1e-9);
-    CHECK_NEAR(nbtv_duplex_voice_high_hz(layout), 2227.5, 1e-9);
+    CHECK_NEAR(nbtv_duplex_voice_low_hz(layout), v2 ? 1031.25 : 727.5, 1e-9);
+    CHECK_NEAR(nbtv_duplex_voice_high_hz(layout), v2 ? 1906.25 : 2227.5, 1e-9);
     CHECK_NEAR(nbtv_duplex_band_shift_hz(layout), 0.0, 0.0);
     {
         nbtv_tx* slow = nbtv_tx_create(12000);
@@ -1400,10 +1402,10 @@ void test_overlay(int mode_id, const char* weights, double min_psnr) {
     // 語音調小，畫面就大一點
     CHECK(power(transmit(true, -12.0f, nullptr)) > 1.3 * power(air));
 
-    // 語音那一半：只推語音的另一個物件。替身是中心 1477.5 Hz 上的一個單音，大小是 RADE V1 平常的大小
+    // 語音那一半：只推語音的另一個物件。用頻帶中間的單音，避開畫面正中央的載波，大小對應到各版 RADE 的均方根
     nbtv_duplex_tx* voice = nbtv_duplex_tx_create(layout);
     CHECK(voice != nullptr);
-    const double tone_hz = 1477.5, tone_size = 0.911;
+    const double tone_hz = v2 ? 1437.5 : 1477.5, tone_size = v2 ? 0.696 : 0.911;
     const std::size_t voice_count = air.size() / 6;
     std::vector<float> iq(2 * voice_count);
     for (std::size_t n = 0; n < voice_count; ++n) {
@@ -1520,7 +1522,8 @@ int main() {
     test_two_models();
     test_two_widths();
     test_duplex(3, "261126-4", 24.2);  // 語音與畫面共用 FM 語音通道（下限：那張圖直接收是 24.7 dB）
-    test_overlay(13, "261122-4", 29.2);  // 語音疊在畫面上（短波的模式；下限同上面 loopback 的）
+    test_overlay(NBTV_DUPLEX_OVERLAY_V2, 13, "261122-4", 29.2);
+    test_overlay(NBTV_DUPLEX_OVERLAY, 13, "261122-4", 29.2);  // 語音疊在畫面上（短波的模式；下限同上面 loopback 的）
     test_spectrum();
     test_bad_samples(12000);
     test_bad_samples(48000);

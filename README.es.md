@@ -80,14 +80,7 @@ y desplazada por encima de 1335 Hz, de modo que cada imagen tarda ese tanto más
 y con él desactivado todo funciona como antes. Solo se ha comprobado en simulación, aún no con equipos reales, y el propio RADE V2 sigue siendo
 una versión preliminar que FreeDV todavía no recomienda usar en el aire. Los detalles están en las [notas técnicas](docs/TECHNICAL.md#語音與畫面共用-fm-語音通道實驗中).
 
-Los modos para HF (10 a 14) también pueden llevar voz, de otra manera (experimental): con la disposición «Superpuesta» la imagen se envía a su velocidad normal
-y la voz, con RADE V1 de FreeDV (la versión publicada), se pone encima en las mismas frecuencias y con la misma potencia. Las dos señales se interfieren
-entre sí, de modo que tanto la imagen como la voz salen claramente peor que enviadas por separado (en simulación las imágenes del modo 14 pierden 4 dB
-y la voz queda más o menos como RADE V1 solo con una SNR de −1 dB); solo compensa con señal fuerte. A cambio la imagen no se ralentiza,
-la voz sale como una señal RADE V1 sin modificar, así que quien solo tenga FreeDV también debería oírla (comprobado en ambos sentidos con las
-herramientas de referencia de RADE, aún no con el propio FreeDV), y un NBeeTv sin esta función sigue recibiendo las imágenes. La idea viene de un operador de HF que usó los dos programas
-a la vez; ya integrada, también se ha comprobado solo en simulación, aún no con equipos reales.
-Los detalles están en las [notas técnicas](docs/TECHNICAL.md#語音疊在畫面上rade-v1實驗中).
+Los modos de HF del 9 al 14 permiten superponer la voz a la señal de imagen. Para transmitir y recibir voz, activa «Enviar voz a la vez» y elige la misma versión de la superposición en ambos extremos, V1 o V2. La voz y la imagen se mezclan con la misma potencia nominal. La imagen conserva su duración y se puede recibir con la voz desactivada. La configuración anterior conserva V1. V2 usa una forma de onda experimental más estrecha y requiere versiones compatibles en ambos extremos. En las simulaciones multitrayecto del modo 10 se reconocieron más palabras con V2, aunque a 5 dB algunas imágenes perdieron más grupos. [Detalles de la superposición en HF](docs/TECHNICAL.md#hf-voice-overlay)
 
 ## Descarga
 
@@ -240,7 +233,7 @@ cada uno comprobado con su SHA-256) y se compilan junto con el proyecto; no hay 
 - Nada autentica una trama ni su indicativo: cualquiera puede enviar imágenes con cualquier indicativo.
 - La app de Windows y Linux es nueva y solo se ha comprobado con pruebas automáticas; todavía no se ha verificado con una radio, una tarjeta de sonido, una cámara ni un puerto serie reales.
 - «Enviar voz a la vez» solo se ha comprobado en simulación. RADE V2 sigue siendo una versión preliminar: su forma de onda puede cambiar, y las versiones de antes y de después de un cambio así no se oyen entre sí.
-  La disposición «Superpuesta» usa RADE V1, una forma de onda ya publicada, pero al ponerla encima de la imagen cada una de las dos se queda más o menos con la calidad de una SNR de 0 dB.
+  La disposición «Superpuesta V1» usa RADE V1, una forma de onda ya publicada, pero al ponerla encima de la imagen cada una de las dos se queda más o menos con la calidad de una SNR de 0 dB.
 - El texto de ayuda de las herramientas de línea de comandos y los documentos detallados de abajo solo están en chino tradicional por ahora.
 
 ## Documentación

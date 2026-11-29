@@ -14,8 +14,31 @@ bool available() { return nbtv_voice_available() != 0; }
 
 std::string codec_name() { return nbtv_voice_description(); }
 
+const char* layout_key(VoiceLayout layout) {
+    switch (layout) {
+        case VoiceLayout::standard: return "standard";
+        case VoiceLayout::narrow: return "narrow";
+        case VoiceLayout::overlay: return "overlay";
+        case VoiceLayout::overlay_v2: return "overlay-v2";
+    }
+    return "standard";
+}
+
+VoiceLayout layout_from_key(std::string_view key) {
+    for (const auto layout : kLayouts) {
+        if (key == layout_key(layout)) return layout;
+    }
+    return VoiceLayout::standard;
+}
+
 std::string layout_title(VoiceLayout layout) {
-    return layout == VoiceLayout::overlay ? L("疊加") : layout == VoiceLayout::narrow ? L("窄") : L("標準");
+    switch (layout) {
+        case VoiceLayout::standard: return L("標準");
+        case VoiceLayout::narrow: return L("窄");
+        case VoiceLayout::overlay: return L("疊加 V1");
+        case VoiceLayout::overlay_v2: return L("疊加 V2");
+    }
+    return {};
 }
 
 bool supports(const ModeInfo* mode, VoiceLayout layout) {

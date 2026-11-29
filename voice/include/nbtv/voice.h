@@ -4,7 +4,7 @@
  * 給「語音與畫面一起送」用（core/include/nbtv/nbtv.h 的 nbtv_duplex_*）：
  *   發射  麥克風的語音（48 kHz）→ nbtv_voice_tx → 語音的訊號（8 kHz 的複數、中心 1500 Hz）→ nbtv_duplex_tx_push_voice
  *   接收  nbtv_duplex_rx_read_voice → nbtv_voice_rx → 語音（48 kHz）→ 喇叭
- * 哪一種版面用哪一版：分頻的兩種（FM）用 V2，疊加的（短波的 SSB）用 V1；問核心的 nbtv_duplex_voice_codec()。
+ * 哪一種版面用哪一版：分頻的兩種（FM）用 V2，疊加的（短波的 SSB）依版面選 V1 或 V2；問核心的 nbtv_duplex_voice_codec()。
  *
  * 這一層是選用的：建置時沒有打開（-DNBTV_VOICE=ON，會另外抓 rade_c 與 Opus 的原始碼）的話，
  * nbtv_voice_available() 回傳 0，建立物件的函式都回傳 NULL，其餘的函式什麼都不做。

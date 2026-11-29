@@ -1,6 +1,6 @@
 // 語音與畫面一起送（duplex.hpp）：重取樣、搬頻、兩路的合成與分離，
 // 以及畫面經過這一層之後原來的接收機照樣收得到（包括兩邊音效卡的取樣時脈有差的時候）。
-// 三種版面：FM 語音通道分頻的兩種，和語音直接疊在畫面上的「疊加」。
+// FM 語音通道分頻的兩種版面，以及在短波畫面上疊加 RADE V1 或 V2。
 // 核心不含語音的編解碼器，這裡的「語音」是替身：和 RADE V2（或 V1）同樣位置、同樣寬的一組單音。
 #include <algorithm>
 #include <array>
@@ -548,7 +548,7 @@ void test_streaming() {
     std::vector<float> picture(6000);
     for (float& v : picture) v = static_cast<float>(0.2 * rng.gauss());
     const std::vector<cf> voice = stand_in_voice(4000);
-    for (DuplexLayout layout : {DuplexLayout::Standard, DuplexLayout::Narrow, DuplexLayout::Overlay}) {
+    for (DuplexLayout layout : {DuplexLayout::Standard, DuplexLayout::Narrow, DuplexLayout::Overlay, DuplexLayout::OverlayV2}) {
         DuplexTx whole(layout), pieces(layout);
         std::vector<float> none(64, 1.0f);
         whole.read(none);  // 還沒有東西：靜音
