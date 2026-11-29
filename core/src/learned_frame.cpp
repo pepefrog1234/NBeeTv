@@ -42,7 +42,7 @@ std::vector<std::uint16_t> make_cell_order(const Mode& mode) {
         (bin < 16 || bin >= 48 ? edge : middle).push_back(i);
     }
     const int clean_cells = mode.clean_channels * (mode.image_width / 8) * (mode.image_height / 8) / 2;
-    // 176 標頭＋972 格兩端類；中間類用 2667 格中間載波＋249 格兩端載波，最末三格留空。
+    // 標頭與前幾個通道全部放兩端；其餘通道先放中間，再用剩餘兩端格。
     auto split = edge.begin() + kHeaderCells + clean_cells;
     order.assign(edge.begin(), split);
     order.insert(order.end(), middle.begin(), middle.end());
@@ -70,30 +70,25 @@ const std::vector<std::uint16_t>& learned_value_order(const Mode& mode) { return
 const std::vector<std::uint16_t>& learned_cell_order(const Mode& mode) { return cached_order<make_cell_order>(mode); }
 
 bool learned_model_fits(const Mode& mode, const LearnedCodec& codec) {
-    return codec.is_hq() == (mode.groups > 1) && codec.value_count() == mode.learned_values && codec.base_width() == mode.learned_width &&
+    const Mode* hq = codec.hq_mode();
+    const bool layout_matches = hq ? hq->id == mode.id : mode.groups == 1;
+    return layout_matches && codec.value_count() == mode.learned_values && codec.base_width() == mode.learned_width &&
            codec.image_width() == mode.image_width && codec.image_height() == mode.image_height;
 }
 
 void LearnedModels::set(std::shared_ptr<const LearnedCodec> model) {
     if (model == nullptr) {
-        models_.clear();
+        by_mode_.fill(nullptr);
         return;
     }
-    for (std::shared_ptr<const LearnedCodec>& held : models_) {
-        if (held->is_hq() == model->is_hq() && held->value_count() == model->value_count() && held->base_width() == model->base_width() &&
-            held->image_width() == model->image_width() && held->image_height() == model->image_height()) {
-            held = std::move(model);
-            return;
-        }
+    for (const Mode& mode : kModes) {
+        if (learned_model_fits(mode, *model)) by_mode_[mode.id] = model;
     }
-    models_.push_back(std::move(model));
 }
 
 const LearnedCodec* LearnedModels::find(const Mode& mode) const {
-    for (const std::shared_ptr<const LearnedCodec>& held : models_) {
-        if (learned_model_fits(mode, *held)) return held.get();
-    }
-    return nullptr;
+    if (mode.id < 0 || mode.id >= kModeIdCount) return nullptr;
+    return by_mode_[mode.id].get();
 }
 
 std::vector<cf> learned_encode(const Mode& mode, const LearnedCodec& codec, const FrameHeader& header,
@@ -171,7 +166,14 @@ void HqPicture::add(int group, std::span<const float> values, std::span<const fl
     }
 }
 
+void HqPicture::set_mode(const Mode& mode) {
+    if (mode_id_ == mode.id) return;
+    *this = {};
+    mode_id_ = mode.id;
+}
+
 bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start) {
+    set_mode(mode);
     if (static_cast<int>(frame.values.size()) != mode.group_values() || frame.values.size() != frame.noise_var.size()) return false;
     const bool anchored = anchor_.format == kHqFrameFormat;
     const int previous = anchor_.sequence & 15;
@@ -184,13 +186,13 @@ bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int
 
     if (!frame.header_ok) {
         const auto candidate = previous + slots;
-        if (on_grid && candidate < hq_group_count(anchor_))
+        if (on_grid && candidate < hq_group_count(mode, anchor_))
             pending_[static_cast<std::size_t>(candidate)] = {frame.values, frame.noise_var};
         return false;
     }
     const auto& h = frame.header;
     const int group = h.sequence & 15;
-    if (!hq_group_count(h) || !h.callsign_valid) {
+    if (!hq_group_count(mode, h) || !h.callsign_valid) {
         *this = {};
         return false;
     }
@@ -217,10 +219,11 @@ int HqPicture::received() const {
 }
 
 float HqPicture::decoder_input(const Mode& mode, float min_snr_db, std::vector<float>& values, std::vector<float>& weight) const {
-    std::vector<float> sorted;
-    for (const auto& group : groups_) sorted.insert(sorted.end(), group.noise.begin(), group.noise.end());
     values.assign(static_cast<std::size_t>(mode.learned_values), 0);
     weight.assign(values.size(), 0);
+    if (mode_id_ != mode.id) return min_snr_db;
+    std::vector<float> sorted;
+    for (const auto& group : groups_) sorted.insert(sorted.end(), group.noise.begin(), group.noise.end());
     if (sorted.empty()) return min_snr_db;
     auto q = sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 10);
     std::nth_element(sorted.begin(), q, sorted.end());

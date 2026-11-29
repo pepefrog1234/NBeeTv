@@ -353,8 +353,7 @@ void test_ofdm_modulator() {
     }
 }
 
-void test_hq_allocation() {
-    const Mode& mode = *find_mode(10);
+void test_hq_allocation(const Mode& mode, std::uint32_t cells_crc, std::uint32_t values_crc, int spill, int empty) {
     const auto physical = data_cell_positions(mode);
     const auto& pos = learned_cell_order(mode);
     // 空中格式 2 的固定排列。獨立依規則產生的 little-endian uint16 表，防止收發同改時悄悄失去錄音相容性。
@@ -366,17 +365,17 @@ void test_hq_allocation() {
         }
         return crc32(bytes);
     };
-    CHECK_EQ(table_crc(pos), 0x1541B649u);
-    CHECK_EQ(table_crc(learned_value_order(mode)), 0x33F96397u);
+    CHECK_EQ(table_crc(pos), cells_crc);
+    CHECK_EQ(table_crc(learned_value_order(mode)), values_crc);
     std::vector<int> counts(pos.size());
     for (auto i : pos) ++counts.at(i);
     CHECK(std::all_of(counts.begin(), counts.end(), [](int n) { return n == 1; }));
 
     FrameHeader header;
     header.format = kHqFrameFormat;
-    header.version = 7;
-    header.sequence = 0xFA;
-    header.model_tag = 0x82;
+    header.version = mode.groups - kMinHqGroups;
+    header.sequence = 0xF0 + mode.groups - 1;
+    header.model_tag = mode.id == 10 ? 0x82 : 0xe2;
     std::vector<float> values(mode.group_values()), noise(pos.size());
     std::iota(values.begin(), values.end(), 1.0f);
     std::iota(noise.begin(), noise.end(), 1.0f);
@@ -401,10 +400,10 @@ void test_hq_allocation() {
     }
     CHECK_EQ(header_edge, 176);
     CHECK_EQ(clean_edge, 972);
-    CHECK_EQ(spill_edge, 249);
-    CHECK_EQ(unused_edge, 3);
+    CHECK_EQ(spill_edge, spill);
+    CHECK_EQ(unused_edge, empty);
     const auto parsed = learned_unpack(mode, cells, noise);
-    CHECK(parsed.header_ok && parsed.header.format == 2 && parsed.header.version == 7 && parsed.header.sequence == 0xFA);
+    CHECK(parsed.header_ok && parsed.header.format == 2 && parsed.header.version == header.version && parsed.header.sequence == header.sequence);
     CHECK(parsed.values == values && parsed.noise_var == expected_noise);
     for (int i = 0; i < kHeaderCells; ++i) cells[pos[i]] = {};
     CHECK(!learned_unpack(mode, cells, noise).header_ok);
@@ -467,6 +466,41 @@ void test_hq_assembly() {
     CHECK_EQ(picture.received(), 0);
 }
 
+// 即使呼號、圖號、模型的低 8 位與節拍看似相同，換 S1 模式後仍需重新建立組的歸屬。
+void test_hq_mode_switch() {
+    HqPicture picture;
+    LearnedUnpacked frame;
+    frame.header_ok = true;
+    frame.header.format = kHqFrameFormat;
+    frame.header.callsign = "HQ";
+    const auto resize = [&](const Mode& mode) {
+        frame.values.assign(mode.group_values(), 1.0f);
+        frame.noise_var.assign(mode.group_values(), 0.01f);
+    };
+    resize(kHqMode);
+    frame.header.version = 7;
+    frame.header.sequence = 10;
+    CHECK(picture.receive(kHqMode, frame, 0));
+    resize(kHq10sMode);
+    frame.header_ok = false;
+    CHECK(!picture.receive(kHq10sMode, frame, kHq10sMode.frame_samples()));
+    CHECK_EQ(picture.received(), 0);
+    frame.header_ok = true;
+    frame.header.sequence = 1;
+    CHECK(!picture.receive(kHq10sMode, frame, 2 * kHq10sMode.frame_samples())); // 十秒模式不能宣告 11 組
+    frame.header.version = 0;
+    CHECK(picture.receive(kHq10sMode, frame, 3 * kHq10sMode.frame_samples()));
+    CHECK_EQ(picture.received(), 1);
+    std::vector<float> values, reliability;
+    picture.decoder_input(kHq10sMode, -6, values, reliability);
+    CHECK_EQ(values.size(), 27216u);
+    CHECK_EQ(values[0], 0.0f);
+    CHECK_EQ(values[kHq10sMode.group_values()], 1.0f);
+    frame.header.sequence = 4; // 至多四組，最後是編號 3
+    CHECK(!picture.receive(kHq10sMode, frame, 4 * kHq10sMode.frame_samples()));
+    CHECK_EQ(picture.received(), 0);
+}
+
 }  // namespace
 
 int main() {
@@ -474,7 +508,9 @@ int main() {
     test_header();
     test_frame_map();
     test_ofdm_modulator();
-    test_hq_allocation();
+    test_hq_allocation(kHqMode, 0x1541B649u, 0x33F96397u, 249, 3);
+    test_hq_allocation(kHq10sMode, 0x08421D15u, 0xC85AEB0Au, 3, 123);
     test_hq_assembly();
+    test_hq_mode_switch();
     return check::finish("frame");
 }

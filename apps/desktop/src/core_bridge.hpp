@@ -87,9 +87,8 @@ public:
 
     const std::vector<LoadedModel>& models() const { return models_; }
     const std::vector<LoadedMerge>& merges() const { return merges_; }
-    /// 「一張 picture 大小的畫面變成 values 個實數、第一層 width 個通道」的那個模型
-    /// （模式的 learned_values、learned_width 與畫面大小，三樣都要相同）；沒有的話是 nullptr
-    const LoadedModel* find(int values, int width, PictureSize picture = kStandardPicture) const;
+    /// 核心能用於該模式的模型；沒有的話是 nullptr。
+    const LoadedModel* find(int mode_id) const;
     /// 這個畫面模型（以識別碼表示）有沒有配合併用的權重（192×144 的大畫面沒有）
     bool merge_covers(std::uint32_t model_id) const;
 
@@ -112,9 +111,9 @@ struct ModeInfo {
     std::string model_name;   // 用的模型的名稱，例如「261123-1」
     bool large_model = false; // 用的是加寬的大型網路（運算量約四倍）
 
-    bool progressive() const { return id == 10; }
+    bool progressive() const { return id == 9 || id == 10; }
     bool fm() const { return !progressive() && (pilot_free() || large_picture()); }
-    double picture_seconds(int groups) const { return frame_seconds * (progressive() ? groups : 1); }
+    double picture_seconds(int groups) const { return nbtv_mode_picture_samples(id, groups) / 12000.0; }
     bool large_picture() const { return picture != kStandardPicture; }
     /// 幀裡沒有導頻（模式 3–7）。這種幀只能用在訊號穩定、沒有頻偏的 FM 語音通道。
     bool pilot_free() const { return !scattered_pilots; }
@@ -145,7 +144,7 @@ std::vector<ModeInfo> menu_order();
 /// 模式選單的四組，各組裡照 menu_order 的順序；每個模式剛好在其中一組。空的那一組選單不畫。
 /// 有導頻的短波模式（含 HQ）列在第一組，FM 模式再按畫面大小與有無導頻分組。
 struct MenuGroups {
-    std::vector<ModeInfo> standard;     // 短波 96×72 的模式 11–14 與 288×216 的模式 10
+    std::vector<ModeInfo> standard;     // 短波 96×72 的模式 11–14 與 288×216 的模式 9、10
     std::vector<ModeInfo> quick;        // 畫面 96×72、幀裡沒有導頻：給 FM 用的快速模式（模式 3）
     std::vector<ModeInfo> large;        // 大畫面、幀裡有導頻（模式 15）
     std::vector<ModeInfo> pilot_free;   // 大畫面、幀裡沒有導頻（模式 4、5、6、7）
@@ -181,6 +180,7 @@ public:
     CoreReceiver& operator=(const CoreReceiver&) = delete;
 
     void reset();
+    void set_mode_family(int family);
     /// 語音＋畫面：打開之後收的是合成訊號裡的畫面（先分出畫面那一段、還原成原來的樣子才解），平常的訊號收不到；
     /// 給空的關掉。切換時接收機回到初始狀態。
     bool set_duplex(std::optional<VoiceLayout> layout);

@@ -23,12 +23,18 @@ struct PixelImage: View {
 
 /// 疊在收到的畫面左上角的訊雜比：那一張收到當下接收機量到的值。設定裡的「在收到的畫面上標示訊雜比」打開才顯示。
 struct SNRBadge: View {
-    let snrDb: Double
-    /// 縮圖上用的小字（不寫「SNR」）
+    let frame: AppModel.ReceivedFrame
     var compact = false
 
     var body: some View {
-        Text((compact ? "" : "SNR ") + AppModel.snrText(snrDb))
+        VStack(alignment: .leading, spacing: 0) {
+            if compact {
+                Text(AppModel.snrText(frame.snrDb))
+                if !frame.modelName.isEmpty { Text(frame.modelName) }
+            } else {
+                Text(frame.snrStamp)
+            }
+        }
             .font(Theme.mono(compact ? 10 : 13, .semibold))
             .foregroundColor(.white)
             .lineLimit(1)
@@ -37,7 +43,7 @@ struct SNRBadge: View {
             .padding(.vertical, compact ? 1 : 3)
             .background(RoundedRectangle(cornerRadius: compact ? 2 : 4).fill(Color.black.opacity(0.62)))
             .padding(compact ? 2 : 8)
-            .accessibilityLabel(L("訊雜比 %@", AppModel.snrText(snrDb)))
+            .accessibilityLabel(L("訊雜比 %@", AppModel.snrText(frame.snrDb)) + (frame.modelName.isEmpty ? "" : " · " + frame.modelName))
     }
 }
 
@@ -71,7 +77,7 @@ struct PictureSection: View {
             PixelImage(image: frame.image)
                 .accessibilityLabel(L("收到的畫面：%@ 傳來的 %@ 影像", frame.callsign, "\(frame.image.width)×\(frame.image.height)"))
                 .overlay(alignment: .topLeading) {
-                    if model.settings.showFrameSNR { SNRBadge(snrDb: frame.snrDb) }
+                    if model.settings.showFrameSNR { SNRBadge(frame: frame) }
                 }
         } else {
             placeholder(L("等待訊號"), L("偵測到同步訊號後會自動解碼並顯示畫面"))
@@ -99,7 +105,7 @@ struct PictureSection: View {
             } else if let frame = model.displayedFrame {
                 // 視窗窄（或別的語言字比較長）的時候放不下完整的說明與兩顆按鈕：先改用精簡的寫法
                 // （按鈕不帶圖示與張數，說明不寫「中等」那一段），再放不下就讓按鈕只剩圖示
-                let count = model.displayedSequence.count
+                let count = model.videoExportCount
                 ViewThatFits(in: .horizontal) {
                     received(frame, sequence: count, level: .full)
                     received(frame, sequence: count, level: .compact)
@@ -159,7 +165,7 @@ struct PictureSection: View {
 
     /// 「儲存影片」：把主畫面這一張所在的那一段（同一個呼號、一張接一張，空檔不到 10 秒）串成一個 .mp4。只有一張時不能按。
     @ViewBuilder private func saveVideoButton(count: Int, level: InfoBarLevel) -> some View {
-        let enabled = count >= 2 && !model.exportingVideo
+        let enabled = model.canExportVideo
         if enabled {
             Button {
                 model.saveDisplayedSequence()
@@ -167,20 +173,22 @@ struct PictureSection: View {
                 videoLabel(count: count, enabled: true, level: level)
             }
             .buttonStyle(SmallButtonStyle())
-            .help(L("把這一段連續收到的 %d 張串成影片檔（.mp4）：同一個呼號，兩張之間的空檔不到 %d 秒", count, Int(AppModel.sequenceGapSeconds)))
-            .accessibilityLabel(L("儲存影片，這一段有 %d 張", count))
+            .help(model.choosingFrames ? L("按接收順序匯出所選畫面") :
+                  L("把這一段連續收到的 %d 張串成影片檔（.mp4）：同一個呼號，兩張之間的空檔不到 %d 秒", count, Int(AppModel.sequenceGapSeconds)))
+            .accessibilityLabel(model.choosingFrames ? L("儲存所選影片") : L("儲存影片，這一段有 %d 張", count))
         } else {
             videoLabel(count: count, enabled: false, level: level)
                 .modifier(DisabledSmallButton())
-                .help(model.exportingVideo ? L("正在存影片檔") : L("這一張前後沒有連續收到的畫面：同一個呼號、空檔不到 %d 秒的才能串成影片", Int(AppModel.sequenceGapSeconds)))
-                .accessibilityLabel(model.exportingVideo ? L("正在儲存影片") : L("儲存影片：這一段只有一張，不能存"))
+                .help(model.exportingVideo ? L("正在存影片檔") : model.choosingFrames ? L("選取要匯出的畫面") :
+                      L("這一張前後沒有連續收到的畫面：同一個呼號、空檔不到 %d 秒的才能串成影片", Int(AppModel.sequenceGapSeconds)))
+                .accessibilityLabel(model.exportingVideo ? L("正在儲存影片") : model.choosingFrames ? L("選取要匯出的畫面") : L("儲存影片：這一段只有一張，不能存"))
         }
     }
 
     private func videoLabel(count: Int, enabled: Bool, level: InfoBarLevel) -> some View {
         HStack(spacing: 6) {
             if level != .compact { Icon(kind: .videoFile, width: 14, height: 14, lineWidth: 1.4, color: enabled ? nil : Theme.tertiary) }
-            if level != .iconsOnly { Text(model.exportingVideo ? L("儲存中…") : L("儲存影片")) }
+            if level != .iconsOnly { Text(model.exportingVideo ? L("儲存中…") : model.choosingFrames ? L("儲存所選影片") : L("儲存影片")) }
             if enabled, level == .full { Text(L("%d 張", count)).font(Theme.mono(12)).foregroundColor(Theme.secondary) }
         }
     }
@@ -334,7 +342,7 @@ struct RecentPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 SectionTitle(L("最近收到"))
-                if model.history.count > RecentPanel.visibleCount {
+                if !model.choosingFrames && model.history.count > RecentPanel.visibleCount {
                     // 捲軸會佔掉縮圖的寬度，所以不顯示；還有更多張這件事寫在標題旁邊
                     Text(L("共 %d 張，往下捲看更早的", model.history.count))
                         .font(Theme.ui(12))
@@ -342,7 +350,21 @@ struct RecentPanel: View {
                         .lineLimit(1)
                         .frame(height: 18)
                 }
+                Spacer(minLength: 0)
+                if model.choosingFrames {
+                    Menu(L("已選 %d 張", model.chosenFrameIDs.count)) {
+                        Button(L("全選")) { model.chooseAllFrames() }
+                        Button(L("清除選取")) { model.clearChosenFrames() }
+                        Divider()
+                        Button(L("儲存所選影片")) { model.saveDisplayedSequence() }.disabled(!model.canExportVideo)
+                    }
+                    .fixedSize()
+                    Button(L("取消")) { model.setChoosingFrames(false) }
+                } else if !model.history.isEmpty {
+                    Button(L("選取")) { model.setChoosingFrames(true) }
+                }
             }
+            .controlSize(.small)
             if model.history.isEmpty {
                 Text(L("收到的畫面會依時間排在這裡"))
                     .font(Theme.ui(12))
@@ -375,17 +397,26 @@ struct RecentPanel: View {
 
     private func thumbnail(_ frame: AppModel.ReceivedFrame) -> some View {
         let shown = model.txPhase == .idle && model.isDisplayed(frame)
+        let chosen = model.chosenFrameIDs.contains(frame.id)
         return Button {
-            model.select(frame)
+            if model.choosingFrames { model.toggleChosenFrame(frame) } else { model.select(frame) }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 PixelImage(image: frame.image)
                     .frame(width: thumbnailWidth, height: thumbnailWidth * 0.75)
                     .overlay(alignment: .topLeading) {
-                        if model.settings.showFrameSNR { SNRBadge(snrDb: frame.snrDb, compact: true) }
+                        if model.settings.showFrameSNR { SNRBadge(frame: frame, compact: true) }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if model.choosingFrames {
+                            Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(.white, Theme.rx)
+                                .background(Circle().fill(.black.opacity(0.65)))
+                                .padding(3)
+                        }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 2))
-                    .outerRing(shown ? Theme.rx : Color.clear, width: 2, radius: 2)
+                    .outerRing((model.choosingFrames ? chosen : shown) ? Theme.rx : Color.clear, width: 2, radius: 2)
                 HStack(spacing: 0) {
                     Text(AppModel.timeText(frame.time)).font(Theme.mono(11)).layoutPriority(1)
                     Spacer(minLength: 2)
@@ -401,6 +432,7 @@ struct RecentPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(thumbnailDescription(frame, shown: shown))
+        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
     /// 給螢幕閱讀器的說明：什麼時候收到的、哪個模式、訊雜比，以及是不是主畫面顯示的那一張。

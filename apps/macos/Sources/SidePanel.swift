@@ -20,7 +20,7 @@ struct SidePanel: View {
             case .images: imagePicker
             }
             // 欄位不夠高時（視窗縮到最小、下面的說明又折成兩行）縮的是預覽，其他的控制元件都留著
-            preview.layoutPriority(1)
+            preview
             HStack(spacing: 12) {
                 if settings.sourceKind == .video, model.videoName != nil {
                     CheckBox(isOn: Binding(get: { settings.loopVideo }, set: { settings.loopVideo = $0 }), title: L("循環播放"))
@@ -40,9 +40,9 @@ struct SidePanel: View {
             }
             canvasRow
             Rectangle().fill(Theme.separator).frame(height: 1)
-            SectionTitle(L("發射模式"))
+            SectionTitle(L("收發模式"))
             modeButton
-            if Modes.find(settings.txModeID)?.progressive == true {
+            if Modes.find(settings.txModeID)?.adjustableGroups == true {
                 HStack {
                     Text(L("每張組數")).font(Theme.ui(12)).foregroundColor(Theme.secondary)
                     Spacer()
@@ -61,10 +61,10 @@ struct SidePanel: View {
                 .font(Theme.ui(12))
                 .foregroundColor(Theme.secondary)
                 .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
                 .lineHeight()
-            if Voice.available { voiceRow }
-            Spacer(minLength: 4)
+                .fixedSize(horizontal: false, vertical: true)
+            if Voice.available { voiceRow.fixedSize(horizontal: false, vertical: true) }
+            Spacer(minLength: 4).layoutPriority(-1)
             volumeRow
             transmitButton
             Text(buttonNote)
@@ -274,7 +274,7 @@ struct SidePanel: View {
                 PopupButtonLabel(title: label)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(L("選擇發射模式：%@", label))
+            .accessibilityLabel(L("選擇收發模式：%@", label))
             .popover(isPresented: Binding(get: { model.showModeMenu }, set: { model.showModeMenu = $0 }), arrowEdge: .leading) {
                 ModeMenuView(selectedID: model.settings.txModeID, standalone: false, hqGroups: model.settings.hqGroups) { id in
                     model.settings.txModeID = id
@@ -283,13 +283,14 @@ struct SidePanel: View {
             }
         } else {
             PopupButtonLabel(title: label, locked: true)
-                .accessibilityLabel(L("發射模式：%@，發射中不能更換", label))
+                .accessibilityLabel(L("收發模式：%@，發射中不能更換", label))
         }
     }
 
     private var modeNote: String {
         if model.txPhase != .idle { return L("發射中不能更換模式；來源可以隨時切換，下一張生效") }
-        return Modes.find(model.settings.txModeID)?.summary(groups: model.settings.hqGroups) ?? ""
+        guard let mode = Modes.find(model.settings.txModeID) else { return "" }
+        return mode.summary(groups: model.settings.hqGroups) + "\n" + mode.receiveFamily.description
     }
 
     // MARK: 同時送語音

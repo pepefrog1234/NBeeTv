@@ -16,7 +16,7 @@ from typing import Callable
 IMAGE_WIDTH = 96
 IMAGE_HEIGHT = 72
 IMAGE_BYTES = IMAGE_WIDTH * IMAGE_HEIGHT * 3
-# 畫面的大小跟著模式：模式 3 與 11–14 是上面的 96×72，模式 4–7 與 15（給 FM 用的大畫面）是 192×144，模式 10 是 288×216。
+# 畫面的大小跟著模式：模式 3 與 11–14 是上面的 96×72，模式 4–7 與 15（給 FM 用的大畫面）是 192×144，模式 9、10 是 288×216。
 # 位元組數各不相同，所以一張 RGB 的畫面由長度就看得出大小（picture_size）。
 # 卡片與縮圖的版面是照 96×72 排的，比較大的畫面縮進同樣的位置（card.py 的 _picture）。
 PICTURE_SIZES = ((IMAGE_WIDTH, IMAGE_HEIGHT), (192, 144), (288, 216))

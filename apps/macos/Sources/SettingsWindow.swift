@@ -110,7 +110,7 @@ struct SettingsView: View {
 
     private var display: some View {
         let settings = model.settings
-        return row(L("在收到的畫面上標示訊雜比"), L("畫面與縮圖的左上角，標出收到那一張當下的訊雜比"), first: true) {
+        return row(L("在收到的畫面上標示訊雜比"), L("畫面與縮圖的左上角，標出每張的訊雜比與接收模型名稱"), first: true) {
             CheckBox(isOn: Binding(get: { settings.showFrameSNR }, set: { settings.showFrameSNR = $0 }), title: "")
                 .accessibilityLabel(L("在收到的畫面上標示訊雜比"))
         }

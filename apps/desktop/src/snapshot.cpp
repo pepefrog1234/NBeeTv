@@ -429,7 +429,7 @@ int run(const std::string& directory, const std::vector<std::string>& languages)
     const auto video_frame = [&directory](const App& app, const std::string& name) {
         if (app.history.empty() || !app.history.front().picture) return;
         const App::ReceivedFrame& newest = app.history.front();
-        const std::string label = "SNR " + App::snr_text(newest.snr_db);
+        const std::string label = App::frame_stamp(newest);
         const std::vector<std::uint8_t> frame = sequence_video::frame_image(*newest.picture, label);
         if (write_png(directory + "/" + name, frame.data(), sequence_video::kWidth, sequence_video::kHeight, 3)) {
             say(name + "：影片的一格（畫面 " + newest.picture->size.text() + "），左上角印的是「" + label + "」" + (VideoStamp::has_fonts() ? "" : "　注意：找不到字型，沒有印出來"));

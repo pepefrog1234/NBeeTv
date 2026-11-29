@@ -68,7 +68,7 @@ enum SnapshotRunner {
            let frame = AppModel.videoTimeline(for: [newest], stampSNR: true).pictures.first.flatMap(SequenceVideo.frameImage),
            let png = NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:]) {
             try? png.write(to: directory.appendingPathComponent("video-frame-snr.png"))
-            print("[snapshot] video-frame-snr.png：影片的一格，左上角印的是「SNR \(AppModel.snrText(newest.snrDb))」")
+            print("[snapshot] video-frame-snr.png：影片的一格，左上角印的是「\(newest.snrStamp)」")
         }
 
         // 2. 發射中

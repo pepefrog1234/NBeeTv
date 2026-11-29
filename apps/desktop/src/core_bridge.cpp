@@ -60,12 +60,9 @@ const Models& Models::shared() {
     return models;
 }
 
-const LoadedModel* Models::find(int values, int width, PictureSize picture) const {
-    // 實數個數與寬度都相同、畫面大小不同的模型是給別的模式用的（模式 11 與模式 15 就是這樣）
+const LoadedModel* Models::find(int mode_id) const {
     for (const LoadedModel& model : models_) {
-        if (nbtv_model_values(model.handle) == values && nbtv_model_width(model.handle) == width &&
-            nbtv_model_image_width(model.handle) == picture.width && nbtv_model_image_height(model.handle) == picture.height)
-            return &model;
+        if (nbtv_model_supports_mode(model.handle, mode_id)) return &model;
     }
     return nullptr;
 }
@@ -124,7 +121,7 @@ const std::vector<ModeInfo>& all() {
         for (int index = 0; index < nbtv_mode_count(); ++index) {
             if (nbtv_mode_at(index, &info) != 0) continue;
             const PictureSize picture{info.image_width, info.image_height};
-            const LoadedModel* model = Models::shared().find(info.learned_values, info.learned_width, picture);
+            const LoadedModel* model = Models::shared().find(info.id);
             if (model == nullptr) continue;
             ModeInfo mode;
             mode.id = info.id;
@@ -201,6 +198,8 @@ CoreReceiver::~CoreReceiver() { nbtv_rx_destroy(handle_); }
 void CoreReceiver::reset() { nbtv_rx_reset(handle_); }
 
 bool CoreReceiver::set_duplex(std::optional<VoiceLayout> layout) { return nbtv_rx_set_duplex(handle_, layout ? duplex_code(*layout) : NBTV_DUPLEX_OFF) == 0; }
+
+void CoreReceiver::set_mode_family(int family) { nbtv_rx_set_mode_family(handle_, family); }
 
 void CoreReceiver::set_merging(bool on) { nbtv_rx_set_merging(handle_, on ? 1 : 0); }
 
@@ -293,7 +292,7 @@ std::optional<EncodedFrame> CoreTransmitter::encode(const Picture& picture, bool
 PicturePtr preview_from_values(const std::vector<float>& values, int mode_id) {
     const ModeInfo* mode = modes::find(mode_id);
     if (mode == nullptr || static_cast<int>(values.size()) != mode->learned_values) return nullptr;
-    const LoadedModel* model = Models::shared().find(mode->learned_values, mode->learned_width, mode->picture);
+    const LoadedModel* model = Models::shared().find(mode_id);
     if (model == nullptr) return nullptr;
     auto picture = std::make_shared<Picture>(mode->picture);
     if (nbtv_model_decode(model->handle, values.data(), static_cast<int>(values.size()), picture->rgb.data()) != 0) return nullptr;

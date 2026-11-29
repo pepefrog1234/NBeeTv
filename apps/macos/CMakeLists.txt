@@ -36,7 +36,7 @@ set(NBTV_APP_SOURCES
 )
 
 # 內附的測試圖（96×72 的 PPM）：--snapshot 與 --selftest 用它們當畫面來源。
-# 十一個模式（10 到 15、3 到 7）的模型權重檔也放進去（模式 5 和 15 共用一份，所以是十份）；app 啟動後第一次用到時載入。少了哪一份，那個模式就不能用。
+# 十二個模式（9 到 15、3 到 7）的模型權重檔也放進去（模式 5 和 15 共用一份，所以是十一份）；app 啟動後第一次用到時載入。少了哪一份，那個模式就不能用。
 # 檔名是模型的名稱（訓練完成的年月日-當天第幾個）：依序是模式 11、12、13、14、15 用的（第五份起是給 FM 用的 192×144 大畫面；
 # 模式 5 和 15 共用第五份，接著的兩份是模式 6、7 用的；最後兩份是模式 3、4 用的，都是加寬的，各 46 MB）。
 # 最後是接收端「合併最近幾幀」用的權重（每個畫面模型各配一份，小檔案；同樣依序是模式 11、12、13、14 的）；少了的話那個模式照原來的方式解。
@@ -54,6 +54,7 @@ set(NBTV_APP_RESOURCES
   ${PROJECT_SOURCE_DIR}/models/261126-4.bin
   ${PROJECT_SOURCE_DIR}/models/261126-5.bin
   ${PROJECT_SOURCE_DIR}/models/261128-1.bin
+  ${PROJECT_SOURCE_DIR}/models/261129-1.bin
   ${PROJECT_SOURCE_DIR}/models/261124-10.bin
   ${PROJECT_SOURCE_DIR}/models/261124-8.bin
   ${PROJECT_SOURCE_DIR}/models/261124-9.bin
@@ -100,7 +101,7 @@ set_source_files_properties(${NBTV_APP_HEADERS} PROPERTIES HEADER_FILE_ONLY ON)
 
 add_executable(nbtv_mac MACOSX_BUNDLE ${NBTV_APP_SOURCES} ${NBTV_APP_HEADERS})
 # 翻譯檔改了也要重新連結一次，下面「建置完成後」的那幾步（檢查、複製、簽章）才會再跑
-set_property(TARGET nbtv_mac APPEND PROPERTY LINK_DEPENDS ${NBTV_APP_STRINGS} "${CMAKE_CURRENT_SOURCE_DIR}/Localization/check_strings.py")
+set_property(TARGET nbtv_mac APPEND PROPERTY LINK_DEPENDS ${NBTV_APP_RESOURCES} ${NBTV_APP_STRINGS} "${CMAKE_CURRENT_SOURCE_DIR}/Localization/check_strings.py")
 
 set_target_properties(nbtv_mac PROPERTIES
   OUTPUT_NAME "NBTV"

@@ -70,6 +70,7 @@ const ModeRow kModeSpec[] = {
     // 同一種幀裡快的兩個，模型是加寬的：3 的畫面是 96×72（和模式 14 一樣是 25 個符號，省下導頻多放 2 個通道），4 是 192×144
     {3, 25, 0.667, 1078, 1804, 16, 64, 96, 72},
     {4, 38, 1.013, 1715, 3078, 7, 64, 192, 144},
+    {9, 93, 2.480, 3701, 7050, 28, 32, 288, 216},
     {10, 102, 2.720, 4067, 7782, 88, 32, 288, 216},
 };
 
@@ -97,8 +98,8 @@ void test_mode_table() {
         CHECK_EQ(m->learned_values, row.latent_channels * grid);
         CHECK_EQ(m->latent_channels(), row.latent_channels);
         CHECK_EQ(m->learned_width, row.width);
-        CHECK_EQ(m->groups, row.id == 10 ? 11 : 1);
-        CHECK_EQ(m->clean_channels, row.id == 10 ? 2 : 0);
+        CHECK_EQ(m->groups, row.id == 10 ? 11 : row.id == 9 ? 4 : 1);
+        CHECK_EQ(m->clean_channels, m->groups > 1 ? 2 : 0);
         CHECK_EQ(m->group_channels() * m->groups, row.latent_channels);
         CHECK_EQ(m->group_values() * m->groups, m->learned_values);
         CHECK(m->group_values() <= m->value_capacity());          // 每幀一組
@@ -160,14 +161,14 @@ void test_mode_table() {
 }
 
 void test_undefined_ids() {
-    for (int id : {-1, 0, 1, 2, 8, 9, 16}) CHECK(find_mode(id) == nullptr);
+    for (int id : {-1, 0, 1, 2, 8, 16}) CHECK(find_mode(id) == nullptr);
     // 沒有散佈導頻的幀結尾的參考符號用的是 S1 的第 0 條序列：它不能是任何模式的編號
     CHECK(find_mode(kTailReferenceId) == nullptr);
 }
 
 void test_c_api() {
     CHECK(std::strcmp(nbtv_version_string(), "0.3.0") == 0);
-    CHECK_EQ(nbtv_mode_count(), 11);
+    CHECK_EQ(nbtv_mode_count(), 12);
     CHECK_EQ(NBTV_IMAGE_MAX_RGB_BYTES, kMaxImageRgbBytes);
     for (int i = 0; i < nbtv_mode_count(); ++i) {
         nbtv_mode_info a{};
@@ -199,7 +200,14 @@ void test_c_api() {
     CHECK_EQ(nbtv_mode_at(-1, &x), -1);
     CHECK_EQ(nbtv_mode_at(nbtv_mode_count(), &x), -1);
     CHECK_EQ(nbtv_mode_at(0, nullptr), -1);
-    CHECK_EQ(nbtv_mode_by_id(9, &x), -1);
+    CHECK_EQ(nbtv_mode_by_id(8, &x), -1);
+    CHECK_EQ(nbtv_mode_picture_samples(9, 11), 120000);
+    CHECK_EQ(nbtv_mode_picture_samples(9, 0), 120000);
+    CHECK_EQ(nbtv_mode_picture_samples(10, 11), 359040);
+    CHECK_EQ(nbtv_mode_picture_samples(10, 3), 0);
+    CHECK_EQ(nbtv_mode_picture_samples(10, 12), 0);
+    CHECK_EQ(nbtv_mode_picture_samples(14, 0), 8000);
+    CHECK_EQ(nbtv_mode_picture_samples(8, 4), 0);
     CHECK_EQ(nbtv_mode_by_id(1, &x), -1);
     CHECK_EQ(nbtv_mode_by_id(11, nullptr), -1);
 }

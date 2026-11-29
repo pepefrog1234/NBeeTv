@@ -21,6 +21,8 @@
 
 namespace nbtv {
 
+struct Mode;
+
 // 解碼器認得的最高訊雜比（dB）；更高的值會被夾到這裡。最低的值依模型而定，見 min_snr_db()。
 inline constexpr float kLearnedMaxSnrDb = 30.0f;
 
@@ -45,7 +47,7 @@ public:
 
     // 一張畫面變成幾個實數：潛在通道數 × 畫面縮小 8 倍的格子數。96×72 的格子是 9×12
     // （模式 11、13 的模型是 7776，模式 12 的是 2592，模式 14 的是 1512，模式 3 的是 1728）；192×144 的是 18×24
-    // （模式 5 與 15 的也是 7776，模式 6 的是 9936，模式 7 的是 15552，模式 4 的是 3024）。模式 10 共 85536 個實數。
+    // （模式 5 與 15 的也是 7776，模式 6 的是 9936，模式 7 的是 15552，模式 4 的是 3024）。模式 9、10 分別有 27216、85536 個實數。
     int value_count() const;
     // 潛在通道數（權重檔的標頭裡記的）。
     int latent_channels() const;
@@ -58,8 +60,9 @@ public:
 
     // 權重檔的結構編號（tools/learned/model.py）：1 的解碼器只吃訊雜比，2 的另外吃各個值的可靠程度。
     int architecture() const;
-    // 模式 10 的既有結構 2 權重。該檔沒有分組欄位，依 CRC 與模型規格判定。
-    bool is_hq() const;
+    // 結構 2 權重沒有分組欄位。依發布的 CRC 和網路形狀取回對應 HQ 模式，其他模型回傳 nullptr。
+    const Mode* hq_mode() const;
+    bool is_hq() const { return hq_mode() != nullptr; }
 
     // 解碼器認得的最低訊雜比（dB），訓練時涵蓋到這裡：結構 1 是 −2，結構 2 是 −6。更低的值會被夾到這裡。
     float min_snr_db() const;

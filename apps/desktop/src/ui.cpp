@@ -556,12 +556,17 @@ void UI::update_waterfall_texture() {
     SDL_UpdateTexture(waterfall_texture_, nullptr, app_.waterfall.pixels().data(), WaterfallStore::kWidth * 4);
 }
 
-/// 「12.3 dB」的小標籤，疊在收到的畫面左上角。
-void UI::draw_snr_badge(ImDrawList* dl, float x, float y, double snr_db, float size) const {
-    const std::string label = App::snr_text(snr_db);
-    const float w = text_width(mono_, size, label) + S(size * 0.7f), h = S(size * 1.55f);
+/// 縮圖分兩行，讓接收模型名稱留在縮圖內。
+void UI::draw_snr_badge(ImDrawList* dl, float x, float y, const App::ReceivedFrame& frame, float size, bool compact) const {
+    const ModeInfo* mode = modes::find(frame.mode_id);
+    const std::string first = compact ? App::snr_text(frame.snr_db) : App::frame_stamp(frame);
+    const std::string second = compact && mode ? mode->model_name : std::string();
+    const float pad = S(size * 0.35f), line = S(size * 1.25f);
+    const float w = std::max(text_width(mono_, size, first), text_width(mono_, size, second)) + 2 * pad;
+    const float h = (second.empty() ? line : 2 * line) + S(2);
     dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), rgb(0x000000, 150), S(3));
-    text(dl, mono_, size, x + (w - text_width(mono_, size, label)) / 2, y + (h - S(size)) / 2 - S(size * 0.08f), kText, label);
+    text(dl, mono_, size, x + pad, y + S(1), kText, first);
+    if (!second.empty()) text(dl, mono_, size, x + pad, y + line, kText, second);
 }
 
 // ---------------------------------------------------------------- 整個視窗
@@ -795,28 +800,30 @@ void UI::draw_picture_panel(const Rect& rect) {
     const App::ReceivedFrame* frame = app_.displayed_frame();
     if (frame != nullptr) {
         picture(dl, frame->picture, image, radius, ImDrawFlags_RoundTop);
-        if (app_.settings.show_frame_snr) draw_snr_badge(dl, image.x + S(10), image.y + S(10), frame->snr_db, 13);
+        if (app_.settings.show_frame_snr) draw_snr_badge(dl, image.x + S(10), image.y + S(10), *frame, 13, false);
     } else {
         placeholder(L("等待訊號"), L("偵測到同步訊號後會自動解碼並顯示畫面"));
     }
 
     // 說明列右邊的兩個按鈕
     Icon download = Icon::download, video = Icon::video_file;
-    const std::vector<App::ReceivedFrame> sequence = app_.displayed_sequence();
+    const auto sequence_size = app_.selecting_video_frames ? app_.video_frame_ids.size() : app_.displayed_sequence().size();
+    const bool enough_frames = sequence_size >= (app_.selecting_video_frames ? 1U : 2U);
     const std::string save_image_label = L("儲存圖片"), save_video_label = app_.exporting_video ? L("儲存中…") : L("儲存影片");
-    const std::string count = sequence.size() >= 2 && !app_.exporting_video ? LF("%d 張", {static_cast<int>(sequence.size())}) : std::string();
+    const std::string count = enough_frames && !app_.exporting_video ? LF("%d 張", {static_cast<int>(sequence_size)}) : std::string();
     const float image_w = S(14) + S(6) + text_width(regular_, 12.5f, save_image_label) + S(24);
     const float video_w = S(14) + S(6) + text_width(regular_, 12.5f, save_video_label) + (count.empty() ? 0 : text_width(mono_, 11.5f, count) + S(7)) + S(24);
     const Rect image_button{rect.right() - S(12) - image_w, caption_y + (caption - S(30)) / 2, image_w, S(30)};
     const Rect video_button{image_button.x - S(8) - video_w, image_button.y, video_w, S(30)};
-    const bool can_save_video = sequence.size() >= 2 && !app_.exporting_video && FileSource::ffmpeg_available();
+    const bool can_save_video = enough_frames && !app_.exporting_video && FileSource::ffmpeg_available();
     // 按了先跳出一小塊選項（要不要印上訊雜比），在那裡按「儲存…」才開存檔的對話框（見 draw_save_video_menu）
-    save_video_anchor_ = video_button;
+    if (!want_save_video_menu_ && !ImGui::IsPopupOpen("##savevideomenu")) save_video_anchor_ = video_button;
     if (button("##savevideo", video_button, save_video_label, can_save_video, &video, count)) want_save_video_menu_ = true;
     if (app_.exporting_video) tooltip(L("正在存影片檔"));
-    else if (sequence.size() < 2) tooltip(LF("這一張前後沒有連續收到的畫面：同一個呼號、空檔不到 %d 秒的才能串成影片", {static_cast<int>(App::kSequenceGapSeconds)}));
+    else if (!app_.selecting_video_frames && sequence_size < 2) tooltip(LF("這一張前後沒有連續收到的畫面：同一個呼號、空檔不到 %d 秒的才能串成影片", {static_cast<int>(App::kSequenceGapSeconds)}));
     else if (!FileSource::ffmpeg_available()) tooltip(L("要存成影片，這台電腦要先裝 ffmpeg"));
-    else tooltip(LF("把這一段連續收到的 %d 張串成影片檔（.mp4）：同一個呼號，兩張之間的空檔不到 %d 秒", {static_cast<int>(sequence.size()), static_cast<int>(App::kSequenceGapSeconds)}));
+    else if (app_.selecting_video_frames) tooltip(L("按接收順序匯出所選畫面"));
+    else tooltip(LF("把這一段連續收到的 %d 張串成影片檔（.mp4）：同一個呼號，兩張之間的空檔不到 %d 秒", {static_cast<int>(sequence_size), static_cast<int>(App::kSequenceGapSeconds)}));
     if (button("##saveimage", image_button, save_image_label, frame != nullptr, &download)) save_image();
 
     // 說明列左邊：呼號、模式、第幾張、時間
@@ -894,12 +901,40 @@ void UI::draw_recent_panel(const Rect& rect) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(ImVec2(rect.x, rect.y), ImVec2(rect.right(), rect.bottom()), kPanel, S(10));
     text(dl, bold_, 13, rect.x + S(14), rect.y + S(13), kText, L("最近收到"));
-    if (app_.history.size() > 6) {
-        const std::string total = LF("共 %d 張，往下捲看更早的", {static_cast<int>(app_.history.size())});
-        text(dl, regular_, 11, rect.right() - S(14) - text_width(regular_, 11, total), rect.y + S(15), kTertiary, total);
+    float grid_y = S(40);
+    if (!app_.history.empty()) {
+        const std::string edit = app_.selecting_video_frames ? L("取消") : L("選取");
+        const float ew = text_width(regular_, 12.5f, edit) + S(18);
+        const Rect edit_rect{rect.right() - S(12) - ew, rect.y + S(5), ew, S(29)};
+        if (button("##selectrecent", edit_rect, edit)) {
+            app_.selecting_video_frames = !app_.selecting_video_frames;
+            app_.video_frame_ids.clear();
+        }
+        if (app_.selecting_video_frames) {
+            const bool all = app_.video_frame_ids.size() == app_.history.size();
+            const std::string bulk = all ? L("清除選取") : L("全選");
+            const float bw = text_width(regular_, 12.5f, bulk) + S(18);
+            const Rect bulk_rect{rect.x + S(12), rect.y + grid_y, bw, S(28)};
+            if (button("##bulkframes", bulk_rect, bulk)) {
+                if (all) app_.video_frame_ids.clear();
+                else for (const auto& f : app_.history) app_.video_frame_ids.insert(f.id);
+            }
+            const std::string save = L("儲存所選影片");
+            const std::string count = std::to_string(app_.video_frame_ids.size());
+            const float sw = text_width(regular_, 12.5f, save) + text_width(mono_, 11.5f, count) + S(31);
+            const Rect export_rect{rect.right() - S(12) - sw, bulk_rect.y, sw, bulk_rect.h};
+            if (button("##exportselected", export_rect, save, !app_.video_frame_ids.empty() && !app_.exporting_video && FileSource::ffmpeg_available(), nullptr, count)) {
+                save_video_anchor_ = export_rect;
+                want_save_video_menu_ = true;
+            }
+            grid_y += S(34);
+        } else if (app_.history.size() > 6) {
+            const std::string total = LF("%d 張", {static_cast<int>(app_.history.size())});
+            const float x = edit_rect.x - S(8) - text_width(regular_, 11, total);
+            if (x > rect.x + S(14) + text_width(bold_, 13, L("最近收到"))) text(dl, regular_, 11, x, rect.y + S(15), kTertiary, total);
+        }
     }
-    // 三欄的縮圖；格線佔的寬度是面板扣掉左右各 12，捲軸畫在右邊留白的地方，不擠到縮圖
-    const Rect list{rect.x + S(12), rect.y + S(40), rect.w - S(24), rect.h - S(46)};
+    const Rect list{rect.x + S(12), rect.y + grid_y, rect.w - S(24), rect.h - grid_y - S(6)};
     if (app_.history.empty()) {
         dl->AddRect(ImVec2(list.x + 0.5f, list.y + 0.5f), ImVec2(list.right() - 0.5f, list.bottom() - 0.5f), kSeparator, S(7));
         const std::string hint = L("收到的畫面會依時間排在這裡");
@@ -933,11 +968,21 @@ void UI::draw_recent_panel(const Rect& rect) {
             note_hit("##thumb/" + std::to_string(index), Rect{cell.x, cell.y, cell.w, cell_h});
             ImGui::SetCursorScreenPos(ImVec2(cell.x, cell.y));
             ImGui::PushID(static_cast<int>(frame.id & 0x7FFFFFFF));
-            if (ImGui::InvisibleButton("##thumb", ImVec2(cell.w, cell_h))) app_.select(frame);
+            if (ImGui::InvisibleButton("##thumb", ImVec2(cell.w, cell_h))) {
+                if (!app_.selecting_video_frames) app_.select(frame);
+                else if (!app_.video_frame_ids.erase(frame.id)) app_.video_frame_ids.insert(frame.id);
+            }
             ImGui::PopID();
             picture(cdl, frame.picture, cell, S(4));
-            if (idle && app_.is_displayed(frame)) cdl->AddRect(ImVec2(cell.x + S(1), cell.y + S(1)), ImVec2(cell.right() - S(1), cell.bottom() - S(1)), kRx, S(4), S(2));
-            if (app_.settings.show_frame_snr) draw_snr_badge(cdl, cell.x + S(3), cell.y + S(3), frame.snr_db, 9);
+            if (app_.selecting_video_frames) {
+                const float side = S(15);
+                const ImVec2 mark(cell.right() - side - S(3), cell.bottom() - side - S(3));
+                const bool selected = app_.video_frame_ids.count(frame.id) != 0;
+                cdl->AddRectFilled(mark, ImVec2(mark.x + side, mark.y + side), selected ? kRx : kWell, S(3));
+                cdl->AddRect(mark, ImVec2(mark.x + side, mark.y + side), kText, S(3));
+                if (selected) icon(cdl, Icon::check, mark.x, mark.y, side, side, kWell);
+            } else if (idle && app_.is_displayed(frame)) cdl->AddRect(ImVec2(cell.x + S(1), cell.y + S(1)), ImVec2(cell.right() - S(1), cell.bottom() - S(1)), kRx, S(4), S(2));
+            if (app_.settings.show_frame_snr) draw_snr_badge(cdl, cell.x + S(3), cell.y + S(3), frame, 9, true);
             // 時間在左、模式在右；格子太窄放不下兩樣時只留時間
             const std::string time = schedule::time_text(frame.time), mode = LF("模式 %d", {frame.mode_id});
             const float time_w = text_width(mono_, 10.5f, time), mode_w = text_width(regular_, 10.5f, mode);
@@ -1000,7 +1045,8 @@ void UI::draw_side_panel(const Rect& rect) {
     // 先把會折行的兩段字準備好：它們有多高，決定預覽可以多大
     const ModeInfo* mode = busy ? app_.tx_mode() : modes::find(settings.tx_mode_id);
     const std::string mode_label = mode != nullptr ? mode->label() : L("沒有可以用的模式");
-    const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(settings.hq_groups) : L("app 裡找不到模型的權重檔");
+    std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(settings.hq_groups) : L("app 裡找不到模型的權重檔");
+    if (mode && !busy) summary += " · " + (mode->fm() ? L("接收只搜尋 FM 模式") : L("接收只搜尋短波模式"));
     const float summary_h = paragraph_height(regular_, 12, summary, width);
     std::string hint;
     if (app_.tx_phase == App::TxPhase::stopping) hint = L("正在送完這張；再按一次立刻停止（這張不完整）");
@@ -1040,8 +1086,8 @@ void UI::draw_side_panel(const Rect& rect) {
     const float voice_h = voice_row ? S(10) + S(30) + (voice_note.empty() ? 0 : S(4) + voice_note_h) : 0;
     // 底下那一塊（輸出音量、發射鈕、說明）與預覽以外的每一列加起來要多高
     const float bottom_block = S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
-    const bool hq = mode && mode->progressive();
-    const float below_preview = (hq ? S(32) : 0) + S(8) + (is_video || is_images ? S(34) : 0) + S(26) + S(38) + S(42) + S(14) + S(24) + S(40) + summary_h + voice_h + S(14);
+    const bool adjustable_groups = mode && mode->id == 10;
+    const float below_preview = (adjustable_groups ? S(32) : 0) + S(8) + (is_video || is_images ? S(34) : 0) + S(26) + S(38) + S(42) + S(14) + S(24) + S(40) + summary_h + voice_h + S(14);
     float y = rect.y + S(18);
 
     // ---- 發射來源
@@ -1241,13 +1287,13 @@ void UI::draw_side_panel(const Rect& rect) {
     y += S(14);
 
     // ---- 發射模式
-    text(dl, bold_, 12, left, y, kSecondary, L("發射模式"));
+    text(dl, bold_, 12, left, y, kSecondary, L("收發模式"));
     y += S(24);
     mode_anchor_ = Rect{left, y, width, S(32)};
     if (popup_button("##mode", mode_anchor_, mode_label, mode != nullptr, nullptr, busy)) want_mode_menu_ = true;
-    tooltip(busy ? LF("發射模式：%@，發射中不能更換", {mode_label}) : LF("選擇發射模式：%@", {mode_label}));
+    tooltip(busy ? LF("收發模式：%@，發射中不能更換", {mode_label}) : LF("選擇收發模式：%@", {mode_label}));
     y += S(40);
-    if (hq) {
+    if (adjustable_groups) {
         const Rect selector{rect.right() - S(82), y, S(66), S(26)};
         text(dl, regular_, 12, left, y + S(5), kSecondary, L("每張組數"));
         if (popup_button("##hqgroups", selector, std::to_string(settings.hq_groups), !busy))
@@ -1357,7 +1403,7 @@ void UI::draw_mode_menu() {
         const std::vector<ModeInfo>* list;
     };
     std::vector<Section> sections;
-    if (!groups.standard.empty()) sections.push_back({L("類神經網路編碼（實驗中）"), L("訊號愈弱畫面愈糊，不會整張收不到；兩邊要用同一份權重"), &groups.standard});
+    if (!groups.standard.empty()) sections.push_back({L("短波模式"), L("訊號愈弱畫面愈糊，不會整張收不到；兩邊要用同一份權重"), &groups.standard});
     // 說明裡的畫面大小取自那一組的第一個模式
     if (!groups.quick.empty()) {
         sections.push_back({L("FM 語音通道用的快速模式，幀裡沒有導頻（實驗中）"),
@@ -1404,6 +1450,7 @@ void UI::draw_mode_menu() {
         text(dl, regular_, 11.5f, col_time - text_width(regular_, 11.5f, L("每張")), y, kTertiary, L("每張"));
         text(dl, regular_, 11.5f, col_content - text_width(regular_, 11.5f, L("內容")), y, kTertiary, L("內容"));
         y += S(24);
+        const float row_height = display_h <= S(720) ? S(26) : S(30);
         // 一組：標題、一段說明、每個模式一列
         bool first_group = true;
         for (const Section& section : sections) {
@@ -1416,7 +1463,7 @@ void UI::draw_mode_menu() {
             y += S(3);
             y += paragraph(dl, regular_, 11.5f, origin.x + S(12), y, inner - S(24), kTertiary, section.note) + S(8);
             for (const ModeInfo& mode : *section.list) {
-                const Rect row{origin.x, y, inner, S(30)};
+                const Rect row{origin.x, y, inner, row_height};
                 note_hit("##moderow/" + std::to_string(mode.id), row);
                 ImGui::SetCursorScreenPos(ImVec2(row.x, row.y));
                 ImGui::PushID(mode.id);
@@ -1424,8 +1471,8 @@ void UI::draw_mode_menu() {
                 ImGui::PopID();
                 const bool selected = mode.id == app_.settings.tx_mode_id;
                 if (selected || ImGui::IsItemHovered()) dl->AddRectFilled(ImVec2(row.x, row.y), ImVec2(row.right(), row.bottom()), kMenuSelected, S(7));
-                if (selected) icon(dl, Icon::check, row.x + S(10), row.y + S(8), S(14), S(14), kRx, 2.0f);
-                const float ty = row.y + S(7);
+                if (selected) icon(dl, Icon::check, row.x + S(10), row.y + (row.h - S(14)) / 2, S(14), S(14), kRx, 2.0f);
+                const float ty = row.y + (row.h - S(16)) / 2;
                 text(dl, bold_, 13, col_name, ty, kText, mode.name());
                 const std::string seconds = mode.seconds_text(app_.settings.hq_groups), content = mode.content_text();
                 const float seconds_x = col_time - text_width(mono_, 13, seconds);
@@ -1434,10 +1481,10 @@ void UI::draw_mode_menu() {
                 text(dl, mono_, 13, seconds_x, ty, kText, seconds);
                 text(dl, regular_, 12.5f, col_content - text_width(regular_, 12.5f, content), ty, kSecondary, content);
                 if (clicked) {
-                    app_.settings.tx_mode_id = mode.id;
+                    app_.choose_mode(mode.id);
                     ImGui::CloseCurrentPopup();
                 }
-                y += S(32);
+                y += row.h + S(2);
             }
         }
         if (sections.empty()) {
@@ -1543,11 +1590,13 @@ void UI::draw_schedule_menu() {
 /// 勾不勾當下就記進設定，下一次存影片時沿用。
 void UI::draw_save_video_menu() {
     if (want_save_video_menu_) {
+        pending_video_frames_ = app_.video_frames();
+        pending_video_selection_ = app_.selecting_video_frames;
         ImGui::OpenPopup("##savevideomenu");
         want_save_video_menu_ = false;
     }
     Settings& settings = app_.settings;
-    const std::string option = L("在每一張的左上角印上訊雜比"), go = L("儲存…");
+    const std::string option = L("在每一張的左上角印上訊雜比與模型名稱"), go = L("儲存…");
     const float go_w = text_width(regular_, 12.5f, go) + S(32);
     const float inner = std::max(S(15) + S(8) + text_width(regular_, 12.5f, option), go_w), w = inner + S(28);
     ImGui::SetNextWindowPos(ImVec2(std::max(S(8), save_video_anchor_.right() - w), save_video_anchor_.bottom() + S(6)));
@@ -1561,8 +1610,8 @@ void UI::draw_save_video_menu() {
         close_popup_on_escape();
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         if (checkbox("##stampsnr", origin.x, origin.y, option, settings.stamp_video_snr)) settings.stamp_video_snr = !settings.stamp_video_snr;
-        // 這段時間裡那一段可能變了（又收到新的畫面、正在存上一個）：存不了的時候按鈕是灰的
-        const bool can_save = app_.displayed_sequence().size() >= 2 && !app_.exporting_video && FileSource::ffmpeg_available();
+        // 選項開啟時已保留這一批，存檔對話框等待期間仍可以收圖。
+        const bool can_save = pending_video_frames_.size() >= (pending_video_selection_ ? 1U : 2U) && !app_.exporting_video && FileSource::ffmpeg_available();
         const Rect go_rect{origin.x + inner - go_w, origin.y + S(18) + S(12), go_w, S(30)};
         if (button("##savevideogo", go_rect, go, can_save)) {
             ImGui::CloseCurrentPopup();
@@ -1571,6 +1620,8 @@ void UI::draw_save_video_menu() {
         ImGui::SetCursorScreenPos(origin);
         ImGui::Dummy(ImVec2(inner, S(18) + S(12) + S(30)));
         ImGui::EndPopup();
+    } else {
+        pending_video_frames_.clear();
     }
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(3);
@@ -1815,7 +1866,7 @@ void UI::draw_settings() {
     {
         const float top = card(row_h * 2);
         const float checkbox_x = left + inner - S(14) - S(15);
-        labels(top, L("在收到的畫面上標示訊雜比"), L("畫面與縮圖的左上角，標出收到那一張當下的訊雜比"), checkbox_x);
+        labels(top, L("在收到的畫面上標示訊雜比"), L("畫面與縮圖的左上角，標出每張的訊雜比與接收模型名稱"), checkbox_x);
         if (checkbox("##snr", checkbox_x, top + (row_h - S(18)) / 2, "", settings.show_frame_snr)) settings.show_frame_snr = !settings.show_frame_snr;
         divider(top + row_h);
         labels(top + row_h, L("介面的語言"), L("跟著系統，或自己指定"));
@@ -1898,15 +1949,16 @@ void UI::save_image() {
 }
 
 void UI::save_video() {
-    const std::vector<App::ReceivedFrame> frames = app_.displayed_sequence();
-    if (window_ == nullptr || frames.size() < 2) return;
+    const auto frames = pending_video_frames_;
+    const bool selected_only = pending_video_selection_;
+    if (window_ == nullptr || frames.empty()) return;
     static const SDL_DialogFileFilter filters[] = {{"MP4", "mp4"}};
     static std::string suggested;
     suggested = App::video_file_name(frames);
-    auto* request = new DialogRequest{[this, frames](const std::string& chosen) {
+    auto* request = new DialogRequest{[this, frames, selected_only](const std::string& chosen) {
         std::string path = chosen;
         if (path.size() < 4 || path.compare(path.size() - 4, 4, ".mp4") != 0) path += ".mp4";
-        app_.export_sequence(frames, path);
+        app_.export_sequence(frames, path, {}, selected_only);
     }, {}};
     SDL_ShowSaveFileDialog(dialog_callback, request, window_, filters, 1, suggested.c_str());
 }

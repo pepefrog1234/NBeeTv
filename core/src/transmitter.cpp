@@ -18,12 +18,13 @@ std::vector<float> Transmitter::learned_frame(const Mode& mode, std::span<const 
         if (values != nullptr) values->clear();
         return {};
     }
-    const int groups = mode.groups == 1 ? 1 : hq_groups_;
+    const int groups = mode.picture_groups(hq_groups_);
     header.format = mode.groups == 1 ? kLearnedFrameFormat : kHqFrameFormat;
     header.model_tag = static_cast<int>(model->model_id() & 0xFFu);
     const float papr_db = papr_db_ == 0.0f ? kDefaultPaprDb : papr_db_ < 0.0f ? 0.0f : papr_db_;
     std::vector<float> audio;
-    if (groups > 1) audio.reserve(static_cast<std::size_t>(groups * mode.frame_samples()));
+    const auto total_samples = static_cast<std::size_t>(mode.picture_samples(hq_groups_));
+    if (groups > 1) audio.reserve(total_samples);
     const auto per = static_cast<std::size_t>(mode.group_values());
     for (int group = 0; group < groups; ++group) {
         if (mode.groups > 1) {
@@ -35,6 +36,7 @@ std::vector<float> Transmitter::learned_frame(const Mode& mode, std::span<const 
         if (groups == 1) audio = std::move(sound);
         else audio.insert(audio.end(), sound.begin(), sound.end());
     }
+    audio.insert(audio.end(), mode.picture_guard_samples, 0.0f);
     if (preview != nullptr) {
         preview->resize(static_cast<std::size_t>(model->rgb_bytes()));
         model->decode_prefix(latent, groups, *preview);

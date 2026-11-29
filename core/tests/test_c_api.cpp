@@ -4,9 +4,11 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <span>
 #include <string>
 #include <vector>
 
+#include "bits.hpp"
 #include "check.hpp"
 #include "nbtv/nbtv.h"
 #include "test_images.hpp"
@@ -57,6 +59,57 @@ nbtv_model* load_model(const char* name) {
     return model;
 }
 
+void test_model_supports_mode() {
+    CHECK_EQ(nbtv_model_supports_mode(nullptr, 9), 0);
+    nbtv_model* shared = load_model("261125-3");
+    CHECK_EQ(nbtv_model_supports_mode(shared, 5), 1);
+    CHECK_EQ(nbtv_model_supports_mode(shared, 15), 1);
+    CHECK_EQ(nbtv_model_supports_mode(shared, 9), 0);
+    CHECK_EQ(nbtv_model_supports_mode(shared, -1), 0);
+    nbtv_model_destroy(shared);
+
+    for (int mode : {9, 10}) {
+        auto file = read_weights(mode == 9 ? "261129-1" : "261128-1");
+        CHECK(file.size() > 6);
+        if (file.size() <= 6) continue;
+        nbtv_model* released = nbtv_model_load(file.data(), file.size());
+        CHECK_EQ(nbtv_model_supports_mode(released, mode), 1);
+        CHECK_EQ(nbtv_model_supports_mode(released, mode == 9 ? 10 : 9), 0);
+
+        // 改最後一個 FP16 權重的最低位元並更新檔尾 CRC，產生同尺寸、可載入的另一份模型。
+        file[file.size() - 6] ^= 1;
+        const auto crc = nbtv::crc32(std::span<const std::uint8_t>(file).first(file.size() - 4));
+        for (int i = 0; i < 4; ++i) file[file.size() - 4 + i] = static_cast<std::uint8_t>(crc >> (8 * i));
+        nbtv_model* alternate = nbtv_model_load(file.data(), file.size());
+        CHECK(alternate != nullptr);
+        CHECK(nbtv_model_id(alternate) != nbtv_model_id(released));
+        CHECK_EQ(nbtv_model_values(alternate), nbtv_model_values(released));
+        CHECK_EQ(nbtv_model_width(alternate), nbtv_model_width(released));
+        CHECK_EQ(nbtv_model_image_width(alternate), nbtv_model_image_width(released));
+        CHECK_EQ(nbtv_model_image_height(alternate), nbtv_model_image_height(released));
+        CHECK_EQ(nbtv_model_supports_mode(alternate, 9), 0);
+        CHECK_EQ(nbtv_model_supports_mode(alternate, 10), 0);
+
+        auto* tx = nbtv_tx_create(12000);
+        CHECK_EQ(nbtv_tx_set_mode(tx, mode), 0);
+        CHECK_EQ(nbtv_tx_set_hq_groups(tx, 4), 0);
+        const int samples = nbtv_tx_frame_samples(tx);
+        std::vector<float> original(samples), after_registration(samples);
+        const auto rgb = test_images::load("coffee", 288, 216);
+        nbtv_tx_set_model(tx, alternate);
+        CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), original.data(), samples, nullptr, nullptr), -1);
+        nbtv_tx_set_model(tx, released);
+        CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), original.data(), samples, nullptr, nullptr), samples);
+        CHECK_EQ(nbtv_tx_discard_last(tx), 0);
+        nbtv_tx_set_model(tx, alternate);
+        CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), after_registration.data(), samples, nullptr, nullptr), samples);
+        CHECK(after_registration == original);
+        nbtv_tx_destroy(tx);
+        nbtv_model_destroy(alternate);
+        nbtv_model_destroy(released);
+    }
+}
+
 void test_hq_picture() {
     nbtv_mode_info mode{};
     CHECK_EQ(nbtv_mode_by_id(10, &mode), 0);
@@ -98,6 +151,47 @@ void test_hq_picture() {
     nbtv_model_destroy(model);
 }
 
+// 兩種取樣率下的十秒固定時槽，以及從模式 10 切入／切回後的組數、預覽與權重。
+void test_short_hq_packet() {
+    nbtv_model* model = load_model("261129-1");
+    CHECK(model != nullptr);
+    if (!model) return;
+    const auto rgb = test_images::load("coffee", 288, 216);
+    for (int rate : {12000, 48000}) {
+        nbtv_tx* tx = nbtv_tx_create(rate);
+        nbtv_tx_set_model(tx, model);
+        CHECK_EQ(nbtv_tx_set_hq_groups(tx, 7), 0);
+        CHECK_EQ(nbtv_tx_set_mode(tx, 9), 0);
+        CHECK_EQ(nbtv_tx_frame_samples(tx), 10 * rate);
+        std::vector<float> audio(10 * rate), values(27216);
+        std::vector<std::uint8_t> preview(rgb.size()), decoded(rgb.size());
+        nbtv_tx_frame_info info{};
+        CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), audio.data(), 10 * rate - 1, nullptr, nullptr), -1);
+        CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), audio.data(), 10 * rate, preview.data(), &info), 10 * rate);
+        CHECK(info.mode_id == 9 && info.sequence == 0);
+        CHECK_EQ(nbtv_tx_last_values(tx, values.data(), static_cast<int>(values.size())), 27216);
+        CHECK_EQ(nbtv_model_decode_prefix(model, values.data(), 27216, 4, decoded.data()), 0);
+        CHECK(preview == decoded);
+        CHECK(std::all_of(audio.end() - rate / 20, audio.end(), [](float s) { return s == 0.0f; }));
+        std::vector<float> tail(nbtv_tx_tail_samples(tx));
+        CHECK_EQ(nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size())), 0);
+        if (rate == 48000) {
+            CHECK_EQ(nbtv_tx_set_duplex(tx, NBTV_DUPLEX_OVERLAY, 0), 0);
+            CHECK_EQ(nbtv_tx_frame_samples(tx), 480000);
+            CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), audio.data(), 480000, nullptr, nullptr), 480000);
+            CHECK_EQ(nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size())), 0);
+            CHECK_EQ(nbtv_tx_set_duplex(tx, NBTV_DUPLEX_OFF, 0), 0);
+        }
+        CHECK_EQ(nbtv_tx_set_mode(tx, 10), 0);
+        CHECK_EQ(nbtv_tx_frame_samples(tx), 7 * 32640 * (rate / 12000));
+        // 只裝了模式 9 的權重。
+        audio.resize(static_cast<std::size_t>(nbtv_tx_frame_samples(tx)));
+        CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), audio.data(), static_cast<int>(audio.size()), nullptr, nullptr), -1);
+        nbtv_tx_destroy(tx);
+    }
+    nbtv_model_destroy(model);
+}
+
 // 一個取樣率、一個模式的完整迴路：兩幀，前後各留一段靜音。min_psnr 是那張圖編了再解回來的下限。
 void loopback(int rate, int mode_id, const char* weights, const char* image_name, double min_psnr) {
     nbtv_mode_info mode{};
@@ -114,7 +208,7 @@ void loopback(int rate, int mode_id, const char* weights, const char* image_name
     nbtv_tx* tx = nbtv_tx_create(rate);
     CHECK(tx != nullptr);
     CHECK_EQ(nbtv_tx_mode(tx), 11);  // 預設是模式表的第一個
-    for (int gone : {0, 1, 2, 8, 9, 16}) CHECK_EQ(nbtv_tx_set_mode(tx, gone), -1);  // 沒有定義，或已經移除的編號
+    for (int gone : {0, 1, 2, 8, 16}) CHECK_EQ(nbtv_tx_set_mode(tx, gone), -1);  // 沒有定義，或已經移除的編號
     CHECK_EQ(nbtv_tx_mode(tx), 11);
     CHECK_EQ(nbtv_tx_set_mode(tx, mode_id), 0);
     CHECK_EQ(nbtv_tx_mode(tx), mode_id);
@@ -1398,7 +1492,9 @@ void test_overlay(int mode_id, const char* weights, double min_psnr) {
 
 int main() {
     test_helpers();
+    test_model_supports_mode();
     test_hq_picture();
+    test_short_hq_packet();
     test_inference_settings();
     test_skip_pictures(12, "261122-3", nullptr, 23.5);
     test_skip_pictures(12, "261122-3", "261124-8", 23.5);

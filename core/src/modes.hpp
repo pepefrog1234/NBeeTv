@@ -12,6 +12,7 @@
 namespace nbtv {
 
 inline constexpr int kHeaderCells = 176;  // 標頭 11 位元組，迴旋碼 r=1/2 後重複兩次，QPSK（見 frame_header.hpp）
+inline constexpr int kModeIdCount = 16;   // S1 能表示的模式編號 0..15
 
 struct Mode {
     int id;                  // 空中的模式編號，由 S1 參考符號採用的序列表示
@@ -29,6 +30,12 @@ struct Mode {
     int groups = 1;          // 一張畫面有幾組；每幀傳一組，通道順序與編碼器輸出相同
     int clean_channels = 0;  // 各組前面幾個通道優先使用頻帶兩端的資料格
 
+    int picture_guard_samples = 0;  // 每張圖最後一個空中幀之後的靜音，12 kHz 取樣
+
+    constexpr int picture_groups(int mode10_groups) const { return id == 10 ? mode10_groups : groups; }
+    constexpr int picture_samples(int mode10_groups) const {
+        return picture_groups(mode10_groups) * frame_samples() + picture_guard_samples;
+    }
     constexpr int tail_symbols() const { return scattered_pilots ? 0 : 1; }  // 結尾的參考符號
     constexpr int frame_symbols() const { return kPreambleSymbols + payload_symbols + tail_symbols(); }
     constexpr int frame_samples() const { return frame_symbols() * kSymbolSamples; }
@@ -73,7 +80,9 @@ struct Mode {
 // 乘數取約 0.31·N、與 N 互質的數（模式 14 的 N = 935 = 5·11·17；模式 6 的 N = 5145 = 3·5·7³，模式 7 的 N = 7987 = 7²·163；
 // 模式 3 的 N = 1078 = 2·7²·11，模式 4 的 N = 1715 = 5·7³）。
 inline constexpr Mode kHqMode{10, 100, 1255, 85536, 32, 288, 216, true, 11, 2};
-inline constexpr std::array<Mode, 11> kModes{{
+// 十秒短波：4 × 2.48 秒的空中幀，最後再送 80 ms 靜音。標頭與每組前 2 個通道放在頻帶兩端。
+inline constexpr Mode kHq10sMode{9, 91, 1147, 27216, 32, 288, 216, true, 4, 2, 960};
+inline constexpr std::array<Mode, 12> kModes{{
     // id  酬載符號  乘數  實數個數  模型寬度  畫面寬  畫面高  散佈導頻
     {11, 100, 1255, 7776, 32, 96, 72},
     {12, 37, 464, 2592, 32, 96, 72},
@@ -86,6 +95,7 @@ inline constexpr std::array<Mode, 11> kModes{{
     {3, 22, 335, 1728, 64, 96, 72, false},
     {4, 35, 531, 3024, 64, 192, 144, false},
     kHqMode,  // 短波高畫質：每幀 8 個通道，共 11 幀
+    kHq10sMode,
 }};
 
 constexpr const Mode* find_mode(int id) {
@@ -95,9 +105,26 @@ constexpr const Mode* find_mode(int id) {
     return nullptr;
 }
 
+enum class ModeFamily { All, Shortwave, FM };
+
+// 全部模式也比對未登錄的 S1，避免把其他版本的發射誤認為自己的模式。
+// FM 的 15 有導頻，仍屬於給 FM 訓練的模型。
+constexpr std::uint16_t mode_search_mask(ModeFamily family) {
+    if (family == ModeFamily::All) return 0xffffu;
+    std::uint16_t mask = 0;
+    for (const Mode& mode : kModes) {
+        const bool fm = !mode.scattered_pilots || mode.id == 15;
+        if (fm == (family == ModeFamily::FM)) mask |= static_cast<std::uint16_t>(1u << mode.id);
+    }
+    return mask;
+}
+
 // 編譯期檢查：扣掉標頭後還有空間、畫面的實數放得下、交錯乘數與格數互質、畫面大小合理。
 constexpr bool mode_table_is_consistent() {
+    std::array<bool, kModeIdCount> seen{};
     for (const Mode& m : kModes) {
+        if (m.id < 0 || m.id >= kModeIdCount || seen[m.id]) return false;
+        seen[m.id] = true;
         if (std::gcd(m.cell_multiplier, m.data_cells()) != 1) return false;
         if (m.value_cells() <= 0) return false;
         if (m.groups <= 0 || m.groups > 16 || m.learned_values <= 0 || m.learned_values % m.groups != 0) return false;

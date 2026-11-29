@@ -111,7 +111,7 @@
 "內容" = "Contenido";
 "沒有可以用的模式" = "No hay modos disponibles";
 "app 裡找不到模型的權重檔" = "La app no contiene los pesos del modelo";
-"類神經網路編碼（實驗中）" = "Codificación con red neuronal (experimental)";
+"短波模式" = "Modos de HF";
 "訊號愈弱畫面愈糊，不會整張收不到；兩邊要用同一份權重" = "Cuanto más débil es la señal, más borrosa sale la imagen, pero nunca se pierde entera. Ambos extremos deben usar los mismos pesos";
 
 // 主視窗：頂列與底列
@@ -170,7 +170,6 @@
 "儲存影片：這一段只有一張，不能存" = "Guardar video: esta serie solo tiene una imagen y no se puede guardar";
 "儲存中…" = "Guardando…";
 "儲存影片" = "Guardar video";
-"在每一張的左上角印上訊雜比" = "Estampar la SNR de cada imagen en la esquina superior izquierda";
 "%d 張" = "%d imágenes";
 "%d 張#1" = "%d imagen";
 "第 %d 張" = "Imagen %d";
@@ -250,7 +249,6 @@
 "顯示" = "Visualización";
 "寫進每張畫面的標頭，最多 9 個字元" = "Se envía con cada imagen; máx. 9 caracteres";
 "在收到的畫面上標示訊雜比" = "Mostrar la SNR en las imágenes recibidas";
-"畫面與縮圖的左上角，標出收到那一張當下的訊雜比" = "En la esquina superior izquierda de la imagen y de las miniaturas";
 "輸入裝置" = "Dispositivo de entrada";
 "從電台收進來的聲音" = "El audio que llega del equipo";
 "輸出裝置" = "Dispositivo de salida";
@@ -288,7 +286,6 @@
 "填滿" = "Rellenar";
 "完整" = "Ajustar";
 "縮放方式。填滿：把畫面放大到蓋滿，裁掉多出來的邊。完整：整個畫面都留著，上下或左右補黑邊" = "Escalado. Rellenar: amplía la imagen hasta cubrir todo y recorta lo que sobra. Ajustar: conserva la imagen entera y añade franjas negras arriba y abajo o a los lados";
-"發射模式" = "Modo de transmisión";
 "（沒有鏡頭）" = "(No hay cámaras)";
 "選擇鏡頭：%@" = "Elegir cámara: %@";
 "鏡頭畫面縮成 %@ 後的預覽" = "Vista previa de la cámara reducida a %@";
@@ -307,8 +304,6 @@
 "暫停" = "Pausa";
 "播放" = "Reproducir";
 "播放位置" = "Posición de reproducción";
-"選擇發射模式：%@" = "Elegir modo de transmisión: %@";
-"發射模式：%@，發射中不能更換" = "Modo de transmisión: %@; no se puede cambiar mientras se transmite";
 "發射中不能更換模式；來源可以隨時切換，下一張生效" = "No se puede cambiar de modo mientras se transmite; la fuente sí, y se aplica en la siguiente imagen";
 "送去電台的聲音大小。發射中看著電台的 ALC 調：ALC 剛好不動或只動一點點" = "Nivel del audio que va al equipo. Ajústalo mientras transmites mirando el ALC: que no se mueva o que se mueva apenas";
 "開始發射" = "Transmitir";
@@ -382,4 +377,22 @@
 "短波 HQ" = "HQ de HF";
 "每張組數" = "Grupos por imagen";
 "已收 %d/%d 組" = "%d/%d grupos recibidos";
+"收發模式" = "Modo de transmisión y recepción";
+"接收只搜尋短波模式" = "El receptor solo busca modos de HF";
+"接收只搜尋 FM 模式" = "El receptor solo busca modos de FM";
+"選擇收發模式：%@" = "Elegir modo de transmisión y recepción: %@";
+"收發模式：%@，發射中不能更換" = "Modo de transmisión y recepción: %@, bloqueado al transmitir";
+"每張固定 %@ · %@，分四組逐步接收" = "%@ fijos por imagen · %@, se actualiza al recibir cada uno de los cuatro grupos";
 "每張 %@ · %@，每收到一組就更新畫面" = "%@ por imagen · %@, se actualiza con cada grupo";
+
+// 最近收到的多選與模型浮水印
+"選取" = "Seleccionar";
+"取消" = "Cancelar";
+"全選" = "Seleccionar todo";
+"清除選取" = "Borrar selección";
+"已選 %d 張" = "%d seleccionadas";
+"儲存所選影片" = "Guardar selección como vídeo";
+"選取要匯出的畫面" = "Selecciona las imágenes que quieras exportar";
+"按接收順序匯出所選畫面" = "Exportar las imágenes seleccionadas en orden de recepción";
+"在每一張的左上角印上訊雜比與模型名稱" = "Incluir la SNR y el nombre del modelo en la esquina superior izquierda de cada imagen";
+"畫面與縮圖的左上角，標出每張的訊雜比與接收模型名稱" = "Mostrar la SNR y el modelo de recepción en la esquina superior izquierda de cada imagen y su miniatura";

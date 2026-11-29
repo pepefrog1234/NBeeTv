@@ -471,6 +471,14 @@ Receiver::Receiver() {
     raw_.reserve(1 << 17);
 }
 
+bool Receiver::set_mode_family(ModeFamily family) {
+    const auto mask = mode_search_mask(family);
+    if (mask == search_mask_) return false;
+    search_mask_ = mask;
+    reset();
+    return true;
+}
+
 void Receiver::reset() {
     analytic_.reset();
     buf_.clear();
@@ -776,7 +784,7 @@ void Receiver::fft_window(std::int64_t start, double cfo, cf* out, bool flat) co
 // 分數 = 視窗內的能量密度 ÷ 視窗外的能量密度（各自除以自由度），只有雜訊時約為 1。
 // s0_window 是 S0 的 FFT 視窗起點，S1 的視窗在一個符號之後。
 //
-// S1 的 16 條序列全部都比（kModeIdCount），不只模式表裡的那幾條：S0 是所有模式共用的，
+// 搜尋全部類別時，S1 的 16 條序列全部都比（kModeIdCount），不只模式表裡的那幾條：S0 是所有模式共用的，
 // 別的模式的幀（已經移除的數位與類比模式，或是以後才加的模式）一樣會通過 S0 的檢查，酬載裡也一樣有導頻。
 // 只比自己認得的序列的話，那種幀會被當成自己的某個模式收下來。全部都比，才看得出最像的其實是別的編號；
 // 回傳的 mode_id 可能是模式表裡沒有的，由呼叫端決定不收。
@@ -828,6 +836,7 @@ Receiver::PreambleCheck Receiver::check_preamble(std::int64_t s0_window, double 
         double s1_peak = 0.0;  // S1 單獨的分數在所有模式編號、所有延遲裡的最大值
         for (std::size_t mi = 0; mi < hyp.size(); ++mi) {
             const int mode_id = static_cast<int>(mi);
+            if (!searches(mode_id)) continue;  // 只對選定類別做 IFFT 及延遲窗搜尋
             std::fill(b, b + kFftSize, cf(0, 0));
             double e1 = 0.0;
             for (int c = 0; c < kCarriers; ++c) {
@@ -887,6 +896,38 @@ Receiver::PreambleCheck Receiver::check_preamble(std::int64_t s0_window, double 
                 best.shift = shift;
             }
             if (shift == 0 && mode_id == expect_mode) best.score_mode = hyp[mi].score;
+        }
+    }
+    // 限定類別時，S0 對所有模式相同，強異族訊號也可能在所選的 S1 候選中得到高分。
+    // 只對達到門檻的候選再比較 25 個共用偶數載波上的 S1/S0 符號。相同載波抵掉通道相位，
+    // 可直接辨識明顯的異族序列；此核對沒有 IFFT，也不對異族搜尋延遲。
+    const double threshold = expect_mode < 0 ? tuning_.acquire_score : std::min(tuning_.acquire_score, tuning_.track_score);
+    if (search_mask_ != mode_search_mask(ModeFamily::All) && best.score >= threshold) {
+        const int shift = best.shift;
+        const float cap0 = clip_level(&y0[kFirstBin + shift], kS0Carriers, 2);
+        const float cap1 = clip_level(&y1[kFirstBin + shift], kS0Carriers, 2);
+        std::array<cf, kModeIdCount> correlation{};
+        double norm0 = 0.0, norm1 = 0.0;
+        for (int bin = kFirstBin; bin <= kLastBin; bin += 2) {
+            const cf h = limited(y0[bin + shift], cap0) * std::conj(s0_value(bin)) / kS0Amplitude;
+            const cf y = limited(y1[bin + shift], cap1);
+            const cf product = y * std::conj(h);
+            norm0 += std::norm(h);
+            norm1 += std::norm(y);
+            for (int id = 0; id < kModeIdCount; ++id) correlation[id] += s1_value(id, bin) > 0 ? product : -product;
+        }
+        int strongest = 0;
+        float in_family = 0.0f;
+        for (int id = 0; id < kModeIdCount; ++id) {
+            const float strength = std::norm(correlation[id]);
+            if (strength > std::norm(correlation[strongest])) strongest = id;
+            if (searches(id)) in_family = std::max(in_family, strength);
+        }
+        const double peak = std::norm(correlation[strongest]);
+        // 幅度相關至少 0.55，且超過所有本族序列 1.5 倍；弱訊號或衰落不明確時沿用原有的導頻等檢查。
+        if (!searches(strongest) && peak > 0.55 * 0.55 * norm0 * norm1 && peak > 1.5 * 1.5 * in_family) {
+            best.mode_id = strongest;
+            best.score_mode = 0.0;
         }
     }
     return best;
@@ -951,8 +992,8 @@ bool Receiver::try_acquire(std::int64_t s0_start, cd corr, double metric) {
     if (chk.score < tuning_.acquire_score) return false;
     // 最像的是模式表裡沒有的編號：別的模式的幀（舊版的數位、類比模式，或這一版還不認得的模式），不收
     const Mode* mode = find_mode(chk.mode_id);
-    if (mode == nullptr) {
-        if (trace_) std::fprintf(stderr, "[rx]   模式 %d 不在模式表裡，不收\n", chk.mode_id);
+    if (mode == nullptr || !searches(chk.mode_id)) {
+        if (trace_) std::fprintf(stderr, "[rx]   模式 %d 不在搜尋範圍內，不收\n", chk.mode_id);
         return false;
     }
     // 正在收一幀：暫定的幀，新的前導符號要比它更確定才取代它；證據很強的幀，只理會同樣很明確的前導符號
@@ -1035,7 +1076,7 @@ void Receiver::begin_frame(const Acquisition& found) {
     // （要趁這一幀還沒處理）。沒補救成的話，留著的照原樣交出去。
     const bool mended = mend_.valid && mend_frame(found);
     drop_mend();
-    if (found.mode->groups == 1 && hq_.received()) hq_ = {};
+    hq_.set_mode(*found.mode);
     // 這一幀如果不是接在剛才那一幀後面不遠（同一個模式、差不到 kMendMaxStep），就是另一次發射：取樣時脈差多少要重新量
     if (found.mode != last_mode_ || std::llabs(found.t0 - last_end_) > kMendMaxStep) trend_sum_ = trend_weight_ = 0.0;
     from_previous_ = false;
@@ -1893,7 +1934,7 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
     frame.model_missing = whole && !usable;
     if (mode.groups > 1) {
         earlier_.clear();
-        frame.hq_groups = l.header_ok ? hq_group_count(l.header) : 0;
+        frame.hq_groups = l.header_ok ? hq_group_count(mode, l.header) : 0;
         if (!whole) return;
         if (!usable) {
             hq_ = {};
@@ -1909,7 +1950,6 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
         frame.decoded = model->decode(values, weight, snr, frame.rgb);
         return;
     }
-    if (whole && hq_.received()) hq_ = {};
     frame.decoded = whole && usable;
     if (frame.decoded && tuning_.skip_pictures) {
         // 設定成先不解畫面：這一幀收到的值照樣記下來，之後的幀合併時用得到
@@ -2374,13 +2414,13 @@ void Receiver::confirm_next() {
     // 也不能再假設接下來的是目前這個模式的幀，下面不照節拍接著收。
     const bool other_mode = chk.mode_id != mode_->id && chk.score >= tuning_.acquire_score && chk.score > 1.3 * chk.score_mode;
     if (chk.mode_id != mode_->id && chk.score >= switch_score && chk.score > 1.3 * chk.score_mode) {
-        if (const Mode* other = find_mode(chk.mode_id)) {
+        if (const Mode* other = find_mode(chk.mode_id); other && searches(chk.mode_id)) {
             // 對方換了模式
             mode_ = other;
             confirmed = true;
         } else {
             // 接下來的是別的模式的幀（模式表裡沒有的編號）：不是我們要收的，當成沒有看到前導符號
-            if (trace_) std::fprintf(stderr, "[rx]   下一幀是模式 %d，不在模式表裡，不收\n", chk.mode_id);
+            if (trace_) std::fprintf(stderr, "[rx]   下一幀是模式 %d，不在搜尋範圍內，不收\n", chk.mode_id);
             confirmed = false;
         }
     }
@@ -2400,6 +2440,7 @@ void Receiver::confirm_next() {
 
     if (confirmed) {
         drop_mend();  // 下一幀就在原來的節拍上：上一幀沒有斷開過。留著沒交的照原樣交出去；沒解出來的就是沒解出來
+        hq_.set_mode(*mode_);
         confirmed_ = true;
         presence_checked_ = true;
         unconfirmed_run_ = 0;

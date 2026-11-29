@@ -175,9 +175,16 @@ std::array<int, 4> LearnedCodec::widths() const {
 
 int LearnedCodec::architecture() const { return impl_->architecture; }
 
-bool LearnedCodec::is_hq() const {
-    return model_id() == 0x20FB1582u && architecture() == 2 && image_width() == kHqMode.image_width &&
-           image_height() == kHqMode.image_height && latent_channels() == kHqMode.latent_channels();
+const Mode* LearnedCodec::hq_mode() const {
+    const Mode* mode = nullptr;
+    switch (model_id()) {
+        case 0x7DE331E2u: mode = &kHq10sMode; break;
+        case 0x20FB1582u: mode = &kHqMode; break;
+        default: return nullptr;
+    }
+    if (architecture() != 2 || image_width() != mode->image_width || image_height() != mode->image_height ||
+        latent_channels() != mode->latent_channels() || base_width() != mode->learned_width) return nullptr;
+    return mode;
 }
 
 float LearnedCodec::min_snr_db() const { return impl_->architecture >= 2 ? -6.0f : -2.0f; }
@@ -202,15 +209,15 @@ bool LearnedCodec::encode(std::span<const std::uint8_t> rgb, std::span<float> va
     conv2d(m.enc_head, a, z);
 
     // 輸出 [通道][列][行]。單幀模型維持整張正規化；HQ 在轉成通道優先後逐塊計算。
-    const bool hq = is_hq();
+    const Mode* hq = hq_mode();
     const float scale = hq ? 1.0f : normalization_scale(z.v);
     std::size_t n = 0;
     for (int c = 0; c < m.latent; ++c)
         for (int y = 0; y < grid_h; ++y)
             for (int col = 0; col < grid_w; ++col) values[n++] = z.at(y, col)[c] * scale;
     if (hq) {
-        const auto group_size = static_cast<std::size_t>(kHqMode.group_values());
-        const auto clean_size = static_cast<std::size_t>(kHqMode.clean_channels * grid_h * grid_w);
+        const auto group_size = static_cast<std::size_t>(hq->group_values());
+        const auto clean_size = static_cast<std::size_t>(hq->clean_channels * grid_h * grid_w);
         for (std::size_t start = 0; start < values.size(); start += group_size) {
             const auto group = values.subspan(start, group_size);
             for (const auto block : {group.first(clean_size), group.subspan(clean_size)}) {
@@ -223,10 +230,11 @@ bool LearnedCodec::encode(std::span<const std::uint8_t> rgb, std::span<float> va
 }
 
 bool LearnedCodec::decode_prefix(std::span<const float> full_values, int groups, std::span<std::uint8_t> rgb) const {
-    const int total_groups = is_hq() ? kHqMode.groups : 1;
+    const Mode* hq = hq_mode();
+    const int total_groups = hq ? hq->groups : 1;
     if (groups < 1 || groups > total_groups || full_values.size() != static_cast<std::size_t>(value_count())) return false;
     if (groups == total_groups) return decode(full_values, kLearnedMaxSnrDb, rgb);
-    const auto received = static_cast<std::size_t>(groups * kHqMode.group_values());
+    const auto received = static_cast<std::size_t>(groups * hq->group_values());
     std::vector<float> values(full_values.size(), 0.0f), reliability(full_values.size(), 0.0f);
     std::copy_n(full_values.begin(), received, values.begin());
     std::fill_n(reliability.begin(), received, 1.0f);

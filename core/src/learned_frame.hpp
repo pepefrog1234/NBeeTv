@@ -31,9 +31,9 @@ inline constexpr int kMinHqGroups = 4;
 inline constexpr int kMaxHqGroups = kHqMode.groups;
 
 // CRC 已驗證的 HQ 標頭宣告幾組；格式或組號不合法時為 0。
-inline int hq_group_count(const FrameHeader& h) {
+inline int hq_group_count(const Mode& mode, const FrameHeader& h) {
     const int groups = kMinHqGroups + h.version;
-    if (h.format != kHqFrameFormat || groups < kMinHqGroups || groups > kMaxHqGroups || (h.sequence & 15) >= groups) return 0;
+    if (h.format != kHqFrameFormat || groups < kMinHqGroups || groups > mode.groups || (h.sequence & 15) >= groups) return 0;
     return groups;
 }
 
@@ -47,19 +47,19 @@ const std::vector<std::uint16_t>& learned_cell_order(const Mode& mode);
 // 填入一幀的格點；header 已帶格式與模型標記。group_values 是一組、依通道排列的實數。
 std::vector<cf> learned_pack_group(const Mode& mode, const FrameHeader& header, std::span<const float> group_values);
 
-// 這個模型能不能用在這個模式：實數的個數、寬度（LearnedCodec::base_width）與畫面大小都要和模式的相同。
+// 模型的實數個數、寬度與畫面大小須符合模式。HQ 另核對已發布的權重版本與分組配置。
 bool learned_model_fits(const Mode& mode, const LearnedCodec& codec);
 
-// 發射機、接收機手上的一組模型。每個模式用「實數個數、寬度與畫面大小都和它相同」的那一個，所以每種組合最多留一個。
+// 註冊時就把模型對到相容的模式；收到前導符號後直接按模式編號取用。
 class LearnedModels {
 public:
-    // 加進一個模型；已經有實數個數、寬度與畫面大小都相同的就換成這一個。空指標表示全部拿掉。
+    // 替換所有相容模式的模型。模式 5、15 共用同一份權重；空指標表示全部拿掉。
     void set(std::shared_ptr<const LearnedCodec> model);
     // 這個模式用的模型；沒有的話是空指標。
     const LearnedCodec* find(const Mode& mode) const;
 
 private:
-    std::vector<std::shared_ptr<const LearnedCodec>> models_;
+    std::array<std::shared_ptr<const LearnedCodec>, kModeIdCount> by_mode_{};
 };
 
 // 單幀模式：畫面（mode.image_rgb_bytes() 個位元組）→ mode.data_cells() 個格點。HQ 由 TX 編碼一次再分組傳送。
@@ -84,6 +84,9 @@ bool learned_model_matches(const LearnedUnpacked& frame, const LearnedCodec& cod
 // 只留一張 HQ 圖。缺標頭的組需等後一個有效標頭確認兩端圖號與節拍才納入。
 class HqPicture {
 public:
+    // 模式改變時捨棄先前的組，包括尚在等標頭確認的部分。
+    void set_mode(const Mode& mode);
+    int mode_id() const { return mode_id_; }
     // frame 來自同一模式與本機模型；傳入 CRC 正確但格式／模型不符的幀前，呼叫端須清除此物件。
     // true 表示本次已確認一組，可產生新的漸進畫面。
     bool receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start);
@@ -97,6 +100,7 @@ private:
     };
     void add(int group, std::span<const float> values, std::span<const float> noise);
     std::array<Group, kMaxHqGroups> groups_{}, pending_{};
+    int mode_id_ = -1;
     FrameHeader anchor_;
     std::int64_t start_ = -1;
 };

@@ -133,13 +133,15 @@ class Receiver {
 public:
     Receiver();
 
+    // 切換才清掉接收中／已排隊的幀。reset() 保留模式類別、模型與調整值。
+    bool set_mode_family(ModeFamily family);
     RxTuning& tuning() { return tuning_; }
 
     // 各個模式用的模型。每個模式用「實數個數、寬度與畫面大小都和它相同」的那一個，所以要收幾個模式就設定幾個；
     // 三者都相同的再設定一次會取代前一個，傳空指標表示全部拿掉。某個模式沒有模型時，它的幀只回報
     // 「收到一幀，但沒有畫面」。reset() 不會清掉模型。
     void set_model(std::shared_ptr<const LearnedCodec> model) {
-        if (!model || model->is_hq()) hq_ = {};
+        if (!model || (model->hq_mode() && model->hq_mode()->id == hq_.mode_id())) hq_ = {};
         models_.set(std::move(model));
     }
 
@@ -231,6 +233,8 @@ private:
     bool tentative() const { return frame_evidence_ < 2.0 * tuning_.acquire_score; }
     void trim();
 
+    std::uint16_t search_mask_ = mode_search_mask(ModeFamily::All);
+    bool searches(int id) const { return (search_mask_ & (1u << id)) != 0; }
     RxTuning tuning_;
     LearnedModels models_;
     std::vector<std::shared_ptr<const LearnedMerge>> merges_;

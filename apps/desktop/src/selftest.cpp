@@ -373,20 +373,20 @@ void test_models(Check& c) {
     c.expect(missing.empty() && static_cast<int>(modes::all().size()) == nbtv_mode_count(),
              "核心的模式表有 " + std::to_string(nbtv_mode_count()) + " 個模式，這裡有模型的是 " + joined(ids_of(modes::all())) + "；沒有模型的：" + joined(missing) +
                  "（權重檔要在 models/ 裡，哪個模式用哪一份寫在 tools/model_file.hpp）");
-    for (const int id : {11, 12, 13, 14, 10, 15, 3, 4, 5, 6, 7}) c.expect(modes::find(id) != nullptr, "少了模式 " + std::to_string(id));
+    for (const int id : {11, 12, 13, 14, 9, 10, 15, 3, 4, 5, 6, 7}) c.expect(modes::find(id) != nullptr, "少了模式 " + std::to_string(id));
     c.expect(modes::default_id() == 11, "預設是模式 11");
     // 選單的順序與分組：只看現在這十個模式之間的先後與各自在哪一組。之後模式表多了別的模式，夾在裡面不影響這幾條
     const auto known = [&ids_of](const std::vector<ModeInfo>& list) {
         std::vector<int> ids;
         for (const int id : ids_of(list)) {
-            for (const int wanted : {11, 12, 13, 14, 10, 15, 3, 4, 5, 6, 7}) {
+            for (const int wanted : {11, 12, 13, 14, 9, 10, 15, 3, 4, 5, 6, 7}) {
                 if (id == wanted) ids.push_back(id);
             }
         }
         return ids;
     };
     const std::vector<int> order = known(modes::menu_order());
-    c.expect(order == std::vector<int>({14, 12, 11, 13, 10, 3, 15, 4, 5, 6, 7}), "選單的順序應該是 14 12 11 13 10 3 15 4 5 6 7，得到 " + joined(order));
+    c.expect(order == std::vector<int>({14, 12, 11, 13, 9, 10, 3, 15, 4, 5, 6, 7}), "選單的順序應該是 14 12 11 13 9 10 3 15 4 5 6 7，得到 " + joined(order));
     // 選單的四組：每個模式剛好在其中一組，接起來就是選單的順序；分組只看畫面的大小與有沒有導頻
     const modes::MenuGroups groups = modes::menu_groups();
     std::vector<int> grouped = ids_of(groups.standard);
@@ -398,9 +398,9 @@ void test_models(Check& c) {
     for (const ModeInfo& mode : groups.quick) c.expect(!mode.large_picture() && mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「FM 快速」那一組");
     for (const ModeInfo& mode : groups.large) c.expect(mode.large_picture() && !mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「FM 大畫面」那一組");
     for (const ModeInfo& mode : groups.pilot_free) c.expect(mode.large_picture() && mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「沒有導頻」那一組");
-    c.expect(known(groups.standard) == std::vector<int>({14, 12, 11, 13, 10}) && known(groups.quick) == std::vector<int>({3}) && known(groups.large) == std::vector<int>({15}) &&
+    c.expect(known(groups.standard) == std::vector<int>({14, 12, 11, 13, 9, 10}) && known(groups.quick) == std::vector<int>({3}) && known(groups.large) == std::vector<int>({15}) &&
                  known(groups.pilot_free) == std::vector<int>({4, 5, 6, 7}),
-             "四組應該是 14 12 11 13 10｜3｜15｜4 5 6 7，得到 " + joined(ids_of(groups.standard)) + "｜" + joined(ids_of(groups.quick)) + "｜" + joined(ids_of(groups.large)) + "｜" +
+             "四組應該是 14 12 11 13 9 10｜3｜15｜4 5 6 7，得到 " + joined(ids_of(groups.standard)) + "｜" + joined(ids_of(groups.quick)) + "｜" + joined(ids_of(groups.large)) + "｜" +
                  joined(ids_of(groups.pilot_free)));
     std::vector<std::string> used;
     for (const ModeInfo& mode : modes::all()) {
@@ -408,7 +408,7 @@ void test_models(Check& c) {
                      !mode.menu_detail().empty() && mode.picture.width > 0 && mode.picture.width <= NBTV_IMAGE_MAX_WIDTH && mode.picture.height > 0 && mode.picture.height <= NBTV_IMAGE_MAX_HEIGHT,
                  "模式 " + std::to_string(mode.id) + " 的資料不完整");
         // 這個模式用的模型：實數個數、寬度、畫面大小三樣都和模式的相同
-        const LoadedModel* model = Models::shared().find(mode.learned_values, mode.learned_width, mode.picture);
+        const LoadedModel* model = Models::shared().find(mode.id);
         c.expect(model != nullptr && model->name == mode.model_name && nbtv_model_image_width(model->handle) == mode.picture.width && nbtv_model_image_height(model->handle) == mode.picture.height,
                  "模式 " + std::to_string(mode.id) + " 配到的模型不對");
         if (std::find(used.begin(), used.end(), mode.model_name) == used.end()) used.push_back(mode.model_name);
@@ -446,9 +446,10 @@ void test_loopback(Check& c) {
         std::unique_ptr<App> history;
         if (mode.progressive()) {
             history = std::make_unique<App>(Settings{}, false);
-            c.expect(mode.picture == PictureSize{288, 216} && mode.model_name == "261128-1" &&
+            c.expect(mode.picture == PictureSize{288, 216} && mode.model_name == (mode.id == 9 ? "261129-1" : "261128-1") &&
                          voice::supports(&mode, VoiceLayout::overlay) && !voice::supports(&mode, VoiceLayout::standard),
-                     "模式 10 的模型、解析度或語音版面不對");
+                     "短波 HQ 的模型、解析度或語音版面不對");
+            if (mode.id == 9) c.expect(mode.picture_seconds(11) == 10.0 && tx.frame_samples() == 10 * kSampleRate, "模式 9 固定十秒");
             c.expect(tx.set_hq_groups(groups) && !tx.set_hq_groups(3) && !tx.set_hq_groups(12), "HQ 的組數應在 4–11 之間");
         }
         tx.set_callsign("BX4ACP");
@@ -1163,7 +1164,8 @@ void test_video_stamp(Check& c, const std::string& work) {
         App::ReceivedFrame frame;
         frame.id = static_cast<std::uint64_t>(i + 1);
         frame.picture = std::make_shared<Picture>(pictures[static_cast<std::size_t>(i)]);
-        frame.mode_id = 12;
+        frame.mode_id = std::array{10, 9, 12}[static_cast<std::size_t>(i)];
+        frame.hq_groups = i < 2 ? 4 : 0;
         frame.callsign = "N0CALL";
         frame.sequence = i;
         frame.time = base + i;
@@ -1172,7 +1174,13 @@ void test_video_stamp(Check& c, const std::string& work) {
     }
     std::vector<std::string> labels;
     for (const App::VideoPicture& picture : App::video_timeline(frames, true).pictures) labels.push_back(picture.label);
-    c.expect(labels == std::vector<std::string>({"SNR 12.3 dB", "SNR −4.7 dB", "SNR 28.0 dB"}), "要印的字是 " + (labels.size() == 3 ? labels[0] + "、" + labels[1] + "、" + labels[2] : std::string("（張數不對）")));
+    c.expect(labels == std::vector<std::string>({"SNR 12.3 dB · 261128-1", "SNR −4.7 dB · 261129-1", "SNR 28.0 dB · 261122-3"}), "要印的字是 " + (labels.size() == 3 ? labels[0] + "、" + labels[1] + "、" + labels[2] : std::string("（張數不對）")));
+    auto nonconsecutive = frames;
+    nonconsecutive[2].time += 86400.0;
+    const auto selected_timeline = App::video_timeline(nonconsecutive, true, true);
+    c.expect(selected_timeline.pictures.size() == 3 && selected_timeline.pictures[1].start == 1.0 &&
+                 selected_timeline.pictures[2].start == 11.0 && selected_timeline.pictures[2].label == labels[2],
+             "手選跨日片段照模式 9 的十秒片長銜接");
     bool any_label = false;
     for (const App::VideoPicture& picture : App::video_timeline(frames).pictures) any_label = any_label || !picture.label.empty();
     const App::VideoTimeline timeline = App::video_timeline(frames);
@@ -1189,7 +1197,7 @@ void test_video_stamp(Check& c, const std::string& work) {
     if (!VideoStamp::has_fonts()) return c.skip("找不到字型，訊雜比印不出來", "fonts");
 
     // ---- 那一塊的位置與樣子
-    const int corner_w = 400, corner_h = 100;
+    const int corner_w = sequence_video::kWidth / 2, corner_h = 100;
     std::vector<VideoStamp::Rect> rects;
     for (const std::string& label : labels) {
         const VideoStamp::Rect rect = VideoStamp::rect_for(label);
@@ -1271,17 +1279,22 @@ void test_video_stamp(Check& c, const std::string& work) {
         const VideoStamp::Rect rect = rects[static_cast<std::size_t>(index)];
         const double match = region_difference(stamped_corner, own, corner_w, rect.x, rect.y, rect.width, rect.height);
         const double unstamped = region_difference(stamped_corner, bare, corner_w, rect.x, rect.y, rect.width, rect.height);
-        // 印上別張的訊雜比會是什麼樣子：兩塊字佔的範圍合起來比
+        // 固定原圖與 SNR，只換模型名；在能區分兩份字樣的像素上核對實際 MP4。
         double confused = 255;
         for (int other = 0; other < 3; ++other) {
             if (other == index) continue;
-            const VideoStamp::Rect& theirs = rects[static_cast<std::size_t>(other)];
-            const int x = std::min(rect.x, theirs.x), y = std::min(rect.y, theirs.y);
-            const int w = std::max(rect.x + rect.width, theirs.x + theirs.width) - x, h = std::max(rect.y + rect.height, theirs.y + theirs.height) - y;
-            const std::vector<std::uint8_t> wrong = expected(labels[static_cast<std::size_t>(other)]);
-            confused = std::min(confused, region_difference(stamped_corner, wrong, corner_w, x, y, w, h) - region_difference(stamped_corner, own, corner_w, x, y, w, h));
+            auto wrong_frame = frames[static_cast<std::size_t>(index)];
+            wrong_frame.mode_id = frames[static_cast<std::size_t>(other)].mode_id;
+            const auto wrong = expected(App::frame_stamp(wrong_frame));
+            int delta = 0, count = 0;
+            for (std::size_t j = 0; j < own.size(); ++j) {
+                if (std::abs(own[j] - wrong[j]) < 32) continue;
+                delta += std::abs(stamped_corner[j] - wrong[j]) - std::abs(stamped_corner[j] - own[j]);
+                ++count;
+            }
+            confused = std::min(confused, count ? static_cast<double>(delta) / count : 0.0);
         }
-        c.expect(match <= 12 && unstamped >= 20 && confused >= 5,
+        c.expect(match <= 12 && unstamped >= 20 && confused >= 20,
                  "第 " + std::to_string(index + 1) + " 張左上角不是「" + labels[static_cast<std::size_t>(index)] + "」（和預期的平均差 " + number(match, 1) + "、和沒印字的差 " + number(unstamped, 1) + "、印成別張的話多差 " + number(confused, 1) + "）");
         // 沒勾的那一份：左上角是原來的畫面
         const double clean = region_difference(plain_corner, bare, corner_w, rect.x, rect.y, rect.width, rect.height);
@@ -2551,7 +2564,7 @@ void test_large_image_sequence(Check& c, const std::string& work) {
                  "有 192×144 畫面的影片也應該是 960×720、長 " + number(expected_seconds) + " 秒，得到 " +
                      (still ? std::to_string(still->shown_width()) + "×" + std::to_string(still->shown_height()) : std::string("—")) + "、" + number(file.duration()) + " 秒");
     }
-    const int corner_w = 400, corner_h = 100;
+    const int corner_w = sequence_video::kWidth / 2, corner_h = 100;
     const std::string corner_filter = "crop=" + std::to_string(corner_w) + ":" + std::to_string(corner_h) + ":0:0";
     const std::string small_filter = "scale=" + std::to_string(large.width) + ":" + std::to_string(large.height) + ":flags=neighbor";
     std::string summary;
@@ -2835,6 +2848,11 @@ void test_ui_click(Check& c) {
     screen.frames(2);
     c.expect(screen.click("##mode"), "再按一次發射模式的鈕");
     screen.frames(2);
+    c.expect(screen.click("##moderow/9") && app->tx_picture_size() == PictureSize{288, 216}, "選模式 9");
+    screen.frames(2);
+    c.expect(!screen.ui().rect_of("##hqgroups") && app->settings.hq_groups == 4, "模式 9 固定四組，保留模式 10 的組數");
+    c.expect(screen.click("##mode"), "再開啟發射模式選單");
+    screen.frames(2);
     c.expect(screen.click("##moderow/12") && app->settings.tx_mode_id == 12 && app->tx_picture_size() == kStandardPicture, "換回模式 12：送出的大小變回 96×72");
     screen.frames(2);
     // 右側欄
@@ -2855,6 +2873,24 @@ void test_ui_click(Check& c) {
     // 最近收到：點第三張
     c.expect(screen.click("##thumb/2") && app->selected_id == std::optional<std::uint64_t>(app->history[2].id), "點縮圖看那一張");
     c.expect(screen.click("##thumb/0") && !app->selected_id.has_value(), "點最新的那張：回到跟著最新的");
+    c.expect(screen.click("##selectrecent") && app->selecting_video_frames, "開啟影片選取");
+    screen.frames(2);
+    c.expect(screen.click("##thumb/0") && screen.click("##thumb/2"), "可選取兩張不連續的圖");
+    const auto selected = app->video_frames();
+    c.expect(selected.size() == 2 && selected.front().id == app->history[2].id && selected.back().id == app->history[0].id,
+             "所選圖片依接收先後匯出");
+    if (FileSource::ffmpeg_available()) {
+        c.expect(screen.click("##exportselected"), "從最近收到匯出所選影片");
+        screen.frames(2);
+        c.expect(screen.ui().rect_of("##savevideogo").has_value(), "手選影片共用儲存選項");
+        screen.press_escape();
+        screen.frames(2);
+    }
+    c.expect(screen.click("##bulkframes") && app->video_frame_ids.size() == app->history.size(), "選取全部");
+    screen.frames(2);
+    c.expect(screen.click("##bulkframes") && app->video_frame_ids.empty(), "清除選取");
+    c.expect(screen.click("##selectrecent") && !app->selecting_video_frames, "回到逐張瀏覽");
+    screen.frames(2);
     // 定時發射
     c.expect(screen.click("##schedule"), "按定時發射的鈕");
     screen.frames(2);

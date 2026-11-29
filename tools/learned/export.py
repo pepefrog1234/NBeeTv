@@ -143,7 +143,9 @@ if __name__ == "__main__":
         source, source_latent, source_crc, source_arch = read_weights(args.checkpoint)
         picture = read_picture(args.checkpoint)
         # 部署的結構 2 檔案沒有 HQ 訓練設定；與 C++ 同樣依已發布的完整識別碼辨認。
-        hq_info = dict(groups=11, group_ch=8, clean_ch=2, norm="block", ref_quantile=0.1) if source_crc == 0x20FB1582 else None
+        hq_layout = {0x20FB1582: (11, 8), 0x7DE331E2: (4, 7)}.get(source_crc)
+        hq_info = (dict(groups=hq_layout[0], group_ch=hq_layout[1], clean_ch=2, norm="block", ref_quantile=0.1)
+                   if hq_layout else None)
     else:
         ckpt = torch.load(args.checkpoint, map_location="cpu")
         source, source_latent, source_arch = ckpt["model"], ckpt["latent"], ckpt.get("architecture", 1)

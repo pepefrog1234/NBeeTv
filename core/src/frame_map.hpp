@@ -30,7 +30,6 @@ inline constexpr float kFreeDataAmplitude = kS1Amplitude;
 inline constexpr int kTailReferenceId = 0;
 
 inline constexpr int kS0Carriers = (kCarriers + 1) / 2;  // 25：第 8、10、…、56 格
-inline constexpr int kModeIdCount = 16;                  // S1 能表示的模式編號 0..15
 
 struct CellPos {
     std::uint16_t symbol;  // 酬載符號編號，從 0 起算

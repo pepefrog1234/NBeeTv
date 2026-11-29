@@ -15,6 +15,7 @@
 #include "dsp.hpp"
 #include "duplex.hpp"
 #include "learned_codec.hpp"
+#include "learned_frame.hpp"
 #include "learned_kernels.hpp"
 #include "learned_merge.hpp"
 #include "modes.hpp"
@@ -109,7 +110,8 @@ struct nbtv_tx {
 
     // 12 kHz 的 n 個取樣，送出去時最多變成幾個
     int out_samples(std::size_t n) const {
-        if (duplex) return static_cast<int>(std::ceil(static_cast<double>(n) * 4.0 * nbtv::duplex_slow_factor(duplex->layout()))) + 8;
+        if (duplex && (!mode->picture_guard_samples || !nbtv::duplex_overlay(duplex->layout())))
+            return static_cast<int>(std::ceil(static_cast<double>(n) * 4.0 * nbtv::duplex_slow_factor(duplex->layout()))) + 8;
         return static_cast<int>(n) * (rate / nbtv::kSampleRate);
     }
 
@@ -119,16 +121,19 @@ struct nbtv_tx {
             std::copy(frame.begin(), frame.end(), samples);
             return static_cast<int>(frame.size());
         }
-        need_flush = true;
+        // 模式 9 的 960 個零已排空濾波器，結束發射時不需要再加一段取樣。
+        need_flush = mode->picture_guard_samples == 0;
         if (duplex) {
             duplex->push_picture(frame);
             const int n = std::min(static_cast<int>(duplex->pending_picture()), capacity);
             duplex->read(std::span<float>(samples, static_cast<std::size_t>(n)));
+            if (!need_flush) duplex->reset();
             return n;
         }
         std::vector<float> out;
         out.reserve(frame.size() * 4);
         up.process(frame, out);
+        if (!need_flush) up.reset();
         std::copy(out.begin(), out.end(), samples);
         return static_cast<int>(out.size());
     }
@@ -174,6 +179,12 @@ const char* nbtv_version_string(void) {
 
 /* ---- 模式 ---- */
 
+int nbtv_mode_picture_samples(int mode_id, int hq_groups) {
+    const Mode* mode = nbtv::find_mode(mode_id);
+    if (mode == nullptr || (mode_id == nbtv::kHqMode.id && (hq_groups < nbtv::kMinHqGroups || hq_groups > mode->groups))) return 0;
+    return mode->picture_samples(hq_groups);
+}
+
 int nbtv_mode_count(void) { return static_cast<int>(nbtv::kModes.size()); }
 
 int nbtv_mode_at(int index, nbtv_mode_info* out) {
@@ -203,6 +214,11 @@ nbtv_model* nbtv_model_load(const uint8_t* data, size_t size) {
 void nbtv_model_destroy(nbtv_model* model) { delete model; }
 
 uint32_t nbtv_model_id(const nbtv_model* model) { return model != nullptr ? model->codec->model_id() : 0; }
+
+int nbtv_model_supports_mode(const nbtv_model* model, int mode_id) {
+    const Mode* mode = nbtv::find_mode(mode_id);
+    return model != nullptr && mode != nullptr && nbtv::learned_model_fits(*mode, *model->codec);
+}
 
 int nbtv_model_values(const nbtv_model* model) { return model != nullptr ? model->codec->value_count() : 0; }
 
@@ -297,8 +313,7 @@ void nbtv_tx_set_papr_db(nbtv_tx* tx, float papr_db) {
 
 int nbtv_tx_frame_samples(const nbtv_tx* tx) {
     if (tx == nullptr) return 0;
-    const int frames = tx->mode->groups > 1 ? tx->tx.hq_groups() : 1;
-    return tx->out_samples(static_cast<std::size_t>(tx->mode->frame_samples()) * frames);
+    return tx->out_samples(tx->mode->picture_samples(tx->tx.hq_groups()));
 }
 
 int nbtv_tx_encode_image(nbtv_tx* tx, const uint8_t* rgb, float* samples, int capacity, uint8_t* preview_rgb,
@@ -397,6 +412,18 @@ void nbtv_rx_destroy(nbtv_rx* rx) { delete rx; }
 
 void nbtv_rx_finish(nbtv_rx* rx) {
     if (rx != nullptr) rx->rx.finish();
+}
+
+int nbtv_rx_set_mode_family(nbtv_rx* rx, int family) {
+    static_assert(NBTV_MODE_FAMILY_ALL == static_cast<int>(nbtv::ModeFamily::All) &&
+                  NBTV_MODE_FAMILY_SHORTWAVE == static_cast<int>(nbtv::ModeFamily::Shortwave) &&
+                  NBTV_MODE_FAMILY_FM == static_cast<int>(nbtv::ModeFamily::FM));
+    if (!rx || family < NBTV_MODE_FAMILY_ALL || family > NBTV_MODE_FAMILY_FM) return -1;
+    if (rx->rx.set_mode_family(static_cast<nbtv::ModeFamily>(family))) {
+        rx->down.reset();
+        if (rx->duplex) rx->duplex->reset();
+    }
+    return 0;
 }
 
 void nbtv_rx_reset(nbtv_rx* rx) {

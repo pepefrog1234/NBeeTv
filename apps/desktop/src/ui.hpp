@@ -104,7 +104,7 @@ private:
     void draw_save_video_menu();
     void draw_settings();
     void draw_ptt_warning(const Rect& rect);
-    void draw_snr_badge(ImDrawList* dl, float x, float y, double snr_db, float size) const;
+    void draw_snr_badge(ImDrawList* dl, float x, float y, const App::ReceivedFrame& frame, float size, bool compact) const;
 
     // 開檔、存檔
     void choose_video_file();
@@ -147,6 +147,8 @@ private:
     float mode_menu_height_ = 0;   // 發射模式的選單上一圈畫出來多高（決定它開在按鈕的下面還是上面）
     Rect schedule_anchor_;
     Rect save_video_anchor_;
+    std::vector<App::ReceivedFrame> pending_video_frames_;
+    bool pending_video_selection_ = false;
     std::string canvas_buffer_;
     bool hamlib_checked_ = false;
     bool hamlib_installed_ = false;

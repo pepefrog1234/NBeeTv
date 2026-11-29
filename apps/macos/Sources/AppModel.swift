@@ -64,10 +64,13 @@ final class VideoSaveOptions: NSObject {
 
     init(settings: AppSettings) {
         self.settings = settings
-        stampBox = NSButton(checkboxWithTitle: L("在每一張的左上角印上訊雜比"), target: nil, action: nil)
+        stampBox = NSButton(checkboxWithTitle: L("在每一張的左上角印上訊雜比與模型名稱"), target: nil, action: nil)
         stampBox.state = settings.stampVideoSNR ? .on : .off
         stampBox.sizeToFit()
-        let size = stampBox.frame.size
+        let fitting = stampBox.fittingSize
+        let size = NSSize(width: ceil(max(stampBox.frame.width, fitting.width)),
+                          height: ceil(max(stampBox.frame.height, fitting.height)))
+        stampBox.setFrameSize(size)
         view = NSView(frame: NSRect(x: 0, y: 0, width: size.width + 40, height: size.height + 20))
         stampBox.setFrameOrigin(NSPoint(x: 20, y: 10))
         view.addSubview(stampBox)
@@ -96,6 +99,13 @@ final class AppModel: ObservableObject {
         var hqReceived = 0
         let time: Date
         let snrDb: Double    // 收到這一張時接收機量到的訊雜比（3 kHz 雜訊頻寬）
+
+        /// modeID 是接收機交出這一張圖時的模式；模式表包含它實際載入的權重名稱。
+        var modelName: String { Modes.find(modeID)?.modelName ?? "" }
+        var snrStamp: String {
+            let snr = "SNR " + AppModel.snrText(snrDb)
+            return modelName.isEmpty ? snr : snr + " · " + modelName
+        }
     }
 
     let settings: AppSettings
@@ -112,6 +122,8 @@ final class AppModel: ObservableObject {
     @Published var inputLevelDb = -120.0
     @Published var history: [ReceivedFrame] = []
     @Published var selectedID: UUID?
+    @Published private(set) var choosingFrames = false
+    @Published private(set) var chosenFrameIDs: Set<UUID> = []
     @Published var waterfall: CGImage?
     /// 正在把一段畫面存成影片檔（見 saveDisplayedSequence）
     @Published private(set) var exportingVideo = false
@@ -352,7 +364,12 @@ final class AppModel: ObservableObject {
             self.video.loop = value && !self.scheduledRun   // 定時發射中一律只播一次
         }.store(in: &cancellables)
         settings.$txModeID.sink { [weak self] value in
-            if self?.txPhase == .idle { self?.txModeID = value }
+            guard let self, self.txPhase == .idle else { return }
+            self.txModeID = value
+            if let mode = Modes.find(value), engine.setReceiveFamily(mode.receiveFamily) {
+                self.clearSyncState()
+                self.clearVoiceState()
+            }
         }.store(in: &cancellables)
     }
 
@@ -471,6 +488,7 @@ final class AppModel: ObservableObject {
             return
         }
         do {
+            if let mode = Modes.find(settings.txModeID) { engine.setReceiveFamily(mode.receiveFamily) }
             try engine.startReceiving(deviceID: device.id, voice: voiceOn ? settings.voiceLayout : nil)
             activeInputID = device.id
             activeInputRate = AudioDevices.sampleRate(device.id)
@@ -631,9 +649,12 @@ final class AppModel: ObservableObject {
         } else {
             history.insert(received, at: 0)
         }
-        if history.count > AppModel.historyLimit { history.removeLast(history.count - AppModel.historyLimit) }
+        if history.count > AppModel.historyLimit {
+            for frame in history.suffix(history.count - AppModel.historyLimit) { chosenFrameIDs.remove(frame.id) }
+            history.removeLast(history.count - AppModel.historyLimit)
+        }
         // 有新的畫面進來：主畫面一律換成它。先前點選來看的那一張還在「最近收到」裡，要看可以再點
-        selectedID = nil
+        if !choosingFrames { selectedID = nil }
     }
 
     func appendSpectrum(_ rows: [[Float]], reference: WaterfallStore.Reference) {
@@ -654,6 +675,19 @@ final class AppModel: ObservableObject {
     }
 
     func isDisplayed(_ frame: ReceivedFrame) -> Bool { displayedFrame?.id == frame.id }
+
+    func setChoosingFrames(_ choosing: Bool) {
+        chosenFrameIDs.removeAll()
+        choosingFrames = choosing
+    }
+
+    func toggleChosenFrame(_ frame: ReceivedFrame) {
+        if chosenFrameIDs.remove(frame.id) == nil { chosenFrameIDs.insert(frame.id) }
+        selectedID = frame.id
+    }
+
+    func chooseAllFrames() { chosenFrameIDs = Set(history.map(\.id)) }
+    func clearChosenFrames() { chosenFrameIDs.removeAll() }
 
     /// 一張收到的畫面存成檔案時的內容與檔名：和收到的畫面一樣大的 PNG（96×72，模式 4–7 與 15 是 192×144），像素完全相同。
     static func exportFile(for frame: ReceivedFrame) -> (data: Data, name: String)? {
@@ -728,6 +762,13 @@ final class AppModel: ObservableObject {
         displayedFrame.map { AppModel.sequence(containing: $0.id, in: history) } ?? []
     }
 
+    var videoExportFrames: [ReceivedFrame] {
+        choosingFrames ? history.reversed().filter { chosenFrameIDs.contains($0.id) } : displayedSequence
+    }
+
+    var videoExportCount: Int { choosingFrames ? chosenFrameIDs.count : displayedSequence.count }
+    var canExportVideo: Bool { !exportingVideo && videoExportCount >= (choosingFrames ? 1 : 2) }
+
     /// 一段畫面存成影片時的預設檔名：呼號與第一張收到的時間。
     static func videoFileName(for frames: [ReceivedFrame]) -> String {
         let formatter = DateFormatter()
@@ -740,21 +781,32 @@ final class AppModel: ObservableObject {
 
     /// 影片的時間軸：每一張從它收到的時刻開始顯示，到下一張收到為止，所以影片的快慢和當時收到的一樣；
     /// 最後一張停留它那個模式一張的長度（至少一秒）。
-    /// stampSNR：每一張的左上角印上收到它當下的訊雜比（寫法和主畫面上疊的標示一樣：「SNR 12.3 dB」）。
-    static func videoTimeline(for frames: [ReceivedFrame], stampSNR: Bool = false) -> (pictures: [SequenceVideo.Picture], lastHold: Double) {
+    /// 手選可能跨時段。每張最多播放該模式一張的時間；最後一張依舊至少停一秒。
+    static func videoTimeline(for frames: [ReceivedFrame], stampSNR: Bool = false,
+                              manualSelection: Bool = false) -> (pictures: [SequenceVideo.Picture], lastHold: Double) {
         guard let first = frames.first, let last = frames.last else { return ([], 0) }
-        let pictures = frames.map {
-            SequenceVideo.Picture(image: $0.image, start: $0.time.timeIntervalSince(first.time),
-                                  label: stampSNR ? "SNR " + AppModel.snrText($0.snrDb) : nil)
+        func duration(_ frame: ReceivedFrame) -> Double {
+            Modes.find(frame.modeID)?.pictureSeconds(groups: max(1, frame.hqGroups)) ?? 1
         }
-        return (pictures, max(1, Modes.find(last.modeID)?.pictureSeconds(groups: max(1, last.hqGroups)) ?? 1))
+        var start = 0.0
+        var pictures: [SequenceVideo.Picture] = []
+        for (index, frame) in frames.enumerated() {
+            if !manualSelection { start = frame.time.timeIntervalSince(first.time) }
+            pictures.append(.init(image: frame.image, start: start, label: stampSNR ? frame.snrStamp : nil))
+            if manualSelection, index + 1 < frames.count {
+                let gap = max(0, frames[index + 1].time.timeIntervalSince(frame.time))
+                start += min(gap, duration(frame))
+            }
+        }
+        return (pictures, max(1, duration(last)))
     }
 
     /// 把主畫面顯示的那一張所在的一段存成影片檔（.mp4、H.264、每秒 24 格）。只有一張的不存。
     /// 存檔的對話框下方有一個選項：在每一張的左上角印上訊雜比（見 VideoSaveOptions）。
     func saveDisplayedSequence() {
-        let frames = displayedSequence
-        guard frames.count >= 2, !exportingVideo else { return }
+        guard canExportVideo else { return }
+        let frames = videoExportFrames
+        let manualSelection = choosingFrames
         let panel = NSSavePanel()
         panel.nameFieldStringValue = AppModel.videoFileName(for: frames)
         panel.allowedContentTypes = [.mpeg4Movie]
@@ -763,16 +815,17 @@ final class AppModel: ObservableObject {
         panel.begin { [weak self] response in
             _ = options   // 對話框開著的這段時間要留著它：核取方塊按下去是通知它
             guard response == .OK, let url = panel.url else { return }
-            self?.exportSequence(frames, to: url)
+            self?.exportSequence(frames, to: url, manualSelection: manualSelection)
         }
     }
 
     /// 在背景把一段畫面寫成影片檔；結果寫在底列（completion 是給測試用的）。
     /// 要不要在每一張的左上角印上訊雜比，照設定（settings.stampVideoSNR，存檔對話框裡的那個選項）。
-    func exportSequence(_ frames: [ReceivedFrame], to url: URL, completion: ((Result<SequenceVideo.Summary, Error>) -> Void)? = nil) {
+    func exportSequence(_ frames: [ReceivedFrame], to url: URL, manualSelection: Bool = false,
+                        completion: ((Result<SequenceVideo.Summary, Error>) -> Void)? = nil) {
         guard !frames.isEmpty, !exportingVideo else { return }
         exportingVideo = true
-        let timeline = AppModel.videoTimeline(for: frames, stampSNR: settings.stampVideoSNR)
+        let timeline = AppModel.videoTimeline(for: frames, stampSNR: settings.stampVideoSNR, manualSelection: manualSelection)
         exportQueue.async {
             let result = Result { try SequenceVideo.write(timeline.pictures, lastHold: timeline.lastHold, to: url) }
             DispatchQueue.main.async {
@@ -1331,7 +1384,7 @@ final class AppModel: ObservableObject {
                     _ = self.transmitter.finish()
                     self.transmitter.setDuplex(duplex)   // 和語音一起送：發射機給的是放慢、搬好位置的「畫面那一半」
                     self.transmitter.setMode(mode.id)
-                    if mode.progressive { self.transmitter.setHQGroups(hqGroups) }
+                    if mode.adjustableGroups { self.transmitter.setHQGroups(hqGroups) }
                     self.transmitter.setCallsign(callsign)
                     let began = Date()
                     let frame = self.transmitter.encode(rgb: picture, previewApart: apart)

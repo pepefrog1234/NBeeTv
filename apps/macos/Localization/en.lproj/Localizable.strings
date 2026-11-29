@@ -111,7 +111,7 @@
 "內容" = "Content";
 "沒有可以用的模式" = "No modes available";
 "app 裡找不到模型的權重檔" = "The model weight files are missing from the app";
-"類神經網路編碼（實驗中）" = "Neural-network coding (experimental)";
+"短波模式" = "HF modes";
 "訊號愈弱畫面愈糊，不會整張收不到；兩邊要用同一份權重" = "The weaker the signal, the blurrier the picture — it never drops out entirely. Both ends must use the same weights";
 
 // 主視窗：頂列與底列
@@ -170,7 +170,6 @@
 "儲存影片：這一段只有一張，不能存" = "Save video: this sequence has only one frame, so there is nothing to save";
 "儲存中…" = "Saving…";
 "儲存影片" = "Save video";
-"在每一張的左上角印上訊雜比" = "Stamp each frame's SNR in the top-left corner";
 "%d 張" = "%d frames";
 "%d 張#1" = "%d frame";
 "第 %d 張" = "Frame %d";
@@ -250,7 +249,6 @@
 "顯示" = "Display";
 "寫進每張畫面的標頭，最多 9 個字元" = "Sent in every frame header; up to 9 characters";
 "在收到的畫面上標示訊雜比" = "Show SNR on received pictures";
-"畫面與縮圖的左上角，標出收到那一張當下的訊雜比" = "At the top-left of the picture and of each thumbnail";
 "輸入裝置" = "Input device";
 "從電台收進來的聲音" = "Audio coming from the radio";
 "輸出裝置" = "Output device";
@@ -288,7 +286,6 @@
 "填滿" = "Fill";
 "完整" = "Fit";
 "縮放方式。填滿：把畫面放大到蓋滿，裁掉多出來的邊。完整：整個畫面都留著，上下或左右補黑邊" = "Scaling. Fill: enlarge the picture to cover the frame and crop the excess. Fit: keep the whole picture and add black bars at the top and bottom or at the sides";
-"發射模式" = "Transmit mode";
 "（沒有鏡頭）" = "(No cameras)";
 "選擇鏡頭：%@" = "Choose camera: %@";
 "鏡頭畫面縮成 %@ 後的預覽" = "Preview of the camera picture scaled to %@";
@@ -307,8 +304,6 @@
 "暫停" = "Pause";
 "播放" = "Play";
 "播放位置" = "Playback position";
-"選擇發射模式：%@" = "Choose transmit mode: %@";
-"發射模式：%@，發射中不能更換" = "Transmit mode: %@; it cannot be changed while transmitting";
 "發射中不能更換模式；來源可以隨時切換，下一張生效" = "The mode cannot be changed while transmitting; the source can, and takes effect on the next frame";
 "送去電台的聲音大小。發射中看著電台的 ALC 調：ALC 剛好不動或只動一點點" = "Level of the audio sent to the radio. Adjust it while transmitting and watching the radio's ALC: it should stay still or barely move";
 "開始發射" = "Start transmitting";
@@ -382,4 +377,22 @@
 "短波 HQ" = "HF HQ";
 "每張組數" = "Groups per picture";
 "已收 %d/%d 組" = "%d/%d groups received";
+"收發模式" = "Transmit and receive mode";
+"接收只搜尋短波模式" = "Receiver searches HF modes only";
+"接收只搜尋 FM 模式" = "Receiver searches FM modes only";
+"選擇收發模式：%@" = "Select transmit and receive mode: %@";
+"收發模式：%@，發射中不能更換" = "Transmit and receive mode: %@, locked while transmitting";
+"每張固定 %@ · %@，分四組逐步接收" = "Fixed %@ per picture · %@, updated as each of four groups arrives";
 "每張 %@ · %@，每收到一組就更新畫面" = "%@ per picture · %@, updated with each group";
+
+// 最近收到的多選與模型浮水印
+"選取" = "Select";
+"取消" = "Cancel";
+"全選" = "Select All";
+"清除選取" = "Clear Selection";
+"已選 %d 張" = "%d selected";
+"儲存所選影片" = "Save selected as video";
+"選取要匯出的畫面" = "Select pictures to export";
+"按接收順序匯出所選畫面" = "Export selected pictures in received order";
+"在每一張的左上角印上訊雜比與模型名稱" = "Stamp each frame’s SNR and model name in the top-left corner";
+"畫面與縮圖的左上角，標出每張的訊雜比與接收模型名稱" = "Show each picture’s SNR and receive model name in the top-left corner of the picture and its thumbnail";

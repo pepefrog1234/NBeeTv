@@ -457,14 +457,14 @@ std::vector<float> foreign_burst(int id, int payload_symbols, int frames, Rng& r
     return signal;
 }
 
-// 別的模式的幀：S1 用的是模式表裡沒有的編號（0–2、8–9）。
+// 別的模式的幀：S1 用的是模式表裡沒有的編號（0–2、8）。
 // S0 與導頻和我們的一模一樣，只有 S1 不同。接收機要認得出那不是自己的模式：不同步、不回報任何幀，
 // 也不能因此漏掉緊接著來的、自己認得的發射。
 void test_foreign_modes() {
     const Mode& ours = *find_mode(12);
     const std::vector<float>& own = burst(ours, 2, "N0CALL");
     int runs = 0, bad = 0;
-    for (int id : {0, 1, 2, 8, 9}) {
+    for (int id : {0, 1, 2, 8}) {
         CHECK(find_mode(id) == nullptr);
         for (int payload_symbols : {100, 37}) {
             for (double snr : {99.0, 12.0, 3.0}) {  // 99：不加雜訊
@@ -611,7 +611,7 @@ void test_follow() {
     // 編號 1 的 S1 在奇數載波上和模式 12 的很像（24 個裡 15 個相同），是沒有定義的編號裡最容易混淆的；幀長取和模式 12 相同與不同的各一種。
     // 我們的每一幀都要收到，別人的幀一張都不能變成畫面。
     int runs = 0, bad = 0;
-    for (int id : {1, 9}) {
+    for (int id : {1, 8}) {
         CHECK(find_mode(id) == nullptr);
         for (int payload_symbols : {37, 100}) {
             for (double snr : {99.0, 6.0, 0.0}) {  // 99：不加雜訊

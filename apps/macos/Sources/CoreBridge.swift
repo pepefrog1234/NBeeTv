@@ -4,7 +4,7 @@ import CNBTV
 import CoreGraphics
 import Foundation
 
-/// 畫面的大小（像素）。由模式決定：模式 3 與 11–14 是 96×72，模式 4–7 與 15（給 FM 用的大畫面）是 192×144，短波 HQ 模式 10 是 288×216。
+/// 畫面的大小（像素）。由模式決定：模式 3 與 11–14 是 96×72，模式 4–7 與 15（給 FM 用的大畫面）是 192×144，短波 HQ 模式 9、10 是 288×216。
 struct PictureSize: Hashable {
     let width: Int
     let height: Int
@@ -73,11 +73,11 @@ enum NBTV {
 /// （小的約 0.1 秒，加寬的約 0.35 秒），之後所有的發射機、接收機共用；核心載入之後不會再改動它們，所以可以同時在不同的佇列上使用。
 enum LearnedModel {
     /// Resources 裡的權重檔（不含副檔名）。檔名就是模型的名稱：「訓練完成的年月日-當天第幾個完成的」。
-    /// 哪一份給哪個模式用由核心決定：模型的實數個數、寬度與畫面大小都和模式的相同就是。
+    /// 哪一份給哪個模式用由核心依模式與權重判斷。
     /// 依序是模式 11、12、13、14、15 用的；第三、四份是加寬的大型網路（各 46 MB），第五份起的三份畫面是 192×144。
     /// 模式 5 和 15 共用第五份（同一個模型，只是模式 5 的幀沒有導頻）；接著兩份是模式 6、7 用的（23、36 個通道）。
-    /// 模式 3、4 是加寬模型（各 46 MB），最後一份是短波 HQ 的 288×216 模型。
-    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261128-1"]
+    /// 模式 3、4 是加寬模型（各 46 MB），最後兩份是短波 HQ 模式 10、9 的 288×216 模型。
+    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261128-1", "261129-1"]
 
     /// 載入成功的模型與它的名稱。找不到或損壞的那一份不在裡面：對應的模式不會列在選單裡，收到那種幀也不會有畫面。
     static let loaded: [(name: String, handle: OpaquePointer)] = resourceNames.compactMap { name in
@@ -88,30 +88,18 @@ enum LearnedModel {
     }
     static let handles: [OpaquePointer] = loaded.map(\.handle)
 
-    private static func find(values: Int, width: Int, picture: PictureSize) -> (name: String, handle: OpaquePointer)? {
-        loaded.first {
-            Int(nbtv_model_values($0.handle)) == values && Int(nbtv_model_width($0.handle)) == width
-                && Int(nbtv_model_image_width($0.handle)) == picture.width && Int(nbtv_model_image_height($0.handle)) == picture.height
-        }
-    }
-    /// 「一張 picture 大小的畫面變成 values 個實數、第一層 width 個通道」的那個模型
-    /// （模式的 learned_values、learned_width 與畫面大小）；沒有的話是 nil
-    static func handle(values: Int, width: Int, picture: PictureSize = .standard) -> OpaquePointer? {
-        find(values: values, width: width, picture: picture)?.handle
-    }
-    /// 那個模型的名稱，例如「261123-1」
-    static func name(values: Int, width: Int, picture: PictureSize = .standard) -> String? {
-        find(values: values, width: width, picture: picture)?.name
+    static func find(modeID: Int) -> (name: String, handle: OpaquePointer)? {
+        loaded.first { nbtv_model_supports_mode($0.handle, Int32(modeID)) != 0 }
     }
     /// 載入成功的各個模型的識別碼（順序同 loaded）
     static let ids: [UInt32] = handles.map { nbtv_model_id($0) }
     /// 那個模型的識別碼；沒有的話是 nil
-    static func id(values: Int, width: Int, picture: PictureSize = .standard) -> UInt32? {
-        handle(values: values, width: width, picture: picture).map { nbtv_model_id($0) }
+    static func id(modeID: Int) -> UInt32? {
+        find(modeID: modeID).map { nbtv_model_id($0.handle) }
     }
     /// 那個模型的權重檔識別碼；收發兩邊要相同才解得出畫面
-    static func idText(values: Int, width: Int, picture: PictureSize = .standard) -> String? {
-        handle(values: values, width: width, picture: picture).map { String(format: "%08X", nbtv_model_id($0)) }
+    static func idText(modeID: Int) -> String? {
+        id(modeID: modeID).map { String(format: "%08X", $0) }
     }
 
     /// 沒有雜訊時對方看到的畫面：把一張畫面的通道值（EncodedFrame.values）用那個模式的模型解回來。
@@ -119,9 +107,9 @@ enum LearnedModel {
     /// 模型載入之後不會被改動，所以可以和發射、接收同時進行。個數對不上、沒有那個模式的模型回傳 nil。
     static func preview(values: [Float], modeID: Int) -> Data? {
         guard let mode = Modes.find(modeID), values.count == mode.learnedValues,
-              let model = handle(values: mode.learnedValues, width: mode.learnedWidth, picture: mode.pictureSize) else { return nil }
+              let model = find(modeID: modeID) else { return nil }
         var rgb = [UInt8](repeating: 0, count: mode.pictureSize.rgbBytes)
-        guard nbtv_model_decode(model, values, Int32(values.count), &rgb) == 0 else { return nil }
+        guard nbtv_model_decode(model.handle, values, Int32(values.count), &rgb) == 0 else { return nil }
         return Data(rgb)
     }
 }
@@ -148,6 +136,14 @@ enum MergeWeights {
     static func covers(modelID: UInt32) -> Bool { modelIDs.contains(modelID) }
 }
 
+enum ReceiveFamily {
+    case shortwave
+    case fm
+
+    var code: Int32 { self == .fm ? NBTV_MODE_FAMILY_FM : NBTV_MODE_FAMILY_SHORTWAVE }
+    var description: String { self == .fm ? L("接收只搜尋 FM 模式") : L("接收只搜尋短波模式") }
+}
+
 /// 一個傳輸模式，資料取自 nbtv_mode_at()。
 struct ModeInfo: Identifiable, Hashable {
     let id: Int
@@ -162,9 +158,13 @@ struct ModeInfo: Identifiable, Hashable {
     var quality = ""        // 快速／粗略／中等／細緻，依每幀的長短
     var largeModel = false  // 用的是加寬的大型網路（運算量約四倍）
 
-    var progressive: Bool { id == 10 }
+    var adjustableGroups: Bool { id == 10 }
+    var progressive: Bool { id == 9 || adjustableGroups }
     var fm: Bool { !progressive && (pilotFree || largePicture) }
-    func pictureSeconds(groups: Int) -> Double { frameSeconds * Double(progressive ? groups : 1) }
+    var receiveFamily: ReceiveFamily { fm ? .fm : .shortwave }
+    func pictureSeconds(groups: Int) -> Double {
+        Double(nbtv_mode_picture_samples(Int32(id), Int32(groups))) / Double(NBTV_DUPLEX_PICTURE_RATE)
+    }
 
     /// 畫面比標準的 96×72 大。
     var largePicture: Bool { pictureSize != .standard }
@@ -208,7 +208,8 @@ struct ModeInfo: Identifiable, Hashable {
     /// 右側欄模式鈕下面的說明
     var summary: String { summary(groups: 11) }
     func summary(groups: Int) -> String {
-        let text = progressive ? L("每張 %@ · %@，每收到一組就更新畫面", secondsText(groups: groups), pictureSize.text)
+        let text = id == 9 ? L("每張固定 %@ · %@，分四組逐步接收", secondsText(groups: groups), pictureSize.text)
+            : progressive ? L("每張 %@ · %@，每收到一組就更新畫面", secondsText(groups: groups), pictureSize.text)
             : pilotFree && largePicture ? L("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", secondsText, pictureSize.text)
             : pilotFree ? L("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", secondsText)
             : largePicture ? L("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", secondsText, pictureSize.text)
@@ -231,11 +232,11 @@ enum Modes {
         for index in 0..<nbtv_mode_count() where nbtv_mode_at(index, &info) == 0 {
             let values = Int(info.learned_values), width = Int(info.learned_width)
             let picture = PictureSize(width: Int(info.image_width), height: Int(info.image_height))
-            guard LearnedModel.handle(values: values, width: width, picture: picture) != nil else { continue }
+            guard let model = LearnedModel.find(modeID: Int(info.id)) else { continue }
             list.append(ModeInfo(id: Int(info.id), frameSeconds: info.frame_seconds, frameSymbols: Int(info.frame_symbols),
                                  payloadSymbols: Int(info.payload_symbols), learnedValues: values, learnedWidth: width,
                                  pictureSize: picture, scatteredPilots: info.scattered_pilots != 0,
-                                 modelName: LearnedModel.name(values: values, width: width, picture: picture) ?? "",
+                                 modelName: model.name,
                                  quality: ModeInfo.qualityName(payloadSymbols: Int(info.payload_symbols))))
         }
         // 模型比其他模式寬的標成「大型」（模式 13、14）
@@ -289,6 +290,7 @@ final class CoreReceiver {
     }
 
     func reset() { nbtv_rx_reset(handle) }
+    func setReceiveFamily(_ family: ReceiveFamily) { _ = nbtv_rx_set_mode_family(handle, family.code) }
 
     /// 語音＋畫面：打開之後收的是合成訊號裡的畫面（先分出畫面那一段、還原成原來的樣子才解），平常的訊號收不到；
     /// nil 關掉。切換時接收機回到初始狀態。

@@ -53,6 +53,7 @@ final class RadioEngine {
     private let input = AudioInput()
     private let coreQueue = DispatchQueue(label: "nbtv.core", qos: .userInitiated)
     private let receiver = RadioEngine.makeReceiver()
+    private var receiveFamily: ReceiveFamily = .shortwave   // 主佇列上的選取狀態
     private let spectrum = CoreSpectrum()
     /// 開始接收了幾次（主執行緒上讀寫）。
     private(set) var generation = 0
@@ -63,7 +64,8 @@ final class RadioEngine {
     private var lastDelivery: UInt64 = 0      // 上次交給介面的時間（DispatchTime 的奈秒）
     // 「同時送語音」開著時（voiceLayout 不是 nil）：另一個接收機收合成訊號裡的畫面，語音那一路解出來排到喇叭。
     // 疊加的版面用不到另一個接收機：畫面沒有動過，上面那個平常的接收機就收到了
-    private lazy var duplexReceiver = RadioEngine.makeReceiver()
+    private lazy var duplexReceiver = RadioEngine.makeReceiver(family: .fm)
+    private var requestedVoiceLayout: VoiceLayout?
     private var voiceReceiver: VoiceReceiver?
     private var voiceReceiverLayout: VoiceLayout?   // voiceReceiver 是照哪一種版面建立的
     private var voiceLayout: VoiceLayout?
@@ -84,10 +86,44 @@ final class RadioEngine {
 
     /// app 接收用的接收機：一律把最近幾幀合起來解（畫面沒變的地方合併前面幾張，訊號弱時比較清楚也比較穩定；
     /// 對方不必配合，畫面有變的地方不受影響）。這原本是設定裡的一個選項，後來固定開著。
-    static func makeReceiver() -> CoreReceiver {
+    static func makeReceiver(family: ReceiveFamily = .shortwave) -> CoreReceiver {
         let receiver = CoreReceiver()
+        receiver.setReceiveFamily(family)
         receiver.setMerging(true)
         return receiver
+    }
+
+    /// 類別切換會捨棄尚未完成的解調及舊的 UI 更新；同類別內切換發射模式時繼續接收。
+    @discardableResult
+    func setReceiveFamily(_ family: ReceiveFamily) -> Bool {
+        guard receiveFamily != family else { return false }
+        receiveFamily = family
+        generation += 1
+        let current = generation
+        coreQueue.sync {
+            receiver.setReceiveFamily(family)
+            configureVoice(family: family)
+            pending = RxUpdate()
+            activeGeneration = current
+            tapSynced = false
+        }
+        return true
+    }
+
+    // 在 coreQueue 上操作。疊加使用短波模式，分頻使用 FM 模式。
+    private func configureVoice(family: ReceiveFamily) {
+        guard let layout = requestedVoiceLayout, layout.isOverlay == (family == .shortwave) else {
+            voiceLayout = nil
+            return
+        }
+        voiceLayout = layout
+        if !layout.isOverlay { duplexReceiver.setDuplex(layout) }
+        if voiceReceiverLayout == layout, let voiceReceiver {
+            voiceReceiver.reset()
+        } else {
+            voiceReceiver = VoiceReceiver(layout: layout)
+            voiceReceiverLayout = layout
+        }
     }
 
     /// 從指定的輸入裝置開始接收；接收機會先清成初始狀態。
@@ -98,16 +134,8 @@ final class RadioEngine {
         let current = generation
         coreQueue.sync {
             receiver.reset()
-            voiceLayout = voice
-            if let voice {
-                if !voice.isOverlay { duplexReceiver.setDuplex(voice) }   // 順便清成初始狀態
-                if voiceReceiverLayout == voice, let voiceReceiver {
-                    voiceReceiver.reset()
-                } else {
-                    voiceReceiver = VoiceReceiver(layout: voice)
-                    voiceReceiverLayout = voice
-                }
-            }
+            requestedVoiceLayout = voice
+            configureVoice(family: receiveFamily)
             spectrum.reset()
             pending = RxUpdate()
             activeGeneration = current

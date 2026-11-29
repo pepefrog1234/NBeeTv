@@ -23,7 +23,7 @@ final class AppSettings: ObservableObject {
     @Published var rigModelName: String { didSet { store?.set(rigModelName, forKey: "rigModelName") } }
     /// CAT 的序列速率（bps）；0：用 Hamlib 替那個型號定的預設
     @Published var serialBaud: Int { didSet { store?.set(serialBaud, forKey: "serialBaud") } }
-    /// 發射模式的編號
+    /// 發射模式的編號，同時決定接收端搜尋短波或 FM
     @Published var txModeID: Int { didSet { store?.set(txModeID, forKey: "txModeID") } }
     @Published var hqGroups: Int { didSet { store?.set(hqGroups, forKey: "hqGroups") } }
     @Published var sourceKind: SourceKind { didSet { store?.set(sourceKind.rawValue, forKey: "sourceKind") } }

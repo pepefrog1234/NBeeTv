@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -83,6 +84,8 @@ public:
     double input_level_db = -120;
     std::deque<ReceivedFrame> history;      // 新的在前
     std::optional<std::uint64_t> selected_id;
+    bool selecting_video_frames = false;
+    std::set<std::uint64_t> video_frame_ids;
     WaterfallStore waterfall;
     bool exporting_video = false;
 
@@ -138,6 +141,7 @@ public:
     bool voice_with_transmit() const;
     /// 設定裡「同時送語音」的開關、版面、麥克風或喇叭改了：存起來，接收照新的設定重來（發射中不動）。
     void voice_settings_changed();
+    void choose_mode(int mode_id);
 
     /// 要讓使用者看到的訊息（裝置或 PTT 出錯等），顯示在底列。
     std::optional<std::string> notice;
@@ -189,8 +193,10 @@ public:
     /// 那一張畫面所在的「一段」：同一個呼號、一張接一張，中間的空檔都不到 10 秒。回傳的順序由舊到新。
     static std::vector<ReceivedFrame> sequence(std::uint64_t id, const std::deque<ReceivedFrame>& history);
     std::vector<ReceivedFrame> displayed_sequence() const;
+    std::vector<ReceivedFrame> video_frames() const;
+    static std::string frame_stamp(const ReceivedFrame& frame);
     static std::string video_file_name(const std::vector<ReceivedFrame>& frames);
-    /// 影片裡的一張畫面：從影片的第幾秒開始顯示，顯示到下一張開始為止。label 不是空的話，印在這一張的左上角（「SNR 12.3 dB」）。
+    /// 影片裡的一張畫面：從影片的第幾秒開始顯示，顯示到下一張開始為止。label 不是空的話，印在這一張的左上角（例如「SNR 12.3 dB · 261129-1」）。
     struct VideoPicture {
         PicturePtr picture;
         double start = 0;
@@ -202,11 +208,11 @@ public:
     };
     /// 影片的時間軸：每一張從它收到的時刻開始顯示，到下一張收到為止，所以影片的快慢和當時收到的一樣；
     /// 最後一張停留它那個模式一張的長度（至少一秒）。
-    /// stamp_snr：每一張的左上角印上收到它當下的訊雜比（寫法和主畫面上疊的標示一樣：「SNR 12.3 dB」）。
-    static VideoTimeline video_timeline(const std::vector<ReceivedFrame>& frames, bool stamp_snr = false);
+    /// stamp_snr：每一張的左上角印上收到它當下的訊雜比與模型名稱。手選片段略去超過該張傳送時長的空檔。
+    static VideoTimeline video_timeline(const std::vector<ReceivedFrame>& frames, bool stamp_snr = false, bool selected_only = false);
     /// 把一段畫面存成影片檔（.mp4，靠 ffmpeg）。completion 在主執行緒上呼叫（測試用）。
     /// 要不要在每一張的左上角印上訊雜比，照設定（settings.stamp_video_snr，按「儲存影片」時的那個選項）。
-    void export_sequence(const std::vector<ReceivedFrame>& frames, const std::string& path, std::function<void(bool)> completion = {});
+    void export_sequence(const std::vector<ReceivedFrame>& frames, const std::string& path, std::function<void(bool)> completion = {}, bool selected_only = false);
 
     // ---- 發射來源
     void set_source_kind(SourceKind kind);

@@ -237,15 +237,16 @@ void test_loader(const ModelCase& model, const std::vector<std::uint8_t>& file) 
     }
 }
 
-void test_against_pytorch(const LearnedCodec& codec, const std::vector<std::uint8_t>& ref) {
+void test_against_pytorch(const LearnedCodec& codec, const std::vector<std::uint8_t>& ref, int images = 3) {
     // 每張影像：通道值、測試用的一組可靠程度、兩張解碼結果（格式見 export.py）
     const std::size_t n = static_cast<std::size_t>(codec.value_count());
     const std::size_t rgb_bytes = static_cast<std::size_t>(codec.rgb_bytes());
     const std::size_t per_image = 2 * n * 4 + 2 * rgb_bytes;
-    CHECK(ref.size() == 20 + 3 * per_image && std::memcmp(ref.data(), "NBTVLRF2", 8) == 0);
-    if (ref.size() != 20 + 3 * per_image) return;
+    const std::size_t expected_bytes = 20 + static_cast<std::size_t>(images) * per_image;
+    CHECK(ref.size() == expected_bytes && std::memcmp(ref.data(), "NBTVLRF2", 8) == 0);
+    if (ref.size() != expected_bytes) return;
     CHECK_EQ(le32(ref.data() + 8), codec.model_id());
-    CHECK_EQ(le32(ref.data() + 12), 3);
+    CHECK_EQ(le32(ref.data() + 12), images);
     CHECK_EQ(le32(ref.data() + 16), codec.value_count());
 
     auto floats = [n](const std::uint8_t* p) {
@@ -258,7 +259,7 @@ void test_against_pytorch(const LearnedCodec& codec, const std::vector<std::uint
     };
     double worst_value = 0.0, encode_ms = 0.0, decode_ms = 0.0;
     int worst_level = 0, differing = 0;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < images; ++k) {
         const auto rgb = test_images::load(test_images::kNames[k], codec.image_width(), codec.image_height());
         const std::uint8_t* p = ref.data() + 20 + static_cast<std::size_t>(k) * per_image;
         const std::vector<float> expected = floats(p);
@@ -298,10 +299,11 @@ void test_against_pytorch(const LearnedCodec& codec, const std::vector<std::uint
     CHECK(worst_value < 1e-4);
     // 解出來的畫面：四捨五入的邊界上可能差一階，不會更多，而且只有極少數的值
     CHECK(worst_level <= 1);
-    CHECK(differing <= 6 * static_cast<int>(rgb_bytes) / 500);
-    std::printf("  和 PyTorch 比：通道值最大差 %.2e；畫面 %d 個值裡有 %d 個差一階\n", worst_value, 6 * static_cast<int>(rgb_bytes), differing);
+    const int tested_values = 2 * images * static_cast<int>(rgb_bytes);
+    CHECK(differing <= tested_values / 500);
+    std::printf("  和 PyTorch 比：通道值最大差 %.2e；畫面 %d 個值裡有 %d 個差一階\n", worst_value, tested_values, differing);
     // 推論會分給幾條執行緒、x86-64 上可能用 AVX2 的寫法（learned_kernels.hpp），一起印出來；別的測試同時在跑的話數字會偏大
-    std::printf("  編碼每張 %.0f ms、解碼每張 %.0f ms（%s，最多 %d 條執行緒）\n", encode_ms / 3.0, decode_ms / 6.0, nn::kernels().name, parallel_threads());
+    std::printf("  編碼每張 %.0f ms、解碼每張 %.0f ms（%s，最多 %d 條執行緒）\n", encode_ms / images, decode_ms / (2 * images), nn::kernels().name, parallel_threads());
 }
 
 void test_round_trip(const ModelCase& model, const LearnedCodec& codec) {
@@ -982,32 +984,33 @@ void test_two_sizes(const std::shared_ptr<const LearnedCodec>& small, const std:
     }
 }
 
-// 模式 10 一張畫面分 11 幀。使用訓練端的分塊正規化產生 PyTorch 對照，另測前 k 組的預覽。
-void test_hq_codec() {
-    auto file = read_file(std::string(NBTV_MODEL_DIR) + "/261128-1.bin");
+// 兩個 HQ 模式的分塊大小不同，分別用 PyTorch 的正規化、解碼結果與各個 prefix 對照。
+void test_hq_codec(const Mode& mode, const char* model_name, std::uint32_t crc, int reference_images) {
+    std::printf("  模式 %d（%s）\n", mode.id, model_name);
+    auto file = read_file(std::string(NBTV_MODEL_DIR) + "/" + model_name + ".bin");
     const auto codec = LearnedCodec::load(file);
     CHECK(codec != nullptr);
     if (codec == nullptr) return;
-    CHECK(codec->is_hq());
-    CHECK_EQ(codec->model_id(), 0x20FB1582u);
+    CHECK(codec->hq_mode() != nullptr && codec->hq_mode()->id == mode.id);
+    CHECK_EQ(codec->model_id(), crc);
     CHECK_EQ(codec->architecture(), 2);
-    CHECK_EQ(codec->value_count(), kHqMode.learned_values);
-    CHECK(learned_model_fits(kHqMode, *codec));
-    test_against_pytorch(*codec, read_file(std::string(NBTV_TEST_DATA_DIR) + "/261128-1_ref.bin"));
+    CHECK_EQ(codec->value_count(), mode.learned_values);
+    for (const auto& other : kModes) CHECK(learned_model_fits(other, *codec) == (other.id == mode.id));
+    test_against_pytorch(*codec, read_file(std::string(NBTV_TEST_DATA_DIR) + "/" + model_name + "_ref.bin"), reference_images);
 
-    // 即使張量形狀相同，這個格式也沒有記分塊規則；只有已知識別碼能配到模式 10。
+    // 即使張量形狀相同，這個格式也沒有記分塊規則；只有已知識別碼能配到 HQ 模式。
     file[66] ^= 1;
     fix_crc(file);
     const auto unknown = LearnedCodec::load(file);
     CHECK(unknown != nullptr);
-    if (unknown) CHECK(!unknown->is_hq() && !learned_model_fits(kHqMode, *unknown));
+    if (unknown) CHECK(!unknown->is_hq() && !learned_model_fits(mode, *unknown));
 
     auto rgb = test_images::load("cat", codec->image_width(), codec->image_height());
     std::vector<float> values(static_cast<std::size_t>(codec->value_count()));
     CHECK(codec->encode(rgb, values));
-    const auto per_group = static_cast<std::size_t>(kHqMode.group_values());
-    const auto clean = per_group * kHqMode.clean_channels / kHqMode.group_channels();
-    for (int g = 0; g < kHqMode.groups; ++g) {
+    const auto per_group = static_cast<std::size_t>(mode.group_values());
+    const auto clean = per_group * mode.clean_channels / mode.group_channels();
+    for (int g = 0; g < mode.groups; ++g) {
         const auto group = std::span<const float>(values).subspan(g * per_group, per_group);
         for (const auto block : {group.first(clean), group.subspan(clean)}) {
             double power = 0;
@@ -1017,9 +1020,9 @@ void test_hq_codec() {
     }
     std::vector<std::uint8_t> preview(rgb.size()), expected(rgb.size());
     CHECK(!codec->decode_prefix(values, 0, preview));
-    CHECK(!codec->decode_prefix(values, 12, preview));
+    CHECK(!codec->decode_prefix(values, mode.groups + 1, preview));
     CHECK(!codec->decode_prefix(std::span<const float>(values).first(per_group), 1, preview));
-    for (int groups : {1, 4, 7, 11}) {
+    for (int groups = 1; groups <= mode.groups; ++groups) {
         std::vector<float> received = values, reliability(values.size(), 1.0f);
         std::fill(received.begin() + groups * per_group, received.end(), 0.0f);
         std::fill(reliability.begin() + groups * per_group, reliability.end(), 0.0f);
@@ -1032,7 +1035,8 @@ void test_hq_codec() {
 }  // namespace
 
 int main() {
-    test_hq_codec();
+    test_hq_codec(kHqMode, "261128-1", 0x20FB1582u, 3);
+    test_hq_codec(kHq10sMode, "261129-1", 0x7DE331E2u, 1);
     std::vector<std::shared_ptr<const LearnedCodec>> models;
     std::vector<std::vector<std::uint8_t>> files;
     for (const ModelCase& model : kCases) {

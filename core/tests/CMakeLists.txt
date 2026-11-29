@@ -16,6 +16,7 @@ function(nbtv_add_test name)
 endfunction()
 
 nbtv_add_test(modes)
+nbtv_add_test(mode_family)
 nbtv_add_test(bits)
 nbtv_add_test(frame)
 nbtv_add_test(kernels)

@@ -33,7 +33,7 @@ struct ModeMenuView: View {
                 let large = Modes.menuOrder.filter { $0.fm && $0.largePicture && !$0.pilotFree }
                 let free = Modes.menuOrder.filter { $0.largePicture && $0.pilotFree }
                 if !standard.isEmpty {
-                    group(L("類神經網路編碼（實驗中）"), L("訊號愈弱畫面愈糊，不會整張收不到；兩邊要用同一份權重"))
+                    group(L("短波模式"), L("訊號愈弱畫面愈糊，不會整張收不到；兩邊要用同一份權重"))
                     ForEach(standard) { row($0) }
                 }
                 if let picture = quick.first?.pictureSize {

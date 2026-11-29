@@ -150,12 +150,13 @@ struct App::Engine {
 
     /// 開始新的一次接收：接收機與頻譜先清成初始狀態，之後交進來的音訊才算這一次的。
     /// voice：「同時送語音」開著時是它的版面——除了平常的訊號，也收和語音一起送的那一種。
-    void begin(std::optional<VoiceLayout> voice = std::nullopt) {
+    void begin(int family, std::optional<VoiceLayout> voice) {
         const int current = ++generation;
-        active.store(current);
         // 排在新的音訊前面：輪到的時候，這一次的第一段音訊還在後面
-        rx_worker.post([this, voice] {
+        rx_worker.post([this, voice, family] {
             receiver.reset();
+            receiver.set_mode_family(family);
+            duplex_receiver.set_mode_family(family);
             receiver.set_decode_pictures(true);
             voice_layout = voice;
             split_picture = voice && !voice::is_overlay(*voice);
@@ -175,11 +176,12 @@ struct App::Engine {
             spectrum.reset();
             rows_pending.clear();
         });
+        active.store(current);
     }
 
     /// 從指定的輸入裝置開始接收。
-    bool start_receiving(SDL_AudioDeviceID device, std::optional<VoiceLayout> voice, std::string* error) {
-        begin(voice);
+    bool start_receiving(SDL_AudioDeviceID device, int family, std::optional<VoiceLayout> voice, std::string* error) {
+        begin(family, voice);
         if (input.start(device, error)) return true;
         active.store(0);
         return false;
@@ -459,6 +461,23 @@ void App::devices_changed() {
 }
 
 /// 從設定的輸入裝置開始接收（接收機會清成初始狀態）。發射中不做事。
+static int receive_family(int mode_id) {
+    const ModeInfo* mode = modes::find(mode_id);
+    return mode && mode->fm() ? NBTV_MODE_FAMILY_FM : NBTV_MODE_FAMILY_SHORTWAVE;
+}
+
+void App::choose_mode(int mode_id) {
+    if (tx_phase != TxPhase::idle || !modes::find(mode_id)) return;
+    const int previous = receive_family(settings.tx_mode_id);
+    settings.tx_mode_id = mode_id;
+    const int family = receive_family(mode_id);
+    if (engine_ && engine_->active.load() && previous != family) {
+        clear_sync_state();
+        clear_voice_state();
+        engine_->begin(family, voice_on() ? std::optional<VoiceLayout>(settings.voice_layout) : std::nullopt);
+    }
+}
+
 void App::start_receiving() {
     if (!engine_ || !receive_wanted_ || tx_phase != TxPhase::idle) return;
     active_input_.reset();
@@ -471,7 +490,7 @@ void App::start_receiving() {
     }
     std::string error;
     const std::optional<VoiceLayout> voice = voice_on() ? std::optional<VoiceLayout>(settings.voice_layout) : std::nullopt;
-    if (engine_->start_receiving(device->id, voice, &error)) {
+    if (engine_->start_receiving(device->id, receive_family(settings.tx_mode_id), voice, &error)) {
         active_input_ = device->name;
         input_device_name = device->name;
         note("開始接收：輸入「" + device->name + "」" + (voice ? "，也收和語音一起送的訊號" : ""));
@@ -641,7 +660,10 @@ void App::add(const DecodedFrame& frame, double time) {
         received.id = next_frame_id_++;
         history.push_front(std::move(received));
     }
-    while (history.size() > kHistoryLimit) history.pop_back();
+    while (history.size() > kHistoryLimit) {
+        video_frame_ids.erase(history.back().id);
+        history.pop_back();
+    }
     // 有新的畫面進來：主畫面一律換成它。先前點選來看的那一張還在「最近收到」裡，要看可以再點
     selected_id.reset();
 }
@@ -731,6 +753,21 @@ std::vector<App::ReceivedFrame> App::displayed_sequence() const {
     return frame != nullptr ? sequence(frame->id, history) : std::vector<ReceivedFrame>();
 }
 
+std::vector<App::ReceivedFrame> App::video_frames() const {
+    if (!selecting_video_frames) return displayed_sequence();
+    std::vector<ReceivedFrame> frames;
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        if (video_frame_ids.count(it->id)) frames.push_back(*it);
+    }
+    return frames;
+}
+
+std::string App::frame_stamp(const ReceivedFrame& frame) {
+    std::string label = "SNR " + snr_text(frame.snr_db);
+    if (const ModeInfo* mode = modes::find(frame.mode_id)) label += " · " + mode->model_name;
+    return label;
+}
+
 std::string App::video_file_name(const std::vector<ReceivedFrame>& frames) {
     std::string known;
     for (const ReceivedFrame& frame : frames) {
@@ -743,14 +780,22 @@ std::string App::video_file_name(const std::vector<ReceivedFrame>& frames) {
     return "NBTV-" + call + "-" + schedule::stamp_text(frames.empty() ? schedule::now() : frames.front().time) + ".mp4";
 }
 
-App::VideoTimeline App::video_timeline(const std::vector<ReceivedFrame>& frames, bool stamp_snr) {
+App::VideoTimeline App::video_timeline(const std::vector<ReceivedFrame>& frames, bool stamp_snr, bool selected_only) {
     VideoTimeline timeline;
     if (frames.empty()) return timeline;
-    for (const ReceivedFrame& frame : frames) {
-        timeline.pictures.push_back({frame.picture, frame.time - frames.front().time, stamp_snr ? "SNR " + snr_text(frame.snr_db) : std::string()});
+    double start = 0.0;
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        const ReceivedFrame& frame = frames[i];
+        timeline.pictures.push_back({frame.picture, start, stamp_snr ? frame_stamp(frame) : std::string()});
+        const ModeInfo* mode = modes::find(frame.mode_id);
+        const double duration = mode ? mode->picture_seconds(std::max(1, frame.hq_groups)) : 1.0;
+        if (i + 1 == frames.size()) {
+            timeline.last_hold = std::max(1.0, duration);
+        } else {
+            const double gap = frames[i + 1].time - frame.time;
+            start += selected_only ? std::clamp(gap, 1.0 / sequence_video::kFrameRate, std::max(duration, 1.0 / sequence_video::kFrameRate)) : gap;
+        }
     }
-    const ModeInfo* last_mode = modes::find(frames.back().mode_id);
-    timeline.last_hold = std::max(1.0, last_mode != nullptr ? last_mode->picture_seconds(std::max(1, frames.back().hq_groups)) : 1.0);
     return timeline;
 }
 
@@ -762,7 +807,7 @@ App::VideoTimeline App::video_timeline(const std::vector<ReceivedFrame>& frames,
 // （一格 2 MB，管線會慢得多），而是把「印好字的那一小塊」接在畫面右邊一起送——送過去的一格是
 // 「原來大小的畫面 ｜ 那一小塊（已經是影片的大小）」，ffmpeg 把左邊放大成 960×720，再把右邊那一塊原樣貼回左上角。
 // 那一小塊是從 sequence_video::frame_image 切下來的，所以貼上去之後就是那一格該有的樣子。
-void App::export_sequence(const std::vector<ReceivedFrame>& frames, const std::string& path, std::function<void(bool)> completion) {
+void App::export_sequence(const std::vector<ReceivedFrame>& frames, const std::string& path, std::function<void(bool)> completion, bool selected_only) {
     if (frames.empty() || exporting_video) return;
     const std::string ffmpeg = FileSource::ffmpeg_path();
     if (ffmpeg.empty()) {
@@ -771,7 +816,7 @@ void App::export_sequence(const std::vector<ReceivedFrame>& frames, const std::s
         return;
     }
     exporting_video = true;
-    const VideoTimeline timeline = video_timeline(frames, settings.stamp_video_snr);
+    const VideoTimeline timeline = video_timeline(frames, settings.stamp_video_snr, selected_only);
     const bool wanted = settings.stamp_video_snr;
     io_worker_->post([this, timeline, wanted, path, ffmpeg, completion] {
         const double fps = sequence_video::kFrameRate;
@@ -1541,7 +1586,7 @@ void App::debug_use_simulated_output(std::function<void(const std::vector<float>
 
 void App::debug_begin_receiving() {
     if (!engine_) return;
-    engine_->begin(voice_on() ? std::optional<VoiceLayout>(settings.voice_layout) : std::nullopt);
+    engine_->begin(receive_family(settings.tx_mode_id), voice_on() ? std::optional<VoiceLayout>(settings.voice_layout) : std::nullopt);
     // 喇叭只有換成模擬的才開（測試不碰真的裝置）
     if (voice_on() && engine_->speaker.simulated) engine_->start_speaker(0, nullptr);
 }
