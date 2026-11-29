@@ -182,6 +182,9 @@ final class AppModel: ObservableObject {
     @Published var notice: String?
     /// PTT 的指令沒有成功、電台可能還按著發射時的警告（主視窗疊一條顯示，要使用者自己按掉，見 PTTWarningBanner）；平常是 nil。
     @Published var pttWarning: String?
+    @Published private(set) var pttTesting = false
+    @Published private(set) var pttTestStatus: String?
+    private var pttTestCancel: DispatchSemaphore?
     /// 發射模式的選單是否開著
     @Published var showModeMenu = false
 
@@ -396,6 +399,7 @@ final class AppModel: ObservableObject {
 
     /// app 結束前呼叫：停止輸出並放開 PTT（同步做完才回來）。
     func shutdown() {
+        finishPTTTestBeforeExit()
         txSession += 1
         txTimer?.invalidate()
         voicePath.stop()
@@ -417,6 +421,7 @@ final class AppModel: ObservableObject {
     /// 電台會空著發射到電腦醒來為止：所以正在發射的話立刻停止，而且等 PTT 真的放開了才回來
     /// （系統會等這個通知處理完才睡）。
     func systemWillSleep() {
+        finishPTTTestBeforeExit()
         guard txPhase != .idle else { return }
         failTransmit(L("電腦進入睡眠，已停止發射並放開 PTT"))
         pttQueue.sync {}   // 放開 PTT 排在這條佇列上，等它做完
@@ -427,6 +432,60 @@ final class AppModel: ObservableObject {
         DebugTap.log("警告：PTT 可能還按著（\(reason)）")
         AppModel.trace?("警告：PTT 可能還按著（\(reason)）")
         pttWarning = L("PTT 的指令沒有成功（%@），電台可能還在發射。請看一下電台；還在發射的話，直接用電台上的按鍵或開關停下來。", reason)
+    }
+
+    var canTestPTT: Bool {
+        live && (settings.pttMode == .cat || settings.pttMode == .rigctld)
+            && txPhase == .idle && !scheduleArmed && !pttTesting
+    }
+
+    func testPTT() {
+        guard canTestPTT else { return }
+        let driver = settings.makePTTDriver()
+        let externalDaemon = settings.pttMode == .rigctld
+        let cancel = DispatchSemaphore(value: 0)
+        pttTestCancel = cancel
+        pttTesting = true
+        pttTestStatus = L("正在測試 CAT PTT…")
+        pttQueue.async {
+            var failure: String?
+            var warning: String?
+            var cancelled = cancel.wait(timeout: .now()) == .success
+            if !cancelled {
+                do {
+                    try driver.key(true)
+                    cancelled = cancel.wait(timeout: .now() + .milliseconds(500)) == .success
+                } catch {
+                    failure = L("PTT 失敗：%@", error.localizedDescription)
+                    if (error as? PTTError)?.mayBeKeyed == true { warning = error.localizedDescription }
+                }
+                // 即使按下的回覆丟失，也要向同一台電台送放開。
+                do {
+                    // 自己啟動的 Hamlib 已在 driver 重試；外部 rigctld 則重新連線補送一次。
+                    do { try driver.key(false) } catch where externalDaemon { try driver.key(false) }
+                } catch {
+                    failure = L("放開 PTT 失敗：%@", error.localizedDescription)
+                    warning = error.localizedDescription
+                }
+            }
+            let result = failure ?? (cancelled ? L("測試已取消") : L("CAT PTT 測試成功，已放開"))
+            let releaseWarning = warning
+            DispatchQueue.main.async {
+                self.pttTestStatus = result
+                self.notice = result
+                if let releaseWarning { self.warnPTTMayBeKeyed(releaseWarning) }
+                self.pttTestCancel = nil
+                self.pttTesting = false
+            }
+        }
+    }
+
+    func cancelPTTTest() { pttTestCancel?.signal() }
+
+    private func finishPTTTestBeforeExit() {
+        guard pttTesting else { return }
+        cancelPTTTest()
+        pttQueue.sync {}
     }
 
     // MARK: - 裝置
@@ -1301,7 +1360,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 有來源畫面可以發射嗎？
-    var canTransmit: Bool { live && txPhase == .idle && (lastSourceRGB != nil || latestFrame.get().buffer != nil) }
+    var canTransmit: Bool { live && !pttTesting && txPhase == .idle && (lastSourceRGB != nil || latestFrame.get().buffer != nil) }
 
     // MARK: - 發射
     //
@@ -1330,7 +1389,7 @@ final class AppModel: ObservableObject {
 
     /// fromStart：來源是影片檔時先回到開頭再開始（定時發射用）；平常是從影片目前的位置接著播。
     func startTransmit(fromStart: Bool = false) {
-        guard live, txPhase == .idle, let mode = Modes.find(settings.txModeID) else { return }
+        guard live, !pttTesting, txPhase == .idle, let mode = Modes.find(settings.txModeID) else { return }
         guard !settings.callsign.isEmpty else {
             notice = L("還沒設定呼號，不能發射")
             return
@@ -1960,6 +2019,7 @@ final class AppModel: ObservableObject {
 
     /// 到時間了：把影片檔從頭發射一次。不能發射就跳過這一次。
     private func fireSchedule(_ label: String) {
+        if pttTesting { return skipSchedule(label, L("正在測試 CAT PTT…")) }
         guard txPhase == .idle else { return skipSchedule(label, L("正在發射")) }
         if let problem = scheduleProblem { return skipSchedule(label, problem) }
         if settings.scheduleSkipWhenBusy, receivingSomeone { return skipSchedule(label, L("正在收別人的畫面")) }
@@ -1989,6 +2049,10 @@ final class AppModel: ObservableObject {
         // 不應該發生（能不能發射上面都檢查過了）：真的沒有開始的話，把狀態收乾淨
         if txPhase == .idle { finishScheduledRun(failure: notice ?? L("沒有開始"), sent: 0) }
     }
+
+    var radioBusyForUpdate: Bool { txPhase != .idle || scheduledRun || pttTesting || pttWarning != nil || receivingSomeone || voiceRxSynced }
+    // 接收音訊裝置平時也會一直開著；有收到訊號時才延後。排程只在記憶體中，保留到使用者關閉。
+    var busyForUpdate: Bool { radioBusyForUpdate || scheduleArmed || exportingVideo }
 
     /// 頻率上有人正在送這個 app 的訊號：接收機現在同步著，或 3 秒內還同步著
     /// （連續送的時候，兩張之間同步會斷一下；只看這一瞬間的話，剛好落在空檔就會蓋到對方）。

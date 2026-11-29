@@ -603,10 +603,16 @@ void test_canvas(Check& c) {
     const std::shared_ptr<const CanvasLayer> bottom = CanvasLayer::make(CanvasStyle{"CQ BX4ACP", CanvasPosition::bottom});
     c.expect(bottom && bottom->last_row() == kImageHeight && bottom->first_row() > 36, "印在下緣");
     const std::shared_ptr<const CanvasLayer> wrapped = CanvasLayer::make(CanvasStyle{"CQ CQ DE BX4ACP K", CanvasPosition::top});
-    c.expect(wrapped && wrapped->lines().size() == 2 && wrapped->font_size() <= CanvasLayer::kWrappedMaximumFontSize && wrapped->last_row() > top->last_row(), "一行放不下的字拆成兩行");
-    const std::shared_ptr<const CanvasLayer> cut = CanvasLayer::make(CanvasStyle{"CQCQCQDEBX4ACPBX4ACPPSEKPSEK", CanvasPosition::top});
-    c.expect(cut && cut->lines().size() == 1 && cut->lines()[0].size() > 3 && cut->lines()[0].compare(cut->lines()[0].size() - 3, 3, "…") == 0 && cut->font_size() == CanvasLayer::kMinimumFontSize,
-             "用最小的字還放不下：截短，結尾是「…」");
+    c.expect(wrapped && wrapped->lines().size() == 2 && wrapped->font_size() <= CanvasLayer::kWrapBelowFontSize && wrapped->last_row() > top->last_row(), "一行放不下的字拆成兩行");
+    for (const std::string& sample : {std::string("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"), std::string("這是短波測試這是短波測試這是短波測試這是短波測試這是短波測試")}) {
+        for (PictureSize picture : {kStandardPicture, PictureSize{192, 144}, PictureSize{288, 216}}) {
+            const auto layer = CanvasLayer::make({sample, CanvasPosition::bottom}, picture);
+            std::string visible;
+            if (layer) for (const auto& line : layer->lines()) visible += line;
+            c.expect(layer && layer->lines().size() > 1 && visible == sample && layer->last_row() == picture.height,
+                     "沒有空白的文字也要完整換行：" + picture.text());
+        }
+    }
     c.expect(CanvasLayer::make(CanvasStyle{"   ", CanvasPosition::top}) == nullptr, "沒有字就沒有圖層");
     c.info("「CQ BX4ACP」字級 " + number(top->font_size(), 1) + "，字帶第 " + std::to_string(top->first_row()) + "–" + std::to_string(top->last_row() - 1) + " 列");
 }
@@ -829,6 +835,73 @@ void test_hamlib_ptt(Check& c) {
         }
     }
     c.info("Hamlib 的型號 " + std::to_string(models.size()) + " 個");
+}
+
+void test_cat_pulse(Check& c) {
+    for (const std::string scenario : {"success", "press-error", "release-error", "retry", "shutdown"}) {
+        net::LineServer server([scenario, first_release = true](const std::string& cmd) mutable {
+            if (scenario == "retry" && cmd == "T 0" && first_release) {
+                first_release = false;
+                return "RPRT -5\n";
+            }
+            return (scenario == "press-error" && cmd == "T 1") || (scenario == "release-error" && cmd == "T 0") ? "RPRT -5\n" : "RPRT 0\n";
+        });
+        c.expect(server.port() > 0, "假電台開在本機");
+        if (server.port() <= 0) return;
+        Settings settings = Settings::load("");
+        settings.callsign = "N0CALL";
+        settings.rig_host = "127.0.0.1";
+        settings.rig_port = std::to_string(server.port());
+        settings.ptt_mode = PTTMode::none;
+        App app(std::move(settings), true);
+        app.test_ptt();
+        c.expect(!app.ptt_testing, "VOX 不啟動 CAT 測試");
+        app.settings.ptt_mode = PTTMode::rigctld;
+        app.set_schedule_armed(true);
+        app.test_ptt();
+        c.expect(!app.ptt_testing, "定時發射已開時不啟動測試");
+        app.set_schedule_armed(false);
+        const double began = uptime_seconds();
+        if (scenario == "success") {
+            OffscreenUI screen(app, 1280, 1100, 1.0f);
+            if (!screen.ok()) return c.expect(false, screen.error());
+            screen.ui().show_settings = true;
+            screen.frames();
+            c.expect(screen.click("##testcatptt") && app.ptt_testing, "按設定內的 CAT 測試按鈕");
+        } else {
+            app.test_ptt();
+        }
+        app.test_ptt();
+        app.start_transmit();
+        c.expect(app.ptt_testing && app.tx_phase == App::TxPhase::idle, "測試中不允許重按或發射");
+        if (scenario == "shutdown") {
+            c.expect(demo::wait_until(&app, 2, [&] { return !server.received().empty(); }), "結束之前已按下");
+            app.shutdown();
+            c.expect(server.received() == std::vector<std::string>{"T 1", "T 0"}, "結束時等放開");
+        }
+        c.expect(demo::wait_until(&app, 3, [&] { return !app.ptt_testing; }), "短測應該結束");
+        std::vector<std::string> commands{"T 1", "T 0"};
+        if (scenario == "release-error" || scenario == "retry") commands.emplace_back("T 0");
+        c.expect(server.received() == commands, scenario + "：按下及放開的順序");
+        if (scenario == "success" || scenario == "retry") {
+            c.expect(app.ptt_test_status == L("CAT PTT 測試成功，已放開") && uptime_seconds() - began >= 0.49, "半秒後放開並回報成功");
+        } else if (scenario == "shutdown") {
+            c.expect(app.ptt_test_status == L("測試已取消"), "結束時回報取消");
+        } else {
+            c.expect(app.ptt_test_status && app.ptt_test_status->find("RPRT -5") != std::string::npos, "顯示電台錯誤");
+            c.expect(app.ptt_warning.has_value() == (scenario == "release-error"), "放開失敗才警告");
+        }
+    }
+    if (hamlib::installed()) {
+        Settings settings = Settings::load("");
+        settings.ptt_mode = PTTMode::cat;
+        settings.rig_model = 1;   // Hamlib Dummy，無序列埠
+        settings.serial_port.clear();
+        App app(std::move(settings), true);
+        app.test_ptt();
+        c.expect(demo::wait_until(&app, 10, [&] { return !app.ptt_testing; })
+                 && app.ptt_test_status == L("CAT PTT 測試成功，已放開"), "CAT 序列埠模式以 Hamlib 內建假電台完成測試");
+    }
 }
 
 void test_serial(Check& c) {
@@ -3732,6 +3805,7 @@ int run(const Options& options) {
         {"audio-output", "輸出佇列（模擬的裝置）", test_audio_output},
         {"net", "TCP 連線", test_net},
         {"rigctld", "rigctld 的 PTT", test_rigctld},
+        {"cat-pulse", "設定裡測試 CAT PTT", test_cat_pulse},
         {"hamlib-parse", "Hamlib 的型號清單與參數", test_hamlib_parse},
         {"process", "啟動別的程式、看門的程序", [&options](Check& c) { test_process(c, options); }},
         {"hamlib-ptt", "用 Hamlib 的假電台按 PTT", test_hamlib_ptt},

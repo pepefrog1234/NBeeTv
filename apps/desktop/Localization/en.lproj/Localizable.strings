@@ -42,3 +42,11 @@
 "喇叭" = "Speaker";
 "同時送語音時自己講話用" = "For speaking when sending voice too";
 "同時送語音時聽對方講話用" = "For hearing the other station when sending voice too";
+
+/* Desktop updater */
+"更新未完成：%@" = "Update incomplete: %@";
+"發現 NBeeTV %@。現在下載並安裝？驗證完成後會重新啟動，個人設定會保留。" = "NBeeTV %@ is available. Download and install it now? The app will restart after verification and keep your settings.";
+"下載並重新啟動" = "Download and Restart";
+"正在下載並驗證更新…" = "Downloading and verifying the update…";
+"新版未能啟動，將繼續使用原本的版本。" = "The update could not start. The previous version will reopen.";
+"需要系統工具 %@ 才能更新。安裝後請再檢查一次。" = "Updating requires the system tool %@. Install it and check again.";

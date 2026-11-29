@@ -6,8 +6,8 @@ import SwiftUI
 /// 名稱與識別碼不同，設定與系統的權限也就各存各的（見 CMakeLists.txt 的 NBTV_MACOS_SECOND_APP）。
 /// 視窗上的名稱取自 bundle，才看得出眼前這個視窗是哪一個 app 的。
 enum AppIdentity {
-    /// 顯示在主視窗頂列的名稱：「短波 NBTV」或「短波 NBTV 2」
-    static let name = L10n.appName ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "短波 NBTV"
+    static let name = L10n.appName ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "NBeeTV"
+    static let windowTitle = "\(name) \(NBTV.version)"
     /// 第二個 app 才有的編號（「2」）；一般的 app 沒有
     static let instance = Bundle.main.object(forInfoDictionaryKey: "NBTVInstance") as? String
     /// 設定視窗的標題：第二個 app 要標明是誰的設定
@@ -51,6 +51,7 @@ struct NBTVApp: App {
     static let titleBar = TitlebarMetrics.titleBarHeight
 
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var updater = AppUpdater()
     @StateObject private var model: AppModel
 
     init() {
@@ -60,7 +61,7 @@ struct NBTVApp: App {
     }
 
     var body: some Scene {
-        Window(AppIdentity.name, id: "main") {
+        Window(AppIdentity.windowTitle, id: "main") {
             // 內容會延伸到標題列底下（標題列高 titleBar），所以排版區的高度要扣掉它，
             // 整個視窗才是版面稿的 1280×840；最小可以縮到 1100×820。
             MainWindowView()
@@ -72,11 +73,15 @@ struct NBTVApp: App {
                 .onAppear {
                     model.start()
                     DebugOptions.run(model)
+                    updater.start(model)
                 }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 840)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button(L("檢查更新…")) { updater.check(userInitiated: true) }
+            }
             CommandGroup(replacing: .appSettings) { OpenSettingsCommand() }
         }
 

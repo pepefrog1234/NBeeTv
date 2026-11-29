@@ -5,6 +5,8 @@ enable_language(Swift)
 set(NBTV_APP_SOURCES
   Sources/main.swift
   Sources/NBTVApp.swift
+  Sources/AppUpdater.swift
+  Sources/UpdateInstaller.swift
   Sources/AppModel.swift
   Sources/RadioEngine.swift
   Sources/CoreBridge.swift
@@ -108,7 +110,7 @@ set_target_properties(nbtv_mac PROPERTIES
   Swift_MODULE_NAME "NBTVApp"
   Swift_LANGUAGE_VERSION 5
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
-  MACOSX_BUNDLE_BUNDLE_NAME "NBTV"
+  MACOSX_BUNDLE_BUNDLE_NAME "NBeeTV"
   MACOSX_BUNDLE_GUI_IDENTIFIER "tw.hf-nbtv.mac"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
   MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
@@ -159,8 +161,8 @@ if(NBTV_MACOS_SECOND_APP)
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${NBTV_APP2_DIR}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_BUNDLE_DIR:nbtv_mac>" "${NBTV_APP2_DIR}"
     COMMAND plutil -replace CFBundleIdentifier -string "tw.hf-nbtv.mac2" "${NBTV_APP2_PLIST}"
-    COMMAND plutil -replace CFBundleName -string "NBTV 2" "${NBTV_APP2_PLIST}"
-    COMMAND plutil -replace CFBundleDisplayName -string "HF NBTV 2" "${NBTV_APP2_PLIST}"
+    COMMAND plutil -replace CFBundleName -string "NBeeTV 2" "${NBTV_APP2_PLIST}"
+    COMMAND plutil -replace CFBundleDisplayName -string "NBeeTV 2" "${NBTV_APP2_PLIST}"
     COMMAND plutil -replace NBTVInstance -string "2" "${NBTV_APP2_PLIST}"
     # 各語言的名稱在 InfoPlist.strings 裡：每一份都在後面加上「 2」。plutil 不能把檔案寫回原來「"鍵" = "值";」的格式，
     # 所以先轉成 XML 再改（.strings 是 XML 的格式系統照樣讀得懂）

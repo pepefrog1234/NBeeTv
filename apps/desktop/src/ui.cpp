@@ -632,6 +632,29 @@ void UI::draw(float width, float height) {
     draw_save_video_menu();
     draw_settings();
     ImGui::End();
+    if (!update_offer.empty() && !show_settings) draw_update_offer(width, height);
+}
+
+void UI::draw_update_offer(float width, float height) {
+    const float w = std::min(S(480), width - S(36)), pad = S(16);
+    const std::string body = LF("發現 NBeeTV %@。現在下載並安裝？驗證完成後會重新啟動，個人設定會保留。", {update_offer});
+    const float body_height = paragraph_height(regular_, 14, body, w - 2 * pad);
+    const float h = S(94) + body_height;
+    ImGui::SetNextWindowPos(ImVec2(S(20), height - S(42) - h));
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, kBar);
+    ImGui::Begin("##updateoffer", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
+    const ImVec2 pos = ImGui::GetWindowPos();
+    auto* dl = ImGui::GetWindowDrawList();
+    text(dl, bold_, 14, pos.x + pad, pos.y + S(10), kText, L("軟體更新"));
+    paragraph(dl, regular_, 14, pos.x + pad, pos.y + S(36), w - 2 * pad, kText, body);
+    const float row = pos.y + h - S(42), gap = S(10);
+    const float bw = (w - 2 * pad - gap) / 2;
+    if (button("##updatelater", {pos.x + pad, row, bw, S(30)}, L("稍後"))) update_choice = false;
+    if (button("##updatenow", {pos.x + pad + bw + gap, row, bw, S(30)}, L("下載並重新啟動"))) update_choice = true;
+    ImGui::End();
+    ImGui::PopStyleColor();
 }
 
 void UI::draw_top_bar(const Rect& rect) {
@@ -639,7 +662,7 @@ void UI::draw_top_bar(const Rect& rect) {
     dl->AddRectFilled(ImVec2(rect.x, rect.y), ImVec2(rect.right(), rect.bottom()), kBar);
     dl->AddLine(ImVec2(rect.x, rect.bottom() - 0.5f), ImVec2(rect.right(), rect.bottom() - 0.5f), kBarBorder);
     const float cy = rect.y + rect.h / 2;
-    text(dl, bold_, 14.5f, rect.x + S(20), cy - S(9.5f), kText, L("短波 NBTV"));
+    text(dl, bold_, 14.5f, rect.x + S(20), cy - S(9.5f), kText, window_title());
 
     // 中間的狀態：接收中／準備發射／發射中
     std::string state, detail;
@@ -1715,6 +1738,14 @@ void UI::draw_settings() {
     dl->AddLine(ImVec2(origin.x, y + S(44)), ImVec2(origin.x + w, y + S(44)), kBarBorder);
     const std::string title = L("設定");
     text(dl, bold_, 13.5f, origin.x + (w - text_width(bold_, 13.5f, title)) / 2, y + S(13), kText, title);
+    if (show_update_check) {
+        const std::string check = L("檢查更新…");
+        const float button_width = std::min(w * 0.40f, text_width(bold_, 13, check) + S(22));
+        if (button("##checkupdates", {origin.x + S(10), y + S(7), button_width, S(30)}, check)) {
+            want_update_check = true;
+            show_settings = false;
+        }
+    }
     const Rect close{origin.x + w - S(40), y + S(8), S(28), S(28)};
     note_hit("##closesettings", close);
     ImGui::SetCursorScreenPos(ImVec2(close.x, close.y));
@@ -1808,8 +1839,14 @@ void UI::draw_settings() {
     section(L("PTT 控制"));
     {
         const float radio_h = S(31);
-        const float top = card(S(12) + radio_h * 4 + S(8) + row_h * 4);
+        const bool cat = settings.ptt_mode == PTTMode::cat || settings.ptt_mode == PTTMode::rigctld;
+        const std::string pulse_hint = !app_.ptt_testing && (app_.tx_phase != App::TxPhase::idle || app_.schedule_armed)
+            ? L("請先停止發射並關閉定時發射") : app_.ptt_test_status.value_or(L("按下 PTT 半秒後自動放開"));
+        const float hint_w = field_x - left - S(24);
+        const float pulse_h = std::max(row_h, regular_->CalcTextSizeA(S(12), FLT_MAX, hint_w, pulse_hint.c_str()).y + S(20));
+        const float top = card(S(12) + radio_h * 4 + S(8) + row_h * 4 + (cat ? pulse_h : 0));
         float ry = top + S(12);
+        ImGui::BeginDisabled(app_.ptt_testing);
         const std::pair<PTTMode, std::string> choices[] = {{PTTMode::none, L("不控制，使用電台的 VOX")}, {PTTMode::serial, L("序列埠的 RTS 或 DTR")},
                                                            {PTTMode::cat, L("電台的 CAT 指令（經序列埠，由 Hamlib 翻譯）")}, {PTTMode::rigctld, L("Hamlib rigctld（TCP）")}};
         for (const auto& [mode, label] : choices) {
@@ -1906,6 +1943,14 @@ void UI::draw_settings() {
             input_text("##rigport", Rect{left + inner - S(14) - port_w, ry + field_y, port_w, S(32)}, settings.rig_port, "4532", true, false, 5);
         }
         ry += row_h;
+        ImGui::EndDisabled();
+        if (cat) {
+            divider(ry);
+            dl->AddText(regular_, S(12), ImVec2(left + S(14), ry + S(10)), kSecondary, pulse_hint.c_str(), nullptr, hint_w);
+            if (button("##testcatptt", Rect{field_x, ry + field_y, field_w, S(32)}, L("測試 CAT PTT"), app_.can_test_ptt()))
+                app_.test_ptt();
+            ry += pulse_h;
+        }
         y = ry + S(16);
     }
 
@@ -1945,7 +1990,10 @@ void UI::draw_settings() {
 
     ImGui::SetCursorScreenPos(origin);
     ImGui::Dummy(ImVec2(w - S(12), y - origin.y));
-    if (!show_settings) ImGui::CloseCurrentPopup();
+    if (!show_settings) {
+        app_.cancel_ptt_test();
+        ImGui::CloseCurrentPopup();
+    }
     ImGui::EndPopup();
 }
 

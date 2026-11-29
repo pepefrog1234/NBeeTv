@@ -19,7 +19,7 @@ struct CanvasStyle: Equatable {
 /// 算好的圖層。建立之後不會再改，可以在任何佇列上使用。
 final class CanvasLayer {
     let style: CanvasStyle
-    /// 實際排出來的幾行字（太長時拆成兩行；再放不下的那一行結尾是「…」）
+    /// 圖片上實際印出的各行文字
     let lines: [String]
     /// 這一層是給多大的畫面用的
     let size: PictureSize
@@ -29,13 +29,11 @@ final class CanvasLayer {
     let rows: Range<Int>
     private let pixels: [UInt8]   // 和畫面一樣大的 RGBA，顏色已經乘過透明度；字帶以外是全透明
 
-    /// 一張畫面只有 96×72（大的也只有 192×144），還要經過很省頻寬的編碼，字太小對方看不出來：盡量大，放不下才縮，再放不下就拆成兩行。
+    /// 字級與留白均以 96×72 的畫面座標量度。
     static let maximumFontSize: CGFloat = 18
     static let minimumFontSize: CGFloat = 9
-    /// 一行放得下、但字得縮到比這個還小的時候，改排成兩行
+    /// 單行字低於這個大小就換行
     static let wrapBelowFontSize: CGFloat = 12
-    /// 排成兩行時字最大到這裡：再大的話，字帶會蓋掉快一半的畫面（兩行 12 的字帶約 26 列，是畫面的三分之一多一點）
-    static let wrappedMaximumFontSize: CGFloat = 12
     static let sideMargin: CGFloat = 3
     private static let padding: CGFloat = 3       // 字帶上下的留白
     private static let lineGap: CGFloat = 2
@@ -53,28 +51,27 @@ final class CanvasLayer {
         let pixelWidth = picture.width, pixelHeight = picture.height
         let available = CGFloat(width) - 2 * CanvasLayer.sideMargin
 
-        // 1. 決定排成幾行、字多大
-        var chosen = [text]
-        var size = CanvasLayer.fit([text], width: available)
-        if size ?? 0 < CanvasLayer.wrapBelowFontSize, let split = CanvasLayer.splitInTwo(text) {
-            let twoLineSize = CanvasLayer.fit(split, width: available, maximum: CanvasLayer.wrappedMaximumFontSize)
-            if let twoLineSize, twoLineSize > (size ?? 0) {
-                chosen = split
-                size = twoLineSize
-            }
+        // 短字串維持原有的單行字級。長字串先換行，整個字帶太高時才再縮小。
+        var fontSize = CanvasLayer.maximumFontSize
+        var font = CanvasLayer.font(fontSize)
+        while fontSize > CanvasLayer.wrapBelowFontSize && CanvasLayer.ink(text, font: font).width > available {
+            fontSize -= 0.5
+            font = CanvasLayer.font(fontSize)
         }
-        let fontSize = size ?? CanvasLayer.minimumFontSize
-        let font = CanvasLayer.font(fontSize)
-        // 用最小的字還是放不下：截短，結尾補「…」
-        var typeset = chosen.map { CanvasLayer.line($0, font: font) }
-        if size == nil {
-            let ellipsis = CanvasLayer.line("…", font: font)
-            typeset = typeset.map { CTLineCreateTruncatedLine($0, Double(available), .end, ellipsis) ?? $0 }
+        var chosen = [String]()
+        var typeset = [CTLine]()
+        var inks = [CGRect]()
+        var inkHeight: CGFloat = 0
+        while true {
+            chosen = CanvasLayer.wrap(text, width: available, font: font)
+            guard !chosen.isEmpty else { return nil }
+            typeset = chosen.map { CanvasLayer.line($0, font: font) }
+            inks = typeset.map { CTLineGetBoundsWithOptions($0, .useGlyphPathBounds) }
+            inkHeight = inks.reduce(0) { $0 + ceil($1.height) } + CGFloat(inks.count - 1) * CanvasLayer.lineGap
+            if inkHeight + 2 * CanvasLayer.padding <= CGFloat(height) || fontSize <= CanvasLayer.minimumFontSize { break }
+            fontSize -= 0.5
+            font = CanvasLayer.font(fontSize)
         }
-
-        // 2. 每一行實際有墨的範圍（相對於基線）：字帶只留這麼高，不浪費畫面
-        let inks = typeset.map { CTLineGetBoundsWithOptions($0, .useGlyphPathBounds) }
-        let inkHeight = inks.reduce(0) { $0 + ceil($1.height) } + CGFloat(inks.count - 1) * CanvasLayer.lineGap
         let band = min(CGFloat(height), ceil(inkHeight + 2 * CanvasLayer.padding))
 
         // 3. 畫在透明的底上。CoreGraphics 的 y 軸朝上；記憶體裡的第一列是畫面的最上面那一列。
@@ -142,32 +139,29 @@ final class CanvasLayer {
         return CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, text as CFString, attributes as CFDictionary))
     }
 
-    /// 每一行都放得進 width 的最大字級（從 maximum 起每次縮半點）；用最小的字還放不下時回傳 nil。
-    private static func fit(_ lines: [String], width: CGFloat, maximum: CGFloat = maximumFontSize) -> CGFloat? {
-        var size = maximum
-        while size >= minimumFontSize {
-            let font = font(size)
-            let widest = lines.map { CTLineGetBoundsWithOptions(line($0, font: font), .useGlyphPathBounds).width }.max() ?? 0
-            if widest <= width { return size }
-            size -= 0.5
-        }
-        return nil
+    private static func ink(_ text: String, font: CTFont) -> CGRect {
+        CTLineGetBoundsWithOptions(line(text, font: font), .useGlyphPathBounds)
     }
 
-    /// 在某個空白處拆成兩行，讓比較長的那一行愈短愈好。沒有空白可以拆時回傳 nil。
-    private static func splitInTwo(_ text: String) -> [String]? {
-        let words = text.split(separator: " ").map(String.init)
-        guard words.count >= 2 else { return nil }
-        var best: [String]?
-        var bestLength = Int.max
-        for cut in 1..<words.count {
-            let first = words[..<cut].joined(separator: " "), second = words[cut...].joined(separator: " ")
-            let longer = max(first.count, second.count)
-            if longer < bestLength {
-                bestLength = longer
-                best = [first, second]
+    /// 優先在詞間空白換行；無空白的中文字或連續呼號則依實際字寬逐字換行。
+    private static func wrap(_ text: String, width: CGFloat, font: CTFont) -> [String] {
+        var lines = [String]()
+        for paragraph in text.split(whereSeparator: { $0.isNewline }) {
+            var rest = paragraph.drop(while: { $0.isWhitespace })
+            while !rest.isEmpty {
+                var end = rest.startIndex
+                var lastSpace: String.Index?
+                while end < rest.endIndex {
+                    let next = rest.index(after: end)
+                    if ink(String(rest[..<next]), font: font).width > width && end > rest.startIndex { break }
+                    if rest[end].isWhitespace { lastSpace = end }
+                    end = next
+                }
+                let cut = end < rest.endIndex ? (lastSpace ?? end) : end
+                lines.append(String(rest[..<cut]).trimmingCharacters(in: .whitespaces))
+                rest = rest[cut...].drop(while: { $0.isWhitespace })
             }
         }
-        return best
+        return lines
     }
 }

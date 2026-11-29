@@ -1,5 +1,5 @@
 // 畫布：疊在送出畫面上的一層字（例如「CQ BX4ACP」），發射前印在每一張畫面上。排法照 macOS 版的 Canvas.swift：
-// 字盡量大（最大 18），放不下才縮，縮到 12 以下還放不下就在空白處拆成兩行，再放不下的結尾截成「…」。
+// 字盡量大（最大 18），放不下才縮，單行低於 12 就依可用寬度換行，優先在空白處換行。
 // 字帶的樣子只跟文字、位置與畫面的大小有關，所以先算好一張圖層，之後每一張畫面疊上去就好。
 // 排版一律照 96×72 來算（字級、留白都是這個大小上的像素）；畫面是 192×144 的模式整個放大兩倍，
 // 字帶佔畫面的比例相同，字的筆畫細一倍。
@@ -34,10 +34,8 @@ class CanvasLayer {
 public:
     static constexpr float kMaximumFontSize = 18;
     static constexpr float kMinimumFontSize = 9;
-    /// 一行放得下、但字得縮到比這個還小的時候，改排成兩行
+    /// 單行字低於這個大小就換行
     static constexpr float kWrapBelowFontSize = 12;
-    /// 排成兩行時字最大到這裡：再大的話，字帶會蓋掉快一半的畫面
-    static constexpr float kWrappedMaximumFontSize = 12;
     static constexpr int kMaximumCharacters = 40;
 
     /// 畫布用的字型（依序找字）。程式開始時設定一次。
@@ -53,7 +51,7 @@ public:
     const CanvasStyle& style() const { return style_; }
     /// 這一層是給多大的畫面用的
     PictureSize size() const { return size_; }
-    /// 實際排出來的幾行字（太長時拆成兩行；再放不下的那一行結尾是「…」）
+    /// 圖片上實際印出的各行文字
     const std::vector<std::string>& lines() const { return lines_; }
     /// 字的大小（96×72 的畫面上一點就是一個像素，192×144 的是兩個）
     float font_size() const { return font_size_; }

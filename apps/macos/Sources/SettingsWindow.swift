@@ -15,15 +15,16 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(Theme.barBorder).frame(height: 1)
-            VStack(alignment: .leading, spacing: 18) {
-                section(L("電台")) { station }
-                section(L("音訊")) { audio }
-                section(L("PTT 控制")) { ptt }
-                section(L("顯示")) { display }
-                Spacer(minLength: 0)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    section(L("電台")) { station }
+                    section(L("音訊")) { audio }
+                    section(L("PTT 控制")) { ptt.disabled(model.pttTesting) }
+                    section(L("顯示")) { display }
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
         }
         .frame(width: 560)
         .frame(minHeight: height, maxHeight: .infinity, alignment: .top)
@@ -32,6 +33,7 @@ struct SettingsView: View {
         .background(Theme.background)
         .environment(\.colorScheme, .dark)
         .onAppear { model.refreshDevices() }
+        .onDisappear { model.cancelPTTTest() }
     }
 
     /// 頂列的高度
@@ -216,6 +218,20 @@ struct SettingsView: View {
                 field(Binding(get: { settings.rigPort }, set: { settings.rigPort = $0.filter(\.isNumber) }),
                       width: 64, font: Theme.mono(12), label: L("rigctld 連接埠"))
             }
+        }
+        if settings.pttMode == .cat || settings.pttMode == .rigctld {
+            HStack(spacing: 12) {
+                Text(!model.pttTesting && (model.txPhase != .idle || model.scheduleArmed)
+                     ? L("請先停止發射並關閉定時發射") : model.pttTestStatus ?? L("按下 PTT 半秒後自動放開"))
+                    .font(Theme.ui(12)).foregroundColor(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button(L("測試 CAT PTT")) { model.testPTT() }
+                    .buttonStyle(SmallButtonStyle(enabled: model.canTestPTT))
+                    .disabled(!model.canTestPTT)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .overlay(alignment: .top) { Rectangle().fill(Theme.separator).frame(height: 1) }
         }
     }
 

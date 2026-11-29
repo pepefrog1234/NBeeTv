@@ -10,7 +10,11 @@ import SwiftUI
 signal(SIGPIPE, SIG_IGN)
 
 let arguments = CommandLine.arguments
-if let index = arguments.firstIndex(of: "--snapshot"), index + 1 < arguments.count {
+if arguments.count == 4, arguments[1] == "--recover-first-update" {
+    guard let path = StagedMacUpdate.recoverFirstInstall(URL(fileURLWithPath: arguments[2]), installedObject: arguments[3]) else { exit(1) }
+    print(path.path)
+    exit(0)
+} else if let index = arguments.firstIndex(of: "--snapshot"), index + 1 < arguments.count {
     exit(SnapshotRunner.run(outputDirectory: arguments[index + 1]))
 } else if arguments.contains("--selftest") {
     exit(SelfTest.run(arguments: arguments))

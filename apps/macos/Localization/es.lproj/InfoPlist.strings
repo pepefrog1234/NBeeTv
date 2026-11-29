@@ -1,5 +1,5 @@
 // 系統顯示的文字：app 的名稱，以及詢問相機、麥克風權限時說明用途的那一句。
 
-"CFBundleDisplayName" = "NBTV en HF";
+"CFBundleDisplayName" = "NBeeTV";
 "NSCameraUsageDescription" = "Si eliges la cámara como fuente de transmisión, NBTV captura cada imagen y la ajusta a la resolución del modo seleccionado.";
 "NSMicrophoneUsageDescription" = "NBTV usa el audio de tu equipo de radio para decodificar las señales recibidas. Si activas la transmisión simultánea de voz, usa el micrófono para transmitir tu voz junto con las imágenes.";

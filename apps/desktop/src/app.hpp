@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <set>
@@ -147,6 +148,8 @@ public:
     std::optional<std::string> notice;
     /// PTT 的指令沒有成功、電台可能還按著發射時的警告（主視窗疊一條顯示，要使用者自己按掉）。
     std::optional<std::string> ptt_warning;
+    bool ptt_testing = false;
+    std::optional<std::string> ptt_test_status;
     bool show_mode_menu = false;
 
     /// 開發用：重要的流程轉折會經由它印出來。
@@ -242,6 +245,9 @@ public:
     Picture apply_canvas(const Picture& picture);
     /// 有來源畫面可以發射嗎？
     bool can_transmit() const;
+    bool can_test_ptt() const;
+    void test_ptt();
+    void cancel_ptt_test();
 
     // ---- 發射
     void toggle_transmit();
@@ -435,6 +441,7 @@ private:
 
     // 發射流程
     std::shared_ptr<PTTDriver> ptt_driver_;
+    std::optional<std::promise<void>> ptt_test_cancel_;
     std::deque<OnAirFrame> on_air_;
     int tx_session_ = 0;            // 每次開始或結束發射就加一；晚到的非同步結果靠它認出自己已經過期
     std::int64_t tx_lead_ = 0;      // 開頭的靜音（等電台切到發射）

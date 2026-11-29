@@ -14,6 +14,11 @@
 
 namespace nbtvgui {
 
+inline const std::string& window_title() {
+    static const std::string title = std::string("NBeeTV ") + nbtv_version_string();
+    return title;
+}
+
 inline constexpr int kImageWidth = NBTV_IMAGE_WIDTH;     // 標準的畫面大小（模式 11–14）
 inline constexpr int kImageHeight = NBTV_IMAGE_HEIGHT;
 inline constexpr int kRgbBytes = NBTV_IMAGE_RGB_BYTES;

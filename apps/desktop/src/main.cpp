@@ -42,6 +42,7 @@
 #include "startup.hpp"
 #include "tasks.hpp"
 #include "ui.hpp"
+#include "update.hpp"
 
 namespace {
 
@@ -56,6 +57,7 @@ struct Options {
     std::string language;
     std::string settings_path;
     std::string work_directory;
+    std::string update_handoff;
     std::optional<double> quit_after;
 };
 
@@ -111,7 +113,7 @@ struct Loop {
     std::vector<std::string> dropped;   // 拖進視窗、還沒處理的檔案（一次拖好幾個時要先收齊）
     double dropped_at = 0;              // 最近一個是什麼時候收到的
 
-    /// 照設定（或系統）的語言設定介面的語言、載入字型、改視窗的標題。
+    /// 照設定（或系統）的語言設定介面的語言、載入字型。
     void apply_language() {
         applied_language = app->settings.language;
         std::string language = applied_language.empty() ? i18n::system_language() : applied_language;
@@ -125,7 +127,6 @@ struct Loop {
             language_fallback = true;
             app->notice = L("找不到中文、日文的字型，介面改用英文顯示（可以安裝 Noto Sans CJK 這類字型）");
         }
-        if (window != nullptr) SDL_SetWindowTitle(window, L("短波 NBTV").c_str());
     }
 
     /// 做一圈：把別的執行緒交回來的事做完、推進收發的流程、畫一格。
@@ -174,12 +175,12 @@ bool SDLCALL expose_watch(void* userdata, SDL_Event* event) {
 
 int fatal(const std::string& text) {
     log::line("nbtv-gui：" + text);
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "NBeeTv", text.c_str(), nullptr);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, window_title().c_str(), text.c_str(), nullptr);
     return 1;
 }
 
-int run_window(const Options& options) {
-    SDL_SetAppMetadata("NBeeTv", nbtv_version_string(), "tw.yakumo.nbeetv");
+int run_window(const Options& options, bool check_updates, std::string& restart_version) {
+    SDL_SetAppMetadata("NBeeTV", nbtv_version_string(), "tw.yakumo.nbeetv");
     if (!SDL_Init(SDL_INIT_VIDEO)) return fatal(std::string("SDL_Init: ") + SDL_GetError());
 
     Loop loop;
@@ -220,7 +221,7 @@ int run_window(const Options& options) {
         width = std::min(width, usable.w - 16);
         height = std::min(height, usable.h - 48);
     }
-    loop.window = SDL_CreateWindow("NBeeTv", width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+    loop.window = SDL_CreateWindow(window_title().c_str(), width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (loop.window == nullptr) return fatal(std::string("SDL_CreateWindow: ") + SDL_GetError());
     loop.renderer = SDL_CreateRenderer(loop.window, nullptr);
     if (loop.renderer == nullptr) loop.renderer = SDL_CreateRenderer(loop.window, SDL_SOFTWARE_RENDERER);
@@ -246,9 +247,19 @@ int run_window(const Options& options) {
     });
     SDL_AddEventWatch(expose_watch, &loop);
 
-    app.start();
-    if (!audio_problem.empty()) app.notice = LF("音訊的子系統起不來：%@", {audio_problem});
-    SDL_ShowWindow(loop.window);
+    // The original launcher has released the devices. Claim its request before opening any
+    // devices, so a slow child whose launch timed out cannot interrupt the fallback GUI.
+    const bool can_start = options.update_handoff.empty() || updates::acknowledge(options.update_handoff);
+    if (can_start) {
+        app.start();
+        if (!audio_problem.empty()) app.notice = LF("音訊的子系統起不來：%@", {audio_problem});
+        SDL_ShowWindow(loop.window);
+    } else {
+        loop.running = false;
+    }
+    auto update = std::make_unique<updates::Check>();
+    loop.ui->show_update_check = check_updates;
+    if (loop.running && check_updates) update->start(nbtv_version_string());
     loop.started = uptime_seconds();
     loop.last_input = loop.started;
     log::line(std::string("nbtv-gui：視窗 ") + std::to_string(width) + "×" + std::to_string(height) + "，放大 " + std::to_string(loop.scale) + "，繪圖 " +
@@ -287,6 +298,20 @@ int run_window(const Options& options) {
         }
         if (options.quit_after && now - loop.started > *options.quit_after) loop.running = false;
         loop.step();
+        const bool idle = !app.synced && app.tx_phase == App::TxPhase::idle && !app.ptt_testing && !app.ptt_warning &&
+                          !app.schedule_armed && !app.scheduled_run && !app.exporting_video;
+        if (loop.ui->want_update_check) {
+            loop.ui->want_update_check = false;
+            app.notice = L("正在檢查最新正式版本…");
+            update->start(nbtv_version_string(), true);
+        }
+        const auto choice = loop.ui->update_choice;
+        loop.ui->update_choice.reset();
+        if (loop.running && update->tick(idle, choice, app.notice)) {
+            restart_version = update->ready();
+            loop.running = false;
+        }
+        loop.ui->update_offer = idle && update->offering() ? update->ready() : "";
     }
 
     // 結束：停止輸出、放開 PTT（同步做完）、存設定
@@ -300,7 +325,8 @@ int run_window(const Options& options) {
         }
     }
     SDL_RemoveEventWatch(expose_watch, &loop);
-    app.shutdown();
+    update.reset();
+    if (can_start) app.shutdown();
     MainQueue::shared().set_waker(nullptr);
     log::line("nbtv-gui：結束，開了 " + std::to_string(seconds) + " 秒，畫了 " + std::to_string(loop.frames) + " 格");
     loop.ui.reset();
@@ -369,6 +395,7 @@ int main(int argc, char** argv) {
         else if (arg == "--only") options.only = value();
         else if (arg == "--lang") options.language = value();
         else if (arg == "--settings") options.settings_path = value();
+        else if (arg == "--update-handoff") options.update_handoff = value();
         else if (arg == "--work") options.work_directory = value();
         else if (arg == "--report") {
             log::report_path() = value();
@@ -418,5 +445,18 @@ int main(int argc, char** argv) {
     case Options::Mode::window:
         break;
     }
-    return run_window(options);
+    const bool check_updates = !options.demo && !options.quit_after && !nbtvgui::updates::platform().empty();
+    std::vector<std::string> forwarded = args;
+    if (!options.update_handoff.empty()) {
+        const auto flag = std::find(forwarded.begin(), forwarded.end(), "--update-handoff");
+        if (flag != forwarded.end() && flag + 1 != forwarded.end()) forwarded.erase(flag, flag + 2);
+    } else if (check_updates && nbtvgui::updates::redirect(forwarded)) {
+        return 0;
+    }
+    std::string restart;
+    const int result = run_window(options, check_updates, restart);
+    if (result || restart.empty() || nbtvgui::updates::activate(restart, forwarded)) return result;
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, nbtvgui::L("軟體更新").c_str(), nbtvgui::L("新版未能啟動，將繼續使用原本的版本。").c_str(), nullptr);
+    options.update_handoff.clear();
+    return run_window(options, false, restart);
 }

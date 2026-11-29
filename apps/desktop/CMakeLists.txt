@@ -100,6 +100,7 @@ const int kEmbeddedImageCount = 3;
 # 大部分的句子直接沿用 macOS 版的（apps/macos/Localization）；桌面版自己多出來或說法不同的在 Localization/。
 set(NBTV_DESKTOP_SOURCES
   src/main.cpp
+  src/update.cpp
   src/i18n.cpp
   src/core_bridge.cpp
   src/audio.cpp
@@ -123,6 +124,7 @@ set(NBTV_DESKTOP_SOURCES
 )
 set(NBTV_DESKTOP_HEADERS
   src/i18n.hpp
+  src/update.hpp
   src/tasks.hpp
   src/log.hpp
   src/core_bridge.hpp
@@ -231,4 +233,20 @@ if(NBTV_DESKTOP_BUNDLED_FFMPEG)
   install(PROGRAMS "${NBTV_FFMPEG_EXECUTABLE}" DESTINATION "${NBTV_INSTALL_BINDIR}")
   install(FILES "${NBTV_FFMPEG_DIR}/FFMPEG-LICENSE.txt" DESTINATION "${NBTV_INSTALL_DOCDIR}")
   message(STATUS "nbtv-gui: the package will include ${NBTV_FFMPEG_EXECUTABLE}")
+endif()
+
+# Exercise update packages entirely offline, including executable validation and restart handoff.
+if(NBTV_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_executable(nbtv_test_update tests/update_driver.cpp src/update.cpp src/i18n.cpp "${NBTV_DESKTOP_STRINGS_CPP}")
+    target_include_directories(nbtv_test_update PRIVATE src)
+    target_compile_features(nbtv_test_update PRIVATE cxx_std_20)
+    target_link_libraries(nbtv_test_update PRIVATE nbtvcore SDL3::SDL3 Threads::Threads)
+    if(WIN32)
+      target_compile_definitions(nbtv_test_update PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME desktop_update COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_update.py"
+             "$<TARGET_FILE:nbtv_test_update>" "$<TARGET_FILE:nbtv-gui>")
+  endif()
 endif()

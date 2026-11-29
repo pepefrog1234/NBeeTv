@@ -340,6 +340,7 @@ App::App(Settings initial, bool live_) : settings(std::move(initial)), live(live
 }
 
 App::~App() {
+    cancel_ptt_test();
     *alive_ = false;
     // 先讓各條執行緒把手上的工作做完再結束：它們的工作會用到下面還沒解構的成員
     io_worker_.reset();
@@ -372,6 +373,10 @@ void App::start() {
 }
 
 void App::shutdown() {
+    if (ptt_testing) {
+        cancel_ptt_test();
+        ptt_worker_->sync([] {});
+    }
     ++tx_session_;
     if (engine_) engine_->voice_path.stop();
     if (engine_) engine_->output.stop();
@@ -1403,8 +1408,55 @@ void App::capture_source_frame(std::function<void(SourceCapture)> completion) {
 }
 
 bool App::can_transmit() const {
+    if (ptt_testing) return false;
     if (demo_source_ready) return tx_phase == TxPhase::idle;
     return live && tx_phase == TxPhase::idle && (last_source_rgb_.has_value() || latest_frame_ != nullptr);
+}
+
+bool App::can_test_ptt() const {
+    return live && (settings.ptt_mode == PTTMode::cat || settings.ptt_mode == PTTMode::rigctld)
+        && tx_phase == TxPhase::idle && !schedule_armed && !ptt_testing;
+}
+
+void App::test_ptt() {
+    if (!can_test_ptt()) return;
+    const std::shared_ptr<PTTDriver> driver = settings.make_ptt_driver();
+    const bool external_daemon = settings.ptt_mode == PTTMode::rigctld;
+    const std::shared_future<void> cancel = ptt_test_cancel_.emplace().get_future().share();
+    ptt_testing = true;
+    ptt_test_status = L("正在測試 CAT PTT…");
+    ptt_worker_->post([this, driver, cancel, external_daemon] {
+        std::optional<std::string> failure, warning;
+        bool cancelled = cancel.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready;
+        if (!cancelled) {
+            if (const PTTResult error = driver->key(true)) {
+                failure = LF("PTT 失敗：%@", {error->message});
+                if (error->may_be_keyed) warning = error->message;
+            } else {
+                cancelled = cancel.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready;
+            }
+            // 按下可能已經送到但沒有收到回覆，所以失敗也送放開。
+            PTTResult release_error = driver->key(false);
+            if (release_error && external_daemon) release_error = driver->key(false);
+            if (release_error) {
+                failure = LF("放開 PTT 失敗：%@", {release_error->message});
+                warning = release_error->message;
+            }
+        }
+        post_main([this, failure, warning, cancelled] {
+            ptt_test_status = failure.value_or(cancelled ? L("測試已取消") : L("CAT PTT 測試成功，已放開"));
+            notice = ptt_test_status;
+            if (warning) warn_ptt_may_be_keyed(*warning);
+            ptt_test_cancel_.reset();
+            ptt_testing = false;
+        });
+    });
+}
+
+void App::cancel_ptt_test() {
+    if (!ptt_test_cancel_) return;
+    ptt_test_cancel_->set_value();
+    ptt_test_cancel_.reset();
 }
 
 std::uint64_t App::demo_video_frame_version() const {
@@ -1471,7 +1523,7 @@ void App::abort_transmit() {
 
 void App::start_transmit(bool from_start) {
     const ModeInfo* mode = modes::find(settings.tx_mode_id);
-    if (!live || !engine_ || tx_phase != TxPhase::idle || mode == nullptr) return;
+    if (!live || !engine_ || ptt_testing || tx_phase != TxPhase::idle || mode == nullptr) return;
     if (settings.callsign.empty()) {
         notice = L("還沒設定呼號，不能發射");
         return;
@@ -2100,6 +2152,7 @@ void App::schedule_tick() {
 
 /// 到時間了：把影片檔從頭發射一次。不能發射就跳過這一次。
 void App::fire_schedule(const std::string& label) {
+    if (ptt_testing) return skip_schedule(label, L("正在測試 CAT PTT…"));
     if (tx_phase != TxPhase::idle) return skip_schedule(label, L("正在發射"));
     if (const std::optional<std::string> problem = schedule_problem()) return skip_schedule(label, *problem);
     if (settings.schedule_skip_when_busy && receiving_someone()) return skip_schedule(label, L("正在收別人的畫面"));

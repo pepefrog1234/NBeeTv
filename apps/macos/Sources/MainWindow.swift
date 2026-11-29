@@ -91,7 +91,7 @@ struct HeaderBar: View {
                 } else {
                     Color.clear.frame(width: TitlebarMetrics.buttonsWidth, height: 12).accessibilityHidden(true)
                 }
-                Text(AppIdentity.name).font(Theme.ui(13, .semibold))
+                Text(AppIdentity.windowTitle).font(Theme.ui(13, .semibold))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 

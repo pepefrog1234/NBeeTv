@@ -166,56 +166,34 @@ Line layout(FontChain& fonts, const std::vector<char32_t>& text, float size) {
 /// 畫布的字型排一行。呼叫時要握著 chain().mutex。
 Line layout(const std::vector<char32_t>& text, float size) { return layout(chain(), text, size); }
 
-/// 每一行都放得進 width 的最大字級（從 maximum 起每次縮半點）；用最小的字還放不下時回傳 0。
-float fit(const std::vector<std::vector<char32_t>>& lines, float width, float maximum) {
-    for (float size = maximum; size >= CanvasLayer::kMinimumFontSize; size -= 0.5f) {
-        float widest = 0;
-        for (const auto& text : lines) widest = std::max(widest, layout(text, size).width());
-        if (widest <= width) return size;
-    }
-    return 0;
+bool whitespace(char32_t c) {
+    return c == U' ' || c == U'\t' || c == U'\n' || c == U'\r' || c == 0x3000;
 }
 
-/// 在某個空白處拆成兩行，讓比較長的那一行愈短愈好。沒有空白可以拆時回傳空的。
-std::vector<std::vector<char32_t>> split_in_two(const std::vector<char32_t>& text) {
-    std::vector<std::vector<char32_t>> words(1);
-    for (const char32_t code : text) {
-        if (code == U' ') {
-            if (!words.back().empty()) words.emplace_back();
-        } else {
-            words.back().push_back(code);
-        }
-    }
-    if (words.back().empty()) words.pop_back();
-    if (words.size() < 2) return {};
-    const auto join = [&](std::size_t from, std::size_t to) {
-        std::vector<char32_t> joined;
-        for (std::size_t i = from; i < to; ++i) {
-            if (i > from) joined.push_back(U' ');
-            joined.insert(joined.end(), words[i].begin(), words[i].end());
-        }
-        return joined;
-    };
-    std::vector<std::vector<char32_t>> best;
-    std::size_t best_length = static_cast<std::size_t>(-1);
-    for (std::size_t cut = 1; cut < words.size(); ++cut) {
-        const auto first = join(0, cut), second = join(cut, words.size());
-        const std::size_t longer = std::max(first.size(), second.size());
-        if (longer < best_length) {
-            best_length = longer;
-            best = {first, second};
-        }
-    }
-    return best;
+std::vector<char32_t> trimmed(const std::vector<char32_t>& text) {
+    const auto first = std::find_if_not(text.begin(), text.end(), whitespace);
+    const auto last = std::find_if_not(text.rbegin(), text.rend(), whitespace).base();
+    return first < last ? std::vector<char32_t>(first, last) : std::vector<char32_t>();
 }
 
-std::vector<char32_t> trimmed(std::vector<char32_t> text) {
-    const auto blank = [](char32_t c) { return c == U' ' || c == U'\t' || c == U'\n' || c == U'\r' || c == 0x3000; };
-    while (!text.empty() && blank(text.back())) text.pop_back();
-    std::size_t first = 0;
-    while (first < text.size() && blank(text[first])) ++first;
-    text.erase(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(first));
-    return text;
+/// 照實際的墨跡寬度換行。沒有詞間空白時（例如中文或一長串呼號）也要把餘下的字印出來。
+std::vector<std::vector<char32_t>> wrap(const std::vector<char32_t>& text, float width, float font_size) {
+    std::vector<std::vector<char32_t>> lines;
+    auto start = text.begin();
+    while ((start = std::find_if_not(start, text.end(), whitespace)) != text.end()) {
+        auto end = start;
+        auto last_space = start;
+        while (end != text.end() && *end != U'\n' && *end != U'\r') {
+            if (end != start && layout({start, end + 1}, font_size).width() > width) break;
+            if (whitespace(*end)) last_space = end;
+            ++end;
+        }
+        const bool overflow = end != text.end() && *end != U'\n' && *end != U'\r';
+        if (overflow && last_space != start) end = last_space;
+        lines.push_back(trimmed({start, end}));
+        start = end;
+    }
+    return lines;
 }
 
 }  // namespace
@@ -260,45 +238,24 @@ std::shared_ptr<const CanvasLayer> CanvasLayer::make(const CanvasStyle& style, P
 
     const float available = static_cast<float>(kImageWidth) - 2 * kSideMargin;
 
-    // 1. 決定排成幾行、字多大
-    std::vector<std::vector<char32_t>> chosen = {text};
-    float size = fit(chosen, available, kMaximumFontSize);
-    if (size < kWrapBelowFontSize) {
-        const auto split = split_in_two(text);
-        if (!split.empty()) {
-            const float two_line_size = fit(split, available, kWrappedMaximumFontSize);
-            if (two_line_size > size) {
-                chosen = split;
-                size = two_line_size;
-            }
-        }
-    }
-    const float font_size = size > 0 ? size : kMinimumFontSize;
-    // 用最小的字還是放不下：截短，結尾補「…」
-    if (size <= 0) {
-        for (auto& line : chosen) {
-            if (layout(line, font_size).width() <= available) continue;
-            while (!line.empty()) {
-                line.pop_back();
-                while (!line.empty() && line.back() == U' ') line.pop_back();
-                std::vector<char32_t> candidate = line;
-                candidate.push_back(0x2026);
-                if (layout(candidate, font_size).width() <= available || line.empty()) {
-                    line = candidate;
-                    break;
-                }
-            }
-        }
-    }
+    float font_size = kMaximumFontSize;
+    while (font_size > kWrapBelowFontSize && layout(text, font_size).width() > available) font_size -= 0.5f;
 
-    // 2. 每一行實際有墨的範圍：字帶只留這麼高，不浪費畫面
+    std::vector<std::vector<char32_t>> chosen;
     std::vector<Line> typeset;
-    float ink_height = 0;
-    for (const auto& line : chosen) {
-        typeset.push_back(layout(line, font_size));
-        ink_height += std::ceil(typeset.back().height());
+    float ink_height;
+    for (;;) {
+        chosen = wrap(text, available, font_size);
+        if (chosen.empty()) return nullptr;
+        typeset.clear();
+        ink_height = static_cast<float>(chosen.size() - 1) * kLineGap;
+        for (const auto& line : chosen) {
+            typeset.push_back(layout(line, font_size));
+            ink_height += std::ceil(typeset.back().height());
+        }
+        if (ink_height + 2 * kPadding <= kImageHeight || font_size <= kMinimumFontSize) break;
+        font_size -= 0.5f;
     }
-    ink_height += static_cast<float>(typeset.size() - 1) * kLineGap;
     const int band = static_cast<int>(std::min(static_cast<float>(kImageHeight), std::ceil(ink_height + 2 * kPadding)));
 
     // 3. 畫字（每個像素被字蓋住多少）。字帶佔哪幾列照上面 96×72 的排法放大 times 倍；

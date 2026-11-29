@@ -140,6 +140,54 @@ enum SelfTest {
         return 0
     }
 
+    private static func testUpdatePolicy() {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("nbtv-update-test-" + UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        do {
+            try files.createDirectory(at: root, withIntermediateDirectories: true)
+            let radio = AppModel(settings: AppSettings(store: nil), live: false)
+            let idle = !radio.busyForUpdate
+            radio.txPhase = .starting
+            let tx = radio.busyForUpdate
+            radio.txPhase = .idle
+            radio.synced = true
+            let rx = radio.busyForUpdate
+            radio.synced = false
+            radio.voiceRxSynced = true
+            let voice = radio.busyForUpdate
+            radio.voiceRxSynced = false
+            radio.pttWarning = "PTT"
+            report("更新：發射、已同步收圖或語音及待確認的 PTT 都會延後安裝", idle && tx && rx && voice && radio.busyForUpdate)
+            let tag = "v0.10.0"
+            let name = "NBeeTv-0.10.0-macos-" + MacRelease.arch + "-app.zip"
+            let asset: [String: Any] = ["name": name, "size": 1, "state": "uploaded", "digest": "sha256:" + String(repeating: "a", count: 64),
+                                        "browser_download_url": MacRelease.downloadBase + tag + "/" + name]
+            func metadata(pre: Bool = false, draft: Bool = false, asset: [String: Any]) throws -> Data {
+                try JSONSerialization.data(withJSONObject: ["tag_name": tag, "draft": draft, "prerelease": pre, "assets": [asset]] as [String: Any])
+            }
+            let stable = try metadata(asset: asset)
+            let newer = try MacRelease.newer(stable, than: "0.9.9") != nil
+            let same = try MacRelease.newer(stable, than: "0.10.0") == nil
+            let older = try MacRelease.newer(stable, than: "1.0.0") == nil
+            let pre = try MacRelease.newer(metadata(pre: true, asset: asset), than: "0.9.9") == nil
+            let draft = try MacRelease.newer(metadata(draft: true, asset: asset), than: "0.9.9") == nil
+            var wrongURL = asset
+            wrongURL["browser_download_url"] = "https://example.com/" + name
+            let refused = (try? MacRelease.newer(metadata(asset: wrongURL), than: "0.9.9")) == nil
+            report("更新：正式版、版本順序、草稿、預發、來源驗證", newer && same && older && pre && draft && refused)
+            let source = root.appendingPathComponent("AppTranslocation/test/d/NBTV.app")
+            let apps = root.appendingPathComponent("Applications")
+            try files.createDirectory(at: apps, withIntermediateDirectories: true)
+            let standard = try UpdateLocation.choose(for: source, version: "0.10.0", userApps: apps)
+            try Data("keep".utf8).write(to: standard.target)
+            let secondary = try UpdateLocation.choose(for: source, version: "0.10.0", userApps: apps)
+            let existing = try Data(contentsOf: standard.target)
+            report("更新：唯讀副本另裝與同名衝突", standard.relocated && secondary.relocated &&
+                   standard.target.lastPathComponent == "NBTV.app" && secondary.target.lastPathComponent == "NBeeTV.app" && existing == Data("keep".utf8))
+        } catch { report("更新檢查", false, error.localizedDescription) }
+    }
+
     static func run(arguments: [String]) -> Int32 {
         NSApplication.shared.setActivationPolicy(.prohibited)
         setvbuf(stdout, nil, _IOLBF, 0)
@@ -180,6 +228,7 @@ enum SelfTest {
         func run(_ key: String, _ test: () -> Void) {
             if only == nil || key.contains(only ?? "") { test() }
         }
+        run("update") { testUpdatePolicy() }
         run("core") { testCoreLoopback(coffee) }
         run("hq10") { testHQ(coffee, rocket, modeID: 10) }
         run("hq9") { testHQ(coffee, rocket, modeID: 9) }
@@ -207,6 +256,7 @@ enum SelfTest {
         run("schedule") { testScheduleTimes() }
         run("schedule-transmit") { testScheduledTransmit(rocket) }
         run("safety") { testTransmitSafety(rocket) }
+        run("cat-pulse") { testCATPulse() }
         run("voice") { testVoice(rocket) }
         run("l10n") { testLocalization() }
         if only != nil {
@@ -2524,10 +2574,10 @@ enum SelfTest {
         }
         // 沒有字：沒有畫布
         if CanvasLayer(style: CanvasStyle(text: "   ", position: .top)) != nil { problems.append("只有空白也做出了圖層") }
-        // 一行放不下：拆成兩行；再長就截短
+        // 一行放不下就換行，包括沒有空白的長字串及中文。
         if let long = CanvasLayer(style: CanvasStyle(text: "CQ CQ CQ DE N0CALL", position: .top)) {
             // 兩行的字不能大到把畫面蓋掉一半：字帶最多佔畫面高度的四成
-            if long.lines.count != 2 || long.fontSize < CanvasLayer.minimumFontSize || long.fontSize > CanvasLayer.wrappedMaximumFontSize
+            if long.lines.count != 2 || long.fontSize < CanvasLayer.minimumFontSize || long.fontSize > CanvasLayer.wrapBelowFontSize
                 || long.rows.count > height * 2 / 5 {
                 problems.append("長的字排成 \(long.lines)、字級 \(long.fontSize)、字帶 \(long.rows.count) 列")
             }
@@ -2535,10 +2585,16 @@ enum SelfTest {
         } else {
             problems.append("長的字做不出圖層")
         }
-        if let endless = CanvasLayer(style: CanvasStyle(text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", position: .bottom)) {
-            if endless.fontSize != CanvasLayer.minimumFontSize || endless.rows.count > 20 { problems.append("放不下的字：字級 \(endless.fontSize)、字帶 \(endless.rows.count) 列") }
-        } else {
-            problems.append("放不下的字做不出圖層")
+        for sample in ["ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", String(repeating: "這是短波測試", count: 6)] {
+            for picture in [PictureSize.standard, PictureSize(width: 192, height: 144), PictureSize(width: 288, height: 216)] {
+                guard let layer = CanvasLayer(style: CanvasStyle(text: sample, position: .bottom), size: picture) else {
+                    problems.append("長字串做不出圖層")
+                    continue
+                }
+                if layer.lines.count < 2 || layer.lines.joined() != sample || layer.rows.upperBound != picture.height {
+                    problems.append("長字串應完整換行：\(layer.lines)")
+                }
+            }
         }
         // 中文也可以
         if let chinese = CanvasLayer(style: CanvasStyle(text: "CQ 台灣", position: .top)) {
@@ -3839,6 +3895,10 @@ enum SelfTest {
             // 每個語言都有 app 的名稱與兩句權限的說明
             let info = Bundle.main.url(forResource: "InfoPlist", withExtension: "strings", subdirectory: nil, localization: L10n.language)
                 .flatMap { NSDictionary(contentsOf: $0) as? [String: String] } ?? [:]
+            let expectedName = AppIdentity.instance.map { "NBeeTV \($0)" } ?? "NBeeTV"
+            if L10n.appName != expectedName || AppIdentity.windowTitle != expectedName + " " + NBTV.version {
+                problems.append("\(language) 的主視窗名稱或版號不符：\(AppIdentity.windowTitle)")
+            }
             if (L10n.appName ?? "").isEmpty || (info["NSCameraUsageDescription"] ?? "").isEmpty || (info["NSMicrophoneUsageDescription"] ?? "").isEmpty {
                 problems.append("\(L10n.language) 的 InfoPlist.strings 少了名稱或權限的說明")
             }
@@ -3949,6 +4009,72 @@ enum SelfTest {
             held.removeAll()
             lock.unlock()
         }
+    }
+
+    private static func testCATPulse() {
+        var problems: [String] = []
+        for scenario in ["success", "press-error", "release-error", "retry", "shutdown"] {
+            var firstRelease = true
+            guard let fake = FakeRigctld(dropFirst: 0, reply: nil, respond: { command in
+                if scenario == "retry", command == "T 0", firstRelease {
+                    firstRelease = false
+                    return "RPRT -5\n"
+                }
+                return (scenario == "press-error" && command == "T 1") || (scenario == "release-error" && command == "T 0")
+                    ? "RPRT -5\n" : "RPRT 0\n"
+            }) else { report("設定裡測試 CAT PTT", false, "開不了假電台"); return }
+            defer { fake.stop() }
+            let settings = AppSettings(store: nil)
+            settings.callsign = "N0CALL"
+            settings.rigHost = "127.0.0.1"
+            settings.rigPort = String(fake.port)
+            let model = AppModel(settings: settings, live: true)
+            settings.pttMode = .none
+            model.testPTT()
+            if model.pttTesting { problems.append("VOX 也按了 PTT") }
+            settings.pttMode = .rigctld
+            model.setScheduleArmed(true)
+            model.testPTT()
+            if model.pttTesting { problems.append("排程中仍允許測試") }
+            model.setScheduleArmed(false)
+            let started = ProcessInfo.processInfo.systemUptime
+            model.testPTT()
+            model.testPTT()
+            model.startTransmit()
+            if !model.pttTesting || model.txPhase != .idle { problems.append("重按測試或手動發射未隔離") }
+            if !model.busyForUpdate { problems.append("測試期間仍允許更新重啟") }
+            if scenario == "shutdown" {
+                if !Demo.wait(timeout: 2, until: { fake.commands == ["T 1"] }) { problems.append("沒按下就結束") }
+                model.shutdown()
+                if fake.commands.last != "T 0" { problems.append("結束時沒有等放開") }
+            }
+            if !Demo.wait(timeout: 3, until: { !model.pttTesting }) { problems.append("測試沒有結束") }
+            let commands = scenario == "release-error" || scenario == "retry" ? ["T 1", "T 0", "T 0"] : ["T 1", "T 0"]
+            if fake.commands != commands { problems.append("\(scenario) 的指令為 \(fake.commands)") }
+            switch scenario {
+            case "success", "retry":
+                if model.pttTestStatus != L("CAT PTT 測試成功，已放開") || ProcessInfo.processInfo.systemUptime - started < 0.49 {
+                    problems.append("沒有保持半秒或沒有成功回報")
+                }
+            case "shutdown":
+                if model.pttTestStatus != L("測試已取消") { problems.append("關閉未回報取消") }
+            default:
+                if model.pttTestStatus?.contains("RPRT -5") != true { problems.append("沒有顯示電台錯誤") }
+                if (model.pttWarning != nil) != (scenario == "release-error") { problems.append("放開警告不符") }
+            }
+        }
+        if Hamlib.isInstalled {
+            let settings = AppSettings(store: nil)
+            settings.pttMode = .cat
+            settings.rigModel = 1   // Hamlib Dummy，無序列埠
+            settings.serialPort = ""
+            let model = AppModel(settings: settings, live: true)
+            model.testPTT()
+            if !Demo.wait(timeout: 10, until: { !model.pttTesting }) || model.pttTestStatus != L("CAT PTT 測試成功，已放開") {
+                problems.append("Hamlib 內建假電台測試失敗")
+            }
+        }
+        report("設定裡測試 CAT PTT", problems.isEmpty, problems.isEmpty ? "本機假電台驗證半秒脈衝、重按與發射互斥、錯誤與關閉時放開" : problems.joined(separator: "；"))
     }
 
     /// 用電台的 CAT 指令控制 PTT：型號清單與序列埠規格的拆法、交給 rigctld 的參數，以及整個流程——

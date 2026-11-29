@@ -37,6 +37,10 @@ public:
 
     // 示範圖用：直接指定要不要顯示這幾個面板
     bool show_settings = false;
+    bool show_update_check = false;
+    bool want_update_check = false;
+    std::string update_offer;
+    std::optional<bool> update_choice;
     /// 主視窗蓋著一層面板（設定）時不畫它底下的東西以外的浮動選單
     void open_mode_menu() { want_mode_menu_ = true; }
     void open_schedule_menu() { want_schedule_menu_ = true; }
@@ -103,6 +107,7 @@ private:
     void draw_schedule_menu();
     void draw_save_video_menu();
     void draw_settings();
+    void draw_update_offer(float width, float height);
     void draw_ptt_warning(const Rect& rect);
     void draw_snr_badge(ImDrawList* dl, float x, float y, const App::ReceivedFrame& frame, float size, bool compact) const;
 

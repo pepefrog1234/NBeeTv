@@ -1,5 +1,5 @@
 // 系統顯示的文字：app 的名稱，以及詢問相機、麥克風權限時說明用途的那一句。
 
-"CFBundleDisplayName" = "短波 NBTV";
+"CFBundleDisplayName" = "NBeeTV";
 "NSCameraUsageDescription" = "選用鏡頭作為發射來源時，會擷取當下的畫面，並調整為所選模式的解析度。";
 "NSMicrophoneUsageDescription" = "NBTV 使用電台輸入的音訊解碼接收訊號。開啟「同時送語音」時，也會從麥克風收音，將你的語音與畫面一起發射。";
