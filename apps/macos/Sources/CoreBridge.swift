@@ -141,7 +141,7 @@ enum ReceiveFamily {
     case fm
 
     var code: Int32 { self == .fm ? NBTV_MODE_FAMILY_FM : NBTV_MODE_FAMILY_SHORTWAVE }
-    var description: String { self == .fm ? L("接收只搜尋 FM 模式") : L("接收只搜尋短波模式") }
+    var description: String { self == .fm ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 9–14") }
 }
 
 /// 一個傳輸模式，資料取自 nbtv_mode_at()。
@@ -155,7 +155,6 @@ struct ModeInfo: Identifiable, Hashable {
     var pictureSize = PictureSize.standard   // 畫面的大小：96×72；模式 4–7 與 15 是 192×144
     var scatteredPilots = true               // 酬載裡有沒有散佈導頻；沒有的是給 FM 用的幀（模式 3–7），同樣的時間多送 2 成的資料
     var modelName = ""      // 用的模型的名稱（訓練完成的年月日-當天第幾個），例如「261123-1」
-    var quality = ""        // 快速／粗略／中等／細緻，依每幀的長短
     var largeModel = false  // 用的是加寬的大型網路（運算量約四倍）
 
     var adjustableGroups: Bool { id == 10 }
@@ -176,7 +175,7 @@ struct ModeInfo: Identifiable, Hashable {
     var pilotFree: Bool { !scatteredPilots }
 
     /// 「中等」；給 FM 用的模式是「FM 大畫面」，幀裡沒有導頻的（不管畫面大小）是「FM 無導頻」
-    var detail: String { progressive ? L("短波 HQ") : pilotFree ? L("FM 無導頻") : largePicture ? L("FM 大畫面") : quality }
+    var detail: String { progressive ? L("短波 HQ") : pilotFree ? L("FM 無導頻") : largePicture ? L("FM 大畫面") : Self.qualityName(payloadSymbols: payloadSymbols) }
 
     /// 模式選單裡那一列的說明。沒有導頻的幾個模式自成一組（標題已經說了是哪一種幀），這裡只寫畫面的細緻程度：
     /// 一張畫面送的值愈多愈細（模式 3、4 最少，是「快速」；模式 5 和模式 15 一樣多，是「標準」；模式 6 是「較細」；模式 7 是「細緻」）。
@@ -236,8 +235,7 @@ enum Modes {
             list.append(ModeInfo(id: Int(info.id), frameSeconds: info.frame_seconds, frameSymbols: Int(info.frame_symbols),
                                  payloadSymbols: Int(info.payload_symbols), learnedValues: values, learnedWidth: width,
                                  pictureSize: picture, scatteredPilots: info.scattered_pilots != 0,
-                                 modelName: model.name,
-                                 quality: ModeInfo.qualityName(payloadSymbols: Int(info.payload_symbols))))
+                                 modelName: model.name))
         }
         // 模型比其他模式寬的標成「大型」（模式 13、14）
         let narrowest = list.map(\.learnedWidth).min() ?? 0

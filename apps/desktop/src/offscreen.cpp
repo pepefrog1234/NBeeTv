@@ -89,6 +89,13 @@ void OffscreenUI::click(float x, float y) {
     frames(2);
 }
 
+void OffscreenUI::scroll(float steps) {
+    if (!ok()) return;
+    ImGui::SetCurrentContext(context_);
+    ImGui::GetIO().AddMouseWheelEvent(0, steps);
+    frames(2);
+}
+
 bool OffscreenUI::click(const std::string& id) {
     if (!ok()) return false;
     const std::optional<UI::HitRect> rect = ui_->rect_of(id);

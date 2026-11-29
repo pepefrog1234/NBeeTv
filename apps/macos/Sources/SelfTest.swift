@@ -17,6 +17,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import SwiftUI
 
 enum SelfTest {
     private static var failures = 0
@@ -183,6 +184,7 @@ enum SelfTest {
         run("hq10") { testHQ(coffee, rocket, modeID: 10) }
         run("hq9") { testHQ(coffee, rocket, modeID: 9) }
         run("rx-family") { testReceiveFamily(coffee) }
+        run("mode-menu") { testModeMenu(snapshots: option("--menu-snapshots", in: arguments)) }
         run("fm") { testLargePicture(coffee, rocket) }
         run("fm-pilotfree") { testPilotFree(coffee) }
         run("fm-fast") { testFastFM(coffee, rocket) }
@@ -288,6 +290,59 @@ enum SelfTest {
             if i % 4 == 3 { ok = ok && difference(frame.rgb ?? Data(), i < 4 ? first.preview : second.preview) < 3 }
         }
         report(name, ok, "每張 \(first.samples.count) 個取樣，收到 \(frames.count)/8 組，歷史共有 \(model.history.count)/2 張")
+    }
+
+    /// 直接驗選單在低高度時的行為。視窗留在幕後，傳入 --menu-snapshots 時保存頂端與底端。
+    private static func testModeMenu(snapshots: String?) {
+        let languagesAndModes: [(String, Int)] = [(L10n.source, 9), (L10n.source, 15), ("es", 15)]
+        defer { L10n.use(L10n.source) }
+        func findScrollView(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap(findScrollView).first
+        }
+        for (language, modeID) in languagesAndModes {
+            L10n.use(language)
+            let name = "收發模式選單（\(language)、模式 \(modeID)）"
+            let size = CGSize(width: 368, height: 480)
+            let menu = ModeMenuView(selectedID: modeID, standalone: false) { _ in }
+            let host = NSHostingView(rootView: menu.frame(width: size.width, height: size.height)
+                .environment(\.locale, Locale(identifier: language)))
+            host.frame = CGRect(origin: .zero, size: size)
+            let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentView = host
+            defer { window.contentView = nil }
+            host.layoutSubtreeIfNeeded()
+            Demo.spin(0.2)
+            host.layoutSubtreeIfNeeded()
+            guard let scroll = findScrollView(host), let list = scroll.documentView else {
+                report(name, false, "選項超過 480 點時沒有可捲動的清單")
+                continue
+            }
+            func save(_ edge: String) throws {
+                guard let snapshots else { return }
+                guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw CocoaError(.fileWriteUnknown) }
+                host.cacheDisplay(in: host.bounds, to: rep)
+                guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+                let path = URL(fileURLWithPath: snapshots, isDirectory: true)
+                    .appendingPathComponent("menu-\(language)-\(modeID)-\(edge).png")
+                try png.write(to: path)
+            }
+            do {
+                let top = scroll.documentVisibleRect
+                try save("top")
+                let end = NSPoint(x: 0, y: max(0, list.bounds.maxY - top.height))
+                scroll.contentView.scroll(to: end)
+                scroll.reflectScrolledClipView(scroll.contentView)
+                Demo.spin(0.2)
+                try save("bottom")
+                let bottom = scroll.documentVisibleRect
+                let fits = top.minY < 1 && bottom.minY > top.minY + 1 && abs(bottom.maxY - list.bounds.maxY) < 1
+                report(name, fits, "可見 \(Int(top.height)) 點，完整選項高 \(Int(list.bounds.height)) 點，已捲到 \(Int(bottom.maxY)) 點")
+            } catch {
+                report(name, false, error.localizedDescription)
+            }
+        }
     }
 
     private static func testReceiveFamily(_ image: Data) {

@@ -378,8 +378,11 @@
 "每張組數" = "Grupos por imagen";
 "已收 %d/%d 組" = "%d/%d grupos recibidos";
 "收發模式" = "Modo de transmisión y recepción";
-"接收只搜尋短波模式" = "El receptor solo busca modos de HF";
-"接收只搜尋 FM 模式" = "El receptor solo busca modos de FM";
+"接收範圍：短波 9–14" = "Recepción: modos de HF 9–14";
+"接收範圍：FM 3–7、15" = "Recepción: modos de FM 3–7 y 15";
+"發射使用所選模式。接收只搜尋同類模式，以減少運算量。" = "Se transmite en el modo elegido. Para reducir el uso de CPU, el receptor solo busca los modos del mismo grupo.";
+"同類別內換模式會保留接收同步。切換短波與 FM 時，接收器會重新搜尋。" = "Al cambiar de modo dentro de un grupo se conserva la sincronización. Al pasar de HF a FM o viceversa, el receptor reinicia la búsqueda.";
+"以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。" = "En una prueba con 30 s de ruido blanco, la mediana del tiempo de CPU para buscar la sincronización fue de 0.713 s con todos los modos y de 0.323 s solo con HF (aproximadamente un 55 % menos). El tiempo depende del equipo y de la señal.";
 "選擇收發模式：%@" = "Elegir modo de transmisión y recepción: %@";
 "收發模式：%@，發射中不能更換" = "Modo de transmisión y recepción: %@, bloqueado al transmitir";
 "每張固定 %@ · %@，分四組逐步接收" = "%@ fijos por imagen · %@, se actualiza al recibir cada uno de los cuatro grupos";

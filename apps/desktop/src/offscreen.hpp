@@ -35,6 +35,7 @@ public:
 
     // 假裝的滑鼠與鍵盤（每個動作之間各畫一圈）
     void move_mouse(float x, float y);
+    void scroll(float steps);
     void click(float x, float y);
     /// 按一下代號是 id 的元件的正中間；這一圈沒有畫出那個元件時回傳 false。
     bool click(const std::string& id);

@@ -1045,8 +1045,12 @@ void UI::draw_side_panel(const Rect& rect) {
     // 先把會折行的兩段字準備好：它們有多高，決定預覽可以多大
     const ModeInfo* mode = busy ? app_.tx_mode() : modes::find(settings.tx_mode_id);
     const std::string mode_label = mode != nullptr ? mode->label() : L("沒有可以用的模式");
-    std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(settings.hq_groups) : L("app 裡找不到模型的權重檔");
-    if (mode && !busy) summary += " · " + (mode->fm() ? L("接收只搜尋 FM 模式") : L("接收只搜尋短波模式"));
+    const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(settings.hq_groups) : L("app 裡找不到模型的權重檔");
+    const std::string mode_heading = L("收發模式");
+    const std::string scope = !mode ? "" : mode->fm() ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 9–14");
+    const float scope_w = text_width(regular_, 12, scope);
+    const bool scope_below = !scope.empty() && text_width(bold_, 12, mode_heading) + S(12) + scope_w > width;
+    const float scope_extra = scope_below ? paragraph_height(regular_, 12, scope, width) + S(3) : 0;
     const float summary_h = paragraph_height(regular_, 12, summary, width);
     std::string hint;
     if (app_.tx_phase == App::TxPhase::stopping) hint = L("正在送完這張；再按一次立刻停止（這張不完整）");
@@ -1087,8 +1091,23 @@ void UI::draw_side_panel(const Rect& rect) {
     // 底下那一塊（輸出音量、發射鈕、說明）與預覽以外的每一列加起來要多高
     const float bottom_block = S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
     const bool adjustable_groups = mode && mode->id == 10;
-    const float below_preview = (adjustable_groups ? S(32) : 0) + S(8) + (is_video || is_images ? S(34) : 0) + S(26) + S(38) + S(42) + S(14) + S(24) + S(40) + summary_h + voice_h + S(14);
+    const float mode_h = S(24) + scope_extra + S(40) + (adjustable_groups ? S(32) : 0) + summary_h + voice_h + S(14);
+    const float source_h = std::max(S(1), rect.h - bottom_block - mode_h);
+    const float source_controls_h = S(18 + 24 + 40 + 40 + 8 + 26 + 38 + 42 + 14) + (is_video || is_images ? S(34) : 0);
+    const float min_preview = std::min(S(48), width * 3 / 4);
+    const float preview_h = std::clamp(source_h - source_controls_h, min_preview, width * 3 / 4);
+    // 圖片序列、HQ 組數與較長的語音說明同時出現時，先縮預覽；仍放不下才捲動來源區。
+    // 接收範圍、模式按鈕和底部發射控制留在原視窗，捲動時也能使用。
+    const bool scroll_source = source_controls_h + min_preview > source_h;
     float y = rect.y + S(18);
+    if (scroll_source) {
+        note_hit("##sourcearea", Rect{rect.x, rect.y, rect.w, source_h});
+        ImGui::SetCursorScreenPos(ImVec2(rect.x, rect.y));
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, S(8));
+        ImGui::BeginChild("##sourcearea", ImVec2(rect.w, source_h), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+        y -= ImGui::GetScrollY();
+        dl = ImGui::GetWindowDrawList();
+    }
 
     // ---- 發射來源
     text(dl, bold_, 12, left, y, kSecondary, L("發射來源"));
@@ -1178,7 +1197,6 @@ void UI::draw_side_panel(const Rect& rect) {
     y += S(40);
 
     // ---- 預覽：縮成送出的大小（跟著發射模式）、印好畫布的字，就是會送出去的樣子。平常和側欄一樣寬；視窗矮的時候縮小，讓底下的東西都放得下
-    const float preview_h = std::clamp(rect.bottom() - bottom_block - below_preview - y, std::min(S(90), width * 3 / 4), width * 3 / 4);
     const Rect preview{left + (width - preview_h * 4 / 3) / 2, y, preview_h * 4 / 3, preview_h};
     note_hit("##preview", preview);   // 同上：測試用它知道預覽畫在哪裡
     if (app_.source_preview) {
@@ -1186,8 +1204,10 @@ void UI::draw_side_panel(const Rect& rect) {
     } else {
         dl->AddRectFilled(ImVec2(preview.x, preview.y), ImVec2(preview.right(), preview.bottom()), kPlaceholder, S(6));
         const std::string message = app_.source_message ? *app_.source_message : L("等待來源畫面");
-        const float wrap = preview.w - S(32);
-        paragraph(dl, regular_, 12, preview.x + S(16), preview.y + (preview.h - paragraph_height(regular_, 12, message, wrap)) / 2, wrap, kTertiary, message, true);
+        const float pad = std::min(S(16), preview.w / 10), wrap = preview.w - 2 * pad;
+        dl->PushClipRect(ImVec2(preview.x, preview.y), ImVec2(preview.right(), preview.bottom()), true);
+        paragraph(dl, regular_, 12, preview.x + pad, preview.y + (preview.h - paragraph_height(regular_, 12, message, wrap)) / 2, wrap, kTertiary, message, true);
+        dl->PopClipRect();
     }
     y += preview.h + S(8);
 
@@ -1285,13 +1305,28 @@ void UI::draw_side_panel(const Rect& rect) {
     y += S(42);
     dl->AddLine(ImVec2(left, y), ImVec2(left + width, y), kSeparator);
     y += S(14);
+    if (scroll_source) {
+        ImGui::SetCursorScreenPos(ImVec2(left, y));
+        ImGui::Dummy(ImVec2(1, 1));
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        dl = ImGui::GetWindowDrawList();
+        y = rect.y + source_h;
+    }
 
     // ---- 發射模式
-    text(dl, bold_, 12, left, y, kSecondary, L("收發模式"));
-    y += S(24);
+    text(dl, bold_, 12, left, y, kSecondary, mode_heading);
+    if (!scope.empty()) {
+        const float scope_x = scope_below ? left : left + width - scope_w;
+        const float scope_y = scope_below ? y + S(18) : y;
+        const float scope_h = paragraph(dl, regular_, 12, scope_x, scope_y, width, kSecondary, scope);
+        note_hit(mode->fm() ? "##scope/fm" : "##scope/shortwave", Rect{scope_x, scope_y, std::min(width, scope_w), scope_h});
+    }
+    y += S(24) + scope_extra;
     mode_anchor_ = Rect{left, y, width, S(32)};
     if (popup_button("##mode", mode_anchor_, mode_label, mode != nullptr, nullptr, busy)) want_mode_menu_ = true;
-    tooltip(busy ? LF("收發模式：%@，發射中不能更換", {mode_label}) : LF("選擇收發模式：%@", {mode_label}));
+    tooltip((busy ? LF("收發模式：%@，發射中不能更換", {mode_label}) : LF("選擇收發模式：%@", {mode_label})) + "\n\n" +
+            L("以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。"));
     y += S(40);
     if (adjustable_groups) {
         const Rect selector{rect.right() - S(82), y, S(66), S(26)};
@@ -1352,7 +1387,11 @@ void UI::draw_side_panel(const Rect& rect) {
         }
         ImGui::PopStyleColor(4);
         ImGui::PopStyleVar(2);
-        if (!voice_note.empty()) paragraph(dl, regular_, 12, left, y + S(30) + S(4), width, kTertiary, voice_note);
+        if (!voice_note.empty()) {
+            const float note_y = y + S(30) + S(4);
+            paragraph(dl, regular_, 12, left, note_y, width, kTertiary, voice_note);
+            note_hit("##voicenote", Rect{left, note_y, width, voice_note_h});
+        }
     }
 
     // ---- 從底下往上排：說明、發射鈕、輸出音量
@@ -1393,8 +1432,10 @@ void UI::draw_side_panel(const Rect& rect) {
 void UI::draw_mode_menu() {
     if (want_mode_menu_) {
         ImGui::OpenPopup("##modemenu");
+        ImGui::SetNextWindowScroll(ImVec2(-1, 0));
         want_mode_menu_ = false;
     }
+    if (!ImGui::IsPopupOpen("##modemenu")) return;
     // 四組：標準畫面的、給 FM 用的快速模式（標準畫面、幀裡沒有導頻）、給 FM 用的大畫面、大畫面而且幀裡沒有導頻的。
     // 哪個模式在哪一組看核心的模式表，不看編號
     const modes::MenuGroups groups = modes::menu_groups();
@@ -1422,16 +1463,16 @@ void UI::draw_mode_menu() {
     float w = std::max(S(400), mode_anchor_.w + S(90));
     for (const Section& section : sections) w = std::max(w, std::min(S(480), text_width(bold_, 12, section.title) + S(44)));
     w = std::min(w, std::max(S(280), ImGui::GetIO().DisplaySize.x - S(16)));
-    // 平常開在按鈕的下面。三組加起來比較高，下面放不下時改開在按鈕的上面；上面也放不下（視窗很矮）就貼著視窗的下緣，
-    // 蓋住按鈕也沒關係。高度是上一圈畫完量到的：剛打開的那一圈 Dear ImGui 本來就不顯示（它自己也要先量大小），
-    // 所以看得到的第一圈位置就是對的。比視窗還高的話可以捲。
+    // 選單若在按鈕上下都放不下，往側欄左邊開，保留側欄的操作位置。比畫面高時由彈出選單捲動。
     const float display_h = ImGui::GetIO().DisplaySize.y, edge = S(8);
     float menu_top = mode_anchor_.bottom() + S(6);
+    float menu_left = std::max(edge, mode_anchor_.right() - w);
     if (mode_menu_height_ > 0 && menu_top + mode_menu_height_ > display_h - edge) {
         const float above = mode_anchor_.y - S(6) - mode_menu_height_;
         menu_top = above >= edge ? above : std::max(edge, display_h - edge - mode_menu_height_);
+        if (above < edge && mode_anchor_.x - S(6) - w >= edge) menu_left = mode_anchor_.x - S(6) - w;
     }
-    ImGui::SetNextWindowPos(ImVec2(std::max(edge, mode_anchor_.right() - w), menu_top));   // 右邊對齊按鈕，往左長出去
+    ImGui::SetNextWindowPos(ImVec2(menu_left, menu_top));
     ImGui::SetNextWindowSize(ImVec2(w, 0));
     ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0), ImVec2(w, std::max(S(160), display_h - 2 * edge)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(10), S(12)));
@@ -1443,9 +1484,16 @@ void UI::draw_mode_menu() {
         close_popup_on_escape();
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 origin = ImGui::GetCursorScreenPos();
-        const float inner = w - S(20);
+        const ImVec2 clip_min = dl->GetClipRectMin(), clip_max = dl->GetClipRectMax();
+        note_hit("##modeview", Rect{clip_min.x, clip_min.y, clip_max.x - clip_min.x, clip_max.y - clip_min.y});
+        const float inner = ImGui::GetContentRegionAvail().x;
         const float col_name = origin.x + S(34), col_quality = origin.x + S(110), col_time = origin.x + inner - S(120), col_content = origin.x + inner - S(10);
         float y = origin.y;
+        const float help_y = y;
+        y += paragraph(dl, regular_, 12, origin.x + S(12), y, inner - S(24), kText, L("發射使用所選模式。接收只搜尋同類模式，以減少運算量。")) + S(3);
+        y += paragraph(dl, regular_, 12, origin.x + S(12), y, inner - S(24), kSecondary, L("同類別內換模式會保留接收同步。切換短波與 FM 時，接收器會重新搜尋。"));
+        note_hit("##modehelp", Rect{origin.x, help_y, inner, y - help_y});
+        y += S(10);
         text(dl, regular_, 11.5f, col_name, y, kTertiary, L("模式"));
         text(dl, regular_, 11.5f, col_time - text_width(regular_, 11.5f, L("每張")), y, kTertiary, L("每張"));
         text(dl, regular_, 11.5f, col_content - text_width(regular_, 11.5f, L("內容")), y, kTertiary, L("內容"));

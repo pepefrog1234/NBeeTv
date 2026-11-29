@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -2615,17 +2616,40 @@ void test_ui_render(Check& c, const std::string& work) {
     c.expect(fm != nullptr && fm->history.size() == 5 && fm->history.front().picture && fm->history.front().picture->size == PictureSize{192, 144} && fm->source_preview != nullptr &&
                  fm->source_preview->size == PictureSize{192, 144} && fm->tx_picture_size() == PictureSize{192, 144},
              "示範用的 FM 大畫面沒有準備好");
-    /// 把發射模式的選單打開：每個模式各有一列，而且整列都在視窗裡面。三組加起來比較高，按鈕下面放不下時要改開在上面，
-    /// 視窗很矮時貼著視窗的下緣
+    // 選單剛開時能讀兩句說明。視窗較矮時用滑鼠捲輪往下，確認每個模式都到得了。
     const auto menu_rows_inside = [&c](OffscreenUI& screen, int width, int height, const std::string& where) {
         screen.ui().open_mode_menu();
         screen.frames(3);
-        for (const ModeInfo& mode : modes::all()) {
-            const std::optional<UI::HitRect> row = screen.ui().rect_of("##moderow/" + std::to_string(mode.id));
-            c.expect(row && row->x >= 0 && row->y >= 0 && row->x + row->w <= static_cast<float>(width) && row->y + row->h <= static_cast<float>(height),
-                     where + "：模式選單裡沒有模式 " + std::to_string(mode.id) + " 的那一列，或跑出視窗" + (row ? "（第 " + number(row->y, 0) + "–" + number(row->y + row->h, 0) + " 點）" : std::string()));
+        const auto view = screen.ui().rect_of("##modeview");
+        c.expect(view && view->x >= 0 && view->y >= 0 && view->x + view->w <= width && view->y + view->h <= height, where + "：選單應在視窗內");
+        if (!view) return;
+        for (const char* id : {"##mode", "##transmit"}) {
+            const auto button = screen.ui().rect_of(id);
+            c.expect(button && (view->x + view->w <= button->x || view->x >= button->x + button->w ||
+                                view->y + view->h <= button->y || view->y >= button->y + button->h), where + "：選單遮住側欄的按鈕");
         }
+        const auto visible = [&](const std::string& id) {
+            const auto row = screen.ui().rect_of(id);
+            return row && row->x >= view->x && row->x + row->w <= view->x + view->w + 1 &&
+                   row->y >= view->y && row->y + row->h <= view->y + view->h + 1;
+        };
+        c.expect(visible("##modehelp"), where + "：選單剛打開時應看到完整的發射與接收說明");
         keep_screen(screen, "mode-menu-" + where);
+        screen.move_mouse(view->x + view->w / 2, view->y + view->h / 2);
+        std::set<int> reached;
+        for (int step = 0; step < 12; ++step) {
+            for (const ModeInfo& mode : modes::all()) {
+                if (visible("##moderow/" + std::to_string(mode.id))) reached.insert(mode.id);
+            }
+            if (reached.size() == modes::all().size()) break;
+            screen.scroll(-2);
+        }
+        for (const ModeInfo& mode : modes::all()) c.expect(reached.count(mode.id) != 0, where + "：捲動後仍無法選取模式 " + std::to_string(mode.id));
+        screen.press_escape();
+        screen.frames(2);
+        screen.ui().open_mode_menu();
+        screen.frames(3);
+        c.expect(visible("##modehelp"), where + "：捲動後重開選單也應從頂端說明開始");
         screen.press_escape();
         screen.frames(2);
     };
@@ -2648,6 +2672,12 @@ void test_ui_render(Check& c, const std::string& work) {
             screen.ui().show_settings = false;
             screen.frames(2);
             menu_rows_inside(screen, 1280, 840, language + "-1280x840");
+            {
+                // 小螢幕的可用高度低於預設最小視窗時仍能操作選單。
+                OffscreenUI compact(*receiving, 960, 540, 1.0f);
+                compact.frames(3);
+                menu_rows_inside(compact, 960, 540, language + "-960x540");
+            }
             screen.ui().open_schedule_menu();
             screen.frames(3);
             c.expect(screen.ui().rect_of("##armed").has_value(), language + "：定時發射的面板沒有畫出來");
@@ -2673,8 +2703,37 @@ void test_ui_render(Check& c, const std::string& work) {
                          where + "：圖片序列的那幾列太擠或跑出視窗");
                 c.expect(previous->y + previous->h <= loop->y && loop->y + loop->h <= level->y && loop->x + loop->w <= scale->x && level->y + level->h <= button->y + 1 && button->y + button->h < static_cast<float>(height),
                          where + "：右側欄的東西疊在一起或跑出視窗");
-                // 視窗縮到最小時，模式選單的每一列也都要在視窗裡
-                if (width == 1040) menu_rows_inside(side, width, height, language + "-1040x700");
+                if (voice::available()) {
+                    const auto layout = side.ui().rect_of("##voicelayout");
+                    c.expect(layout && layout->y + layout->h + 4 <= level->y, where + "：語音版面與輸出音量需要分開");
+                }
+                // 視窗縮到最小也要能看到所有模式
+                if (width == 1040) {
+                    menu_rows_inside(side, width, height, language + "-1040x700");
+                    if (voice::available()) {
+                        const int original_mode = images->settings.tx_mode_id;
+                        const auto original_layout = images->settings.voice_layout;
+                        const bool original_voice = images->settings.voice_enabled;
+                        images->choose_mode(10);
+                        images->settings.voice_enabled = true;
+                        images->settings.voice_layout = VoiceLayout::overlay;
+                        side.frames(3);
+                        const auto layout = side.ui().rect_of("##voicelayout"), note = side.ui().rect_of("##voicenote"), level = side.ui().rect_of("##level");
+                        c.expect(layout && note && level && layout->y + layout->h <= note->y && note->y + note->h + 4 <= level->y && side.ui().rect_of("##hqgroups"),
+                                 where + "：顯示 HQ 組數及語音說明時也能調音量");
+                        if (const auto source = side.ui().rect_of("##sourcearea")) {
+                            side.move_mouse(source->x + source->w / 2, source->y + source->h / 2);
+                            side.scroll(-5);
+                            const auto canvas = side.ui().rect_of("##canvas"), scope = side.ui().rect_of("##scope/shortwave");
+                            c.expect(canvas && scope && canvas->y >= source->y && canvas->y + canvas->h <= source->y + source->h && source->y + source->h <= scope->y,
+                                     where + "：來源區捲到底可以調畫布，接收範圍仍在原位");
+                        }
+                        keep_screen(side, "hq-voice-" + language + "-1040x700");
+                        images->settings.voice_enabled = original_voice;
+                        images->settings.voice_layout = original_layout;
+                        images->choose_mode(original_mode);
+                    }
+                }
             }
         }
         i18n::use(original);
@@ -2701,6 +2760,11 @@ void test_ui_render(Check& c, const std::string& work) {
             c.expect(screen.ok() && screen.distinct_colors() > 20, std::to_string(size.width) + "×" + std::to_string(size.height) + " 畫不出來");
             c.expect(button && level && button->y + button->h < static_cast<float>(size.height) && level->y + level->h <= button->y + 1 && level->y > 0,
                      std::to_string(size.width) + "×" + std::to_string(size.height) + "：右側欄的東西疊在一起或跑出視窗");
+            const auto* mode = modes::find(app->settings.tx_mode_id);
+            const auto scope = screen.ui().rect_of(mode && mode->fm() ? "##scope/fm" : "##scope/shortwave");
+            const auto picker = screen.ui().rect_of("##mode");
+            c.expect(scope && picker && scope->x + scope->w <= size.width && scope->y + scope->h <= picker->y,
+                     "接收範圍應隨短波／FM 顯示，發射中也能讀到");
         }
     }
     // 很多張：只畫看得到的那幾列，其餘的捲動時才畫
@@ -2983,14 +3047,26 @@ void test_ui_images(Check& c, const std::string& work) {
     }
     c.expect(!app.settings.loop_images && screen.click("##loopimages") && app.settings.loop_images && app.settings.loop_video, "勾圖片序列的「循環播放」（和影片檔的是分開的兩個設定）");
     c.expect(screen.click("##loopimages") && !app.settings.loop_images, "再按一次取消");
-    // 從按鈕發射：從第四張開始，送到第五張自己停
-    app.select_image(3);
+    // 小視窗的來源區：先捲到滑桿，用它選第四張，再用固定在側欄底部的按鈕發射。
+    OffscreenUI compact(app, 960, 540, 1.0f);
+    compact.frames(3);
+    const auto source_area = compact.ui().rect_of("##sourcearea");
+    if (!source_area) return c.expect(false, "高度不足時應可捲動圖片來源");
+    compact.move_mouse(source_area->x + source_area->w / 2, source_area->y + source_area->h / 2);
+    compact.scroll(-6);
+    auto slider = compact.ui().rect_of("##imageposition");
+    if (!slider || slider->y < source_area->y || slider->y + slider->h > source_area->y + source_area->h)
+        return c.expect(false, "小視窗捲動後應能操作圖片滑桿");
+    compact.click(slider->x + slider->w * 0.75f, slider->y + slider->h / 2);
+    c.expect(app.image_index == 3, "小視窗在圖片滑桿四分之三處選到第四張");
     c.expect(frames_until(5, [&] { return shows(3) && app.can_transmit(); }), "位置移到第四張");
-    screen.frames(2);
-    c.expect(screen.click("##transmit") && app.tx_phase != App::TxPhase::idle, "按「開始發射」");
+    compact.frames(2);
+    const auto ready_slider = compact.ui().rect_of("##imageposition");
+    c.expect(ready_slider && std::abs(ready_slider->y - slider->y) < 1, "圖片預覽載入後，滑桿不應移位");
+    c.expect(compact.click("##transmit") && app.tx_phase != App::TxPhase::idle, "按「開始發射」");
     if (frames_until(20, [&] { return app.tx_phase == App::TxPhase::transmitting && app.tx_preview != nullptr; })) {
-        screen.frames(2);
-        keep_screen(screen, "images-transmitting");
+        compact.frames(2);
+        keep_screen(compact, "images-transmitting");
     }
     c.expect(frames_until(40, [&] { return app.tx_phase == App::TxPhase::idle; }), "圖片送完要自己停止");
     c.expect(app.tx_frames_sent == 2 && app.image_index == 0, "從第四張開始應該送兩張（送出 " + std::to_string(app.tx_frames_sent) + " 張），位置回到第一張");

@@ -57,12 +57,7 @@ struct SidePanel: View {
                     .accessibilityValue(String(settings.hqGroups))
                 }
             }
-            Text(modeNote)
-                .font(Theme.ui(12))
-                .foregroundColor(Theme.secondary)
-                .lineSpacing(3)
-                .lineHeight()
-                .fixedSize(horizontal: false, vertical: true)
+            modeNote
             if Voice.available { voiceRow.fixedSize(horizontal: false, vertical: true) }
             Spacer(minLength: 4).layoutPriority(-1)
             volumeRow
@@ -266,7 +261,7 @@ struct SidePanel: View {
     // MARK: 模式與發射
 
     @ViewBuilder private var modeButton: some View {
-        let label = (model.txPhase == .idle ? Modes.find(model.settings.txModeID) : model.txMode)?.label ?? ""
+        let label = panelMode?.label ?? ""
         if model.txPhase == .idle {
             Button {
                 model.showModeMenu = true
@@ -287,10 +282,28 @@ struct SidePanel: View {
         }
     }
 
-    private var modeNote: String {
-        if model.txPhase != .idle { return L("發射中不能更換模式；來源可以隨時切換，下一張生效") }
-        guard let mode = Modes.find(model.settings.txModeID) else { return "" }
-        return mode.summary(groups: model.settings.hqGroups) + "\n" + mode.receiveFamily.description
+    private var panelMode: ModeInfo? {
+        model.txPhase == .idle ? Modes.find(model.settings.txModeID) : model.txMode
+    }
+
+    private var modeNote: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if model.txPhase != .idle {
+                Text(L("發射中不能更換模式；來源可以隨時切換，下一張生效"))
+            } else if let mode = panelMode {
+                Text(mode.summary(groups: model.settings.hqGroups))
+            }
+            if let family = panelMode?.receiveFamily {
+                let benchmark = L("以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。")
+                Text(family.description)
+                    .help(benchmark)
+                    .accessibilityHint(benchmark)
+            }
+        }
+        .font(Theme.ui(12))
+        .foregroundColor(Theme.secondary)
+        .lineSpacing(3)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: 同時送語音

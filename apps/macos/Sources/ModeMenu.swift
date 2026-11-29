@@ -1,4 +1,4 @@
-// 發射模式選單：app 裡有權重檔的模式（模式 11 到 14），由快到慢；給 FM 用的模式另外排在後面，分成三組：
+// 收發模式選單：有權重檔的短波模式（9–14）排在前面；FM 模式分成三組：
 // 畫面 96×72、幀裡沒有導頻的（模式 3）；大畫面、幀裡有導頻的（模式 15）；大畫面、沒有導頻的（模式 4 到 7）。
 // 每一列的資料都取自核心的模式表。
 import SwiftUI
@@ -12,6 +12,17 @@ struct ModeMenuView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L("發射使用所選模式。接收只搜尋同類模式，以減少運算量。"))
+                Text(L("同類別內換模式會保留接收同步。切換短波與 FM 時，接收器會重新搜尋。"))
+            }
+            .font(Theme.ui(12))
+            .foregroundColor(Theme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+
             // 欄位標題
             HStack(spacing: 8) {
                 Color.clear.frame(width: 16, height: 1)
@@ -25,6 +36,28 @@ struct ModeMenuView: View {
             .frame(height: 24)
             .accessibilityHidden(true)
 
+            if standalone {
+                choices
+            } else {
+                ViewThatFits(in: .vertical) {
+                    choices.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { choices }
+                }
+            }
+        }
+        .padding(6)
+        .frame(width: 368)
+        .frame(maxHeight: standalone ? nil : 650)
+        .font(Theme.ui(13))
+        .foregroundColor(Theme.text)
+        .background(RoundedRectangle(cornerRadius: standalone ? 10 : 0).fill(Theme.menu))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(standalone ? Theme.buttonRing : Color.clear, lineWidth: 1).padding(-1))
+        .shadow(color: .black.opacity(standalone ? 0.45 : 0), radius: 14, y: 12)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var choices: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if Modes.menuOrder.isEmpty {
                 group(L("沒有可以用的模式"), L("app 裡找不到模型的權重檔"))
             } else {
@@ -53,19 +86,12 @@ struct ModeMenuView: View {
                 }
             }
         }
-        .padding(6)
-        .frame(width: 368)
-        .font(Theme.ui(13))
-        .foregroundColor(Theme.text)
-        .background(RoundedRectangle(cornerRadius: standalone ? 10 : 0).fill(Theme.menu))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(standalone ? Theme.buttonRing : Color.clear, lineWidth: 1).padding(-1))
-        .shadow(color: .black.opacity(standalone ? 0.45 : 0), radius: 14, y: 12)
-        .environment(\.colorScheme, .dark)
     }
 
     private func group(_ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(Theme.ui(12, .semibold)).foregroundColor(Theme.secondary).frame(height: 18)
+            Text(title).font(Theme.ui(12, .semibold)).foregroundColor(Theme.secondary)
+                .frame(minHeight: 18).fixedSize(horizontal: false, vertical: true)
             Text(detail).font(Theme.ui(12)).foregroundColor(Theme.tertiary).frame(minHeight: 18)
                 .fixedSize(horizontal: false, vertical: true)
         }
