@@ -587,6 +587,8 @@ void App::debug_speak(std::vector<float> samples) {
 
 int App::debug_voice_gaps() const { return engine_ ? engine_->output.voice_gaps() : 0; }
 
+bool App::debug_voice_starved() const { return engine_ && engine_->output.simulated_voice_starved(); }
+
 void App::debug_use_simulated_speaker(std::function<void(const std::vector<float>&)> sink) {
     if (!engine_) return;
     engine_->speaker.simulated = true;
@@ -1869,23 +1871,14 @@ void App::tx_tick() {
         if (tx_tail_state_ == 0) {
             queue_tail();
         } else if (tx_tail_state_ == 2) {
-            // 和語音一起送：剩下不到半秒時讓語音收尾（送出「結束」的標記），放開 PTT 之前它才送得完
+            // 圖片進入這個語音版面的收尾靜音時，停止收麥克風並排入結束標記。
             if (tx_voice_active_ && !tx_voice_finished_ && tx_voice_layout_ &&
                 static_cast<double>(tx_end_ - position) / kSampleRate < voice::end_seconds(*tx_voice_layout_)) {
                 tx_voice_finished_ = true;
                 engine_->voice_path.finish();
-                // 語音剩下的（最後一小段語音與「結束」的標記）這時候都排進語音的佇列了，要在放開 PTT 之前播完。
-                // 平常留的那一段靜音夠長；電腦一時忙不過來、這裡晚了的時候，主佇列剩下的會比語音剩下的短：
-                // 補上不夠的靜音，發射晚一點點結束，標記才不會被切掉
-                const std::int64_t voice_left = engine_->output.voice_queued_samples() + kSampleRate / 50;
-                const std::int64_t left = tx_end_ - engine_->output.played_samples();
-                if (voice_left > left) {
-                    const std::vector<float> extra(static_cast<std::size_t>(voice_left - left), 0.0f);
-                    engine_->output.enqueue(extra);
-                    tx_end_ += static_cast<std::int64_t>(extra.size());
-                }
             }
-            if (position >= tx_end_) finish_transmit();
+            // 語音可能比畫面晚播（包括對齊符號的等待）。結束標記及保護靜音實際送完才放開 PTT。
+            if (position >= tx_end_ && (!tx_voice_active_ || engine_->output.voice_queued_samples() == 0)) finish_transmit();
         }
     }
 }

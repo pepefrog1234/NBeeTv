@@ -97,6 +97,7 @@ void AudioOutput::reset() {
     flowing_ = voice_flowing_ = false;
     waited_ = voice_waited_ = 0;
     voice_begun_ = false;
+    voice_finished_ = false;
     voice_gap_ = 0;
     voice_gaps_ = 0;
     voice_.clear();
@@ -105,6 +106,7 @@ void AudioOutput::reset() {
 
 void AudioOutput::enqueue_voice(const float* samples, std::size_t count) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (voice_finished_) return;
     const std::size_t limit = static_cast<std::size_t>(2 * kSampleRate);   // 最多積兩秒
     const std::size_t room = voice_.size() < limit ? limit - voice_.size() : 0;
     voice_.insert(voice_.end(), samples, samples + std::min(count, room));
@@ -115,9 +117,22 @@ std::int64_t AudioOutput::voice_queued_samples() const {
     return static_cast<std::int64_t>(voice_.size());
 }
 
+void AudioOutput::finish_voice(const std::vector<float>& tail) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (voice_finished_) return;
+    voice_finished_ = true;
+    voice_.insert(voice_.end(), tail.begin(), tail.end());
+    voice_.insert(voice_.end(), kSampleRate / 50, 0.0f);
+}
+
 int AudioOutput::voice_gaps() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return voice_gaps_;
+}
+
+bool AudioOutput::simulated_voice_starved() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return simulated && voice_begun_ && !voice_flowing_ && voice_gap_ > 0;
 }
 
 std::vector<float> AudioOutput::take_rendered() {
@@ -232,7 +247,7 @@ void AudioOutput::render(float* out, std::size_t count) {
     // 語音那一半有的話加上去
     std::size_t voice_from = 0;   // 這一批從第幾個取樣開始加語音
     if (!voice_flowing_) {
-        if (voice_.size() >= std::max<std::size_t>(voice_start_level, 1) || (!voice_.empty() && voice_waited_ >= wait_limit)) {
+        if (!voice_.empty() && (voice_finished_ || voice_.size() >= voice_start_level || voice_waited_ >= wait_limit)) {
             // 中途停過：停的長度要是 voice_gap_step 的整數倍才接回去（這一批裡輪不到的話，下一批再看）
             const std::size_t pad = voice_begun_ && voice_gap_step > 0 ? (voice_gap_step - voice_gap_ % voice_gap_step) % voice_gap_step : 0;
             if (pad < count) {

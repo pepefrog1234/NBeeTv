@@ -190,7 +190,7 @@ void VoiceTransmitPath::finish() {
         if (!active_ || !sender_) return;
         active_ = false;
         const std::vector<float> tail = sender_->finish();
-        if (!tail.empty() && output_ != nullptr) output_->enqueue_voice(tail.data(), tail.size());
+        if (output_ != nullptr) output_->finish_voice(tail);
     });
 }
 

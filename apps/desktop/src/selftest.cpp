@@ -681,6 +681,49 @@ void test_audio_output(Check& c) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     c.expect(first > 0 && first < 14000 && stalled.rendered_frames() == first, "卡住之後取的格數不再增加（" + std::to_string(first) + "）");
     stalled.stop();
+
+    // 平常的語音積滿兩秒時，收尾仍要完整保留，包括最後一批交給裝置後的 20 毫秒。
+    const std::vector<float> ending(100, -0.5f);
+    AudioOutput full(2.0);
+    const std::vector<float> backlog(2 * kSampleRate, 0.25f);
+    full.enqueue_voice(backlog.data(), backlog.size());
+    full.finish_voice(ending);
+    c.expect(full.voice_queued_samples() == static_cast<std::int64_t>(backlog.size() + ending.size() + kSampleRate / 50),
+             "即時語音積滿時，尾端的結束標記與保護靜音仍要全部送出");
+
+    // 圖片已經播完，語音佇列也剛好耗盡。從同一個輸出回呼補進很短的結尾，
+    // 它應在第一個對齊 V1 數據幀的時刻繼續播，毋須再等麥克風湊滿起播量。
+    AudioOutput ending_output(2.0);
+    ending_output.simulated = true;
+    ending_output.voice_gap_step = 5760;
+    const std::vector<float> first_voice(2 * ending_output.voice_gap_step, 0.5f);
+    ending_output.voice_start_level = first_voice.size();
+    std::vector<float> captured;
+    bool started_voice = false, queued_end = false;
+    std::size_t expected_start = 0;
+    std::atomic<bool> drained{false};
+    ending_output.simulated_sink = [&](const std::vector<float>& block) {
+        captured.insert(captured.end(), block.begin(), block.end());
+        if (!started_voice) {
+            started_voice = true;
+            expected_start = captured.size() + first_voice.size();
+            ending_output.enqueue_voice(first_voice.data(), first_voice.size());
+        } else if (!queued_end && captured.size() > expected_start) {
+            const std::size_t gap = captured.size() - expected_start;
+            const std::size_t step = ending_output.voice_gap_step;
+            expected_start += ((gap + step - 1) / step) * step;
+            queued_end = true;
+            ending_output.finish_voice(ending);
+        } else if (queued_end && ending_output.voice_queued_samples() == 0) {
+            drained.store(true);
+        }
+    };
+    c.expect(ending_output.start(0, &error) && demo::wait_until(nullptr, 3, [&] { return drained.load(); }), "收尾的語音沒有播完");
+    ending_output.stop();
+    const auto first_tail = std::find(captured.begin(), captured.end(), ending.front());
+    c.expect(first_tail != captured.end() && static_cast<std::size_t>(first_tail - captured.begin()) == expected_start &&
+                 std::count(captured.begin(), captured.end(), ending.front()) == static_cast<std::ptrdiff_t>(ending.size()),
+             "停止補音後，短尾端應在下一個合法幀邊界完整播出");
 }
 
 void test_net(Check& c) {
@@ -3202,6 +3245,21 @@ std::vector<float> speech_like(double seconds) {
     return out;
 }
 
+// V1 收尾時畫面已進入靜音；Rig 輸出為 0 dB。利用最後的非靜音取樣對齊，
+// 比對六個 OFDM 符號，略過開頭 5 ms（重取樣濾波器裡還有前一個語音幀）。
+bool ends_with_v1_marker(const std::vector<float>& air, const std::vector<float>& marker) {
+    const auto signal_end = [](const std::vector<float>& pcm) {
+        return std::find_if(pcm.rbegin(), pcm.rend(), [](float v) { return std::fabs(v) > 1e-4f; }).base();
+    };
+    const auto air_end = signal_end(air);
+    const auto marker_end = signal_end(marker);
+    const auto length = marker_end - marker.begin();
+    if (length < kSampleRate * 144 / 1000 || air_end - air.begin() < length) return false;
+    constexpr int skip = kSampleRate * 5 / 1000;
+    return std::equal(marker.begin() + skip, marker_end, air_end - length + skip,
+                      [](float expected, float actual) { return std::fabs(expected - actual) < 1e-4f; });
+}
+
 /// 同時送語音（程式裡有語音的編解碼器時）。用的是 app 真正的流程，音訊輸出、麥克風、喇叭都是模擬的：
 ///   * 開關開著、選 FM 用的模式：送出去的是合成的訊號——平常的接收機收不到，照同一種版面收的接收機每一張都收得到，
 ///     每張的時間是放慢之後的；語音那一路解得出語音，結尾有「結束」的標記；語音在 360–1220 Hz、畫面在 1335 Hz 以上
@@ -3223,28 +3281,36 @@ void test_voice(Check& c) {
     const std::vector<float> speech = speech_like(40);
     bool voice_seen = false, level_seen = false;
     /// 發射到送出 frames 張為止再按停止，回傳送出去的取樣。一邊發射、一邊當成麥克風照實際的時間在收音。
-    /// hiccup：麥克風那一頭每 0.9 秒裡有這麼多秒沒有聲音進來，之後一次補上（電腦一時忙不過來的樣子）；0 是照平常。
+    /// interrupt_voice：先給一秒語音，等模擬輸出確實播到缺音才繼續。
     /// stall：按了停止、尾巴排進去之後，主執行緒卡住這麼多秒（收尾的那幾步都晚了）；0 是照平常
-    const auto transmit = [&](int frames, double hiccup = 0, double stall = 0) {
+    const auto transmit = [&](int frames, bool interrupt_voice = false, double stall = 0) {
         rig.sink->drain();
         rig.ptt->take();
+        rig.app->start_transmit();
+        std::size_t prefix = 0;
+        if (interrupt_voice) {
+            const bool started = rig.wait(10, [&] { return rig.app->voice_tx_on; });
+            c.expect(started, "模擬缺音：語音發射沒有啟動");
+            if (started) {
+                prefix = kSampleRate;
+                rig.app->debug_speak(std::vector<float>(speech.begin(), speech.begin() + kSampleRate));
+                c.expect(rig.wait(10, [&] { return rig.app->debug_voice_starved(); }), "模擬缺音：第一段語音送完後，輸出沒有播到缺音");
+            }
+        }
         std::atomic<bool> talking{true};
         std::thread talker([&] {
-            std::size_t spoken = 0;
+            std::size_t spoken = prefix;
             const auto began = std::chrono::steady_clock::now();
             while (talking.load()) {
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
-                const std::size_t due = std::min(speech.size(), static_cast<std::size_t>(elapsed * kSampleRate));
-                if (hiccup > 0 && std::fmod(elapsed, 0.9) > 0.9 - hiccup) {
-                    // 這一段時間沒有聲音進來
-                } else if (due > spoken) {
+                const std::size_t due = std::min(speech.size(), prefix + static_cast<std::size_t>(elapsed * kSampleRate));
+                if (due > spoken) {
                     rig.app->debug_speak(std::vector<float>(speech.begin() + static_cast<std::ptrdiff_t>(spoken), speech.begin() + static_cast<std::ptrdiff_t>(due)));
                     spoken = due;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
         });
-        rig.app->start_transmit();
         const bool sent = rig.wait(60, [&] {
             voice_seen = voice_seen || rig.app->voice_tx_on;
             level_seen = level_seen || (rig.app->voice_tx_level_db && *rig.app->voice_tx_level_db > -60);
@@ -3387,9 +3453,9 @@ void test_voice(Check& c) {
     c.info("app 接收：" + std::to_string(received) + " 張進了「最近收到」、知道收到了語音、喇叭有聲音");
 
     // 3. 發射中語音一陣一陣地來不及（電腦一時忙不過來）：送出去的語音會停一下再接著送。停的長度是符號的整數倍，
-    //    對方不必重新同步；語音比平常晚了，「結束」的標記還是要送完才放開 PTT（app 會多補一點靜音等它）
+    //    對方不必重新同步；語音比平常晚了，仍要等「結束」標記播完才放開 PTT。
     {
-        const std::vector<float> choppy = padded(transmit(3, 0.25));
+        const std::vector<float> choppy = padded(transmit(3, true));
         const int gaps = rig.app->debug_voice_gaps();
         const Heard result = listen(choppy);
         c.expect(gaps >= 1, "語音來不及：語音的佇列應該空掉過，卻沒有");
@@ -3400,7 +3466,7 @@ void test_voice(Check& c) {
 
     // 4. 按了停止、尾巴排進去之後主執行緒卡住兩秒：語音收尾的那一步晚了，「結束」的標記還是要送完才放開 PTT
     {
-        const int ends = listen(padded(transmit(2, 0, 2.0))).overs;
+        const int ends = listen(padded(transmit(2, false, 2.0))).overs;
         c.expect(ends == 1, "收尾時主執行緒卡住兩秒：語音的結尾收到 " + std::to_string(ends) + " 次「結束」的標記，應該是 1 次");
         c.info("收尾時主執行緒卡住兩秒：「結束」標記照樣送完");
     }
@@ -3499,11 +3565,21 @@ void test_voice(Check& c) {
         // 每一張在空中的時間和平常一樣（沒有放慢）
         const double each = (static_cast<double>(overlaid.size()) / kSampleRate - 0.5 - App::kPttLeadSeconds - voice::end_seconds(overlay)) / std::max(overlay_sent, 1);
         c.expect(std::fabs(each - hf->frame_seconds) < 0.1, "疊加：每張 " + number(each) + " 秒，應該是 " + number(hf->frame_seconds) + " 秒");
-        // 語音那一路：RADE V1 的解碼器解得出語音，結尾有「結束」的標記；RADE V2 的那一種對它沒有反應
+        // 同頻的畫面會影響 V1 解碼器的同步狀態，即使尾端完整也可能漏報 EOO；直接核對送出的波形。
         const Heard voice_out = listen(overlaid, overlay);
         const double heard_overlay = static_cast<double>(voice_out.speech.size()) / kSampleRate;
         c.expect(voice_out.ever_synced && heard_overlay > 1.5, "疊加：語音那一路只解出 " + number(heard_overlay, 1) + " 秒的語音");
-        c.expect(voice_out.overs == 1, "疊加：語音的結尾收到 " + std::to_string(voice_out.overs) + " 次「結束」的標記，應該是 1 次");
+        const auto reference = VoiceSender::create(overlay);
+        const std::vector<float> marker = reference ? reference->finish() : std::vector<float>{};
+        c.expect(ends_with_v1_marker(overlaid, marker), "疊加：發射輸出尾端缺少完整的 RADE V1 結束標記");
+        c.expect(voice_out.overs >= 0 && voice_out.overs <= 1, "疊加：語音的結束標記回報次數異常：" + std::to_string(voice_out.overs));
+        // 拿掉第二個符號的 EOO pilot，保留結尾與樣本數，確認只剩最後一個 pilot 不會通過。
+        constexpr int symbol = kSampleRate * 24 / 1000;
+        if (marker.size() >= 2 * symbol) {
+            auto damaged = marker;
+            std::fill(damaged.begin() + symbol, damaged.begin() + 2 * symbol, 0.0f);
+            c.expect(!ends_with_v1_marker(damaged, marker), "疊加：缺一個 EOO pilot 的波形不應通過");
+        }
         c.expect(!listen(overlaid).ever_synced, "疊加的訊號，分頻版面（RADE V2）的語音接收端不應該同步");
         // 兩個訊號在同一個頻帶裡
         const double band = share(overlaid, 340, 2660);
@@ -3530,10 +3606,9 @@ void test_voice(Check& c) {
                std::to_string(voice_out.overs) + " 次；app 接收 " + std::to_string(got_overlay) + " 張、知道收到了語音");
 
         // 語音一陣一陣地來不及：停的長度是 RADE V1 一個數據幀（120 毫秒）的整數倍，對方不必重新同步。
-        // V1 的語音墊了 0.24 秒才送，所以「麥克風」要停久一點（0.45 秒）佇列才會空掉。
         // 這一步不要求「結束」的標記：V1 的接收端停超過半秒左右就會失去同步、要 0.6 秒才接回來，慢的機器上停的時間拉長、
         // 又剛好在結尾前的話標記就收不到（停的長度對不對，上面第 7 步直接看輸出；停一到三個數據幀標記照樣收到，語音模組的測試看）
-        const std::vector<float> choppy = padded(transmit(frames, 0.45));
+        const std::vector<float> choppy = padded(transmit(frames, true));
         const int gaps = rig.app->debug_voice_gaps();
         const Heard result = listen(choppy, overlay);
         c.expect(gaps >= 1, "疊加、語音來不及：語音的佇列應該空掉過，卻沒有");

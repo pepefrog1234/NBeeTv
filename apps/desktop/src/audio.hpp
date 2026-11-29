@@ -78,10 +78,14 @@ public:
     std::size_t voice_gap_step = 0;
     /// 語音中途停下來、後來又接回去的次數（除錯用）。
     int voice_gaps() const;
+    /// 模擬輸出已播過語音，並在等待下一段時播出了靜音。
+    bool simulated_voice_starved() const;
     /// 把實際交給裝置的取樣（兩半加起來、還沒乘輸出音量）留一份，給發射時的頻譜顯示用（take_rendered）。要在 start 之前設定。
     bool keep_rendered = false;
     /// 把語音那一半排進它自己的佇列；放不下的部分丟掉（語音晚了就不送，不能愈積愈多）。
     void enqueue_voice(const float* samples, std::size_t count);
+    /// 麥克風已停止。把編解碼器最後的語音與結束標記完整排入輸出，並保留裝置緩衝的時間。
+    void finish_voice(const std::vector<float>& tail);
     /// 語音的佇列裡還有幾個取樣沒有播。
     std::int64_t voice_queued_samples() const;
     /// 取出從上次到現在實際交給裝置的取樣（keep_rendered 打開時才有）。
@@ -122,6 +126,7 @@ private:
     std::size_t waited_ = 0;          // 佇列裡有東西、但還沒墊夠，已經等了幾個取樣
     std::deque<float> voice_;         // 語音那一半
     bool voice_flowing_ = false;
+    bool voice_finished_ = false;     // 已排入最後一批取樣，送完就不會再有下一段
     std::size_t voice_waited_ = 0;
     bool voice_begun_ = false;        // 這一次（start 之後）語音開始送過了
     std::size_t voice_gap_ = 0;       // 語音停下來到現在幾個取樣了
