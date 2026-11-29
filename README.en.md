@@ -102,8 +102,8 @@ Every package includes the weight files for all the modes and works as soon as i
 
 ### The macOS app
 
-NBTV.app is not signed with an Apple Developer ID and is not notarized; it has only an ad-hoc signature. macOS therefore blocks it the first time you open it after downloading.
-Once you are sure the file came from this repository, allow it in either of these ways:
+Download the Apple-notarized NBTV.app from the v0.4.0 release page, unzip it and drag it to Applications.
+Development builds from Actions use ad-hoc signatures. If macOS blocks one on first launch, verify that the download came from this project before using the following steps.
 
 - Open it once (it will be blocked), then go to System Settings → Privacy & Security, scroll to the bottom and click Open Anyway; or
 - Run `xattr -dr com.apple.quarantine /Applications/NBTV.app` in Terminal (use the path where you put the app).

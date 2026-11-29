@@ -95,8 +95,8 @@ macOS 的 app 与 Windows、Linux 的 app 在右侧栏有“同时送语音”�
 
 ### macOS 的 app
 
-NBTV.app 没有 Apple 的开发者签名与公证，只有 ad-hoc 签名，所以从网上下载之后第一次打开会被 macOS 拦下来。
-确认文件是从这个仓库下载的之后，用下面任意一种方式放行：
+从 v0.4.0 发布页下载经过 Apple 公证的 NBTV.app，解压后拖到“应用程序”即可打开。
+Actions 的开发版使用 ad-hoc 签名。如果 macOS 阻止首次打开这类开发版，请先确认文件来自本项目，再使用以下方法放行。
 
 - 先打开一次（会被拦下），再到“系统设置 → 隐私与安全”的最下面点“仍要打开”；或者
 - 在终端执行 `xattr -dr com.apple.quarantine /Applications/NBTV.app`（路径换成你放 app 的位置）。

@@ -814,6 +814,8 @@ Windows 上只有 CI 執行過（見上面）。
 
 這個功率比套用在編碼後的 RADE 波形。另取同一段 10.88 秒的影片音軌，在編碼前降低 12 dB，量到 RADE 有效發射區段的平均功率只下降 0.14 dB。調整命令列的混音比例可以直接改變疊加到圖片上的語音功率。
 
+短波的圖片與語音共用頻帶，接收端有時會漏判或重複回報語音結束標記（EOO）。模式 14 的離線測試改變兩路訊號的相對起點與圖片長度，459 次均只送出一個完整的標記，接收器有 28 次回報零個、13 次回報兩個。桌面測試會分別檢查解回的影片語音與發射尾端的六個 EOO 符號。
+
 ```sh
 nbtv-voice encode --codec v2 speech.wav tx.iq
 nbtv-duplex mux --layout overlay-v2 --voice-gain -3 --picture picture-12k.wav --voice tx.iq --out mixed.wav

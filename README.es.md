@@ -103,8 +103,8 @@ Todos los paquetes incluyen los archivos de pesos de todos los modos y funcionan
 
 ### La app de macOS
 
-NBTV.app no está firmada con un certificado de desarrollador de Apple ni notarizada; solo tiene una firma ad-hoc. Por eso macOS la bloquea la primera vez que la abres después de descargarla.
-Cuando estés seguro de que el archivo viene de este repositorio, permítela de una de estas dos formas:
+Descarga NBTV.app con la notarización de Apple desde la página de la versión 0.4.0, descomprime el archivo y arrastra la aplicación a Aplicaciones.
+Las compilaciones de desarrollo de Actions usan una firma ad-hoc. Si macOS bloquea una al abrirla por primera vez, comprueba que la descargaste de este proyecto antes de seguir estos pasos.
 
 - Ábrela una vez (se bloqueará) y luego ve a Ajustes del Sistema → Privacidad y seguridad, baja hasta el final y haz clic en «Abrir igualmente» (en algunas variantes del español del sistema: Configuración del Sistema y «Abrir de todos modos»); o
 - Ejecuta `xattr -dr com.apple.quarantine /Applications/NBTV.app` en Terminal (usa la ruta donde hayas puesto la app).

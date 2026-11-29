@@ -95,8 +95,8 @@ macOS 的 app 與 Windows、Linux 的 app 在右側欄有「同時送語音」�
 
 ### macOS 的 app
 
-NBTV.app 沒有 Apple 的開發者簽章與公證，只有 ad-hoc 簽章，所以從網路下載之後第一次開啟會被 macOS 擋下來。
-確認檔案是從這個 repo 下載的之後，用下面任何一種方式放行：
+從 v0.4.0 發佈頁下載已通過 Apple 公證的 NBTV.app，解壓後拖到「應用程式」即可開啟。
+Actions 的開發版使用 ad-hoc 簽章。首次開啟這類開發版若被 macOS 擋下，確認檔案來自本專案後，可使用以下方式放行。
 
 - 先開一次（會被擋），再到「系統設定 → 隱私權與安全性」的最下面按「強制打開」；或
 - 在終端機執行 `xattr -dr com.apple.quarantine /Applications/NBTV.app`（路徑換成你放 app 的位置）。

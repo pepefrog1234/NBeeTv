@@ -3316,6 +3316,24 @@ bool ends_with_v1_marker(const std::vector<float>& air, const std::vector<float>
                       [](float expected, float actual) { return std::fabs(expected - actual) < 1e-4f; });
 }
 
+// V2 的 EOO 有六個 20 ms 符號。影片播完後的收尾區只有語音。
+// 第一個符號的前 15 ms 還有上一幀留在編碼器帶通和混音器重取樣濾波器的取樣。
+bool has_one_terminal_v2_marker(const std::vector<float>& air, const std::vector<float>& marker) {
+    constexpr int symbol = kSampleRate / 50, settling = kSampleRate * 15 / 1000;
+    const auto active_end = [](const std::vector<float>& pcm) {
+        return std::find_if(pcm.rbegin(), pcm.rend(), [](float v) { return std::fabs(v) > 1e-4f; }).base();
+    };
+    const auto marker_end = active_end(marker), air_end = active_end(air);
+    const auto length = marker_end - marker.begin();
+    if (length < 6 * symbol || length > 6 * symbol + settling || air_end - air.begin() < length) return false;
+    const auto start = air_end - length;
+    const auto same = [](float a, float b) { return std::fabs(a - b) < 1e-4f; };
+    // 用尾音對齊，逐個取樣檢查第一個符號的穩定區到最後的濾波器尾音。
+    if (!std::equal(marker.begin() + settling, marker_end, start + settling, same)) return false;
+    // 前一個 EOO 即使直接接著下一個、其尾音被蓋住，六個符號的穩定部分仍然可以比對。
+    return std::search(air.begin(), start, marker.begin() + settling, marker.begin() + 6 * symbol, same) == start;
+}
+
 void test_overlay_voice_gain(Check& c) {
     if (!voice::available()) return c.skip("這份程式沒有語音編解碼器", "voice");
     constexpr VoiceLayout layout = VoiceLayout::overlay_v2;
@@ -3490,9 +3508,28 @@ void test_video_voice(Check& c, const std::string& work) {
                 contrast = std::max(contrast, loud / std::max(quiet, 1e-10));
             }
         }
-        c.expect(contrast > 2 && demo::power(heard) > 1e-7 && receiver->status().overs_ended == 1,
-                 "模式 " + std::to_string(mode_id) + " 的播放音軌沒有解出可聽的 RADE V2 語音與結束標記");
-        c.info("模式 " + std::to_string(mode_id) + "：影片 AAC 經 RADE V2 收回 " + number(heard.size() / double(kSampleRate), 1) + " 秒，結束標記 " +
+        c.expect(contrast > 2 && demo::power(heard) > 1e-7,
+                 "模式 " + std::to_string(mode_id) + " 的播放音軌沒有解出交替有聲、靜音的 RADE V2 語音");
+        if (layout == VoiceLayout::overlay_v2) {
+            const auto sender = VoiceSender::create(layout, VoiceSource::video);
+            if (!sender) return c.expect(false, "無法產生 RADE V2 參考結束標記");
+            const auto marker = sender->finish();
+            c.expect(has_one_terminal_v2_marker(air, marker), "短波混音輸出的尾端應只送出一個完整的 V2 結束標記");
+            constexpr int symbol = kSampleRate / 50;
+            if (marker.size() >= 6 * symbol) {
+                auto damaged = marker;
+                std::fill(damaged.begin() + symbol, damaged.begin() + 2 * symbol, 0.0f);
+                c.expect(!has_one_terminal_v2_marker(damaged, marker), "受損的 V2 結束標記應被拒絕");
+                damaged.assign(marker.begin(), marker.begin() + 5 * symbol);
+                c.expect(!has_one_terminal_v2_marker(damaged, marker), "截短的 V2 結束標記應被拒絕");
+                damaged = marker;
+                damaged.insert(damaged.end(), marker.begin(), marker.end());
+                c.expect(!has_one_terminal_v2_marker(damaged, marker), "重複送出的 V2 結束標記應被拒絕");
+            }
+        } else {
+            c.expect(receiver->status().overs_ended == 1, "FM 的 RADE V2 接收器應只解出一次結束標記");
+        }
+        c.info("模式 " + std::to_string(mode_id) + "：影片 AAC 經 RADE V2 收回 " + number(heard.size() / double(kSampleRate), 1) + " 秒，接收器回報結束標記 " +
                std::to_string(receiver->status().overs_ended) + " 次，有聲／靜音功率差 " + number(10 * std::log10(std::max(contrast, 1e-10)), 1) + " dB");
     }
 }
