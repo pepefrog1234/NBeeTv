@@ -217,16 +217,29 @@ final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     }
 }
 
+struct MovieAudioTrack {
+    let asset: AVAsset
+    let track: AVAssetTrack
+    let timeRange: CMTimeRange
+}
+
 /// 依媒體時間讀取單聲道 48 kHz PCM（語音編碼器的輸入格式）。只保留一個解碼區塊，
 /// 音軌晚於畫面開始、提早結束或本身有空隙的區間補零。
 final class MovieAudioReader {
     private let reader: AVAssetReader
     private let output: AVAssetReaderTrackOutput
     private var buffer: CMSampleBuffer?
+    private let endFrame: Int
 
-    init(asset: AVAsset, track: AVAssetTrack, from frame: Int) throws {
-        reader = try AVAssetReader(asset: asset)
-        output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+    init?(track: MovieAudioTrack, from frame: Int) throws {
+        let scale = Int32(NBTV.sampleRate)
+        let start = CMTimeMaximum(CMTime(value: Int64(frame), timescale: scale), track.timeRange.start)
+        let end = track.timeRange.end
+        // 在循環或定位完成前，播放器可能暫時停在音軌結尾。AVAssetReader 無法從空範圍開始解碼。
+        guard start < end else { return nil }
+        endFrame = Int(CMTimeConvertScale(end, timescale: scale, method: .roundTowardPositiveInfinity).value)
+        reader = try AVAssetReader(asset: track.asset)
+        output = AVAssetReaderTrackOutput(track: track.track, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: NBTV.sampleRate,
             AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
             AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false,
@@ -234,7 +247,7 @@ final class MovieAudioReader {
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw CocoaError(.fileReadCorruptFile) }
         reader.add(output)
-        reader.timeRange = CMTimeRange(start: CMTime(value: Int64(frame), timescale: Int32(NBTV.sampleRate)), duration: .positiveInfinity)
+        reader.timeRange = CMTimeRange(start: start, end: end)
         guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
     }
 
@@ -242,6 +255,8 @@ final class MovieAudioReader {
 
     func read(_ range: Range<Int>) throws -> [Float] {
         var samples = [Float](repeating: 0, count: range.count)
+        let upper = min(range.upperBound, endFrame)
+        guard range.lowerBound < upper else { return samples }
         while true {
             if buffer == nil { buffer = output.copyNextSampleBuffer() }
             guard let chunk = buffer else {
@@ -252,7 +267,7 @@ final class MovieAudioReader {
             guard pts.isNumeric, let data = chunk.dataBuffer else { throw CocoaError(.fileReadCorruptFile) }
             let start = Int(CMTimeConvertScale(pts, timescale: Int32(NBTV.sampleRate), method: .roundHalfAwayFromZero).value)
             let end = start + chunk.numSamples
-            let from = max(range.lowerBound, start), to = min(range.upperBound, end)
+            let from = max(range.lowerBound, start), to = min(upper, end)
             if from < to {
                 let status = samples.withUnsafeMutableBufferPointer { buf in
                     CMBlockBufferCopyDataBytes(data, atOffset: (from - start) * MemoryLayout<Float>.size,
@@ -261,9 +276,9 @@ final class MovieAudioReader {
                 }
                 guard status == noErr else { throw CocoaError(.fileReadCorruptFile) }
             }
-            if end > range.upperBound { break }
+            if end > upper { break }
             buffer = nil
-            if end == range.upperBound { break }
+            if end == upper { break }
         }
         return samples
     }
@@ -273,7 +288,7 @@ final class MovieAudioReader {
 /// 循環播放時影片一直播；不循環時播到結尾就停在最後一格（hasEnded），發射流程靠它知道影片播完了。
 final class VideoFileSource {
     let player = AVPlayer()
-    private(set) var audioTrack: AVAssetTrack?
+    private(set) var audioTrack: MovieAudioTrack?
     private(set) var seekGeneration = 0
     private(set) var seeking = false
     private var output: AVPlayerItemVideoOutput?
@@ -320,7 +335,7 @@ final class VideoFileSource {
             self.player.play()
         }
         // 影片的長度與方向要非同步讀取；讀到後回主執行緒通知
-        let finish: (Double, Bool, Int, AVAssetTrack?) -> Void = { [weak self] seconds, playable, turns, audio in
+        let finish: (Double, Bool, Int, MovieAudioTrack?) -> Void = { [weak self] seconds, playable, turns, audio in
             guard let self, self.player.currentItem === item else { return }
             self.duration = seconds.isFinite ? seconds : 0
             self.quarterTurns = turns
@@ -328,14 +343,20 @@ final class VideoFileSource {
             completion(playable && seconds > 0)
         }
         Task { @MainActor in
-            let seconds = (try? await asset.load(.duration).seconds) ?? 0
+            let duration = (try? await asset.load(.duration)) ?? .invalid
             let playable = (try? await asset.load(.isPlayable)) ?? false
             var turns = 0
             if let track = try? await asset.loadTracks(withMediaType: .video).first, let transform = try? await track.load(.preferredTransform) {
                 turns = VideoFileSource.quarterTurns(of: transform)
             }
-            let audio = try? await asset.loadTracks(withMediaType: .audio).first
-            finish(seconds, playable, turns, audio)
+            var audio: MovieAudioTrack?
+            if let track = try? await asset.loadTracks(withMediaType: .audio).first {
+                let range = try? await track.load(.timeRange)
+                let bounds = range.flatMap { $0.start.isNumeric && $0.end.isNumeric ? $0 : nil }
+                    ?? CMTimeRange(start: .zero, end: duration)
+                if bounds.isValid { audio = MovieAudioTrack(asset: asset, track: track, timeRange: bounds) }
+            }
+            finish(duration.isNumeric ? duration.seconds : 0, playable, turns, audio)
         }
     }
 

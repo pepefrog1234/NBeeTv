@@ -192,29 +192,29 @@ final class VoiceReceiver {
 }
 
 /// 每次只讀播放器剛播過的一段。拖曳、循環或介面停頓時直接跟到新位置，不把等待期間的音訊累積到電台輸出。
-private final class MovieVoiceInput {
+final class MovieVoiceInput {
     private var reader: MovieAudioReader?
     private var track: AVAssetTrack?
     private var generation = -1
     private var cursor = 0
     private var lastTick = ProcessInfo.processInfo.systemUptime
 
-    func pull(asset: AVAsset?, track: AVAssetTrack?, position: Double, generation: Int, now: Double) throws -> [Float] {
+    func pull(track: MovieAudioTrack?, position: Double, generation: Int, now: Double) throws -> [Float] {
         let rate = Double(NBTV.sampleRate)
         let elapsed = min(NBTV.sampleRate / 4, max(0, Int(((now - lastTick) * rate).rounded())))
         lastTick = now
         let end = max(0, Int((position * rate).rounded()))
         let advanced = end - cursor
-        if track !== self.track || generation != self.generation || advanced < 0 || advanced > NBTV.sampleRate / 4 {
-            self.track = track
+        if track?.track !== self.track || generation != self.generation || advanced < 0 || advanced > NBTV.sampleRate / 4 {
+            self.track = track?.track
             self.generation = generation
             cursor = end
             reader = nil
-            if let asset, let track { reader = try MovieAudioReader(asset: asset, track: track, from: end) }
+            if let track { reader = try MovieAudioReader(track: track, from: end) }
         }
         let start = cursor
         cursor = end
-        if let reader, start < end { return try reader.read(start..<end) }
+        if start < end { return try reader?.read(start..<end) ?? [Float](repeating: 0, count: end - start) }
         return [Float](repeating: 0, count: elapsed)   // 暫停時維持語音時鐘
     }
 }
@@ -273,23 +273,23 @@ final class VoiceTransmitPath {
     /// 影片來源用同一個 VoiceSender，完全不開麥克風。播放器的位置只能在主執行緒取一次快照。
     func startMovie(layout: VoiceLayout, video: VideoFileSource, output: AudioOutput) throws {
         try start(layout: layout, microphoneID: nil, output: output)
-        let asset = video.player.currentItem?.asset, track = video.seeking ? nil : video.audioTrack
+        let track = video.seeking ? nil : video.audioTrack
         let position = video.position, generation = video.seekGeneration
         try queue.sync {
             let source = MovieVoiceInput()
-            _ = try source.pull(asset: asset, track: track, position: position, generation: generation, now: ProcessInfo.processInfo.systemUptime)
+            _ = try source.pull(track: track, position: position, generation: generation, now: ProcessInfo.processInfo.systemUptime)
             movie = source
         }
     }
 
     func updateMovie(_ video: VideoFileSource?, onError: @escaping (Error) -> Void) {
-        let asset = video?.player.currentItem?.asset, track = video?.seeking == true ? nil : video?.audioTrack
+        let track = video?.seeking == true ? nil : video?.audioTrack
         let position = video?.position ?? 0, generation = video?.seekGeneration ?? -1
         let now = ProcessInfo.processInfo.systemUptime
         queue.async {
             guard self.active, let movie = self.movie else { return }
             do {
-                let pcm = try movie.pull(asset: asset, track: track, position: position, generation: generation, now: now)
+                let pcm = try movie.pull(track: track, position: position, generation: generation, now: now)
                 self.feed(pcm, source: .video)
             } catch {
                 self.movie = nil

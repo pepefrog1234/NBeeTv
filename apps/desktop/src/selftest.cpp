@@ -1,4 +1,5 @@
 #include "selftest.hpp"
+#include "../../selftest_v2_marker.h"
 
 #include <SDL3/SDL.h>
 
@@ -3316,22 +3317,8 @@ bool ends_with_v1_marker(const std::vector<float>& air, const std::vector<float>
                       [](float expected, float actual) { return std::fabs(expected - actual) < 1e-4f; });
 }
 
-// V2 的 EOO 有六個 20 ms 符號。影片播完後的收尾區只有語音。
-// 第一個符號的前 15 ms 還有上一幀留在編碼器帶通和混音器重取樣濾波器的取樣。
 bool has_one_terminal_v2_marker(const std::vector<float>& air, const std::vector<float>& marker) {
-    constexpr int symbol = kSampleRate / 50, settling = kSampleRate * 15 / 1000;
-    const auto active_end = [](const std::vector<float>& pcm) {
-        return std::find_if(pcm.rbegin(), pcm.rend(), [](float v) { return std::fabs(v) > 1e-4f; }).base();
-    };
-    const auto marker_end = active_end(marker), air_end = active_end(air);
-    const auto length = marker_end - marker.begin();
-    if (length < 6 * symbol || length > 6 * symbol + settling || air_end - air.begin() < length) return false;
-    const auto start = air_end - length;
-    const auto same = [](float a, float b) { return std::fabs(a - b) < 1e-4f; };
-    // 用尾音對齊，逐個取樣檢查第一個符號的穩定區到最後的濾波器尾音。
-    if (!std::equal(marker.begin() + settling, marker_end, start + settling, same)) return false;
-    // 前一個 EOO 即使直接接著下一個、其尾音被蓋住，六個符號的穩定部分仍然可以比對。
-    return std::search(air.begin(), start, marker.begin() + settling, marker.begin() + 6 * symbol, same) == start;
+    return nbtv_selftest_has_one_v2_marker(air.data(), air.size(), marker.data(), marker.size()) != 0;
 }
 
 void test_overlay_voice_gain(Check& c) {

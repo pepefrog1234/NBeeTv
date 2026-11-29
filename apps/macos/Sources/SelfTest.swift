@@ -261,6 +261,7 @@ enum SelfTest {
         run("voice") { testVoice(rocket) }
         run("voice-hf-v2") { testVoice(rocket, hfV2: true) }
         run("movie-audio") { testMovieAudio(rocket) }
+        run("movie-audio-boundary") { testMovieAudioBoundary() }
         run("movie-level") { testMovieVoiceLevel() }
         run("overlay-v2-gain") { testOverlayV2Gain() }
         run("l10n") { testLocalization() }
@@ -2861,6 +2862,46 @@ enum SelfTest {
     }
 
     /// 內附的立體聲 AAC 在偶數秒有聲、奇數秒靜音。直接透過影片檔發射，不注入麥克風樣本。
+    private static func testMovieAudioBoundary() {
+        let name = "影片音軌：在音軌結尾定位與循環"
+        guard let url = Bundle.main.url(forResource: "voice-track", withExtension: "mp4") else {
+            return report(name, false, "找不到測試影片")
+        }
+        let video = VideoFileSource()
+        defer { video.close() }
+        var opened: Bool?
+        video.open(url) { opened = $0 }
+        guard Demo.wait(timeout: 10, until: { opened != nil }), opened == true, let track = video.audioTrack else {
+            return report(name, false, "無法開啟測試音軌")
+        }
+        let input = MovieVoiceInput(), end = track.timeRange.end.seconds
+        var tick = ProcessInfo.processInfo.systemUptime, generation = 0
+        func pull(_ position: Double) throws -> [Float] {
+            tick += 0.05
+            return try input.pull(track: track, position: position, generation: generation, now: tick)
+        }
+        do {
+            // 包含正好停在結尾，以及畫面繼續播放但音軌已經結束的情況。
+            for position in [end, end + 0.2] {
+                generation += 1
+                _ = try pull(position)
+                let paused = try pull(position)
+                let beyond = try pull(position + 0.05)
+                guard !paused.isEmpty, beyond.count == NBTV.sampleRate / 20,
+                      paused.allSatisfy({ $0 == 0 }), beyond.allSatisfy({ $0 == 0 }) else {
+                    return report(name, false, "停在音軌結尾或超過結尾時應補靜音")
+                }
+                generation += 1
+                _ = try pull(0.15)
+                let resumed = try pull(0.20)
+                guard resumed.count == NBTV.sampleRate / 20, Demo.power(resumed) > 1e-4 else {
+                    return report(name, false, "回到開頭後沒有接回影片音軌")
+                }
+            }
+        } catch { return report(name, false, String(describing: error)) }
+        report(name, true, "在結尾與結尾後均持續送靜音，兩次回到開頭都接回音軌")
+    }
+
     private static func testMovieAudio(_ image: Data) {
         let name = "影片音軌：定位、循環、RADE V2 收發與無音軌影片"
         guard Voice.available else { return report(name, nil, "未建置語音編解碼器") }
@@ -2873,6 +2914,7 @@ enum SelfTest {
         settings.sourceKind = .video
         settings.loopVideo = true
         settings.txModeID = 14
+        settings.outputLevelDb = 0
         settings.voiceEnabled = true
         settings.voiceLayout = .overlayV2
         settings.voiceSource = .video
@@ -2915,9 +2957,12 @@ enum SelfTest {
             decoded += rx.process(Array(captured[index..<min(index + 960, captured.count)]))
             synced = synced || rx.status.synced
         }
+        guard let sender = VoiceSender(layout: .overlayV2) else { return report(name, false, "無法產生 V2 結束標記") }
+        let marker = sender.finish()
+        let sentEnd = nbtv_selftest_has_one_v2_marker(captured, captured.count, marker, marker.count) != 0
         guard played, loudBeforeLoop, quietBeforeLoop, paused, stayed, resumed, synced,
-              decoded.count > NBTV.sampleRate, Demo.power(decoded) > 1e-6, rx.status.oversEnded == 1 else {
-            return report(name, false, "循環前後有聲=\(loudBeforeLoop)/\(loudAfterLoop)，原檔靜音=\(quietBeforeLoop)，暫停/續播=\(paused && stayed)/\(resumed)，同步=\(synced)，解碼=\(decoded.count) 個取樣，結束=\(rx.status.oversEnded)，\(model.notice ?? "")")
+              decoded.count > NBTV.sampleRate, Demo.power(decoded) > 1e-6, sentEnd else {
+            return report(name, false, "循環前後有聲=\(loudBeforeLoop)/\(loudAfterLoop)，原檔靜音=\(quietBeforeLoop)，暫停/續播=\(paused && stayed)/\(resumed)，同步=\(synced)，解碼=\(decoded.count) 個取樣，送出完整結束標記=\(sentEnd)，接收回報=\(rx.status.oversEnded)，\(model.notice ?? "")")
         }
         settings.voiceLayout = .overlay
         guard !model.voiceWithTransmit else { return report(name, false, "影片音軌不應啟動 V1 發射") }
@@ -2931,7 +2976,7 @@ enum SelfTest {
         let pictureOnly = !model.voiceTxOn && model.notice == L("這部影片沒有音軌，這次只送畫面")
         model.stopTransmit()
         let stopped = Demo.wait(timeout: 8) { model.txPhase == .idle }
-        report(name, pictureOnly && stopped, String(format: "解出 %.2f 秒影片語音，結束標記 %d 次；無音軌影片只送畫面", Double(decoded.count) / Double(NBTV.sampleRate), rx.status.oversEnded))
+        report(name, pictureOnly && stopped, String(format: "解出 %.2f 秒影片語音，送出一個完整結束標記，接收回報 %d 次；無音軌影片只送畫面", Double(decoded.count) / Double(NBTV.sampleRate), rx.status.oversEnded))
     }
 
     private static func testMovieVoiceLevel() {
@@ -3116,8 +3161,13 @@ enum SelfTest {
                 && layout.startSeconds == VoiceLayout.standard.startSeconds && layout.endSeconds == VoiceLayout.standard.endSeconds
             if !model.voiceWithTransmit || !compatible { problems.append("短波 V2 的模式、語音時序或舊版設定對應有誤") }
             let signal = transmit("模式 10 疊加 V2", frames: 1) + Demo.silence(seconds: 0.5)
-            let duration = Double(signal.count) / rate - AppModel.pttLeadSeconds - layout.endSeconds - 0.5
-            if abs(duration - 29.92) > 0.15 { problems.append(String(format: "畫面傳送長度 %.2f 秒，預期 29.92", duration)) }
+            // 最後一次進度是輸出裝置播完這張圖片的取樣長度。整段混音另含 PTT、語音尾碼與停機前的靜音。
+            let duration = model.txFrameProgress
+            let pictureSamples = Int((duration * rate).rounded())
+            let expectedSamples = Int((29.92 * rate).rounded())
+            if model.txFramesSent != 1 || pictureSamples != expectedSamples {
+                problems.append("送出 \(model.txFramesSent) 張，畫面 \(pictureSamples) 個取樣，預期 1 張、\(expectedSamples) 個取樣")
+            }
             let voice = listen(signal, layout: layout)
             let heard = Double(voice?.heard.count ?? 0) / rate
             if voice?.everSynced != true || voice?.oversEnded != 1 || heard < 25 {
