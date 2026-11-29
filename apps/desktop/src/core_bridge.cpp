@@ -265,7 +265,7 @@ int CoreTransmitter::frame_samples() const { return nbtv_tx_frame_samples(handle
 
 bool CoreTransmitter::set_duplex(std::optional<VoiceLayout> layout) {
     const int code = layout ? duplex_code(*layout) : NBTV_DUPLEX_OFF;
-    return nbtv_tx_set_duplex(handle_, code, nbtv_duplex_app_voice_gain_db(code)) == 0;
+    return nbtv_tx_set_duplex(handle_, code, nbtv_duplex_app_voice_gain_db(code, nbtv_tx_mode(handle_))) == 0;
 }
 
 std::optional<EncodedFrame> CoreTransmitter::encode(const Picture& picture, bool preview_apart) {

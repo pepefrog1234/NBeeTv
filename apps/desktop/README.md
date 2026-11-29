@@ -56,7 +56,7 @@ Windows 的下載包裡，`nbtv-gui.exe` 旁邊有一個 `ffmpeg.exe`：影片�
 
 - **讀得了的影片**：.mp4、.mov、.m4v、.3gp、.mkv、.webm、.avi、.wmv、.flv、.ts、.m2ts、.mts、.mpg、.vob、.mxf、.dv、.ogv；
   H.264、H.265（含 iPhone 的 HDR 影片那種 10 位元的）、VP8、VP9、AV1、MPEG-4 Part 2（DivX、Xvid）、MPEG-1、MPEG-2、Windows Media Video、
-  Motion JPEG、ProRes、DNxHD、CineForm、DV 與幾種無損的格式。手機直拍的影片照檔案裡記的方向轉正。不讀聲音（app 本來就不用）。
+  Motion JPEG、ProRes、DNxHD、CineForm、DV 與幾種無損的格式。手機直拍的影片照檔案裡記的方向轉正。選「影片音軌」時，App 會讀取第一條音軌，依所選版面編碼。
 - **存影片**用 x264 編成 H.264 的 .mp4。
 - **找 ffmpeg 的順序**：先找 `nbtv-gui` 自己旁邊的，再找 `PATH` 裡的；`nbtv-gui --version` 會印出用的是哪一個。
   要用別的 ffmpeg（例如功能齊全的版本），把這個 `ffmpeg.exe` 換掉；刪掉它就改用 `PATH` 裡的。
@@ -433,7 +433,7 @@ UndefinedBehaviorSanitizer 的版本跑 `voice` 沒有任何報告；在 macOS �
 ## 已知的限制
 
 - 介面是 app 自己畫的：沒有系統的選單列、不支援螢幕閱讀器，文字不能用系統的方式選取。
-- 影片的畫面更新率固定是每秒 10 格；影片檔不讀聲音。
+- 影片的畫面更新率固定是每秒 10 格。傳送影片對白時，短波可選「疊加 V1」或「疊加 V2」，FM 可選「標準」或「窄」。
 - 192×144 的模式（5–7 與 15）運算量約是模式 11 的四倍，和用大型網路的模式 13、14 差不多；它們也沒有「合併最近幾幀」用的權重。
   算一幀的時間要比一幀的長度短，連續發射才接得上、接收才跟得上：開發用的 Mac 上這幾個模式發射端、接收端每幀都約 0.04 秒
   （畫面的編解碼改成多執行緒之前是 0.3 與 0.2 秒；`nbtv-gui --selftest --only loopback` 會印出這台電腦上每個模式的數字），

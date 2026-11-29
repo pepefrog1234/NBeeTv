@@ -366,7 +366,7 @@ enum SnapshotRunner {
 
     // MARK: 算圖
 
-    /// scrollBy：算圖之前，把畫面裡第一個可以捲動的區域（主視窗裡只有「最近收到」）往下捲這麼多點。
+    /// scrollBy：算圖之前，把「最近收到」往下捲這麼多點。
     private static func render<V: View>(_ view: V, width: CGFloat, height: CGFloat, to url: URL, scrollBy: Double? = nil) {
         let size = CGSize(width: width, height: height)
         // 文字的語言也交代給 SwiftUI：漢字要用哪一種字形（日文、簡體、繁體的寫法不同）是照這個挑的
@@ -379,14 +379,14 @@ enum SnapshotRunner {
         Demo.spin(0.3)
         host.layoutSubtreeIfNeeded()
         if let scrollBy {
-            func find(_ view: NSView) -> NSScrollView? {
-                if let scroll = view as? NSScrollView { return scroll }
-                for child in view.subviews {
-                    if let found = find(child) { return found }
-                }
-                return nil
+            // 主欄的「最近收到」在側欄捲動區左邊。
+            func scrollViews(in view: NSView) -> [NSScrollView] {
+                if let scroll = view as? NSScrollView { return [scroll] }
+                return view.subviews.flatMap { scrollViews(in: $0) }
             }
-            if let scroll = find(host) {
+            if let scroll = scrollViews(in: host).min(by: {
+                $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX
+            }) {
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: scrollBy))
                 scroll.reflectScrolledClipView(scroll.contentView)
                 Demo.spin(0.4)   // 捲進來的縮圖這時候才建立

@@ -63,7 +63,7 @@ int gap_samples(VoiceLayout layout) {
 
 // ---------------------------------------------------------------- 發射端
 
-std::unique_ptr<VoiceSender> VoiceSender::create(VoiceLayout layout, VoiceSource source) {
+std::unique_ptr<VoiceSender> VoiceSender::create(VoiceLayout layout, int mode_id, VoiceSource source) {
     nbtv_voice_tx* encoder = nbtv_voice_tx_create(nbtv_duplex_voice_codec(duplex_code(layout)));
     if (encoder == nullptr) return nullptr;
     nbtv_duplex_tx* mixer = nbtv_duplex_tx_create(duplex_code(layout));
@@ -71,7 +71,7 @@ std::unique_ptr<VoiceSender> VoiceSender::create(VoiceLayout layout, VoiceSource
         nbtv_voice_tx_destroy(encoder);
         return nullptr;
     }
-    nbtv_duplex_tx_set_voice_gain_db(mixer, nbtv_duplex_app_voice_gain_db(duplex_code(layout)));
+    nbtv_duplex_tx_set_voice_gain_db(mixer, nbtv_duplex_app_voice_gain_db(duplex_code(layout), mode_id));
     return std::unique_ptr<VoiceSender>(new VoiceSender(encoder, mixer, source));
 }
 
@@ -83,9 +83,19 @@ VoiceSender::~VoiceSender() {
     nbtv_duplex_tx_destroy(mixer_);
 }
 
-std::vector<float> VoiceSender::process(const float* speech, int count) {
-    if (source_ == VoiceSource::video) nbtv_voice_tx_push_movie(encoder_, speech, count);
-    else nbtv_voice_tx_push(encoder_, speech, count);
+std::vector<float> VoiceSender::process(const float* speech, int count, double& input_level_db) {
+    if (source_ == VoiceSource::video) {
+        nbtv_voice_tx_push_movie(encoder_, speech, count);
+        const double peak = nbtv_voice_tx_take_movie_peak(encoder_);
+        input_level_db = 20.0 * std::log10(std::max(peak, 1e-6));
+    } else {
+        nbtv_voice_tx_push(encoder_, speech, count);
+        double energy = 0;
+        for (int i = 0; i < count; ++i) {
+            if (std::isfinite(speech[i])) energy += static_cast<double>(speech[i]) * speech[i];
+        }
+        input_level_db = 10.0 * std::log10(std::max(energy / std::max(count, 1), 1e-12));
+    }
     return drain();
 }
 
@@ -166,10 +176,10 @@ VoiceTransmitPath::VoiceTransmitPath() {
 
 VoiceTransmitPath::~VoiceTransmitPath() { stop(); }
 
-bool VoiceTransmitPath::start(VoiceLayout layout, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output, std::string* error) {
+bool VoiceTransmitPath::start(VoiceLayout layout, int mode_id, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output, std::string* error) {
     bool ready = false;
     worker_.sync([&] {
-        sender_ = VoiceSender::create(layout, source);
+        sender_ = VoiceSender::create(layout, mode_id, source);
         output_ = output;
         active_ = sender_ != nullptr;
         ready = active_;
@@ -211,12 +221,9 @@ void VoiceTransmitPath::stop() {
 
 void VoiceTransmitPath::feed(const std::vector<float>& samples) {
     if (!active_ || !sender_ || samples.empty()) return;
-    double energy = 0;
-    for (float v : samples) {
-        if (std::isfinite(v)) energy += static_cast<double>(v) * v;
-    }
-    level_.store(10.0 * std::log10(std::max(energy / static_cast<double>(samples.size()), 1e-12)));
-    const std::vector<float> voice = sender_->process(samples.data(), static_cast<int>(samples.size()));
+    double input_level_db;
+    const std::vector<float> voice = sender_->process(samples.data(), static_cast<int>(samples.size()), input_level_db);
+    level_.store(input_level_db);
     if (!voice.empty() && output_ != nullptr) output_->enqueue_voice(voice.data(), voice.size());
 }
 

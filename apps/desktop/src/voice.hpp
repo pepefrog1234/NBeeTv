@@ -65,13 +65,13 @@ inline constexpr double kSpeakerLimitSeconds = 0.8;
 class VoiceSender {
 public:
     /// 編解碼器開不起來時回傳空的。
-    static std::unique_ptr<VoiceSender> create(VoiceLayout layout, VoiceSource source);
+    static std::unique_ptr<VoiceSender> create(VoiceLayout layout, int mode_id, VoiceSource source);
     ~VoiceSender();
     VoiceSender(const VoiceSender&) = delete;
     VoiceSender& operator=(const VoiceSender&) = delete;
 
-    /// 推入語音，回傳多出來的那一段音訊（還沒湊滿一段時是空的）。
-    std::vector<float> process(const float* speech, int count);
+    /// 推入語音，回傳新編好的音訊與輸入電平。影片量編碼器保護後的峰值，麥克風量來源的均方根。
+    std::vector<float> process(const float* speech, int count, double& input_level_db);
     /// 這一次發射的語音結束：送出剩下的，加上「結束」的標記（對方的接收端看到它就知道講完了），並把濾波器裡的尾巴擠出來。
     std::vector<float> finish();
 
@@ -121,12 +121,12 @@ public:
     VoiceTransmitPath();
     ~VoiceTransmitPath();
 
-    /// 最近一小段來源音訊的均方根（dBFS），取自編碼與音量保護前；沒有聲音時是 −120。
+    /// 最近一次送入的電平（dBFS）：影片為編碼輸入峰值，麥克風為來源均方根，靜音時為 −120。
     double level_db() const { return level_.load(); }
 
     /// 開始。microphone 是空的時不開任何裝置（測試用：語音由 speak 給）。開不了時回傳 false，這條路不會啟動。
     /// output 要活到 stop 之後。
-    bool start(VoiceLayout layout, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output, std::string* error);
+    bool start(VoiceLayout layout, int mode_id, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output, std::string* error);
     /// 測試用：當成麥克風收到了這一段語音（48 kHz）。
     void speak(std::vector<float> samples);
     /// 這一次發射快結束了：不再收麥克風，把剩下的語音與「結束」的標記排進去。

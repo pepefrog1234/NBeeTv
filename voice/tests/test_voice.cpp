@@ -30,6 +30,7 @@ void test_null_safety() {
     nbtv_voice_rx_reset(nullptr);
     nbtv_voice_tx_push(nullptr, nullptr, 0);
     nbtv_voice_tx_push_movie(nullptr, nullptr, 0);
+    CHECK_EQ(nbtv_voice_tx_take_movie_peak(nullptr), 0.0f);
     nbtv_voice_tx_finish(nullptr);
     nbtv_voice_rx_push(nullptr, nullptr, 0);
     float out[4] = {1, 1, 1, 1};
@@ -76,7 +77,7 @@ std::vector<float> encode(nbtv_voice_tx* tx, std::span<const float> speech, std:
     return iq;
 }
 
-void test_movie_input() {
+void test_movie_input(int codec) {
     // 先出現一個超過滿刻度的尖峰，再接一段很響的持續音。保護在增益上平滑過渡。
     MovieVoiceLevel level;
     std::array<float, 160> quiet, transient{}, loud;
@@ -86,17 +87,20 @@ void test_movie_input() {
     level.apply(quiet, transient);
     CHECK(quiet.back() < quiet.front() && quiet.front() <= 0.01f);
     level.apply(transient, loud);
-    CHECK(std::abs(transient.front()) <= 0.35482f);
+    const double peak_limit = std::pow(10.0, -27.0 / 20);
+    CHECK(std::abs(transient.front()) <= peak_limit);
     level.apply(loud, {});
-    CHECK_NEAR(rms(loud), 0.125893, 1e-5);
+    CHECK_NEAR(rms(loud), std::pow(10.0, -35.0 / 20), 1e-5);
 
-    // 一般音量的片段沒有超過任一上限，整段都保留原來的取樣。
+    // 在保護門檻內的音軌，每個取樣只套用固定的 −5 dB。
     MovieVoiceLevel normal_level;
     std::array<float, 160> normal;
-    for (std::size_t i = 0; i < normal.size(); ++i) normal[i] = 0.15f * std::sin(0.2 * i);
+    for (std::size_t i = 0; i < normal.size(); ++i) normal[i] = 0.04f * std::sin(0.2 * i);
     const auto original = normal;
     normal_level.apply(normal, original);
-    CHECK(normal == original);
+    const float movie_gain = std::pow(10.0f, -5.0f / 20.0f);
+    CHECK(std::equal(normal.begin(), normal.end(), original.begin(),
+                     [movie_gain](float output, float input) { return output == input * movie_gain; }));
 
     // 相同音軌在兩種音量下都超過滿刻度，應線性衰減成相同結果。若先截平，諧波會不同。
     std::vector<float> hot(48000 + 177), quieter(hot.size());
@@ -104,22 +108,52 @@ void test_movie_input() {
         hot[i] = 2.0f * std::sin(0.12 * i);
         quieter[i] = hot[i] * 0.01f;
     }
-    auto* tx = nbtv_voice_tx_create(NBTV_VOICE_RADE_V2);
+    auto* tx = nbtv_voice_tx_create(codec);
     CHECK(tx != nullptr);
     if (!tx) return;
+    // 預看一幀時還沒有 PCM 交給編碼器。finish 送出尾幀後，電平應是限幅後的實際整數振幅。
+    std::array<float, 480> impulse{};
+    impulse[100] = -8.0f;
+    nbtv_voice_tx_push_movie(tx, impulse.data(), static_cast<int>(impulse.size()));
+    CHECK_EQ(nbtv_voice_tx_take_movie_peak(tx), 0.0f);
+    nbtv_voice_tx_finish(tx);
+    const float peak = nbtv_voice_tx_take_movie_peak(tx);
+    CHECK_NEAR(peak, peak_limit, 1.0 / 32768.0);
+    CHECK(peak <= peak_limit);
+    CHECK_EQ(peak * 32768.0f, std::round(peak * 32768.0f));
+    CHECK_EQ(nbtv_voice_tx_take_movie_peak(tx), 0.0f);
+
+    // 多次推入期間保留最大值，即使後一幀完全靜音。reset 會清掉未讀的峰值。
+    nbtv_voice_tx_reset(tx);
+    nbtv_voice_tx_push_movie(tx, impulse.data(), static_cast<int>(impulse.size()));
+    std::array<float, 1440> silence{};
+    nbtv_voice_tx_push_movie(tx, silence.data(), static_cast<int>(silence.size()));
+    CHECK_EQ(nbtv_voice_tx_take_movie_peak(tx), peak);
+    nbtv_voice_tx_push_movie(tx, impulse.data(), static_cast<int>(impulse.size()));
+    nbtv_voice_tx_finish(tx);
+    nbtv_voice_tx_reset(tx);
+    CHECK_EQ(nbtv_voice_tx_take_movie_peak(tx), 0.0f);
+
     auto run = [&](std::span<const float> samples, std::size_t chunk, auto push) {
         nbtv_voice_tx_reset(tx);
         return encode(tx, samples, chunk, true, push);
     };
     const auto protected_iq = run(hot, 127, nbtv_voice_tx_push_movie);
+    CHECK(nbtv_voice_tx_take_movie_peak(tx) <= peak_limit);
     CHECK(protected_iq != run(hot, 127, nbtv_voice_tx_push));
+    CHECK_EQ(nbtv_voice_tx_take_movie_peak(tx), 0.0f);
     for (float& s : hot) s *= 2;
     CHECK(protected_iq == run(hot, 3311, nbtv_voice_tx_push_movie));
-    // 低音量音軌須與原本編碼逐樣相同；reset 清除衰減，finish 送完含不足一幀的尾音。
+    // reset 後的低音量影片應只降 5 dB，包含不足一幀的尾音。改變推入區塊大小，發射波形應一致。
     for (std::size_t size : {1, 477, 480, 961, 1919, 1920, 1937, 48177}) {
         auto part = std::span<const float>(quieter).first(size);
-        const auto raw = run(part, 960, nbtv_voice_tx_push);
-        CHECK(raw == run(part, 199, nbtv_voice_tx_push_movie));
+        std::vector<float> reference;
+        duplex_detail::Resampler(1, 3, 48000.0, 7400.0, 8600.0).process(part, reference);
+        float expected_peak = 0;
+        for (float sample : reference) expected_peak = std::max(expected_peak, std::abs(sample) * movie_gain);
+        const auto iq = run(part, size, nbtv_voice_tx_push_movie);
+        CHECK_NEAR(nbtv_voice_tx_take_movie_peak(tx), expected_peak, 0.5f / 32768);
+        CHECK(iq == run(part, 199, nbtv_voice_tx_push_movie));
     }
     nbtv_voice_tx_destroy(tx);
 }
@@ -500,7 +534,8 @@ int main() {
         return check::finish("voice");
     }
     CHECK(std::string(nbtv_voice_description()).find("RADE V1 + V2") != std::string::npos);
-    test_movie_input();
+    test_movie_input(NBTV_VOICE_RADE_V1);
+    test_movie_input(NBTV_VOICE_RADE_V2);
     test_codec(kV2);
     test_codec(kV1);
     test_overlay(DuplexLayout::Overlay, kV1);

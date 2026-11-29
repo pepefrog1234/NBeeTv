@@ -518,8 +518,8 @@ bool App::voice_with_transmit() const {
 
 std::optional<std::string> App::video_voice_problem() const {
     if (settings.voice_source != VoiceSource::video) return std::nullopt;
-    if (settings.voice_layout == VoiceLayout::overlay || settings.source_kind != SourceKind::video || opening_video_ || !video_.is_open() || video_is_image)
-        return L("影片音軌需要影片來源與 RADE V2 版面");
+    if (settings.source_kind != SourceKind::video || opening_video_ || !video_.is_open() || video_is_image)
+        return L("影片音軌需要選擇影片檔作為發射來源");
     if (!video_.has_audio()) return L("這部影片沒有音軌，這次只送畫面");
     return std::nullopt;
 }
@@ -565,7 +565,7 @@ void App::start_voice_path(VoiceLayout layout) {
             return;
         }
         std::string error;
-        if (!engine_->voice_path.start(layout, VoiceSource::video, std::nullopt, &engine_->output, &error)) {
+        if (!engine_->voice_path.start(layout, tx_mode_id, VoiceSource::video, std::nullopt, &engine_->output, &error)) {
             notice = LF("無法讀取影片音軌：%@", {error});
             return;
         }
@@ -595,7 +595,7 @@ void App::start_voice_path(VoiceLayout layout) {
         }
     }
     std::string error;
-    if (engine_->voice_path.start(layout, VoiceSource::microphone, device ? std::optional<SDL_AudioDeviceID>(device->id) : std::nullopt, &engine_->output, &error)) {
+    if (engine_->voice_path.start(layout, tx_mode_id, VoiceSource::microphone, device ? std::optional<SDL_AudioDeviceID>(device->id) : std::nullopt, &engine_->output, &error)) {
         tx_voice_active_ = true;
         voice_tx_on = true;
         if (device) microphone_name = device->name;
@@ -1630,8 +1630,8 @@ void App::start_transmit(bool from_start) {
                 CoreTransmitter& transmitter = engine_->transmitter;
                 transmitter.discard_last();
                 transmitter.finish();
-                transmitter.set_duplex(duplex);
                 transmitter.set_mode(mode_id);
+                transmitter.set_duplex(duplex);
                 if (mode_id == 10) transmitter.set_hq_groups(hq_groups);
                 transmitter.set_callsign(callsign);
                 const double began = uptime_seconds();

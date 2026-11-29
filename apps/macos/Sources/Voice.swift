@@ -42,7 +42,6 @@ enum VoiceLayout: String, CaseIterable {
     var isOverlay: Bool { self == .overlay || self == .overlayV2 }
     /// 這個版面的語音用哪一版的編解碼器（NBTV_VOICE_RADE_V1 或 NBTV_VOICE_RADE_V2）
     var codec: Int32 { nbtv_duplex_voice_codec(code) }
-    var supportsMovieAudio: Bool { codec == NBTV_VOICE_RADE_V2 }
     /// 一幀在空中的時間是原來的幾倍（疊加是 1：沒有放慢）
     var slowFactor: Double { nbtv_duplex_slow_factor(code) }
     /// 畫面佔到多高的頻率（Hz）
@@ -82,7 +81,7 @@ final class VoiceSender {
     private let mixer: OpaquePointer
     private var iq = [Float](repeating: 0, count: 2 * 2048)
 
-    init?(layout: VoiceLayout) {
+    init?(layout: VoiceLayout, modeID: Int) {
         guard let encoder = nbtv_voice_tx_create(layout.codec) else { return nil }
         guard let mixer = nbtv_duplex_tx_create(layout.code) else {
             nbtv_voice_tx_destroy(encoder)
@@ -90,7 +89,7 @@ final class VoiceSender {
         }
         self.encoder = encoder
         self.mixer = mixer
-        nbtv_duplex_tx_set_voice_gain_db(mixer, nbtv_duplex_app_voice_gain_db(layout.code))
+        nbtv_duplex_tx_set_voice_gain_db(mixer, nbtv_duplex_app_voice_gain_db(layout.code, Int32(modeID)))
     }
 
     deinit {
@@ -108,6 +107,8 @@ final class VoiceSender {
         }
         return drain()
     }
+
+    func takeMoviePeak() -> Float { nbtv_voice_tx_take_movie_peak(encoder) }
 
     /// 這一次發射的語音結束：送出剩下的，加上「結束」的標記（對方的接收端看到它就知道講完了），並把濾波器裡的尾巴擠出來。
     func finish() -> [Float] {
@@ -238,7 +239,7 @@ final class VoiceTransmitPath {
         }
     }
 
-    /// 最近一小段來源音量（均方根，dBFS）。影片在編碼器的電平保護前量測。
+    /// 麥克風顯示輸入的均方根；影片顯示進入編碼器的 PCM 峰值，單位都是 dBFS。
     var levelDb: Double {
         levelLock.lock()
         defer { levelLock.unlock() }
@@ -246,10 +247,10 @@ final class VoiceTransmitPath {
     }
 
     /// 開始。microphoneID 是 nil 時不開任何裝置（測試用：語音由 speak 給）。開不了麥克風時丟出錯誤，這條路不會啟動。
-    func start(layout: VoiceLayout, microphoneID: AudioDeviceID?, output: AudioOutput) throws {
+    func start(layout: VoiceLayout, modeID: Int, microphoneID: AudioDeviceID?, output: AudioOutput) throws {
         var ready = false
         queue.sync {
-            sender = VoiceSender(layout: layout)
+            sender = VoiceSender(layout: layout, modeID: modeID)
             self.output = output
             active = sender != nil
             ready = active
@@ -271,8 +272,8 @@ final class VoiceTransmitPath {
     }
 
     /// 影片來源用同一個 VoiceSender，完全不開麥克風。播放器的位置只能在主執行緒取一次快照。
-    func startMovie(layout: VoiceLayout, video: VideoFileSource, output: AudioOutput) throws {
-        try start(layout: layout, microphoneID: nil, output: output)
+    func startMovie(layout: VoiceLayout, modeID: Int, video: VideoFileSource, output: AudioOutput) throws {
+        try start(layout: layout, modeID: modeID, microphoneID: nil, output: output)
         let track = video.seeking ? nil : video.audioTrack
         let position = video.position, generation = video.seekGeneration
         try queue.sync {
@@ -330,10 +331,15 @@ final class VoiceTransmitPath {
 
     private func feed(_ samples: [Float], source: VoiceSource = .microphone) {
         guard active, let sender, !samples.isEmpty else { return }
-        var energy = 0.0
-        for v in samples where v.isFinite { energy += Double(v) * Double(v) }
-        setLevel(10 * log10(max(energy / Double(samples.count), 1e-12)))
         let voice = sender.process(samples, source: source)
+        switch source {
+        case .video:
+            setLevel(20 * log10(max(Double(sender.takeMoviePeak()), 1e-6)))
+        case .microphone:
+            var energy = 0.0
+            for v in samples where v.isFinite { energy += Double(v) * Double(v) }
+            setLevel(10 * log10(max(energy / Double(samples.count), 1e-12)))
+        }
         if !voice.isEmpty { output?.enqueueVoice(voice) }
     }
 }

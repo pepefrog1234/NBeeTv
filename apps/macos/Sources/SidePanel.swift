@@ -7,8 +7,25 @@ struct SidePanel: View {
     @FocusState private var canvasFocused: Bool
 
     var body: some View {
+        VStack(spacing: 0) {
+            GeometryReader { viewport in
+                ScrollView(.vertical) {
+                    SidebarSettingsLayout(viewportHeight: viewport.size.height) {
+                        sourceAndModeControls.padding(16)
+                    }
+                }
+            }
+            transmitControls
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
+        }
+        .background(Theme.aside)
+    }
+
+    private var sourceAndModeControls: some View {
         let settings = model.settings
-        VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 12) {
             SectionTitle(L("發射來源"))
             // 三個選項排一列：左右的留白比兩個選項時小一點，比較長的名稱（日文的「動画ファイル」）才放得下
             SegmentedControl(options: [(SourceKind.camera, L("鏡頭")), (SourceKind.video, L("影片檔")), (SourceKind.images, L("圖片序列"))],
@@ -59,7 +76,11 @@ struct SidePanel: View {
             }
             modeNote
             if Voice.available { voiceRow.fixedSize(horizontal: false, vertical: true) }
-            Spacer(minLength: 4).layoutPriority(-1)
+        }
+    }
+
+    private var transmitControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
             volumeRow
             transmitButton
             Text(buttonNote)
@@ -71,9 +92,6 @@ struct SidePanel: View {
                 .frame(maxWidth: .infinity)
                 .lineHeight()
         }
-        .padding(16)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Theme.aside)
     }
 
     // MARK: 來源
@@ -365,7 +383,10 @@ struct SidePanel: View {
         let settings = model.settings
         if model.voiceTxOn {
             guard let level = model.voiceTxLevelDb else { return L("語音發射中") }
-            return model.txVoiceSource == .video ? L("語音發射中 · 影片音軌 %@", AppModel.dbText(level)) : L("語音發射中 · 麥克風 %@", AppModel.dbText(level))
+            if model.txVoiceSource == .video {
+                return L("語音發射中 · 影片編碼輸入峰值 %.0f dBFS", level)
+            }
+            return L("語音發射中 · 麥克風 %@", AppModel.dbText(level))
         }
         if model.isOnAir { return L("這一次發射沒有語音") }
         if model.voiceRxSynced {
@@ -445,5 +466,19 @@ struct SidePanel: View {
         if model.videoPlaysOnce { return L("以 %@ 發射，影片播完自動停止", model.settings.callsign) }
         if model.imagesPlayOnce { return L("以 %@ 發射，圖片送完自動停止", model.settings.callsign) }
         return L("以 %@ 發射，停止後自動回到接收", model.settings.callsign)
+    }
+}
+
+// 設定優先縮小預覽以適應視窗。到達最小尺寸後，把完整內容高度交給捲動區。
+private struct SidebarSettingsLayout: Layout {
+    let viewportHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let minimum = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: 0))
+        return CGSize(width: proposal.width ?? minimum.width, height: max(viewportHeight, minimum.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
     }
 }

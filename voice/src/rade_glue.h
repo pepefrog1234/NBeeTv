@@ -31,8 +31,9 @@ void nbtv_rade_tx_close(nbtv_rade_tx *tx);
 void nbtv_rade_tx_reset(nbtv_rade_tx *tx);
 /* 一次呼叫最多寫出幾個複數（iq 要有兩倍這麼多個 float）。 */
 int nbtv_rade_tx_max_samples(const nbtv_rade_tx *tx);
-/* 一個語音幀。湊滿一段時把訊號寫到 iq，回傳複數的個數；還沒湊滿回傳 0。 */
-int nbtv_rade_tx_speech(nbtv_rade_tx *tx, const float *speech, float *iq);
+/* 一個語音幀。湊滿一段時把訊號寫到 iq，回傳複數的個數；還沒湊滿回傳 0。
+ * 給 accumulated_peak 時，一併更新 16 位元 PCM 的絕對值峰值。 */
+int nbtv_rade_tx_speech(nbtv_rade_tx *tx, const float *speech, float *iq, int *accumulated_peak);
 /* 結束：還沒湊滿的那一段補零送出，後面接上「結束」的標記。回傳複數的個數。 */
 int nbtv_rade_tx_finish(nbtv_rade_tx *tx, float *iq);
 

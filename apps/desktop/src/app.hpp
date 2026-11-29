@@ -134,7 +134,7 @@ public:
     bool voice_rx_synced = false;                // 收到的訊號裡有語音，而且同步到了
     std::optional<double> voice_rx_snr_db;       // 那時候語音的訊雜比
     bool voice_tx_on = false;
-    std::optional<double> voice_tx_level_db;     // 目前語音來源的音量（dBFS）
+    std::optional<double> voice_tx_level_db;     // 影片送入編碼器的峰值或麥克風的均方根（dBFS）
     /// 「同時送語音」現在有沒有作用：程式裡有語音的編解碼器，而且開關開著。
     bool voice_on() const;
     /// 現在按下發射時，模式、版面與語音來源是否相容。

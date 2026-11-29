@@ -177,7 +177,7 @@ final class AppModel: ObservableObject {
     @Published var voiceRxSynced = false     // 收到的訊號裡有語音，而且同步到了
     @Published var voiceRxSnrDb: Double?     // 那時候語音的訊雜比
     @Published var voiceTxOn = false         // 這一次發射正在送語音（麥克風那一條路開起來了）
-    @Published var voiceTxLevelDb: Double?   // 麥克風或影片音軌的原始音量（dBFS）
+    @Published var voiceTxLevelDb: Double?   // 麥克風輸入均方根或影片進編碼器的峰值（dBFS）
     /// 要讓使用者看到的訊息（裝置或 PTT 出錯等），顯示在底列。
     @Published var notice: String?
     /// PTT 的指令沒有成功、電台可能還按著發射時的警告（主視窗疊一條顯示，要使用者自己按掉，見 PTTWarningBanner）；平常是 nil。
@@ -576,8 +576,8 @@ final class AppModel: ObservableObject {
 
     var movieVoiceProblem: String? {
         guard settings.voiceSource == .video else { return nil }
-        guard settings.sourceKind == .video, settings.voiceLayout.supportsMovieAudio else {
-            return L("影片音軌需要影片來源與 RADE V2 版面")
+        guard settings.sourceKind == .video else {
+            return L("影片音軌需要選擇影片檔作為發射來源")
         }
         guard video.audioTrack != nil else {
             return video.url == nil ? L("尚未選擇影片檔") : L("這部影片沒有音軌，這次只送畫面")
@@ -622,7 +622,7 @@ final class AppModel: ObservableObject {
     private func startVoicePath(_ layout: VoiceLayout, output: AudioOutput) {
         if txVoiceSource == .video {
             do {
-                try voicePath.startMovie(layout: layout, video: video, output: output)
+                try voicePath.startMovie(layout: layout, modeID: txModeID, video: video, output: output)
                 txVoiceActive = true
                 voiceTxOn = true
             } catch {
@@ -643,7 +643,7 @@ final class AppModel: ObservableObject {
             return
         }
         do {
-            try voicePath.start(layout: layout, microphoneID: device?.id, output: output)
+            try voicePath.start(layout: layout, modeID: txModeID, microphoneID: device?.id, output: output)
             txVoiceActive = true
             voiceTxOn = true
             if let device { microphoneName = device.name }
@@ -1476,7 +1476,7 @@ final class AppModel: ObservableObject {
                     // 上一次若有編好卻沒送出去的幀（取消、PTT 失敗），先取消它，再把重取樣濾波器清乾淨
                     self.transmitter.discardLast()
                     _ = self.transmitter.finish()
-                    self.transmitter.setDuplex(duplex)
+                    self.transmitter.setDuplex(duplex, modeID: mode.id)
                     self.transmitter.setMode(mode.id)
                     if mode.adjustableGroups { self.transmitter.setHQGroups(hqGroups) }
                     self.transmitter.setCallsign(callsign)

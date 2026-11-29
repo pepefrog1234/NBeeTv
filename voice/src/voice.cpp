@@ -41,6 +41,7 @@ struct nbtv_voice_tx {
     std::vector<float> iq;      // 等著被取走的訊號（I、Q 交錯）
     std::size_t iq_read = 0;
     nbtv::MovieVoiceLevel movie_level;
+    int movie_peak_pcm = 0;
     bool movie_input = false;
     bool finished = false;
 };
@@ -97,6 +98,7 @@ void nbtv_voice_tx_reset(nbtv_voice_tx* tx) {
     tx->iq.clear();
     tx->iq_read = 0;
     tx->movie_level = {};
+    tx->movie_peak_pcm = 0;
     tx->movie_input = false;
     tx->finished = false;
 }
@@ -114,7 +116,7 @@ void encode_pending(nbtv_voice_tx* tx, bool finish) {
         auto frame = pending.first(frame_size);
         pending = pending.subspan(frame_size);
         if (tx->movie_input) tx->movie_level.apply(frame, pending.first(std::min(frame_size, pending.size())));
-        const int n = nbtv_rade_tx_speech(tx->codec, frame.data(), tx->block.data());
+        const int n = nbtv_rade_tx_speech(tx->codec, frame.data(), tx->block.data(), tx->movie_input ? &tx->movie_peak_pcm : nullptr);
         tx->iq.insert(tx->iq.end(), tx->block.begin(), tx->block.begin() + 2 * n);
     }
     tx->speech.erase(tx->speech.begin(), tx->speech.end() - static_cast<std::ptrdiff_t>(pending.size()));
@@ -140,6 +142,13 @@ void nbtv_voice_tx_push(nbtv_voice_tx* tx, const float* speech, int count) {
 
 void nbtv_voice_tx_push_movie(nbtv_voice_tx* tx, const float* speech, int count) {
     push_speech(tx, speech, count, true);
+}
+
+float nbtv_voice_tx_take_movie_peak(nbtv_voice_tx* tx) {
+    if (tx == nullptr) return 0.0f;
+    const float peak = tx->movie_peak_pcm / 32768.0f;
+    tx->movie_peak_pcm = 0;
+    return peak;
 }
 
 void nbtv_voice_tx_finish(nbtv_voice_tx* tx) {
@@ -240,6 +249,7 @@ void nbtv_voice_tx_destroy(nbtv_voice_tx*) {}
 void nbtv_voice_tx_reset(nbtv_voice_tx*) {}
 void nbtv_voice_tx_push(nbtv_voice_tx*, const float*, int) {}
 void nbtv_voice_tx_push_movie(nbtv_voice_tx*, const float*, int) {}
+float nbtv_voice_tx_take_movie_peak(nbtv_voice_tx*) { return 0.0f; }
 void nbtv_voice_tx_finish(nbtv_voice_tx*) {}
 int nbtv_voice_tx_available(const nbtv_voice_tx*) { return 0; }
 int nbtv_voice_tx_read(nbtv_voice_tx*, float*, int) { return 0; }

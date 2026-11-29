@@ -235,6 +235,7 @@ enum SelfTest {
         run("hq9") { testHQ(coffee, rocket, modeID: 9) }
         run("rx-family") { testReceiveFamily(coffee) }
         run("mode-menu") { testModeMenu(snapshots: option("--menu-snapshots", in: arguments)) }
+        run("window-resize") { testWindowResize(coffee) }
         run("fm") { testLargePicture(coffee, rocket) }
         run("fm-pilotfree") { testPilotFree(coffee) }
         run("fm-fast") { testFastFM(coffee, rocket) }
@@ -260,7 +261,8 @@ enum SelfTest {
         run("cat-pulse") { testCATPulse() }
         run("voice") { testVoice(rocket) }
         run("voice-hf-v2") { testVoice(rocket, hfV2: true) }
-        run("movie-audio") { testMovieAudio(rocket) }
+        run("movie-audio") { testMovieAudio(rocket, layout: .overlayV2) }
+        run("movie-audio-v1") { testMovieAudio(rocket, layout: .overlay) }
         run("movie-audio-boundary") { testMovieAudioBoundary() }
         run("movie-level") { testMovieVoiceLevel() }
         run("overlay-v2-gain") { testOverlayV2Gain() }
@@ -323,7 +325,7 @@ enum SelfTest {
             && first.samples.count == samples && second.samples.count == samples && abs(mode.pictureSeconds(groups: 4) - expectedSeconds) < 0.00001
         if fixed {
             let overlay = CoreTransmitter()
-            guard overlay.setMode(mode.id), overlay.setDuplex(.overlay), let overlaid = overlay.encode(rgb: firstRGB) else {
+            guard overlay.setMode(mode.id), overlay.setDuplex(.overlay, modeID: mode.id), let overlaid = overlay.encode(rgb: firstRGB) else {
                 report(name, false, "無法產生疊加語音版面的畫面音訊")
                 return
             }
@@ -348,14 +350,72 @@ enum SelfTest {
         report(name, ok, "每張 \(first.samples.count) 個取樣，收到 \(frames.count)/8 組，歷史共有 \(model.history.count)/2 張")
     }
 
+    private static func testWindowResize(_ rgb: Data) {
+        let name = "主視窗：影片與語音控制項展開時縮小再放大"
+        guard let picture = NBTV.image(fromRGB: rgb),
+              let url = Bundle.main.url(forResource: "voice-track", withExtension: "mp4") else {
+            return report(name, false, "缺少測試圖或影片")
+        }
+        let settings = AppSettings(store: nil)
+        settings.sourceKind = .video
+        settings.txModeID = 13
+        settings.voiceEnabled = true
+        settings.voiceSource = .video
+        settings.voiceLayout = .overlay
+        let model = AppModel(settings: settings, live: false)
+        defer { model.shutdown() }
+        var opened: Bool?
+        model.openVideo(url, autoplay: false) { opened = $0 }
+        guard Demo.wait(timeout: 5, until: { opened != nil }), opened == true else {
+            return report(name, false, "無法載入影片控制項")
+        }
+        model.history = (0..<5).map {
+            AppModel.ReceivedFrame(image: picture, modeID: 13, callsign: "N0CALL", sequence: $0, time: Date(), snrDb: 5)
+        }
+        let controller = NSHostingController(rootView: MainWindowView().environmentObject(model))
+        let host = controller.view
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        // 若中欄或側欄把視窗撐高，SwiftUI 會把超出的內容置中，頂列和底列便會同時被裁切。
+        for (width, height) in [(1280, 957), (1280, 820), (1100, 820), (1280, 957)] {
+            let proposed = CGSize(width: width, height: height)
+            let actual = controller.sizeThatFits(in: proposed)
+            guard actual == proposed else {
+                return report(name, false, "視窗可用 \(width)×\(height) pt，實際版面需要 \(actual)")
+            }
+            window.setContentSize(proposed)
+            guard Voice.available else { continue }
+            let needsScroll = height == 820
+            let settled = Demo.wait(timeout: 2) {
+                host.layoutSubtreeIfNeeded()
+                let inSidebar = CGPoint(x: host.bounds.maxX - 32, y: host.bounds.midY)
+                guard let scroll = findScrollView(in: host, matching: { host.convert($0.bounds, from: $0).contains(inSidebar) }),
+                      let document = scroll.documentView else { return false }
+                let distance = document.bounds.height - scroll.documentVisibleRect.height
+                if !needsScroll { return abs(distance) <= 1 }
+                guard distance > 1 else { return false }
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: distance))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                return abs(scroll.documentVisibleRect.maxY - document.bounds.maxY) <= 1
+            }
+            guard settled else { return report(name, false, "\(width)×\(height) pt 側欄的可捲動範圍與內容不符") }
+        }
+        report(name, true, "影片、語音和兩列縮圖同時顯示，1280 與 1100 點寬均能縮至 820 點高")
+    }
+
+    private static func findScrollView(in view: NSView, matching: (NSScrollView) -> Bool = { _ in true }) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, matching(scroll) { return scroll }
+        for child in view.subviews {
+            if let scroll = findScrollView(in: child, matching: matching) { return scroll }
+        }
+        return nil
+    }
+
     /// 直接驗選單在低高度時的行為。視窗留在幕後，傳入 --menu-snapshots 時保存頂端與底端。
     private static func testModeMenu(snapshots: String?) {
         let languagesAndModes: [(String, Int)] = [(L10n.source, 9), (L10n.source, 15), ("es", 15)]
         defer { L10n.use(L10n.source) }
-        func findScrollView(_ view: NSView) -> NSScrollView? {
-            if let scroll = view as? NSScrollView { return scroll }
-            return view.subviews.lazy.compactMap(findScrollView).first
-        }
         for (language, modeID) in languagesAndModes {
             L10n.use(language)
             let name = "收發模式選單（\(language)、模式 \(modeID)）"
@@ -371,7 +431,7 @@ enum SelfTest {
             host.layoutSubtreeIfNeeded()
             Demo.spin(0.2)
             host.layoutSubtreeIfNeeded()
-            guard let scroll = findScrollView(host), let list = scroll.documentView else {
+            guard let scroll = findScrollView(in: host), let list = scroll.documentView else {
                 report(name, false, "選項超過 480 點時沒有可捲動的清單")
                 continue
             }
@@ -546,7 +606,7 @@ enum SelfTest {
     ///   * 整個發射流程用模式 4（app 的狀態物件、模擬的音訊輸出照實際的時間取走取樣、記錄用的 PTT）：連續送幾張，
     ///     輸出佇列中途不能空掉（準備一張要比一幀快：預覽的解碼不能擋住編碼）；發射中看得到 192×144 的預覽，
     ///     而且就是其中一張解回來的樣子；每一張都解得回來。
-    ///     這台電腦光是編一張就超過一幀的六成時（很慢的電腦、CI 的虛擬機），連續發射本來就可能接不上：
+    ///     校準時一邊解上一張預覽、一邊編下一張；編碼超過一幀的六成時，連續發射可能接不上：
     ///     那就只看流程走得完、畫面解得回來，不檢查佇列有沒有空掉
     /// 整項把推論限制成一條執行緒（核心平常會分給幾條執行緒一起算）：等於一台核心少的電腦。
     /// 開發用的 Mac 上八條執行緒算一張模式 4 只要 0.2 秒，預覽分不分開都接得上，那樣就測不出這一項要看的東西。
@@ -592,7 +652,6 @@ enum SelfTest {
         details.append("\(three.label)：\(three.secondsText)、模型 \(three.modelName)；\(four.label)：\(four.secondsText)、模型 \(four.modelName)")
 
         // 連續發射中換模式與畫面大小；模式 4 的預覽另外解
-        var encodeSeconds = 0.0   // 這台電腦編一張模式 4 要多久
         if problems.isEmpty, let big = Demo.enlarge(image, to: large) {
             let tx = CoreTransmitter(), reference = CoreTransmitter()
             tx.setCallsign("n0call")
@@ -602,12 +661,10 @@ enum SelfTest {
             for id in [14, 3, 4, 3] {
                 tx.setMode(id)
                 let picture = id == 4 ? big : image
-                let began = Date()
                 guard let frame = tx.encode(rgb: picture, previewApart: id == 4) else {
                     problems.append("模式 \(id) 編碼失敗")
                     break
                 }
-                if id == 4 { encodeSeconds = Date().timeIntervalSince(began) }
                 audio += frame.samples
                 sent.append((id, picture.count))
                 if id == 4 {
@@ -663,8 +720,25 @@ enum SelfTest {
             report(name, false, problems.isEmpty ? "選了模式 4，預覽卻一直不是 192×144（或影片開不起來）" : problems.joined(separator: "；"))
             return
         }
+        // 用同一影片的畫面與兩條並行的推論工作，獨立量出編碼餘裕。單次沒有預覽的編碼會高估共用 VM 的速度。
+        let benchmark = CoreTransmitter()
+        guard let picture = bytes(of: model.sourcePreview), benchmark.setMode(four.id),
+              let seed = benchmark.encode(rgb: picture, previewApart: true) else {
+            return report(name, false, "無法產生模式 4 的校準幀")
+        }
+        let previewQueue = DispatchQueue(label: "nbtv.selftest.fm-preview", qos: .userInitiated)
+        var encodeSeconds = 0.0
+        for _ in 0..<3 {
+            let preview = DispatchWorkItem { _ = LearnedModel.preview(values: seed.values, modeID: four.id) }
+            previewQueue.async(execute: preview)
+            let began = ProcessInfo.processInfo.systemUptime
+            let frame = benchmark.encode(rgb: picture, previewApart: true)
+            encodeSeconds = max(encodeSeconds, ProcessInfo.processInfo.systemUptime - began)
+            preview.wait()
+            guard frame != nil else { return report(name, false, "模式 4 校準編碼失敗") }
+        }
         _ = sent.take()
-        // 夠快的電腦送 4 張（每張 1.013 秒）、檢查中途沒有斷；太慢的只送 2 張、只看流程
+        // 校準有充足餘裕才檢查實際輸出期限；所有機器都要驗證發射、預覽與接收。
         let fastEnough = encodeSeconds < 0.6 * four.frameSeconds
         let wanted = fastEnough ? 4 : 2
         model.startTransmit()
@@ -672,7 +746,7 @@ enum SelfTest {
         var onAir: Data?
         let sentEnough = Demo.wait(timeout: fastEnough ? 40 : 180) {
             if let preview = bytes(of: model.txPreview), preview.count == large.rgbBytes { onAir = preview }
-            return model.txFramesSent >= wanted || model.txPhase == .idle
+            return (model.txFramesSent >= wanted && (fastEnough || onAir != nil)) || model.txPhase == .idle
         }
         if !sentEnough || model.txPhase == .idle { problems.append("模式 4 沒有連續送出 \(wanted) 張" + (model.notice.map { "（\($0)）" } ?? "")) }
         if onAir == nil { problems.append("模式 4 發射中一直沒有預覽") }
@@ -2785,7 +2859,7 @@ enum SelfTest {
     // MARK: 同時送語音
 
     /// 模擬麥克風不輸入語音，空中波形的開頭只有圖片、末端只有語音結束標記。
-    /// 用相同畫面與結束標記經過等功率混音器的結果作為基準，量兩路的功率比。
+    /// 用獨立混音器按預期的功率比產生參考波形。影片音軌從一開始就混音，這條路比對收尾的語音標記。
     private static func testOverlayV2Gain() {
         let name = "短波疊加 V2：實際發射的語音相對畫面功率"
         guard Voice.available else { return report(name, nil, "未建置語音編解碼器") }
@@ -2798,15 +2872,15 @@ enum SelfTest {
             return (Demo.power(Array(pcm[(first + 1000)..<(first + 20000)])),
                     Demo.power(Array(pcm[(last - 3900)..<(last - 200)])))
         }
-        func reference(_ rgb: Data) -> (picture: Double, voice: Double)? {
+        func reference(_ rgb: Data, modeID: Int, gain: Float) -> (picture: Double, voice: Double)? {
             let tx = CoreTransmitter(sampleRate: 12000)
             tx.setCallsign("N0CALL")
-            guard tx.setMode(14), let frame = tx.encode(rgb: rgb),
+            guard tx.setMode(modeID), let frame = tx.encode(rgb: rgb),
                   let mixer = nbtv_duplex_tx_create(NBTV_DUPLEX_OVERLAY_V2) else { return nil }
             defer { nbtv_duplex_tx_destroy(mixer) }
             guard let encoder = nbtv_voice_tx_create(NBTV_VOICE_RADE_V2) else { return nil }
             defer { nbtv_voice_tx_destroy(encoder) }
-            nbtv_duplex_tx_set_voice_gain_db(mixer, 0)
+            nbtv_duplex_tx_set_voice_gain_db(mixer, gain)
             nbtv_duplex_tx_push_picture(mixer, frame.samples, Int32(frame.samples.count))
             var picture = [Float](repeating: 0, count: Int(nbtv_duplex_tx_pending_picture(mixer)))
             nbtv_duplex_tx_read(mixer, &picture, Int32(picture.count))
@@ -2823,7 +2897,7 @@ enum SelfTest {
             return powers(picture + voice)
         }
         setenv("NBTV_NO_DEVICES", "1", 1)
-        func measure(legacyGain: Int) -> Double? {
+        func measure(modeID: Int, source: VoiceSource, expected: Float, legacyGain: Int) -> (picture: Double, voice: Double)? {
             let suite = "NBeeTV.selftest.overlay.\(UUID().uuidString)"
             guard let store = UserDefaults(suiteName: suite) else { return nil }
             defer { store.removePersistentDomain(forName: suite) }
@@ -2832,9 +2906,9 @@ enum SelfTest {
             settings.callsign = "N0CALL"
             settings.sourceKind = .video
             settings.loopVideo = true
-            settings.txModeID = 14
+            settings.txModeID = modeID
             settings.voiceEnabled = true
-            settings.voiceSource = .microphone
+            settings.voiceSource = source
             settings.voiceLayout = .overlayV2
             settings.outputLevelDb = 0
             settings.debugPTTDriver = { ptt }
@@ -2844,19 +2918,26 @@ enum SelfTest {
             defer { model.shutdown() }
             model.openVideo(url, autoplay: false)
             guard Demo.wait(timeout: 10, until: { model.canTransmit && model.sourcePreview != nil }),
-                  let rgb = bytes(of: model.sourcePreview), let base = reference(rgb) else { return nil }
+                  let rgb = bytes(of: model.sourcePreview), let base = reference(rgb, modeID: modeID, gain: expected) else { return nil }
             model.startTransmit()
             guard Demo.wait(timeout: 8, until: { model.txFramesSent >= 1 }), model.voiceTxOn else { return nil }
             model.stopTransmit()
             guard Demo.wait(timeout: 8, until: { model.txPhase == .idle }), let actual = powers(air.take()),
                   base.picture > 0, base.voice > 0, actual.picture > 0, actual.voice > 0 else { return nil }
-            return 10 * log10((actual.voice / actual.picture) / (base.voice / base.picture))
+            return (10 * log10(actual.picture / base.picture), 10 * log10(actual.voice / base.voice))
         }
         var details = [String]()
-        for old in [0, -6] {
-            guard let db = measure(legacyGain: old) else { return report(name, false, "舊設定 \(old) dB：無法量測") }
-            details.append(String(format: "舊設定 %d dB，發射 %.2f dB", old, db))
-            guard abs(db + 3) < 0.12 else { return report(name, false, details.joined(separator: "；")) }
+        let cases: [(Int, VoiceSource, Float, Int)] = [(11, .microphone, -4.5, 0), (11, .video, -4.5, -6), (14, .microphone, -3, -6)]
+        for (modeID, source, expected, old) in cases {
+            guard let delta = measure(modeID: modeID, source: source, expected: expected, legacyGain: old) else {
+                return report(name, false, "模式 \(modeID)、\(source.title)：無法量測")
+            }
+            let measuredPicture = source == .microphone
+            details.append(String(format: "模式 %d、%@、舊設定 %d dB：目標 %.1f dB，語音與基準差 %.2f dB", modeID, source.title, old, expected, delta.voice)
+                           + (measuredPicture ? String(format: "、畫面差 %.2f dB", delta.picture) : ""))
+            guard abs(delta.voice) < 0.10, !measuredPicture || abs(delta.picture) < 0.10 else {
+                return report(name, false, details.joined(separator: "；"))
+            }
         }
         report(name, true, details.joined(separator: "；"))
     }
@@ -2902,8 +2983,8 @@ enum SelfTest {
         report(name, true, "在結尾與結尾後均持續送靜音，兩次回到開頭都接回音軌")
     }
 
-    private static func testMovieAudio(_ image: Data) {
-        let name = "影片音軌：定位、循環、RADE V2 收發與無音軌影片"
+    private static func testMovieAudio(_ image: Data, layout: VoiceLayout) {
+        let name = "影片音軌：定位、循環、\(layout.title) 收發與無音軌影片"
         guard Voice.available else { return report(name, nil, "未建置語音編解碼器") }
         guard let url = Bundle.main.url(forResource: "voice-track", withExtension: "mp4") else {
             return report(name, false, "找不到測試影片")
@@ -2913,10 +2994,10 @@ enum SelfTest {
         settings.callsign = "N0CALL"
         settings.sourceKind = .video
         settings.loopVideo = true
-        settings.txModeID = 14
+        settings.txModeID = layout == .overlay ? 11 : 14
         settings.outputLevelDb = 0
         settings.voiceEnabled = true
-        settings.voiceLayout = .overlayV2
+        settings.voiceLayout = layout
         settings.voiceSource = .video
         settings.debugPTTDriver = { ptt }
         let model = AppModel(settings: settings, live: true)
@@ -2934,8 +3015,10 @@ enum SelfTest {
         guard Demo.wait(timeout: 3, until: { abs(model.videoPosition - 4.1) < 0.1 }) else { return report(name, false, "無法定位影片") }
         model.startTransmit()
         var loudBeforeLoop = false, quietBeforeLoop = false, loudAfterLoop = false
+        var meterPeakDb = -120.0
         let played = Demo.wait(timeout: 15) {
             guard model.voiceTxOn, let db = model.voiceTxLevelDb else { return false }
+            meterPeakDb = max(db, meterPeakDb)
             let t = model.videoPosition
             if (4.25..<4.90).contains(t), db > -35 { loudBeforeLoop = true }
             if (5.25..<5.90).contains(t), db < -65 { quietBeforeLoop = true }
@@ -2950,23 +3033,26 @@ enum SelfTest {
         let resumed = Demo.wait(timeout: 3) { model.videoPosition > pausedAt + 0.15 && (model.voiceTxLevelDb ?? -120) > -35 }
         model.stopTransmit()
         guard Demo.wait(timeout: 10, until: { model.txPhase == .idle }) else { return report(name, false, "發射未正常收尾") }
-        guard let rx = VoiceReceiver(layout: .overlayV2) else { return report(name, false, "無法建立接收器") }
+        guard let rx = VoiceReceiver(layout: layout) else { return report(name, false, "無法建立接收器") }
         let captured = air.take() + Demo.silence(seconds: 1)
         var decoded = [Float](), synced = false
         for index in stride(from: 0, to: captured.count, by: 960) {
             decoded += rx.process(Array(captured[index..<min(index + 960, captured.count)]))
             synced = synced || rx.status.synced
         }
-        guard let sender = VoiceSender(layout: .overlayV2) else { return report(name, false, "無法產生 V2 結束標記") }
-        let marker = sender.finish()
-        let sentEnd = nbtv_selftest_has_one_v2_marker(captured, captured.count, marker, marker.count) != 0
-        guard played, loudBeforeLoop, quietBeforeLoop, paused, stayed, resumed, synced,
-              decoded.count > NBTV.sampleRate, Demo.power(decoded) > 1e-6, sentEnd else {
-            return report(name, false, "循環前後有聲=\(loudBeforeLoop)/\(loudAfterLoop)，原檔靜音=\(quietBeforeLoop)，暫停/續播=\(paused && stayed)/\(resumed)，同步=\(synced)，解碼=\(decoded.count) 個取樣，送出完整結束標記=\(sentEnd)，接收回報=\(rx.status.oversEnded)，\(model.notice ?? "")")
+        let pictures = Demo.receive(captured).flatMap(\.frames).filter { $0.decoded && $0.modeID == settings.txModeID }
+        let sentEnd: Bool
+        if layout == .overlayV2 {
+            guard let sender = VoiceSender(layout: layout, modeID: settings.txModeID) else { return report(name, false, "無法產生 V2 結束標記") }
+            let marker = sender.finish()
+            sentEnd = nbtv_selftest_has_one_v2_marker(captured, captured.count, marker, marker.count) != 0
+        } else {
+            sentEnd = rx.status.oversEnded == 1
         }
-        settings.voiceLayout = .overlay
-        guard !model.voiceWithTransmit else { return report(name, false, "影片音軌不應啟動 V1 發射") }
-        settings.voiceLayout = .overlayV2
+        guard played, loudBeforeLoop, quietBeforeLoop, paused, stayed, resumed, synced, !pictures.isEmpty, meterPeakDb <= -27,
+              decoded.count > NBTV.sampleRate, Demo.power(decoded) > 1e-6, sentEnd else {
+            return report(name, false, "循環前後有聲=\(loudBeforeLoop)/\(loudAfterLoop)，原檔靜音=\(quietBeforeLoop)，暫停/續播=\(paused && stayed)/\(resumed)，同步=\(synced)，收圖=\(pictures.count)，音軌表頭最高 \(meterPeakDb) dBFS，解碼=\(decoded.count) 個取樣，送出完整結束標記=\(sentEnd)，接收回報=\(rx.status.oversEnded)，\(model.notice ?? "")")
+        }
         let silent = FileManager.default.temporaryDirectory.appendingPathComponent("nbtv-no-track-\(getpid()).mp4")
         defer { try? FileManager.default.removeItem(at: silent) }
         guard let picture = NBTV.image(fromRGB: image), Demo.makeVideo(at: silent, from: picture, seconds: 2, fps: 2),
@@ -2976,21 +3062,28 @@ enum SelfTest {
         let pictureOnly = !model.voiceTxOn && model.notice == L("這部影片沒有音軌，這次只送畫面")
         model.stopTransmit()
         let stopped = Demo.wait(timeout: 8) { model.txPhase == .idle }
-        report(name, pictureOnly && stopped, String(format: "解出 %.2f 秒影片語音，送出一個完整結束標記，接收回報 %d 次；無音軌影片只送畫面", Double(decoded.count) / Double(NBTV.sampleRate), rx.status.oversEnded))
+        report(name, pictureOnly && stopped, String(format: "收到 %d 張圖片並解出 %.2f 秒影片語音，音軌表頭最高 %.2f dBFS，送出一個完整結束標記，接收回報 %d 次；無音軌影片只送畫面", pictures.count, Double(decoded.count) / Double(NBTV.sampleRate), meterPeakDb, rx.status.oversEnded))
     }
 
     private static func testMovieVoiceLevel() {
-        let name = "影片音軌：過大音量進入 RADE V2 前自動衰減"
+        let name = "影片音軌：過大音量進入 RADE 前自動衰減"
         guard Voice.available else { return report(name, nil, "未建置語音編解碼器") }
         let speech = speechLike(seconds: 1.2)
-        for layout in [VoiceLayout.standard, .overlayV2] {
+        for layout in [VoiceLayout.standard, .overlay, .overlayV2] {
+            let modeID = layout.isOverlay ? 11 : 3
             for scale: Float in [0.1, 8] {
                 let pcm = speech.map { $0 * scale }
-                guard let movie = VoiceSender(layout: layout), let mic = VoiceSender(layout: layout) else {
+                guard let movie = VoiceSender(layout: layout, modeID: modeID), let mic = VoiceSender(layout: layout, modeID: modeID) else {
                     return report(name, false, "無法建立發射機")
                 }
                 let fromMovie = movie.process(pcm, source: .video) + movie.finish()
-                let fromMic = mic.process(pcm, source: .microphone) + mic.finish()
+                let peak = movie.takeMoviePeak()
+                guard peak > 0, 20 * log10(Double(peak)) <= -27 else {
+                    return report(name, false, "影片編碼輸入峰值超出預期，線性振幅為 \(peak)")
+                }
+                let trim = Float(pow(10.0, -5.0 / 20))
+                let referencePCM = pcm.map { $0 * trim }
+                let fromMic = mic.process(referencePCM, source: .microphone) + mic.finish()
                 guard !fromMovie.isEmpty, fromMovie.count == fromMic.count else {
                     return report(name, false, "影片處理改變了發射長度")
                 }
@@ -3003,7 +3096,7 @@ enum SelfTest {
                 }
             }
         }
-        report(name, true, "FM 與短波的低音量輸入保留原波形，高音量輸入經保護，發射長度相同")
+        report(name, true, "FM 與短波的低音量影片均衰減 5 dB，高音量輸入另有保護，發射長度相同")
     }
 
     /// 像語音的測試聲音（48 kHz）：基頻慢慢起伏的一串諧波，音量一陣一陣的。內容不重要，要的是有東西可以編。

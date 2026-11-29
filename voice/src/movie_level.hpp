@@ -16,16 +16,17 @@ public:
         // 提前一幀滑降到下一幀需要的增益；音量回落後每 10 ms 最多恢復 0.1 dB。
         const float end = std::min({limit, gain_limit(next), start * 1.01158f});
         const float step = (end - start) / static_cast<float>(frame.size());
+        constexpr float encoder_gain = 0.562341325f;  // 影片通過保護後，整段再衰減 5 dB。
         for (std::size_t i = 0; i < frame.size(); ++i) {
-            frame[i] *= start + step * static_cast<float>(i + 1);
+            frame[i] *= (start + step * static_cast<float>(i + 1)) * encoder_gain;
         }
         gain_ = end;
     }
 
 private:
     static float gain_limit(std::span<const float> frame) {
-        constexpr float peak_limit = 0.354813f;  // −9 dBFS
-        constexpr float rms_limit = 0.125893f;   // −18 dBFS
+        constexpr float peak_limit = 2602.0f / 32768.0f;  // 16 位元 PCM 中不超過 −22 dBFS 的最大振幅
+        constexpr float rms_limit = 0.0316228f;           // −30 dBFS
         float peak = 0;
         double squares = 0;
         for (float sample : frame) {

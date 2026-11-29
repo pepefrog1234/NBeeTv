@@ -358,10 +358,10 @@
 "語音來源" = "Voice source";
 "麥克風" = "Microphone";
 "影片音軌" = "Video soundtrack";
-"影片音軌需要影片來源與 RADE V2 版面" = "To send the soundtrack, select a video file and a RADE V2 layout.";
+"影片音軌需要選擇影片檔作為發射來源" = "Select a video file as the transmit source to send its soundtrack.";
 "這部影片沒有音軌，這次只送畫面" = "This video has no audio track. Only pictures will be transmitted.";
 "無法讀取影片音軌：%@" = "Could not read the video soundtrack: %@";
-"語音發射中 · 影片音軌 %@" = "Sending voice · video soundtrack %@";
+"語音發射中 · 影片編碼輸入峰值 %.0f dBFS" = "Sending voice · soundtrack encoder input peak %.0f dBFS";
 "窄" = "Narrow";
 "和語音一起送時的版面" = "Layout when sending with voice";
 "疊加 V1" = "Overlay V1";

@@ -111,13 +111,21 @@ void nbtv_rade_tx_reset(nbtv_rade_tx *tx) {
 
 int nbtv_rade_tx_max_samples(const nbtv_rade_tx *tx) { return tx != NULL ? tx->step_samples + tx->end_samples : 0; }
 
-int nbtv_rade_tx_speech(nbtv_rade_tx *tx, const float *speech, float *iq) {
+int nbtv_rade_tx_speech(nbtv_rade_tx *tx, const float *speech, float *iq, int *accumulated_peak) {
     opus_int16 pcm[LPCNET_FRAME_SIZE];
     for (int i = 0; i < LPCNET_FRAME_SIZE; i++) {
         float v = speech[i] * 32768.0f;
         if (!(v > -32767.0f)) v = -32767.0f; /* 非數值也落到這裡 */
         if (v > 32767.0f) v = 32767.0f;
         pcm[i] = (opus_int16)floor(0.5 + (double)v);
+    }
+    if (accumulated_peak != NULL) {
+        int peak = *accumulated_peak;
+        for (int i = 0; i < LPCNET_FRAME_SIZE; i++) {
+            const int magnitude = abs(pcm[i]);
+            if (magnitude > peak) peak = magnitude;
+        }
+        *accumulated_peak = peak;
     }
     lpcnet_compute_single_frame_features(tx->encoder, pcm, &tx->features[tx->frames * FEATURE_SIZE], tx->arch);
     if (++tx->frames < tx->frames_per_step) return 0;

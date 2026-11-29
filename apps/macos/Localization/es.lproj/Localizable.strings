@@ -358,10 +358,10 @@
 "語音來源" = "Fuente de voz";
 "麥克風" = "Micrófono";
 "影片音軌" = "Audio del vídeo";
-"影片音軌需要影片來源與 RADE V2 版面" = "Para enviar el audio del vídeo, selecciona un archivo de vídeo y una disposición RADE V2.";
+"影片音軌需要選擇影片檔作為發射來源" = "Para enviar el audio del vídeo, selecciona un archivo de vídeo como fuente de transmisión.";
 "這部影片沒有音軌，這次只送畫面" = "Este vídeo no tiene pista de audio. Solo se transmitirán las imágenes.";
 "無法讀取影片音軌：%@" = "No se pudo leer la pista de audio del vídeo: %@";
-"語音發射中 · 影片音軌 %@" = "Transmitiendo voz · audio del vídeo %@";
+"語音發射中 · 影片編碼輸入峰值 %.0f dBFS" = "Transmitiendo voz · pico del audio del vídeo a la entrada del codificador %.0f dBFS";
 "窄" = "Estrecha";
 "和語音一起送時的版面" = "Disposición al enviar con voz";
 "疊加 V1" = "Superpuesta V1";

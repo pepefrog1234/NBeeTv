@@ -1093,7 +1093,10 @@ void UI::draw_side_panel(const Rect& rect) {
     if (voice_row && settings.voice_enabled) {
         const ModeInfo* chosen = modes::find(settings.tx_mode_id);
         if (app_.voice_tx_on) {
-            voice_note = app_.voice_tx_level_db ? LF(settings.voice_source == VoiceSource::video ? "語音發射中 · 影片音軌 %@" : "語音發射中 · 麥克風 %@", {App::db_text(*app_.voice_tx_level_db)}) : L("語音發射中");
+            if (!app_.voice_tx_level_db) voice_note = L("語音發射中");
+            else if (settings.voice_source == VoiceSource::video)
+                voice_note = LF("語音發射中 · 影片編碼輸入峰值 %.0f dBFS", {*app_.voice_tx_level_db});
+            else voice_note = LF("語音發射中 · 麥克風 %@", {App::db_text(*app_.voice_tx_level_db)});
         } else if (app_.is_on_air()) {
             voice_note = L("這一次發射沒有語音");
         } else if (app_.voice_rx_synced) {

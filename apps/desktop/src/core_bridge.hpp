@@ -233,7 +233,7 @@ public:
     int frame_samples() const;
     /// 語音＋畫面：打開之後給的是「畫面那一半」（放慢、搬到畫面的頻段、音量照比例調好），每一幀在空中的時間是原來的
     /// voice::slow_factor 倍（疊加的版面不放慢，只是照比例調小）；語音那一半另外做（VoiceSender），播放時加上去。給空的關掉。
-    /// 只能在兩次發射之間改（finish 之後）。
+    /// 在兩次發射之間、選定這次的模式後呼叫，以該模式的功率比混音。
     bool set_duplex(std::optional<VoiceLayout> layout);
     /// 目前這個模式的畫面大小：encode 只收這個大小的畫面
     PictureSize picture_size() const { return picture_size_; }
