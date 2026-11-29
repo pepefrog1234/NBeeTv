@@ -79,6 +79,7 @@ std::string Settings::serialized() const {
     put("canvasPosition", canvas_position == CanvasPosition::top ? "top" : "bottom");
     put("voiceEnabled", voice_enabled ? "1" : "0");
     put("voiceLayout", voice::layout_key(voice_layout));
+    put("voiceSource", voice_source == VoiceSource::video ? "video" : "microphone");
     put("microphone", microphone);
     put("speaker", speaker);
     put("language", language);
@@ -156,6 +157,7 @@ Settings Settings::load(const std::string& path) {
     s.canvas_position = text("canvasPosition", "top") == "bottom" ? CanvasPosition::bottom : CanvasPosition::top;
     s.voice_enabled = flag("voiceEnabled", false);
     s.voice_layout = voice::layout_from_key(text("voiceLayout", "standard"));
+    s.voice_source = text("voiceSource", "microphone") == "video" ? VoiceSource::video : VoiceSource::microphone;
     s.microphone = text("microphone", "");
     s.speaker = text("speaker", "");
     const std::string language = text("language", "");

@@ -19,4 +19,8 @@ run "${src[@]}" -c:v mpeg2video -q:v 4 -f mpegts mpeg2.ts
 run "${src[@]}" -c:v wmv2 -q:v 4 wmv2.wmv
 run "${src[@]}" -c:v prores_ks -profile:v proxy prores.mov
 run -f lavfi -i testsrc2=size=320x240:rate=1 -frames:v 1 -q:v 3 photo.jpg
+# 六秒的立體聲 AAC。單數秒靜音，可從不同位置擷取音訊，驗證定位、混音與重取樣。
+run -f lavfi -i color=size=96x72:rate=10:duration=6 \
+    -f lavfi -i 'aevalsrc=if(lt(mod(t\,2)\,1)\,0.25*sin(2*PI*220*t)+0.1*sin(2*PI*660*t)\,0)|if(lt(mod(t\,2)\,1)\,0.25*sin(2*PI*330*t)+0.1*sin(2*PI*990*t)\,0):s=44100:d=6' \
+    -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 64k -movflags +faststart voice-track.mp4
 ls -l

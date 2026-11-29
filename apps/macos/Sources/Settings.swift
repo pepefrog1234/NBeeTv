@@ -54,6 +54,7 @@ final class AppSettings: ObservableObject {
     @Published var voiceEnabled: Bool { didSet { store?.set(voiceEnabled, forKey: "voiceEnabled") } }
     /// 和語音一起送時的版面：FM 分頻（標準或窄），或短波同頻疊加（V1 或 V2）。
     @Published var voiceLayout: VoiceLayout { didSet { store?.set(voiceLayout.rawValue, forKey: "voiceLayout") } }
+    @Published var voiceSource: VoiceSource { didSet { store?.set(voiceSource.rawValue, forKey: "voiceSource") } }
     /// 語音用的麥克風與喇叭的 UID；空字串表示用系統預設
     @Published var microphoneUID: String { didSet { store?.set(microphoneUID, forKey: "microphoneUID") } }
     @Published var speakerUID: String { didSet { store?.set(speakerUID, forKey: "speakerUID") } }
@@ -96,6 +97,7 @@ final class AppSettings: ObservableObject {
         canvasPosition = CanvasPosition(rawValue: store?.string(forKey: "canvasPosition") ?? "") ?? .top
         voiceEnabled = (store?.object(forKey: "voiceEnabled") as? Bool) ?? false
         voiceLayout = VoiceLayout(rawValue: store?.string(forKey: "voiceLayout") ?? "") ?? .standard
+        voiceSource = VoiceSource(rawValue: store?.string(forKey: "voiceSource") ?? "") ?? .microphone
         microphoneUID = store?.string(forKey: "microphoneUID") ?? ""
         speakerUID = store?.string(forKey: "speakerUID") ?? ""
     }

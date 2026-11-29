@@ -1093,13 +1093,15 @@ void UI::draw_side_panel(const Rect& rect) {
     if (voice_row && settings.voice_enabled) {
         const ModeInfo* chosen = modes::find(settings.tx_mode_id);
         if (app_.voice_tx_on) {
-            voice_note = app_.voice_tx_level_db ? LF("語音發射中 · 麥克風 %@", {App::db_text(*app_.voice_tx_level_db)}) : L("語音發射中");
+            voice_note = app_.voice_tx_level_db ? LF(settings.voice_source == VoiceSource::video ? "語音發射中 · 影片音軌 %@" : "語音發射中 · 麥克風 %@", {App::db_text(*app_.voice_tx_level_db)}) : L("語音發射中");
         } else if (app_.is_on_air()) {
             voice_note = L("這一次發射沒有語音");
         } else if (app_.voice_rx_synced) {
             voice_note = app_.voice_rx_snr_db ? LF("收到語音 · 訊雜比 %@", {App::snr_text(*app_.voice_rx_snr_db)}) : L("收到語音");
         } else if (!voice::supports(chosen, settings.voice_layout)) {
             voice_note = voice::is_overlay(settings.voice_layout) ? L("FM 請選標準或窄版面") : L("短波請選疊加 V1 或疊加 V2");
+        } else if (const auto problem = app_.video_voice_problem()) {
+            voice_note = *problem;
         } else if (voice::is_overlay(settings.voice_layout)) {
             const auto seconds = LF("%.2f 秒", {chosen->picture_seconds(settings.hq_groups)});
             voice_note = settings.voice_layout == VoiceLayout::overlay_v2
@@ -1113,7 +1115,8 @@ void UI::draw_side_panel(const Rect& rect) {
         }
     }
     const float voice_note_h = voice_note.empty() ? 0 : paragraph_height(regular_, 12, voice_note, width);
-    const float voice_h = voice_row ? S(10) + S(30) + (voice_note.empty() ? 0 : S(4) + voice_note_h) : 0;
+    const float voice_input_h = voice_row && settings.voice_enabled ? S(32) : 0;
+    const float voice_h = voice_row ? S(10) + S(30) + voice_input_h + (voice_note.empty() ? 0 : S(4) + voice_note_h) : 0;
     // 底下那一塊（輸出音量、發射鈕、說明）與預覽以外的每一列加起來要多高
     const float bottom_block = S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
     const bool adjustable_groups = mode && mode->id == 10;
@@ -1388,7 +1391,7 @@ void UI::draw_side_panel(const Rect& rect) {
             app_.voice_settings_changed();
         }
         ImGui::EndDisabled();
-        tooltip(L("發射時把麥克風語音和畫面一起送，接收時播放對方的語音。短波可選疊加 V1 或疊加 V2，收發兩端須選相同版本。"));
+        tooltip(L("發射時將所選語音來源與畫面一起送。接收時播放對方的語音。"));
         if (popup_button("##voicelayout", layout_rect, voice::layout_title(settings.voice_layout), !busy && settings.voice_enabled)) ImGui::OpenPopup("##voicelayoutmenu");
         tooltip(L("短波的疊加 V1、V2 將 RADE 語音混在原速畫面上。V2 是實驗波形，收發兩端請使用相同版本。FM 的標準、窄版面將語音與畫面分頻，畫面分別放慢 1.5 倍與 1.8 倍。"));
         ImGui::SetNextWindowPos(ImVec2(layout_rect.x, layout_rect.bottom() + S(4)));
@@ -1415,6 +1418,18 @@ void UI::draw_side_panel(const Rect& rect) {
         }
         ImGui::PopStyleColor(4);
         ImGui::PopStyleVar(2);
+        if (settings.voice_enabled) {
+            y += voice_input_h;
+            const std::string label = L("語音來源");
+            text(dl, regular_, 12, left, y + S(5), kSecondary, label);
+            const float sx = left + text_width(regular_, 12, label) + S(10);
+            const int current = settings.voice_source == VoiceSource::video ? 1 : 0;
+            const int selected = segmented("##voicesource", Rect{sx, y, left + width - sx, S(26)}, {L("麥克風"), L("影片音軌")}, current, !busy);
+            if (selected != current) {
+                settings.voice_source = selected == 1 ? VoiceSource::video : VoiceSource::microphone;
+                settings.save();
+            }
+        }
         if (!voice_note.empty()) {
             const float note_y = y + S(30) + S(4);
             paragraph(dl, regular_, 12, left, note_y, width, kTertiary, voice_note);

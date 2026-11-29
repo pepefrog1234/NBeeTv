@@ -354,7 +354,14 @@
 
 // 同時送語音（語音與畫面共用 FM 語音通道）：右側欄的開關與說明、設定裡的麥克風與喇叭、相關的訊息
 "同時送語音" = "Enviar voz a la vez";
-"發射時把麥克風語音和畫面一起送，接收時播放對方的語音。短波可選疊加 V1 或疊加 V2，收發兩端須選相同版本。" = "Envía la voz del micrófono junto con la imagen y reproduce la voz de la otra estación al recibir. En HF, ambas estaciones deben seleccionar la misma versión de la superposición, V1 o V2.";
+"發射時將所選語音來源與畫面一起送。接收時播放對方的語音。" = "Envía el audio de la fuente seleccionada junto con la imagen. En recepción, reproduce la voz de la otra estación.";
+"語音來源" = "Fuente de voz";
+"麥克風" = "Micrófono";
+"影片音軌" = "Audio del vídeo";
+"影片音軌需要影片來源與 RADE V2 版面" = "Para enviar el audio del vídeo, selecciona un archivo de vídeo y una disposición RADE V2.";
+"這部影片沒有音軌，這次只送畫面" = "Este vídeo no tiene pista de audio. Solo se transmitirán las imágenes.";
+"無法讀取影片音軌：%@" = "No se pudo leer la pista de audio del vídeo: %@";
+"語音發射中 · 影片音軌 %@" = "Transmitiendo voz · audio del vídeo %@";
 "窄" = "Estrecha";
 "和語音一起送時的版面" = "Disposición al enviar con voz";
 "疊加 V1" = "Superpuesta V1";

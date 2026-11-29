@@ -133,13 +133,14 @@ public:
     std::string speaker_name = "—";
     bool voice_rx_synced = false;                // 收到的訊號裡有語音，而且同步到了
     std::optional<double> voice_rx_snr_db;       // 那時候語音的訊雜比
-    bool voice_tx_on = false;                    // 這一次發射正在送語音（麥克風那一條路開起來了）
-    std::optional<double> voice_tx_level_db;     // 那時候麥克風的音量（dBFS）
+    bool voice_tx_on = false;
+    std::optional<double> voice_tx_level_db;     // 目前語音來源的音量（dBFS）
     /// 「同時送語音」現在有沒有作用：程式裡有語音的編解碼器，而且開關開著。
     bool voice_on() const;
-    /// 現在按下發射的話會不會和語音一起送：開關開著，而且選的是 FM 用的模式。
+    /// 現在按下發射時，模式、版面與語音來源是否相容。
     /// 定時發射一律不送語音：沒有人在的時候不開麥克風。
     bool voice_with_transmit() const;
+    std::optional<std::string> video_voice_problem() const;
     /// 設定裡「同時送語音」的開關、版面、麥克風或喇叭改了：存起來，接收照新的設定重來（發射中不動）。
     void voice_settings_changed();
     void choose_mode(int mode_id);
@@ -354,6 +355,7 @@ private:
     void start_receiving();
     void start_speaker();
     void start_voice_path(VoiceLayout layout);
+    void stop_video_voice(const std::string& problem);
     void clear_sync_state();
     void clear_voice_state();
     void append_spectrum(const std::vector<std::array<float, kSpectrumBins>>& rows, WaterfallStore::Reference reference);
@@ -374,6 +376,7 @@ private:
     void capture_next_image(std::function<void(SourceCapture)> completion);
     bool accept(const SourceCapture& capture);
     void put_back_image(const std::optional<std::string>& path);
+    void invalidate_image_lookahead(bool selection_changed);
 
     void wait_for_video_frame(int session, std::uint64_t since, int attempts, std::function<void()> then);
     bool video_finished() const;
@@ -453,11 +456,14 @@ private:
     // 預覽另外解（ModeInfo::preview_apart）：一次只解一張。上一張還沒解完又排進新的一張，等著的那一張就換成新的
     // （電腦慢的時候預覽跳著更新，發射不受影響）。
     bool tx_preview_busy_ = false;
+    std::optional<int> tx_preview_active_number_;   // 撤回預排的圖片時清掉，避免同號的新圖拿到舊預覽
     std::optional<PendingPreview> tx_preview_waiting_;
     int tx_tail_state_ = 0;         // 0：還沒排尾巴，1：正在取，2：已排入
     std::optional<Picture> tx_last_rgb_;   // 這次發射最近送出的那一格；來源一時沒有畫面時重送它
     std::optional<std::string> tx_pending_image_;   // 圖片序列：已經取走、正在編碼，還沒排進輸出佇列的那一張（見 put_back_image）
-    bool tx_ends_after_first_ = false;              // 圖片序列只剩一張要送：第一張排進去之後就收尾（見 go_on_air）
+    bool tx_last_image_queued_ = false;             // 圖片序列最後一張排好了，輪到它播時自動收尾
+    int image_selection_revision_ = 0;             // 使用者更換位置或檔案時更新；自動前進不算
+    std::optional<std::pair<ScaleMode, int>> tx_image_style_;  // 預排圖片的縮放與畫布版本，清空可取消還在編的圖片
     std::int64_t tx_pulled_frames_ = -1;
     double tx_pulled_at_ = 0;
     double tx_stopping_at_ = 0;

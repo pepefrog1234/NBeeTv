@@ -217,10 +217,65 @@ final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     }
 }
 
+/// 依媒體時間讀取單聲道 48 kHz PCM（語音編碼器的輸入格式）。只保留一個解碼區塊，
+/// 音軌晚於畫面開始、提早結束或本身有空隙的區間補零。
+final class MovieAudioReader {
+    private let reader: AVAssetReader
+    private let output: AVAssetReaderTrackOutput
+    private var buffer: CMSampleBuffer?
+
+    init(asset: AVAsset, track: AVAssetTrack, from frame: Int) throws {
+        reader = try AVAssetReader(asset: asset)
+        output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: NBTV.sampleRate,
+            AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false,
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw CocoaError(.fileReadCorruptFile) }
+        reader.add(output)
+        reader.timeRange = CMTimeRange(start: CMTime(value: Int64(frame), timescale: Int32(NBTV.sampleRate)), duration: .positiveInfinity)
+        guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
+    }
+
+    deinit { reader.cancelReading() }
+
+    func read(_ range: Range<Int>) throws -> [Float] {
+        var samples = [Float](repeating: 0, count: range.count)
+        while true {
+            if buffer == nil { buffer = output.copyNextSampleBuffer() }
+            guard let chunk = buffer else {
+                if reader.status == .failed { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
+                break
+            }
+            let pts = chunk.presentationTimeStamp
+            guard pts.isNumeric, let data = chunk.dataBuffer else { throw CocoaError(.fileReadCorruptFile) }
+            let start = Int(CMTimeConvertScale(pts, timescale: Int32(NBTV.sampleRate), method: .roundHalfAwayFromZero).value)
+            let end = start + chunk.numSamples
+            let from = max(range.lowerBound, start), to = min(range.upperBound, end)
+            if from < to {
+                let status = samples.withUnsafeMutableBufferPointer { buf in
+                    CMBlockBufferCopyDataBytes(data, atOffset: (from - start) * MemoryLayout<Float>.size,
+                                               dataLength: (to - from) * MemoryLayout<Float>.size,
+                                               destination: buf.baseAddress! + (from - range.lowerBound))
+                }
+                guard status == noErr else { throw CocoaError(.fileReadCorruptFile) }
+            }
+            if end > range.upperBound { break }
+            buffer = nil
+            if end == range.upperBound { break }
+        }
+        return samples
+    }
+}
+
 /// 影片檔。要畫面時取播放位置當下那一格。
 /// 循環播放時影片一直播；不循環時播到結尾就停在最後一格（hasEnded），發射流程靠它知道影片播完了。
 final class VideoFileSource {
     let player = AVPlayer()
+    private(set) var audioTrack: AVAssetTrack?
+    private(set) var seekGeneration = 0
+    private(set) var seeking = false
     private var output: AVPlayerItemVideoOutput?
     private var endObserver: NSObjectProtocol?
     private(set) var url: URL?
@@ -238,7 +293,7 @@ final class VideoFileSource {
     private(set) var lastFrame: CVPixelBuffer?
 
     init() {
-        player.isMuted = true  // 影片的聲音不能混進發射的音訊
+        player.isMuted = true  // 原音不送喇叭；語音編碼器另外依播放器的位置讀取音軌。
         player.actionAtItemEnd = .pause
     }
 
@@ -261,24 +316,26 @@ final class VideoFileSource {
             }
             // 通知送到之前已經被暫停了：就停在結尾，下一次播放再從頭來（見 play）
             guard self.wantsPlay else { return }
-            self.player.seek(to: .zero)
+            self.seek(to: 0)
             self.player.play()
         }
         // 影片的長度與方向要非同步讀取；讀到後回主執行緒通知
-        let finish: (Double, Bool, Int) -> Void = { [weak self] seconds, playable, turns in
-            guard let self, self.url == url else { return }   // 這段時間裡又開了別的檔案
+        let finish: (Double, Bool, Int, AVAssetTrack?) -> Void = { [weak self] seconds, playable, turns, audio in
+            guard let self, self.player.currentItem === item else { return }
             self.duration = seconds.isFinite ? seconds : 0
             self.quarterTurns = turns
+            self.audioTrack = audio
             completion(playable && seconds > 0)
         }
-        Task {
+        Task { @MainActor in
             let seconds = (try? await asset.load(.duration).seconds) ?? 0
             let playable = (try? await asset.load(.isPlayable)) ?? false
             var turns = 0
             if let track = try? await asset.loadTracks(withMediaType: .video).first, let transform = try? await track.load(.preferredTransform) {
                 turns = VideoFileSource.quarterTurns(of: transform)
             }
-            DispatchQueue.main.async { finish(seconds, playable, turns) }
+            let audio = try? await asset.loadTracks(withMediaType: .audio).first
+            finish(seconds, playable, turns, audio)
         }
     }
 
@@ -294,6 +351,9 @@ final class VideoFileSource {
         endObserver = nil
         player.replaceCurrentItem(with: nil)
         output = nil
+        audioTrack = nil
+        seekGeneration += 1
+        seeking = false
         url = nil
         duration = 0
         quarterTurns = 0
@@ -312,7 +372,7 @@ final class VideoFileSource {
     var hasEnded: Bool { reachedEnd || (duration > 0 && !isPlaying && position >= duration - 0.05) }
 
     func play() {
-        if hasEnded { player.seek(to: .zero) }
+        if hasEnded { seek(to: 0) }
         reachedEnd = false
         wantsPlay = true
         player.play()
@@ -323,19 +383,24 @@ final class VideoFileSource {
         player.pause()
     }
 
-    func seek(to seconds: Double) {
+    func seek(to seconds: Double, completion: (() -> Void)? = nil) {
+        seekGeneration += 1
+        let generation = seekGeneration
+        seeking = true
         reachedEnd = false
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async {
+                if self?.seekGeneration == generation { self?.seeking = false }
+                completion?()
+            }
+        }
     }
 
     /// 回到開頭並停在那裡；位置移過去之後在主執行緒上呼叫 completion（之後 copyCurrentFrame 拿到的才是開頭那一格）。
     func rewind(completion: @escaping () -> Void) {
-        reachedEnd = false
         wantsPlay = false
         player.pause()
-        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
-            DispatchQueue.main.async(execute: completion)
-        }
+        seek(to: 0, completion: completion)
     }
 
     /// 目前播放位置的那一格。暫停時重複呼叫會拿到同一格；還沒有新的一格時回傳 nil。

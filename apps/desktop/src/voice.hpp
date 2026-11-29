@@ -25,6 +25,8 @@ struct nbtv_duplex_rx;
 
 namespace nbtvgui {
 
+enum class VoiceSource { microphone, video };
+
 namespace voice {
 /// 這份程式有沒有把語音的編解碼器編進來
 bool available();
@@ -63,7 +65,7 @@ inline constexpr double kSpeakerLimitSeconds = 0.8;
 class VoiceSender {
 public:
     /// 編解碼器開不起來時回傳空的。
-    static std::unique_ptr<VoiceSender> create(VoiceLayout layout);
+    static std::unique_ptr<VoiceSender> create(VoiceLayout layout, VoiceSource source);
     ~VoiceSender();
     VoiceSender(const VoiceSender&) = delete;
     VoiceSender& operator=(const VoiceSender&) = delete;
@@ -74,11 +76,12 @@ public:
     std::vector<float> finish();
 
 private:
-    VoiceSender(nbtv_voice_tx* encoder, nbtv_duplex_tx* mixer);
+    VoiceSender(nbtv_voice_tx* encoder, nbtv_duplex_tx* mixer, VoiceSource source);
     std::vector<float> drain();
     std::vector<float> take();
     nbtv_voice_tx* encoder_;
     nbtv_duplex_tx* mixer_;
+    VoiceSource source_;
     std::vector<float> iq_;
 };
 
@@ -118,12 +121,12 @@ public:
     VoiceTransmitPath();
     ~VoiceTransmitPath();
 
-    /// 最近一小段麥克風的音量（均方根，dBFS）；還沒有聲音時是 −120。
+    /// 最近一小段來源音訊的均方根（dBFS），取自編碼與音量保護前；沒有聲音時是 −120。
     double level_db() const { return level_.load(); }
 
     /// 開始。microphone 是空的時不開任何裝置（測試用：語音由 speak 給）。開不了時回傳 false，這條路不會啟動。
     /// output 要活到 stop 之後。
-    bool start(VoiceLayout layout, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output, std::string* error);
+    bool start(VoiceLayout layout, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output, std::string* error);
     /// 測試用：當成麥克風收到了這一段語音（48 kHz）。
     void speak(std::vector<float> samples);
     /// 這一次發射快結束了：不再收麥克風，把剩下的語音與「結束」的標記排進去。

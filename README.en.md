@@ -79,7 +79,9 @@ in the sidebar (in versions after 0.2.1); both ends have to turn it on and pick 
 It has only been checked in simulation, not yet on real radios, and RADE V2 itself is still a pre-release that FreeDV does not yet recommend
 using on the air. Details are in the [technical notes](docs/TECHNICAL.md#語音與畫面共用-fm-語音通道實驗中).
 
-HF modes 9–14 can mix live voice into the picture signal. For voice, enable “Send voice too” and choose the same overlay at both stations, V1 or V2. Voice and picture use equal nominal power. Pictures keep their normal timing and can also be received with voice turned off. Existing overlay settings continue to select V1. V2 uses a narrower experimental waveform and requires compatible versions at both ends. In mode 10 multipath simulations, V2 speech was easier to recognize, though some pictures lost more groups at 5 dB. [HF overlay details](docs/TECHNICAL.md#hf-voice-overlay)
+HF modes 9–14 can mix live voice into the picture signal. For voice, enable “Send voice too” and choose the same overlay at both stations, V1 or V2. In HF Overlay V2, the app sets nominal voice transmit power 3 dB below picture power to reduce interference with the image. Overlay V1 uses equal nominal power. Pictures keep their normal timing and can also be received with voice turned off. Existing overlay settings continue to select V1. V2 uses a narrower experimental waveform and requires compatible versions at both ends. In mode 10 multipath simulations, V2 speech was easier to recognize, though some pictures lost more groups at 5 dB. [HF overlay details](docs/TECHNICAL.md#hf-voice-overlay)
+
+To transmit dialogue from a video file with its pictures, enable “Send voice too” and set “Voice source” to “Video soundtrack”. Select Overlay V2 for HF, or Standard or Narrow for FM. The default voice source is the microphone. The app automatically turns down loud soundtracks before encoding the speech.
 
 ## Download
 

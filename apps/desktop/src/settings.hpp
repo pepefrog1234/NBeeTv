@@ -11,6 +11,7 @@
 #include "canvas.hpp"
 #include "ptt.hpp"
 #include "sources.hpp"
+#include "voice.hpp"
 
 namespace nbtvgui {
 
@@ -64,6 +65,7 @@ struct Settings {
     bool voice_enabled = false;
     /// 和語音一起送時的版面：FM 的分頻（標準或窄）或短波的疊加（V1 或 V2）
     VoiceLayout voice_layout = VoiceLayout::standard;
+    VoiceSource voice_source = VoiceSource::microphone;
     /// 語音用的麥克風與喇叭的名稱；空字串表示用系統預設
     std::string microphone;
     std::string speaker;

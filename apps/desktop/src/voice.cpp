@@ -1,5 +1,7 @@
 #include "voice.hpp"
 
+#include "../../duplex_gain.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -61,7 +63,7 @@ int gap_samples(VoiceLayout layout) {
 
 // ---------------------------------------------------------------- 發射端
 
-std::unique_ptr<VoiceSender> VoiceSender::create(VoiceLayout layout) {
+std::unique_ptr<VoiceSender> VoiceSender::create(VoiceLayout layout, VoiceSource source) {
     nbtv_voice_tx* encoder = nbtv_voice_tx_create(nbtv_duplex_voice_codec(duplex_code(layout)));
     if (encoder == nullptr) return nullptr;
     nbtv_duplex_tx* mixer = nbtv_duplex_tx_create(duplex_code(layout));
@@ -69,10 +71,12 @@ std::unique_ptr<VoiceSender> VoiceSender::create(VoiceLayout layout) {
         nbtv_voice_tx_destroy(encoder);
         return nullptr;
     }
-    return std::unique_ptr<VoiceSender>(new VoiceSender(encoder, mixer));
+    nbtv_duplex_tx_set_voice_gain_db(mixer, nbtv_duplex_app_voice_gain_db(duplex_code(layout)));
+    return std::unique_ptr<VoiceSender>(new VoiceSender(encoder, mixer, source));
 }
 
-VoiceSender::VoiceSender(nbtv_voice_tx* encoder, nbtv_duplex_tx* mixer) : encoder_(encoder), mixer_(mixer), iq_(2 * 2048) {}
+VoiceSender::VoiceSender(nbtv_voice_tx* encoder, nbtv_duplex_tx* mixer, VoiceSource source)
+    : encoder_(encoder), mixer_(mixer), source_(source), iq_(2 * 2048) {}
 
 VoiceSender::~VoiceSender() {
     nbtv_voice_tx_destroy(encoder_);
@@ -80,7 +84,8 @@ VoiceSender::~VoiceSender() {
 }
 
 std::vector<float> VoiceSender::process(const float* speech, int count) {
-    nbtv_voice_tx_push(encoder_, speech, count);
+    if (source_ == VoiceSource::video) nbtv_voice_tx_push_movie(encoder_, speech, count);
+    else nbtv_voice_tx_push(encoder_, speech, count);
     return drain();
 }
 
@@ -161,10 +166,10 @@ VoiceTransmitPath::VoiceTransmitPath() {
 
 VoiceTransmitPath::~VoiceTransmitPath() { stop(); }
 
-bool VoiceTransmitPath::start(VoiceLayout layout, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output, std::string* error) {
+bool VoiceTransmitPath::start(VoiceLayout layout, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output, std::string* error) {
     bool ready = false;
     worker_.sync([&] {
-        sender_ = VoiceSender::create(layout);
+        sender_ = VoiceSender::create(layout, source);
         output_ = output;
         active_ = sender_ != nullptr;
         ready = active_;
@@ -207,7 +212,9 @@ void VoiceTransmitPath::stop() {
 void VoiceTransmitPath::feed(const std::vector<float>& samples) {
     if (!active_ || !sender_ || samples.empty()) return;
     double energy = 0;
-    for (float v : samples) energy += static_cast<double>(v) * v;
+    for (float v : samples) {
+        if (std::isfinite(v)) energy += static_cast<double>(v) * v;
+    }
     level_.store(10.0 * std::log10(std::max(energy / static_cast<double>(samples.size()), 1e-12)));
     const std::vector<float> voice = sender_->process(samples.data(), static_cast<int>(samples.size()));
     if (!voice.empty() && output_ != nullptr) output_->enqueue_voice(voice.data(), voice.size());

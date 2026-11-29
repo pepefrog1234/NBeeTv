@@ -28,6 +28,7 @@
 #include "log.hpp"
 #include "model_file.hpp"
 #include "net.hpp"
+#include "nbtv/voice.h"
 #include "offscreen.hpp"
 #include "png.hpp"
 #include "process.hpp"
@@ -304,6 +305,7 @@ void test_settings(Check& c, const std::string& work) {
     fresh.hq_groups = 6;
     fresh.voice_enabled = true;
     fresh.voice_layout = VoiceLayout::overlay_v2;
+    fresh.voice_source = VoiceSource::video;
     fresh.loop_images = true;
     fresh.image_paths = {work + "/相片 photos/IMG_0002.jpg", work + "/相片 photos/IMG_0010.jpg", "C:\\Users\\me\\Pictures\\a=b.png"};
     fresh.stamp_video_snr = true;
@@ -317,7 +319,7 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(back.hq_groups == 6 && back.tx_mode_id == 13 && back.source_kind == SourceKind::camera && back.scale_mode == ScaleMode::fit && back.camera_name == "HD Webcam", "模式、來源");
     c.expect(!back.loop_video && back.video_path == work + "/影片 video.mp4" && back.schedule_interval_minutes == 30 && !back.schedule_skip_when_busy, "影片、定時");
     c.expect(back.show_frame_snr && back.canvas_enabled && back.canvas_text == "CQ CQ de BX4ACP" && back.canvas_position == CanvasPosition::bottom, "顯示、畫布");
-    c.expect(back.voice_enabled && back.voice_layout == VoiceLayout::overlay_v2, "短波疊加 V2 的設定存檔後讀回");
+    c.expect(back.voice_enabled && back.voice_layout == VoiceLayout::overlay_v2 && back.voice_source == VoiceSource::video, "短波疊加 V2 與影片音軌的設定存檔後讀回");
     c.expect(back.language == "ja" && back.window_width == 1400 && back.window_height == 900, "語言、視窗大小");
     c.expect(back.loop_images && back.stamp_video_snr && back.image_paths == fresh.image_paths, "圖片序列的循環播放與那一批路徑、存影片時印上訊雜比");
     Settings pictures = back;
@@ -330,11 +332,17 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(back.ptt_summary() != fresh.callsign && !back.ptt_summary().empty() && back.rig_model_title() == "Icom IC-7300", "PTT 的說明");
     // 不合理的值改回預設
     if (std::FILE* file = std::fopen(path.c_str(), "wb")) {
-        std::fputs("callsign=bx4acp/p!!\noutputLevelDb=99\nserialBaud=12345\nvoiceLayout=overlay\ntxModeID=999\nscheduleIntervalMinutes=7\nlanguage=xx\n", file);
+        std::fputs("callsign=bx4acp/p!!\noutputLevelDb=99\nserialBaud=12345\nvoiceLayout=overlay\noverlayV2VoiceGainDb=-6\ntxModeID=999\nscheduleIntervalMinutes=7\nlanguage=xx\n", file);
         std::fclose(file);
     }
-    const Settings fixed = Settings::load(path);
+    Settings fixed = Settings::load(path);
     c.expect(fixed.voice_layout == VoiceLayout::overlay, "舊設定檔的 overlay 要使用 RADE V1");
+    c.expect(fixed.voice_source == VoiceSource::microphone, "舊設定檔的語音來源要使用麥克風");
+    fixed.loop_video = !fixed.loop_video;
+    fixed.save();
+    std::vector<std::uint8_t> saved;
+    c.expect(nbtv::tools::read_file(path, saved) && !contains(std::string(saved.begin(), saved.end()), "overlayV2VoiceGainDb"),
+             "重新儲存時應移除舊版的短波 V2 功率比設定");
     c.expect(fixed.callsign == "BX4ACP/P", "呼號要整理成大寫、去掉不能用的字元，得到「" + fixed.callsign + "」");
     c.expect(fixed.output_level_db == 0 && fixed.serial_baud == 0 && fixed.tx_mode_id == modes::default_id() && fixed.schedule_interval_minutes == schedule::kDefaultInterval && fixed.language.empty(),
              "不合理的值要改回預設");
@@ -1146,6 +1154,9 @@ void test_file_sources(Check& c, const std::string& work) {
     c.expect(rig.app->source_size == std::optional<std::pair<int, int>>(std::make_pair(320, 180)),
              "影片原本的大小應該是 320×180，得到 " + (rig.app->source_size ? std::to_string(rig.app->source_size->first) + "×" + std::to_string(rig.app->source_size->second) : std::string("—")));
     c.expect(!rig.app->video_playing && rig.app->video_plays_once(), "沒有勾循環播放：開了先不播，按下發射才開始");
+    rig.app->settings.voice_source = VoiceSource::video;
+    c.expect(rig.app->video_voice_problem() == L("這部影片沒有音軌，這次只送畫面"), "無音軌的影片應該提示只送畫面");
+    rig.app->settings.voice_source = VoiceSource::microphone;
     // 移動位置
     rig.app->scrub_video(1.5, false);
     c.expect(rig.wait(10, [&] { return std::fabs(rig.app->video_position - 1.5) < 0.3; }), "移到 1.5 秒");
@@ -1816,7 +1827,7 @@ void test_image_transmit(Check& c, const std::string& work) {
 
     /// 等這一次發射結束，回傳解回來的每一張各是第幾張圖片；label 用在出問題時的說明。
     /// expect_notice：這一次底列本來就該有訊息；cut_short：最後一張是被切掉的，收到解不出來的殘幀不算問題。
-    const auto finish = [&](const std::string& label, bool expect_notice = false, bool cut_short = false) {
+    const auto finish = [&](const std::string& label, bool expect_notice = false, bool cut_short = false, bool check_continuity = false) {
         if (!rig.wait(25, [&] { return app.tx_phase == App::TxPhase::idle; })) {
             c.expect(false, label + "：發射沒有結束");
             app.abort_transmit();
@@ -1828,9 +1839,28 @@ void test_image_transmit(Check& c, const std::string& work) {
         if (!expect_notice) c.expect(!app.notice.has_value(), label + "：" + app.notice.value_or(""));
         std::vector<int> order;
         int good = 0, total = 0;
-        for (const DecodedFrame& frame : decode(rig.sink->drain())) {
+        std::optional<int> previous_sequence;
+        std::vector<float> audio = rig.sink->drain();
+        if (check_continuity) {
+            c.expect(keyed == std::vector<bool>({true, false}), "連續送圖應共用一次 PTT");
+            // 掃描兩個非靜音取樣之間的最長空檔，排除 PTT 開頭和收尾的靜音。
+            std::size_t previous = 0, gap = 0;
+            bool heard = false;
+            for (std::size_t i = 0; i < audio.size(); ++i) {
+                if (std::fabs(audio[i]) <= 1e-6f) continue;
+                if (heard) gap = std::max(gap, i - previous - 1);
+                previous = i;
+                heard = true;
+            }
+            const std::string quiet = std::to_string(gap) + " 個取樣";
+            c.expect(heard && gap < kSampleRate / 1000, "換圖時的發射音訊出現靜音：" + quiet);
+            c.info(label + "：圖與圖之間最長連續靜音 " + quiet + "（48 kHz）");
+        }
+        for (const DecodedFrame& frame : decode(std::move(audio))) {
             ++total;
             if (!frame.decoded || !frame.header_ok || frame.callsign != "BX4ACP" || !frame.picture) continue;
+            if (check_continuity && previous_sequence) c.expect(frame.sequence == ((*previous_sequence + 1) & 255), label + "：空中幀序號不連續");
+            previous_sequence = frame.sequence;
             ++good;
             order.push_back(nearest(*frame.picture));
         }
@@ -1846,12 +1876,37 @@ void test_image_transmit(Check& c, const std::string& work) {
     const auto how_dropped = [&] { return traced("已經排進佇列但還沒開始播") ? "已經排進佇列" : traced("剛編好：不送") ? "還在編碼" : "不明"; };
 
     // 1. 從頭送到尾：四張各一次，送完自己停，位置回到第一張
+    app.settings.tx_mode_id = 11;  // 每張 2.72 秒；主執行緒停頓的這段時間會跨過第一張的結尾。
     begin();
-    std::vector<int> order = finish("從頭送到尾");
+    c.expect(rig.wait(10, [&] { return app.tx_frame_progress > 1.3; }), "圖片序列沒有開始播放第一張");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1650));
+    std::vector<int> order = finish("從頭送到尾", false, false, true);
     c.expect(order == std::vector<int>({0, 1, 2, 3}) && app.tx_frames_sent == 4, "從頭送到尾：送出 " + std::to_string(app.tx_frames_sent) + " 張，解回來的是第 " + text(order) + " 張，預期 1、2、3、4");
     c.expect(app.image_index == 0, "送完之後位置沒有回到第一張（在第 " + std::to_string(app.image_index + 1) + " 張）");
     c.expect(traced("圖片序列送完"), "送完最後一張應該自己收尾");
     c.info("四張照檔名的順序各送一次、自動停止");
+
+    // 第二張已在佇列，還有充足時間時換成第四張，空中序號和波形仍然要接續。
+    begin();
+    c.expect(rig.wait(10, [&] { return app.tx_frame_progress > 0.7 && app.image_index == 2; }), "第二張未預排");
+    app.select_image(3);
+    c.expect(finish("預排後改位置", false, false, true) == std::vector<int>({0, 3}), "手動選的第四張沒有緊接第一張");
+
+    // 在邊界前剩不到 0.3 秒換一批：保留將要播的第二張，第三個位置接上新序列。
+    begin();
+    c.expect(rig.wait(10, [&] { return app.tx_frame_progress > 2.42; }), "沒有播到快換圖的位置");
+    app.open_images({folder + "/" + file_names[3]}, false);
+    c.expect(finish("臨近邊界換一批", false, false, true) == std::vector<int>({0, 1, 3}), "換一批時已排好的一張與新序列未接續");
+    app.open_images({folder}, false);
+    app.settings.tx_mode_id = 12;
+
+    // 預先準備最後一張之後，正在播的倒數第二張仍然可以正常按停止。
+    app.select_image(2);
+    begin();
+    c.expect(rig.wait(10, [&] { return app.tx_frame_progress > 0.5 && app.image_index == 0; }), "播放倒數第二張時尚未預取最後一張");
+    app.stop_transmit();
+    c.expect(finish("最後一張還沒輪到就按停止") == std::vector<int>{2} && app.image_index == 3, "尚未開始播放的最後一張應留待下次發射");
+    app.select_image(0);
 
     // 2. 第二張送到後半才按停止：第三張這時已經取走（編好排進佇列，或還在編），不會送出去，要退回去
     begin();
@@ -2841,6 +2896,7 @@ void test_ui_render(Check& c, const std::string& work) {
                         c.expect(side.click("##voicelayout") && side.click("##voicelayout/overlay-v2") && images->settings.voice_layout == VoiceLayout::overlay_v2,
                                  where + "：語音選單能從原本的 V1 切換到 V2");
                         side.frames(2);
+                        c.expect(!side.ui().rect_of("##overlaygain"), where + "：短波 V2 的功率比固定，介面不需顯示選單");
                         const auto layout = side.ui().rect_of("##voicelayout"), note = side.ui().rect_of("##voicenote"), level = side.ui().rect_of("##level");
                         c.expect(layout && note && level && layout->y + layout->h <= note->y && note->y + note->h + 4 <= level->y && side.ui().rect_of("##hqgroups"),
                                  where + "：顯示 HQ 組數及語音說明時也能調音量");
@@ -3260,6 +3316,187 @@ bool ends_with_v1_marker(const std::vector<float>& air, const std::vector<float>
                       [](float expected, float actual) { return std::fabs(expected - actual) < 1e-4f; });
 }
 
+void test_overlay_voice_gain(Check& c) {
+    if (!voice::available()) return c.skip("這份程式沒有語音編解碼器", "voice");
+    constexpr VoiceLayout layout = VoiceLayout::overlay_v2;
+    const auto picture = picture_or_gray("rocket");
+
+    // 以獨立的核心混音器明確設定 −3 dB，產生第一張畫面與語音結束碼的基準波形。
+    // App 的畫面、語音兩路分別配置混音器，因此兩個波形都要與實際輸出逐點比對。
+    CoreTransmitter raw(NBTV_DUPLEX_PICTURE_RATE);
+    raw.set_mode(14);
+    raw.set_callsign("BX4ACP");
+    const auto frame = raw.encode(picture);
+    using Mixer = std::unique_ptr<nbtv_duplex_tx, decltype(&nbtv_duplex_tx_destroy)>;
+    using Encoder = std::unique_ptr<nbtv_voice_tx, decltype(&nbtv_voice_tx_destroy)>;
+    Mixer ref(nbtv_duplex_tx_create(duplex_code(layout)), nbtv_duplex_tx_destroy);
+    Encoder encoder(nbtv_voice_tx_create(NBTV_VOICE_RADE_V2), nbtv_voice_tx_destroy);
+    if (!frame || !ref || !encoder) return c.expect(false, "無法建立基準發射機");
+    nbtv_duplex_tx_set_voice_gain_db(ref.get(), -3.0f);
+    nbtv_duplex_tx_push_picture(ref.get(), frame->samples.data(), static_cast<int>(frame->samples.size()));
+    std::vector<float> expected_picture(nbtv_duplex_tx_pending_picture(ref.get()));
+    nbtv_duplex_tx_read(ref.get(), expected_picture.data(), static_cast<int>(expected_picture.size()));
+
+    nbtv_duplex_tx_reset(ref.get());
+    nbtv_voice_tx_finish(encoder.get());
+    std::array<float, 2 * 2048> iq;
+    for (int n; (n = nbtv_voice_tx_read(encoder.get(), iq.data(), iq.size() / 2)) > 0;)
+        nbtv_duplex_tx_push_voice(ref.get(), iq.data(), n);
+    std::vector<float> expected_end(nbtv_duplex_tx_pending_voice(ref.get()));
+    nbtv_duplex_tx_read(ref.get(), expected_end.data(), static_cast<int>(expected_end.size()));
+
+    Rig rig(14);
+    rig.set_still(picture);
+    rig.app->settings.voice_enabled = true;
+    rig.app->settings.voice_layout = layout;
+    rig.app->start_transmit();
+    c.expect(rig.wait(10, [&] { return rig.app->tx_frames_sent >= 1; }), "疊加 V2 功率比測試送不出第一張");
+    rig.app->stop_transmit();
+    c.expect(rig.wait_idle(10), "疊加 V2 功率比測試沒有收尾");
+    const auto air = rig.sink->drain();
+    const auto emitted = [&air](const std::vector<float>& expected) {
+        const auto active = [](float sample) { return std::fabs(sample) > 0.01f; };
+        const auto first = std::find_if(expected.begin(), expected.end(), active);
+        const auto end = std::find_if(expected.rbegin(), expected.rend(), active).base();
+        return first < end && std::search(air.begin(), air.end(), first, end, [](float a, float b) { return std::fabs(a - b) < 1e-5f; }) != air.end();
+    };
+    c.expect(emitted(expected_picture), "實際送出的畫面應吻合 −3 dB 基準混音器的波形");
+    c.expect(emitted(expected_end), "實際送出的語音結束碼應吻合 −3 dB 基準混音器的波形");
+}
+
+void test_video_voice(Check& c, const std::string& work) {
+    if (!voice::available()) return c.skip("這份程式沒有語音編解碼器", "voice");
+    if (!FileSource::ffmpeg_available()) return c.skip("這台電腦沒有 ffmpeg", "ffmpeg");
+    const char* configured = std::getenv("NBTV_VIDEO_VOICE_FIXTURE");
+    const std::string path = configured ? configured : "apps/desktop/ffmpeg/samples/voice-track.mp4";
+    if (!file_size(path, nullptr)) return c.skip("找不到含交替有聲／靜音的 AAC 影片：" + path, "video-voice-fixture");
+
+    // 浮點音軌的峰值可以超過滿刻度。比較保留與截平這些峰值的兩個版本，驗證 App 依語音來源選擇編碼輸入。
+    auto hot = speech_like(0.8);
+    for (float& sample : hot) sample *= 7.0f;
+    auto clipped = hot;
+    for (float& sample : clipped) sample = std::clamp(sample, -1.0f, 1.0f);
+    const auto encode = [](VoiceSource source, const std::vector<float>& pcm) {
+        auto sender = VoiceSender::create(VoiceLayout::overlay_v2, source);
+        if (!sender) return std::vector<float>{};
+        auto air = sender->process(pcm.data(), static_cast<int>(pcm.size()));
+        auto tail = sender->finish();
+        air.insert(air.end(), tail.begin(), tail.end());
+        return air;
+    };
+    for (auto source : {VoiceSource::video, VoiceSource::microphone}) {
+        const auto full = encode(source, hot), flat = encode(source, clipped);
+        c.expect(!full.empty() && full.size() == flat.size(), "相同長度的輸入應產生相同長度的發射波形");
+        if (source == VoiceSource::video) c.expect(full != flat, "影片音量保護必須保留超出滿刻度的峰形");
+        else c.expect(full == flat, "麥克風應沿用原來的滿刻度範圍");
+    }
+
+    // 此片從第 5.5 秒開始是靜音，播完後循環回到開頭的有聲段。確定是定位後的音軌，暫停後也不再交出取樣。
+    FileSource file;
+    if (file.open(path) || !file.has_audio()) return c.expect(false, "影片或 AAC 音軌開不起來");
+    Sink pcm;
+    file.set_audio_sink([&pcm](std::vector<float> block) {
+        std::lock_guard<std::mutex> lock(pcm.mutex);
+        pcm.samples.insert(pcm.samples.end(), block.begin(), block.end());
+    });
+    file.seek(5.5);
+    file.play();
+    const bool looped = demo::wait_until(nullptr, 6, [&] {
+        std::lock_guard<std::mutex> lock(pcm.mutex);
+        return pcm.samples.size() >= kSampleRate;
+    });
+    file.pause();
+    const auto recorded = pcm.drain();
+    if (looped) {
+        const auto quiet = std::vector<float>(recorded.begin(), recorded.begin() + kSampleRate / 3);
+        const auto voiced = std::vector<float>(recorded.begin() + kSampleRate * 2 / 3, recorded.begin() + kSampleRate);
+        c.expect(demo::power(quiet) < 1e-6 && demo::power(voiced) > 1e-3, "移動位置與循環後，音軌應由靜音切回有聲段");
+    } else c.expect(false, "影片循環後一直收不到滿一秒的音軌");
+    file.seek(2.2);
+    demo::spin(nullptr, 0.2);
+    c.expect(pcm.take().empty(), "暫停與拖曳預覽不應播放音軌");
+    file.play();
+    const bool resumed = demo::wait_until(nullptr, 3, [&] {
+        std::lock_guard<std::mutex> lock(pcm.mutex);
+        return pcm.samples.size() >= kSampleRate / 4;
+    });
+    file.pause();
+    c.expect(resumed && demo::power(pcm.drain()) > 1e-3, "從 2.2 秒恢復播放應立刻讀到該處的有聲段");
+    file.set_audio_sink({});
+    file.close();
+
+    // 影片 6 秒，音軌只有前 1.2 秒。定位到第 2 秒後是正常的媒體靜音，即使 ffmpeg 一個 PCM 取樣都沒讀到。
+    const auto shorter = work + "/short-audio.mp4";
+    run_and_capture({FileSource::ffmpeg_path(), "-y", "-nostdin", "-v", "error", "-i", path, "-t", "1.2", "-i", path,
+                     "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", shorter}, 10);
+    if (file.open(shorter) || !file.has_audio()) return c.expect(false, "短音軌的測試影片開不起來");
+    std::atomic<int> quiet_blocks{0};
+    std::atomic<bool> failed{false};
+    file.set_audio_sink([&](std::vector<float> samples) {
+        if (demo::power(samples) < 1e-10) ++quiet_blocks;
+    }, [&](const std::string&, const std::string&) { failed = true; });
+    file.seek(2);
+    file.play();
+    c.expect(demo::wait_until(nullptr, 4, [&] { return quiet_blocks >= 3; }) && !failed, "定位到音軌尾端後應送靜音並繼續播放畫面");
+    file.close();
+    file.set_audio_sink({});
+
+    for (const int mode_id : {3, 14}) {
+        Rig rig(mode_id);
+        App& app = *rig.app;
+        app.settings.loop_video = false;
+        app.settings.voice_enabled = true;
+        app.settings.voice_source = VoiceSource::video;
+        const VoiceLayout layout = mode_id == 14 ? VoiceLayout::overlay_v2 : VoiceLayout::standard;
+        app.settings.voice_layout = layout;
+        std::optional<bool> opened;
+        app.open_video(path, false, false, [&](bool ok) { opened = ok; });
+        if (!rig.wait(10, [&] { return opened.has_value() && app.can_transmit(); }) || !opened.value_or(false)) {
+            c.expect(false, "影片音軌端到端測試開不了影片");
+            continue;
+        }
+        c.expect(app.voice_with_transmit(), "送影片時應使用 RADE V2 音軌");
+        app.settings.voice_layout = VoiceLayout::overlay;
+        c.expect(!app.voice_with_transmit(), "影片音軌不應切到 V1 或自動改用麥克風");
+        app.settings.voice_layout = layout;
+        app.start_transmit();
+        bool heard_input = false;
+        c.expect(rig.wait(25, [&] {
+            heard_input = heard_input || (app.voice_tx_on && app.voice_tx_level_db.value_or(-120) > -30);
+            return app.tx_phase == App::TxPhase::idle;
+        }) && heard_input, "發射期間沒有取得影片裡的音訊");
+        c.expect(rig.wait_idle(3) && rig.ptt->keys() == std::vector<bool>({true, false}), "影片播完後應正常收尾並放開 PTT");
+        auto air = rig.sink->drain();
+        air.resize(air.size() + kSampleRate, 0.0f);
+        auto receiver = VoiceReceiver::create(layout);
+        if (!receiver) return c.expect(false, "無法開啟 RADE V2 接收器");
+        std::vector<float> heard;
+        for (std::size_t at = 0; at < air.size(); at += 960) {
+            const auto speech = receiver->process(air.data() + at, static_cast<int>(std::min<std::size_t>(960, air.size() - at)));
+            heard.insert(heard.end(), speech.begin(), speech.end());
+        }
+        // FARGAN 合成後仍應聽得出測試音軌的一秒有聲、一秒靜音。同步時間不是固定值，從前四秒找起點。
+        double contrast = 0;
+        if (heard.size() >= 4 * kSampleRate) {
+            std::array<double, 20> envelope{};
+            for (int i = 0; i < 4 * kSampleRate; ++i)
+                envelope[(i / (kSampleRate / 10)) % 20] += static_cast<double>(heard[i]) * heard[i];
+            for (int phase = 0; phase < 20; ++phase) {
+                double loud = 0, quiet = 0;
+                for (int bin = 2; bin < 8; ++bin) {
+                    loud += envelope[(phase + bin) % 20];
+                    quiet += envelope[(phase + 10 + bin) % 20];
+                }
+                contrast = std::max(contrast, loud / std::max(quiet, 1e-10));
+            }
+        }
+        c.expect(contrast > 2 && demo::power(heard) > 1e-7 && receiver->status().overs_ended == 1,
+                 "模式 " + std::to_string(mode_id) + " 的播放音軌沒有解出可聽的 RADE V2 語音與結束標記");
+        c.info("模式 " + std::to_string(mode_id) + "：影片 AAC 經 RADE V2 收回 " + number(heard.size() / double(kSampleRate), 1) + " 秒，結束標記 " +
+               std::to_string(receiver->status().overs_ended) + " 次，有聲／靜音功率差 " + number(10 * std::log10(std::max(contrast, 1e-10)), 1) + " dB");
+    }
+}
+
 /// 同時送語音（程式裡有語音的編解碼器時）。用的是 app 真正的流程，音訊輸出、麥克風、喇叭都是模擬的：
 ///   * 開關開著、選 FM 用的模式：送出去的是合成的訊號——平常的接收機收不到，照同一種版面收的接收機每一張都收得到，
 ///     每張的時間是放慢之後的；語音那一路解得出語音，結尾有「結束」的標記；語音在 360–1220 Hz、畫面在 1335 Hz 以上
@@ -3569,7 +3806,7 @@ void test_voice(Check& c) {
         const Heard voice_out = listen(overlaid, overlay);
         const double heard_overlay = static_cast<double>(voice_out.speech.size()) / kSampleRate;
         c.expect(voice_out.ever_synced && heard_overlay > 1.5, "疊加：語音那一路只解出 " + number(heard_overlay, 1) + " 秒的語音");
-        const auto reference = VoiceSender::create(overlay);
+        const auto reference = VoiceSender::create(overlay, VoiceSource::microphone);
         const std::vector<float> marker = reference ? reference->finish() : std::vector<float>{};
         c.expect(ends_with_v1_marker(overlaid, marker), "疊加：發射輸出尾端缺少完整的 RADE V1 結束標記");
         c.expect(voice_out.overs >= 0 && voice_out.overs <= 1, "疊加：語音的結束標記回報次數異常：" + std::to_string(voice_out.overs));
@@ -3943,6 +4180,8 @@ int run(const Options& options) {
         {"ui-images", "介面：圖片序列的上一張、下一張、滑桿，從按鈕發射", [&work](Check& c) { test_ui_images(c, work); }},
         {"ui-transmit", "介面：從按鈕發射", test_ui_transmit},
         {"voice", "同時送語音：發射、接收、開關", test_voice},
+        {"video-voice", "影片 AAC 音軌經 RADE V2 發射與接收", [&work](Check& c) { test_video_voice(c, work); }},
+        {"overlay-voice-gain", "短波疊加 V2 的語音與畫面功率比", test_overlay_voice_gain},
         {"rx-threads", "接收：解畫面不擋瀑布圖、來不及時略過不堆積、停止不必等", test_receive_threads},
         {"sdl-audio", "SDL 的音訊裝置（假的驅動）", test_sdl_audio},
     };

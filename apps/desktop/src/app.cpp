@@ -344,6 +344,7 @@ App::~App() {
     *alive_ = false;
     // 先讓各條執行緒把手上的工作做完再結束：它們的工作會用到下面還沒解構的成員
     io_worker_.reset();
+    video_.set_audio_sink({});
     preview_worker_.reset();
     tx_preview_worker_.reset();
     tx_worker_.reset();
@@ -378,6 +379,7 @@ void App::shutdown() {
         ptt_worker_->sync([] {});
     }
     ++tx_session_;
+    video_.set_audio_sink({});
     if (engine_) engine_->voice_path.stop();
     if (engine_) engine_->output.stop();
     if (ptt_driver_) {
@@ -511,7 +513,15 @@ void App::start_receiving() {
 bool App::voice_on() const { return voice::available() && settings.voice_enabled; }
 
 bool App::voice_with_transmit() const {
-    return voice_on() && !scheduled_run && voice::supports(modes::find(settings.tx_mode_id), settings.voice_layout);
+    return voice_on() && !scheduled_run && voice::supports(modes::find(settings.tx_mode_id), settings.voice_layout) && !video_voice_problem();
+}
+
+std::optional<std::string> App::video_voice_problem() const {
+    if (settings.voice_source != VoiceSource::video) return std::nullopt;
+    if (settings.voice_layout == VoiceLayout::overlay || settings.source_kind != SourceKind::video || opening_video_ || !video_.is_open() || video_is_image)
+        return L("影片音軌需要影片來源與 RADE V2 版面");
+    if (!video_.has_audio()) return L("這部影片沒有音軌，這次只送畫面");
+    return std::nullopt;
 }
 
 void App::voice_settings_changed() {
@@ -549,6 +559,26 @@ void App::start_speaker() {
 /// 這一次發射要和語音一起送：打開麥克風、開始編碼。麥克風開不了的話畫面照送，只是沒有語音。
 void App::start_voice_path(VoiceLayout layout) {
     if (!engine_) return;
+    if (settings.voice_source == VoiceSource::video) {
+        if (const auto problem = video_voice_problem()) {
+            notice = *problem;
+            return;
+        }
+        std::string error;
+        if (!engine_->voice_path.start(layout, VoiceSource::video, std::nullopt, &engine_->output, &error)) {
+            notice = LF("無法讀取影片音軌：%@", {error});
+            return;
+        }
+        tx_voice_active_ = voice_tx_on = true;
+        const int session = tx_session_;
+        video_.set_audio_sink([this](std::vector<float> pcm) { engine_->voice_path.speak(std::move(pcm)); }, [this, session](const std::string& path, const std::string& reason) {
+            post_main([this, session, path, reason] {
+                if (session != tx_session_ || opening_video_ || video_.path() != path || tx_voice_finished_) return;
+                stop_video_voice(LF("無法讀取影片音軌：%@", {reason}));
+            });
+        });
+        return;
+    }
     std::optional<AudioDevice> device;
     if (!engine_->output.simulated) {
         device = resolve_audio_device(settings.microphone, true);
@@ -565,7 +595,7 @@ void App::start_voice_path(VoiceLayout layout) {
         }
     }
     std::string error;
-    if (engine_->voice_path.start(layout, device ? std::optional<SDL_AudioDeviceID>(device->id) : std::nullopt, &engine_->output, &error)) {
+    if (engine_->voice_path.start(layout, VoiceSource::microphone, device ? std::optional<SDL_AudioDeviceID>(device->id) : std::nullopt, &engine_->output, &error)) {
         tx_voice_active_ = true;
         voice_tx_on = true;
         if (device) microphone_name = device->name;
@@ -574,6 +604,14 @@ void App::start_voice_path(VoiceLayout layout) {
     } else {
         notice = LF("無法開啟麥克風「%@」：%@，這次發射沒有語音", {device ? device->name : std::string("—"), error});
     }
+}
+
+void App::stop_video_voice(const std::string& problem) {
+    video_.set_audio_sink({});
+    tx_voice_finished_ = true;
+    engine_->voice_path.finish();
+    voice_tx_on = false;
+    notice = problem;
 }
 
 void App::clear_voice_state() {
@@ -931,6 +969,7 @@ void App::export_sequence(const std::vector<ReceivedFrame>& frames, const std::s
 
 void App::set_source_kind(SourceKind kind) {
     if (settings.source_kind == kind) return;
+    if (settings.source_kind == SourceKind::images) invalidate_image_lookahead(true);
     schedule_restore_source_.reset();   // 定時發射中使用者自己換了來源：結束後就不再換回去
     settings.source_kind = kind;
     restart_source();
@@ -1062,6 +1101,9 @@ void App::open_video(const std::string& path, bool remember, std::optional<bool>
                 video_frame_version_ = static_cast<std::uint64_t>(-1);
                 if (remember) settings.video_path = path;   // 使用者自己選的記下來，下次啟動時自動開啟
                 const bool is_source = settings.source_kind == SourceKind::video;
+                if (is_source && tx_voice_active_ && !tx_voice_finished_ && settings.voice_source == VoiceSource::video) {
+                    if (const auto problem = video_voice_problem()) stop_video_voice(*problem);
+                }
                 if (!video_is_image && autoplay.value_or(settings.loop_video && is_source)) video_.play();
             } else {
                 video_name.reset();
@@ -1098,7 +1140,7 @@ void App::scrub_video(double seconds, bool editing) {
 //
 // 使用者選一批圖片（或一個資料夾），照檔名排好（見 ImageSequence::files）。image_index 是「下一張要送的」，
 // 右側欄的預覽就是它。發射時每準備一張畫面就取這一張、位置往後移一張；沒有勾循環播放的話，
-// 最後一張排進輸出佇列之後自動收尾（和影片播完一樣），位置回到第一張。
+// 播到最後一張時自動收尾，位置回到第一張。
 // 取走了卻沒有完整送出去的那一張會退回去，下一次發射從它開始，所以不會有哪一張被跳過：
 // 按停止時已經排進去、還沒開始播的（stop_transmit）；送到一半被切掉的、還沒開始送就取消的（end_transmit）。
 // 讀圖在 preview_worker_ 上做。讀不到的檔案從序列裡拿掉，並在底列說明。
@@ -1116,6 +1158,7 @@ int App::open_images(const std::vector<std::string>& selection, bool remember) {
 }
 
 void App::set_images(std::vector<std::string> files) {
+    invalidate_image_lookahead(true);
     image_files = std::move(files);
     image_index = 0;
     preview_worker_->post([this] { images_.forget(); });
@@ -1139,6 +1182,7 @@ void App::reopen_last_images() {
 
 void App::select_image(int index) {
     if (image_files.empty()) return;
+    invalidate_image_lookahead(true);
     image_index = std::clamp(index, 0, static_cast<int>(image_files.size()) - 1);
 }
 
@@ -1240,6 +1284,7 @@ void App::remove_unreadable_images(const std::vector<std::string>& unreadable) {
 /// （勾了循環播放的話，找到最後一張還沒有，再從第一張找）。都讀不到時 rgb 是空的、last 是 true。
 /// 位置在這一格確定要用的時候才往後移（見 accept）：取了之後才發現這次發射已經取消的話，這一張就不算取走。
 void App::capture_next_image(std::function<void(SourceCapture)> completion) {
+    const int revision = image_selection_revision_;
     std::vector<std::string> candidates;
     if (!image_files.empty()) {
         const std::ptrdiff_t start = std::clamp<std::ptrdiff_t>(image_index, 0, static_cast<std::ptrdiff_t>(image_files.size()) - 1);
@@ -1248,7 +1293,7 @@ void App::capture_next_image(std::function<void(SourceCapture)> completion) {
     }
     const ScaleMode mode = settings.scale_mode;
     const PictureSize size = tx_picture_size();
-    preview_worker_->post([this, candidates, mode, size, completion] {
+    preview_worker_->post([this, candidates, mode, size, completion, revision] {
         std::vector<std::string> unreadable;
         SourceCapture capture;
         for (const std::string& path : candidates) {
@@ -1260,10 +1305,12 @@ void App::capture_next_image(std::function<void(SourceCapture)> completion) {
             unreadable.push_back(path);
         }
         capture.last = !capture.rgb.has_value();
-        post_main([this, unreadable, capture, completion] {
-            remove_unreadable_images(unreadable);
+        post_main([this, unreadable, capture, completion, revision] {
             // 後面沒有讀得到的了：這一輪到此為止，位置回到第一張
-            if (!capture.rgb) image_index = 0;
+            if (revision == image_selection_revision_) {
+                remove_unreadable_images(unreadable);
+                if (!capture.rgb) image_index = 0;
+            }
             completion(capture);
         });
     });
@@ -1496,7 +1543,7 @@ void App::debug_set_source_frame(SourceFramePtr frame) {
 // ---------------------------------------------------------------- 發射
 //
 // 流程：取來源的一格 → 編碼（tx_worker_）→ 按下 PTT（ptt_worker_）→ 開輸出裝置、排入 0.3 秒靜音與第一張
-// → 每張快播完時取來源當下那一格編下一張，緊接著排進去 → 按停止後送完目前這張、補上尾巴 → 放開 PTT → 回到接收。
+// → 每張依來源準備下一張，緊接著排進去 → 按停止後送完目前這張、補上尾巴 → 放開 PTT → 回到接收。
 // 這些步驟分散在幾條執行緒上，每一步回到主執行緒時都要先確認這次發射還沒被取消（tx_session_ 沒變）。
 
 void App::toggle_transmit() {
@@ -1548,9 +1595,13 @@ void App::start_transmit(bool from_start) {
     tx_display_.reset();
     tx_last_rgb_.reset();
     tx_pending_image_.reset();
-    tx_ends_after_first_ = false;
+    tx_last_image_queued_ = false;
+    tx_image_style_.reset();
     // 這一次是不是和語音一起送，按下去的時候就定了：發射中改開關不影響這一次
     const std::optional<VoiceLayout> duplex = voice_with_transmit() ? std::optional<VoiceLayout>(settings.voice_layout) : std::nullopt;
+    if (voice_on() && !scheduled_run && voice::supports(mode, settings.voice_layout)) {
+        if (const auto problem = video_voice_problem()) notice = *problem;
+    }
     tx_voice_layout_ = duplex;
     tx_voice_active_ = false;
     tx_voice_finished_ = false;
@@ -1569,7 +1620,7 @@ void App::start_transmit(bool from_start) {
             // 圖片序列只剩這一張要送（沒有勾循環播放）：它排進去之後就收尾（見 go_on_air）。
             // 影片不會在第一張就播完（停在結尾的影片，下面已經先回到開頭了）
             const bool ended = accept(capture);
-            tx_ends_after_first_ = ended && capture.image.has_value();
+            tx_last_image_queued_ = ended && capture.image.has_value();
             tx_last_rgb_ = capture.rgb;
             const Picture picture = apply_canvas(*capture.rgb);   // 畫布的字在這裡印上去；tx_last_rgb_ 留的是沒有印字的
             const ModeInfo* sending = modes::find(mode_id);
@@ -1579,7 +1630,7 @@ void App::start_transmit(bool from_start) {
                 CoreTransmitter& transmitter = engine_->transmitter;
                 transmitter.discard_last();
                 transmitter.finish();
-                transmitter.set_duplex(duplex);   // 和語音一起送：發射機給的是放慢、搬好位置的「畫面那一半」
+                transmitter.set_duplex(duplex);
                 transmitter.set_mode(mode_id);
                 if (mode_id == 10) transmitter.set_hq_groups(hq_groups);
                 transmitter.set_callsign(callsign);
@@ -1727,7 +1778,7 @@ void App::go_on_air(EncodedFrame first, int session) {
     if (!enqueue(first)) return;
     if (tx_voice_layout_) start_voice_path(*tx_voice_layout_);
     // 圖片序列只剩這一張：不再準備下一張，送完它就收尾
-    if (tx_ends_after_first_) stop_after_queued_frames();
+    if (tx_last_image_queued_) stop_after_queued_frames();
     // 來源是影片檔：開始送音訊的同時讓影片開始播放（已經在播的不動）。
     // 不循環的影片播完之後，再送出它的最後一格就自動停止（見 prepare_next_frame）。
     if (settings.source_kind == SourceKind::video && video_.is_open() && !opening_video_ && !video_is_image && !video_.is_playing()) {
@@ -1778,13 +1829,14 @@ void App::decode_next_transmit_preview() {
     tx_preview_waiting_.reset();
     if (job.session != tx_session_) return;   // 那一次發射已經結束
     tx_preview_busy_ = true;
+    tx_preview_active_number_ = job.number;
     tx_preview_worker_->post([this, job = std::move(job)] {
         const double began = uptime_seconds();
         PicturePtr picture = preview_from_values(job.values, job.mode_id);
         const double spent = uptime_seconds() - began;
         post_main([this, picture, spent, number = job.number, session = job.session] {
             tx_preview_busy_ = false;
-            if (session == tx_session_ && picture) {
+            if (session == tx_session_ && tx_preview_active_number_ == number && picture) {
                 for (OnAirFrame& frame : on_air_) {
                     if (frame.number == number) frame.preview = picture;
                 }
@@ -1809,6 +1861,12 @@ void App::tx_tick() {
     const std::int64_t pulled = engine_->output.rendered_frames();
     const double now = uptime_seconds();
     if (pulled != tx_pulled_frames_) {
+        // 影片暫停（含播到結尾等待本張圖片送完）時，用輸出裝置的取樣時鐘補靜音。
+        // 接收端可持續同步，重新播放與最後的結束標記都接得上。
+        if (tx_voice_active_ && !tx_voice_finished_ && settings.voice_source == VoiceSource::video && !video_.is_playing() && tx_pulled_frames_ >= 0) {
+            const auto quiet = std::min<std::int64_t>(pulled - tx_pulled_frames_, kSampleRate);
+            if (quiet > 0) engine_->voice_path.speak(std::vector<float>(static_cast<std::size_t>(quiet), 0.0f));
+        }
         tx_pulled_frames_ = pulled;
         tx_pulled_at_ = now;
     } else if (now - tx_pulled_at_ > output_stall_seconds) {
@@ -1865,8 +1923,18 @@ void App::tx_tick() {
     while (on_air_.size() > 1 && on_air_.front().end <= position) on_air_.pop_front();
 
     if (tx_phase == TxPhase::transmitting) {
-        // 目前這張快播完時，取來源當下那一格做下一張
-        if (!tx_preparing_ && static_cast<double>(tx_end_ - position) / kSampleRate < prepare_lead()) prepare_next_frame();
+        if (tx_image_style_ && *tx_image_style_ != std::make_pair(settings.scale_mode, canvas_version_)) invalidate_image_lookahead(false);
+        if (tx_last_image_queued_ && !settings.loop_images) {
+            // 前一張還在播時，使用者仍可按停止並把已排好的最後一張退回。
+            if (position >= on_air_.back().start) stop_after_queued_frames();
+        } else if (!tx_preparing_) {
+            // 檔案已知順序，目前這張開始播就能把下一張排好。只預排一張，按停止時才退得回去。
+            // 影片和鏡頭要取新畫面，仍然在目前這張接近結尾時才取。
+            const bool ready = settings.source_kind == SourceKind::images
+                ? on_air_.size() == 1 && position >= on_air_.front().start
+                : static_cast<double>(tx_end_ - position) / kSampleRate < prepare_lead();
+            if (ready) prepare_next_frame();
+        }
     } else if (!tx_preparing_) {
         if (tx_tail_state_ == 0) {
             queue_tail();
@@ -1875,6 +1943,7 @@ void App::tx_tick() {
             if (tx_voice_active_ && !tx_voice_finished_ && tx_voice_layout_ &&
                 static_cast<double>(tx_end_ - position) / kSampleRate < voice::end_seconds(*tx_voice_layout_)) {
                 tx_voice_finished_ = true;
+                video_.set_audio_sink({});
                 engine_->voice_path.finish();
             }
             // 語音可能比畫面晚播（包括對齊符號的等待）。結束標記及保護靜音實際送完才放開 PTT。
@@ -1886,17 +1955,21 @@ void App::tx_tick() {
 void App::prepare_next_frame() {
     tx_preparing_ = true;
     const int session = tx_session_;
+    const bool image = settings.source_kind == SourceKind::images;
+    const int revision = image_selection_revision_;
+    if (image) tx_image_style_ = std::make_pair(settings.scale_mode, canvas_version_);
+    else tx_image_style_.reset();
     const double started = uptime_seconds();
-    capture_source_frame([this, session, started](SourceCapture capture) {
+    capture_source_frame([this, session, started, image, revision](SourceCapture capture) {
         if (session != tx_session_) return;
-        if (tx_phase != TxPhase::transmitting) {
+        if (tx_phase != TxPhase::transmitting || (image && !tx_image_style_)) {
             tx_preparing_ = false;
             return;
         }
         // 圖片序列已經沒有圖片可以送（剩下的都讀不到，底列有說明）：不重送上一張，目前這張送完就收尾
         if (!capture.rgb && capture.last) {
             tx_preparing_ = false;
-            stop_after_queued_frames();
+            if (!image || revision == image_selection_revision_) stop_after_queued_frames();
             return;
         }
         // 來源一時沒有畫面（剛切換來源）：重送上一格，不要讓電台空著發射
@@ -1908,19 +1981,23 @@ void App::prepare_next_frame() {
             return;
         }
         // 來源到這一格為止（影片播完了，這是它的最後一格；不循環的圖片序列送到最後一張）：這一張排進去之後就收尾
-        const bool last_picture = accept(capture);
+        const bool same_selection = !image || revision == image_selection_revision_;
+        const bool last_picture = same_selection && accept(capture);
+        if (!same_selection) tx_pending_image_ = capture.image;  // 換圖已經太晚：這張照送，後續從使用者指定的位置接著送
         tx_last_rgb_ = rgb;
         const Picture picture = apply_canvas(*rgb);   // 發射中改了畫布的字，下一張就照新的印
         const ModeInfo* sending = modes::find(tx_mode_id);
         const bool apart = sending != nullptr && sending->preview_apart();
-        tx_worker_->post([this, session, started, last_picture, picture, apart] {
+        tx_worker_->post([this, session, started, last_picture, picture, apart, image, revision] {
             std::optional<EncodedFrame> frame = engine_->transmitter.encode(picture, apart);
-            post_main([this, session, started, last_picture, frame] {
+            post_main([this, session, started, last_picture, frame, image, revision] {
                 if (session != tx_session_) return;
                 // 下一次要提早多久：以這次從取畫面到編好的時間為準；比上次快的話慢慢降回來
                 tx_prepare_seconds_ = std::max(uptime_seconds() - started, tx_prepare_seconds_ * 0.8);
-                if (frame && tx_phase == TxPhase::transmitting) {
-                    if (enqueue(*frame) && last_picture) stop_after_queued_frames();
+                if (frame && tx_phase == TxPhase::transmitting && (!image || tx_image_style_)) {
+                    if (!enqueue(*frame)) return;
+                    tx_last_image_queued_ = revision == image_selection_revision_ && on_air_.back().image && !image_files.empty() && *on_air_.back().image == image_files.back();
+                    if (!image && last_picture) stop_after_queued_frames();
                 } else {
                     // 編好之後才發現已經按了停止：這張不送，發射機也回到編它之前的狀態（見 queue_tail）
                     if (frame) {
@@ -1935,6 +2012,27 @@ void App::prepare_next_frame() {
             });
         });
     });
+}
+
+/// 手動改圖或樣式時，留足重新編碼的時間才撤回下一張；快到邊界時讓已準備的音訊接著播。
+void App::invalidate_image_lookahead(bool selection_changed) {
+    if (selection_changed) {
+        ++image_selection_revision_;
+        tx_last_image_queued_ = false;
+    }
+    if (tx_phase != TxPhase::transmitting || !tx_image_style_ || on_air_.empty()) return;
+    if (static_cast<double>(on_air_.front().end - engine_->output.played_samples()) / kSampleRate <= prepare_lead()) return;
+    if (tx_preparing_) {
+        put_back_image(tx_pending_image_);
+        tx_pending_image_.reset();
+    } else {
+        if (on_air_.size() != 2) return;
+        const auto dropped = drop_queued_frame();
+        if (!dropped) return;
+        put_back_image(dropped->image);
+    }
+    tx_image_style_.reset();
+    tx_last_image_queued_ = false;
 }
 
 /// 停止發射：送完目前這張後放開 PTT、回到接收。
@@ -1989,6 +2087,8 @@ std::optional<App::OnAirFrame> App::drop_queued_frame() {
     if (!engine_->output.discard_queued(on_air_.back().start)) return std::nullopt;
     OnAirFrame next = std::move(on_air_.back());
     on_air_.pop_back();
+    if (tx_preview_waiting_ && tx_preview_waiting_->number == next.number) tx_preview_waiting_.reset();
+    if (tx_preview_active_number_ == next.number) tx_preview_active_number_.reset();
     tx_end_ = next.start;
     tx_next_number_ = next.number;
     tx_worker_->post([this] { engine_->transmitter.discard_last(); });   // 發射機也回到編它之前的狀態（見 queue_tail）
@@ -2055,6 +2155,7 @@ void App::end_transmit(const std::optional<std::string>& failure) {
     tx_last_rgb_.reset();
     tx_display_.reset();
     queued_monitor_rows_.clear();
+    video_.set_audio_sink({});
     if (engine_) engine_->voice_path.stop();
     if (engine_) engine_->output.stop();
     release_ptt();

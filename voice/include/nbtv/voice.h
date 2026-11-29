@@ -56,6 +56,9 @@ void nbtv_voice_tx_destroy(nbtv_voice_tx *tx);
 void nbtv_voice_tx_reset(nbtv_voice_tx *tx);
 /* 推入語音（48 kHz）。每湊滿一段（V2 是 40 ms，V1 是 120 ms）就多出一段訊號可以取。 */
 void nbtv_voice_tx_push(nbtv_voice_tx *tx, const float *speech, int count);
+/* 影片音軌用這個入口推入 48 kHz 單聲道浮點取樣，可保留超出 ±1 的峰值。
+ * 在編碼前自動衰減過大的音量，預看一個 10 ms 語音幀。每次發射使用同一種輸入入口，收尾一樣呼叫 finish。 */
+void nbtv_voice_tx_push_movie(nbtv_voice_tx *tx, const float *speech, int count);
 /*
  * 這一次發射的語音結束了：把還沒湊滿的那一小段補上靜音送出，後面接上「結束」的標記（對方的接收端看到它就知道這一段講完了，
  * 不必等到訊號消失）。之後要再用，先 nbtv_voice_tx_reset。

@@ -12,6 +12,7 @@
 
 #include "dsp.hpp"
 #include "duplex.hpp"
+#include "movie_level.hpp"
 #include "rade_glue.h"
 
 namespace {
@@ -39,6 +40,8 @@ struct nbtv_voice_tx {
     std::vector<float> block;   // 編解碼器一次寫出的訊號
     std::vector<float> iq;      // 等著被取走的訊號（I、Q 交錯）
     std::size_t iq_read = 0;
+    nbtv::MovieVoiceLevel movie_level;
+    bool movie_input = false;
     bool finished = false;
 };
 
@@ -93,33 +96,56 @@ void nbtv_voice_tx_reset(nbtv_voice_tx* tx) {
     tx->speech.clear();
     tx->iq.clear();
     tx->iq_read = 0;
+    tx->movie_level = {};
+    tx->movie_input = false;
     tx->finished = false;
 }
 
-void nbtv_voice_tx_push(nbtv_voice_tx* tx, const float* speech, int count) {
-    if (tx == nullptr || speech == nullptr || count <= 0 || tx->finished) return;
-    drop_consumed(tx->iq, tx->iq_read);
-    nbtv::clean_samples(std::span<const float>(speech, static_cast<std::size_t>(count)), tx->clean);
-    for (float& v : tx->clean) v = std::clamp(v, -1.0f, 1.0f);
-    tx->down.process(tx->clean, tx->speech);
-    std::size_t used = 0;
-    for (; tx->speech.size() - used >= NBTV_RADE_SPEECH_FRAME; used += NBTV_RADE_SPEECH_FRAME) {
-        const int n = nbtv_rade_tx_speech(tx->codec, tx->speech.data() + used, tx->block.data());
+namespace {
+
+void encode_pending(nbtv_voice_tx* tx, bool finish) {
+    constexpr std::size_t frame_size = NBTV_RADE_SPEECH_FRAME;
+    if (finish && tx->speech.size() % frame_size != 0) {
+        tx->speech.resize(tx->speech.size() + frame_size - tx->speech.size() % frame_size, 0.0f);
+    }
+    std::span<float> pending(tx->speech);
+    const std::size_t needed = tx->movie_input && !finish ? 2 * frame_size : frame_size;
+    while (pending.size() >= needed) {
+        auto frame = pending.first(frame_size);
+        pending = pending.subspan(frame_size);
+        if (tx->movie_input) tx->movie_level.apply(frame, pending.first(std::min(frame_size, pending.size())));
+        const int n = nbtv_rade_tx_speech(tx->codec, frame.data(), tx->block.data());
         tx->iq.insert(tx->iq.end(), tx->block.begin(), tx->block.begin() + 2 * n);
     }
-    tx->speech.erase(tx->speech.begin(), tx->speech.begin() + static_cast<std::ptrdiff_t>(used));
+    tx->speech.erase(tx->speech.begin(), tx->speech.end() - static_cast<std::ptrdiff_t>(pending.size()));
+}
+
+void push_speech(nbtv_voice_tx* tx, const float* speech, int count, bool movie) {
+    if (tx == nullptr || speech == nullptr || count <= 0 || tx->finished) return;
+    tx->movie_input = movie;
+    drop_consumed(tx->iq, tx->iq_read);
+    nbtv::clean_samples(std::span<const float>(speech, static_cast<std::size_t>(count)), tx->clean);
+    if (!movie) {
+        for (float& v : tx->clean) v = std::clamp(v, -1.0f, 1.0f);
+    }
+    tx->down.process(tx->clean, tx->speech);
+    encode_pending(tx, false);
+}
+
+}  // namespace
+
+void nbtv_voice_tx_push(nbtv_voice_tx* tx, const float* speech, int count) {
+    push_speech(tx, speech, count, false);
+}
+
+void nbtv_voice_tx_push_movie(nbtv_voice_tx* tx, const float* speech, int count) {
+    push_speech(tx, speech, count, true);
 }
 
 void nbtv_voice_tx_finish(nbtv_voice_tx* tx) {
     if (tx == nullptr || tx->finished) return;
     tx->finished = true;
-    // 不滿一個語音幀的那幾個取樣補零成一幀
-    if (!tx->speech.empty()) {
-        tx->speech.resize(NBTV_RADE_SPEECH_FRAME, 0.0f);
-        const int n = nbtv_rade_tx_speech(tx->codec, tx->speech.data(), tx->block.data());
-        tx->iq.insert(tx->iq.end(), tx->block.begin(), tx->block.begin() + 2 * n);
-        tx->speech.clear();
-    }
+    encode_pending(tx, true);
     const int n = nbtv_rade_tx_finish(tx->codec, tx->block.data());
     tx->iq.insert(tx->iq.end(), tx->block.begin(), tx->block.begin() + 2 * n);
 }
@@ -213,6 +239,7 @@ nbtv_voice_tx* nbtv_voice_tx_create(int) { return nullptr; }
 void nbtv_voice_tx_destroy(nbtv_voice_tx*) {}
 void nbtv_voice_tx_reset(nbtv_voice_tx*) {}
 void nbtv_voice_tx_push(nbtv_voice_tx*, const float*, int) {}
+void nbtv_voice_tx_push_movie(nbtv_voice_tx*, const float*, int) {}
 void nbtv_voice_tx_finish(nbtv_voice_tx*) {}
 int nbtv_voice_tx_available(const nbtv_voice_tx*) { return 0; }
 int nbtv_voice_tx_read(nbtv_voice_tx*, float*, int) { return 0; }

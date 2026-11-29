@@ -366,7 +366,10 @@ final class CoreTransmitter {
     /// 語音＋畫面：打開之後給的是「畫面那一半」（放慢、搬到畫面的頻段、音量照比例調好），每一幀在空中的時間是原來的
     /// layout.slowFactor 倍；語音那一半另外做（VoiceSender），播放時加上去。nil 關掉。只能在兩次發射之間改（finish 之後）。
     @discardableResult
-    func setDuplex(_ layout: VoiceLayout?) -> Bool { nbtv_tx_set_duplex(handle, layout?.code ?? NBTV_DUPLEX_OFF, 0) == 0 }
+    func setDuplex(_ layout: VoiceLayout?) -> Bool {
+        let code = layout?.code ?? NBTV_DUPLEX_OFF
+        return nbtv_tx_set_duplex(handle, code, nbtv_duplex_app_voice_gain_db(code)) == 0
+    }
 
     /// 把一張畫面做成一幀音訊。畫面要是目前這個模式的大小（pictureSize）。
     /// 失敗（大小不對、目前的模式沒有模型）回傳 nil。

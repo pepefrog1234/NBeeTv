@@ -419,7 +419,9 @@ jobs:
             grep -E "ffmpeg：.*$PACKAGE[\\/]ffmpeg\.exe" version.log
             bash "$checker" "$ffmpeg" "$work/ffmpeg-check"
           fi
-          NBTV_SELFTEST_REQUIRE=$require run selftest "$gui" --selftest --work "$work/selftest"
+          export NBTV_VIDEO_VOICE_FIXTURE="$GITHUB_WORKSPACE/apps/desktop/ffmpeg/samples/voice-track.mp4"
+          test -s "$NBTV_VIDEO_VOICE_FIXTURE"
+          NBTV_SELFTEST_REQUIRE=$require,video-voice-fixture run selftest "$gui" --selftest --work "$work/selftest"
           NBTV_SNAPSHOT_FM=1 run snapshot "$gui" --snapshot "$GITHUB_WORKSPACE/screens" --lang all
           test -s "$GITHUB_WORKSPACE/screens/en/1-receiving.png"
           test -s "$GITHUB_WORKSPACE/screens/en/extra-fm-receiving.png"

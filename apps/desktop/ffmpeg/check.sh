@@ -5,6 +5,7 @@
 #   2. 說明文件裡的用法：把照片轉成 96×72 的 PPM
 #   3. 存影片：和 nbtv-gui 一樣（apps/desktop/src/app.cpp 的 export_sequence）從管線送 RGB 的畫面，放大、貼上印字的那一塊，
 #      編成 H.264 的 .mp4；再讀回來。不給輸出檔時 ffmpeg 印的資訊裡要有長度與大小（沒有 ffprobe 時 nbtv-gui 靠這個）
+#   4. 從 AAC 影片的有聲與靜音處分別讀出 0.25 秒單聲道 48 kHz 浮點 PCM
 #
 #   apps/desktop/ffmpeg/check.sh <ffmpeg 執行檔> [工作目錄]
 set -euo pipefail
@@ -61,6 +62,23 @@ rm -f "$work/movie.ppm"
 first_frame "$movie" "$work/movie.ppm" || true
 got="$(ppm_header "$work/movie.ppm")"
 if [ "$got" = "512x384 255" ]; then ok "讀回存好的影片"; else bad "讀回存好的影片：得到「$got」"; fi
+
+soundtrack() {
+    "$ffmpeg" -nostdin -hide_banner -loglevel error -ss "$1" -i "$here/samples/voice-track.mp4" \
+        -map 0:a:0 -vn -sn -dn -af aresample=async=1:first_pts=0 -ac 1 -ar 48000 -t 0.25 -f f32le -c:a pcm_f32le pipe:1 > "$2"
+}
+pcm_power_in_range() {
+    # 0.25 秒應為 12000 點。用平均功率判別，讓各平台的浮點捨入與正負零都能使用同一份測試。
+    LC_ALL=C od -An -v -t f4 "$1" | LC_ALL=C awk -v low="$2" -v high="$3" '
+        { for (i = 1; i <= NF; ++i) { sum += $i * $i; ++n } }
+        END { exit !(n == 12000 && sum / n >= low && sum / n <= high) }'
+}
+if soundtrack 0.4 "$work/active.f32" && soundtrack 1.4 "$work/quiet.f32" &&
+    pcm_power_in_range "$work/active.f32" 1e-3 1 && pcm_power_in_range "$work/quiet.f32" 0 1e-8; then
+    ok "從影片指定位置讀取音軌、混為單聲道並轉為 48 kHz PCM"
+else
+    bad "讀取影片音軌的取樣數、聲音或位置不符"
+fi
 
 if [ $failed -ne 0 ]; then
     echo "有不行的項目（工作目錄：$work）" >&2

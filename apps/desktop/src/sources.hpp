@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -147,6 +148,11 @@ public:
 
     bool is_open() const;
     bool is_image() const;
+    bool has_audio() const;
+    /// 播放時依同一個影片時間軸交出 48 kHz 單聲道 PCM；空 callback 解除。回呼在解碼執行緒，不能回頭呼叫 FileSource。
+    using AudioSink = std::function<void(std::vector<float>)>;
+    using AudioFailure = std::function<void(const std::string& path, const std::string& reason)>;
+    void set_audio_sink(AudioSink sink, AudioFailure failed = {});
     std::string path() const;
     double duration() const;          // 圖片是 0
     /// 沒有勾循環播放時播到結尾就停在最後一格
@@ -169,10 +175,12 @@ private:
     void start_decoder(double from, bool single_frame);
     void stop_decoder();
     void decode_loop(std::uint64_t generation, double from, bool single_frame);
+    void read_frame_audio(std::uint64_t generation, double position, std::optional<std::uint64_t>& sink_version);
 
     mutable std::mutex mutex_;
     std::string path_;
     bool image_ = false;
+    bool has_audio_ = false;
     double duration_ = 0;
     int native_width_ = 0;    // 影片原本的大小（問不出來是 0）
     int native_height_ = 0;
@@ -184,6 +192,11 @@ private:
     std::uint64_t version_ = 0;
     std::uint64_t generation_ = 0;       // 每開一次解碼的行程加一；舊的那一條執行緒看到變了就不再動狀態
     std::unique_ptr<Process> decoder_;
+    std::unique_ptr<Process> audio_decoder_;
+    AudioSink audio_sink_;
+    AudioFailure audio_failed_;
+    std::string audio_error_;   // 本次音軌解碼器的第一段錯誤，只有影片讀取執行緒使用
+    std::uint64_t audio_version_ = 0;
     std::thread reader_;
 };
 

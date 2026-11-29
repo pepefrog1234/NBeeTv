@@ -260,6 +260,9 @@ enum SelfTest {
         run("cat-pulse") { testCATPulse() }
         run("voice") { testVoice(rocket) }
         run("voice-hf-v2") { testVoice(rocket, hfV2: true) }
+        run("movie-audio") { testMovieAudio(rocket) }
+        run("movie-level") { testMovieVoiceLevel() }
+        run("overlay-v2-gain") { testOverlayV2Gain() }
         run("l10n") { testLocalization() }
         if only != nil {
             run("serial") { testSerialErrors() }
@@ -2347,7 +2350,7 @@ enum SelfTest {
 
         /// 等這一次發射結束，回傳解回來的每一張各是第幾張圖片；label 用在出問題時的說明。
         /// expectNotice：這一次底列本來就該有訊息；cutShort：最後一張是被切掉的，收到解不出來的殘幀不算問題。
-        func finish(_ label: String, expectNotice: Bool = false, cutShort: Bool = false) -> [Int] {
+        func finish(_ label: String, expectNotice: Bool = false, cutShort: Bool = false, checkContinuity: Bool = false) -> [Int] {
             if !Demo.wait(timeout: 25, until: { model.txPhase == .idle }) {
                 problems.append("\(label)：發射沒有結束")
                 model.abortTransmit()
@@ -2357,8 +2360,23 @@ enum SelfTest {
             let keyed = ptt.take()
             if !keyed.isEmpty, keyed != [true, false] { problems.append("\(label)：PTT 不是「按下一次、放開一次」") }
             if !expectNotice, let notice = model.notice { problems.append("\(label)：\(notice)") }
-            let frames = Demo.receive(sent.take() + Demo.silence(seconds: 0.5)).flatMap(\.frames)
+            let audio = sent.take()
+            if checkContinuity {
+                if keyed != [true, false] { problems.append("連續送圖應共用一次 PTT") }
+                // 掃描兩個非靜音取樣之間的最長空檔，排除 PTT 開頭和收尾的靜音。
+                var previous: Int?, gap = 0
+                for i in audio.indices where abs(audio[i]) > 1e-6 {
+                    if let previous { gap = max(gap, i - previous - 1) }
+                    previous = i
+                }
+                if previous == nil || gap >= NBTV.sampleRate / 1000 { problems.append("換圖時的發射音訊出現靜音：\(gap) 個取樣") }
+                details.append("\(label)：圖與圖之間最長連續靜音 \(gap) 個取樣（48 kHz）")
+            }
+            let frames = Demo.receive(audio + Demo.silence(seconds: 0.5)).flatMap(\.frames)
             let good = frames.filter { $0.decoded && $0.headerOK && $0.callsign == "N0CALL" }
+            if checkContinuity, !zip(good, good.dropFirst()).allSatisfy({ $1.sequence == (($0.sequence + 1) & 255) }) {
+                problems.append("\(label)：空中幀序號不連續")
+            }
             if good.count != frames.count, !cutShort { problems.append("\(label)：收到 \(frames.count) 張，其中解得出來的只有 \(good.count) 張") }
             return good.compactMap { $0.rgb.map(nearest) }
         }
@@ -2371,13 +2389,40 @@ enum SelfTest {
         func text(_ order: [Int]) -> String { order.isEmpty ? "沒有" : order.map { String($0 + 1) }.joined(separator: "、") }
 
         // 1. 從頭送到尾：四張各一次，送完自己停，位置回到第一張
+        settings.txModeID = 11   // 每張 2.72 秒；主執行緒停頓的這段時間會跨過第一張的結尾。
         begin()
-        var order = finish("從頭送到尾")
+        if !Demo.wait(timeout: 10, until: { model.txFrameProgress > 1.3 }) { problems.append("圖片序列沒有開始播放第一張") }
+        Thread.sleep(forTimeInterval: 1.65)
+        var order = finish("從頭送到尾", checkContinuity: true)
         if order != [0, 1, 2, 3] || model.txFramesSent != 4 {
             problems.append("從頭送到尾：送出 \(model.txFramesSent) 張，解回來的是第 \(text(order)) 張，預期 1、2、3、4")
         }
         if model.imageIndex != 0 { problems.append("送完之後位置沒有回到第一張（在第 \(model.imageIndex + 1) 張）") }
         details.append("四張照檔名的順序各送一次、自動停止")
+
+        // 第二張已在佇列，還有充足時間時換成第四張，空中序號和波形仍然要接續。
+        begin()
+        if !Demo.wait(timeout: 10, until: { model.txFrameProgress > 0.7 && model.imageIndex == 2 }) { problems.append("第二張未預排") }
+        model.selectImage(3)
+        if finish("預排後改位置", checkContinuity: true) != [0, 3] { problems.append("手動選的第四張沒有緊接第一張") }
+
+        // 在邊界前剩不到 0.3 秒換一批：保留將要播的第二張，第三個位置接上新序列。
+        begin()
+        if !Demo.wait(timeout: 10, until: { model.txFrameProgress > 2.42 }) { problems.append("沒有播到快換圖的位置") }
+        _ = model.openImages([folder.appendingPathComponent(fileNames[3])])
+        if finish("臨近邊界換一批", checkContinuity: true) != [0, 1, 3] { problems.append("換一批時已排好的一張與新序列未接續") }
+        _ = model.openImages([folder])
+        settings.txModeID = 12
+
+        // 預先準備最後一張之後，正在播的倒數第二張仍然可以正常按停止。
+        model.selectImage(2)
+        begin()
+        if !Demo.wait(timeout: 10, until: { model.txFrameProgress > 0.5 && model.imageIndex == 0 }) {
+            problems.append("播放倒數第二張時尚未預取最後一張")
+        }
+        model.stopTransmit()
+        if finish("最後一張還沒輪到就按停止") != [2] || model.imageIndex != 3 { problems.append("尚未開始播放的最後一張應留待下次發射") }
+        model.selectImage(0)
 
         // 2. 第二張送到後半才按停止：第三張這時已經取走（編好排進佇列，或還在編），不會送出去，要退回去
         begin()
@@ -2737,6 +2782,184 @@ enum SelfTest {
     }
 
     // MARK: 同時送語音
+
+    /// 模擬麥克風不輸入語音，空中波形的開頭只有圖片、末端只有語音結束標記。
+    /// 用相同畫面與結束標記經過等功率混音器的結果作為基準，量兩路的功率比。
+    private static func testOverlayV2Gain() {
+        let name = "短波疊加 V2：實際發射的語音相對畫面功率"
+        guard Voice.available else { return report(name, nil, "未建置語音編解碼器") }
+        guard let url = Bundle.main.url(forResource: "voice-track", withExtension: "mp4") else {
+            return report(name, false, "找不到測試用的固定畫面")
+        }
+        func powers(_ pcm: [Float]) -> (picture: Double, voice: Double)? {
+            guard let first = pcm.firstIndex(where: { abs($0) > 0.0001 }), let last = pcm.lastIndex(where: { abs($0) > 0.0001 }),
+                  last - first > NBTV.sampleRate / 2 else { return nil }
+            return (Demo.power(Array(pcm[(first + 1000)..<(first + 20000)])),
+                    Demo.power(Array(pcm[(last - 3900)..<(last - 200)])))
+        }
+        func reference(_ rgb: Data) -> (picture: Double, voice: Double)? {
+            let tx = CoreTransmitter(sampleRate: 12000)
+            tx.setCallsign("N0CALL")
+            guard tx.setMode(14), let frame = tx.encode(rgb: rgb),
+                  let mixer = nbtv_duplex_tx_create(NBTV_DUPLEX_OVERLAY_V2) else { return nil }
+            defer { nbtv_duplex_tx_destroy(mixer) }
+            guard let encoder = nbtv_voice_tx_create(NBTV_VOICE_RADE_V2) else { return nil }
+            defer { nbtv_voice_tx_destroy(encoder) }
+            nbtv_duplex_tx_set_voice_gain_db(mixer, 0)
+            nbtv_duplex_tx_push_picture(mixer, frame.samples, Int32(frame.samples.count))
+            var picture = [Float](repeating: 0, count: Int(nbtv_duplex_tx_pending_picture(mixer)))
+            nbtv_duplex_tx_read(mixer, &picture, Int32(picture.count))
+            nbtv_voice_tx_finish(encoder)
+            var iq = [Float](repeating: 0, count: 2 * 2048)
+            while true {
+                let n = nbtv_voice_tx_read(encoder, &iq, 2048)
+                guard n > 0 else { break }
+                nbtv_duplex_tx_push_voice(mixer, iq, n)
+            }
+            nbtv_duplex_tx_push_voice(mixer, [Float](repeating: 0, count: 800), 400)
+            var voice = [Float](repeating: 0, count: Int(nbtv_duplex_tx_pending_voice(mixer)))
+            nbtv_duplex_tx_read(mixer, &voice, Int32(voice.count))
+            return powers(picture + voice)
+        }
+        setenv("NBTV_NO_DEVICES", "1", 1)
+        func measure(legacyGain: Int) -> Double? {
+            let suite = "NBeeTV.selftest.overlay.\(UUID().uuidString)"
+            guard let store = UserDefaults(suiteName: suite) else { return nil }
+            defer { store.removePersistentDomain(forName: suite) }
+            store.set(legacyGain, forKey: "overlayV2VoiceGainDb")
+            let settings = AppSettings(store: store), air = SampleCollector(), ptt = RecordingPTT()
+            settings.callsign = "N0CALL"
+            settings.sourceKind = .video
+            settings.loopVideo = true
+            settings.txModeID = 14
+            settings.voiceEnabled = true
+            settings.voiceSource = .microphone
+            settings.voiceLayout = .overlayV2
+            settings.outputLevelDb = 0
+            settings.debugPTTDriver = { ptt }
+            let model = AppModel(settings: settings, live: true)
+            model.debugUseSimulatedOutput { air.append($0) }
+            model.start()
+            defer { model.shutdown() }
+            model.openVideo(url, autoplay: false)
+            guard Demo.wait(timeout: 10, until: { model.canTransmit && model.sourcePreview != nil }),
+                  let rgb = bytes(of: model.sourcePreview), let base = reference(rgb) else { return nil }
+            model.startTransmit()
+            guard Demo.wait(timeout: 8, until: { model.txFramesSent >= 1 }), model.voiceTxOn else { return nil }
+            model.stopTransmit()
+            guard Demo.wait(timeout: 8, until: { model.txPhase == .idle }), let actual = powers(air.take()),
+                  base.picture > 0, base.voice > 0, actual.picture > 0, actual.voice > 0 else { return nil }
+            return 10 * log10((actual.voice / actual.picture) / (base.voice / base.picture))
+        }
+        var details = [String]()
+        for old in [0, -6] {
+            guard let db = measure(legacyGain: old) else { return report(name, false, "舊設定 \(old) dB：無法量測") }
+            details.append(String(format: "舊設定 %d dB，發射 %.2f dB", old, db))
+            guard abs(db + 3) < 0.12 else { return report(name, false, details.joined(separator: "；")) }
+        }
+        report(name, true, details.joined(separator: "；"))
+    }
+
+    /// 內附的立體聲 AAC 在偶數秒有聲、奇數秒靜音。直接透過影片檔發射，不注入麥克風樣本。
+    private static func testMovieAudio(_ image: Data) {
+        let name = "影片音軌：定位、循環、RADE V2 收發與無音軌影片"
+        guard Voice.available else { return report(name, nil, "未建置語音編解碼器") }
+        guard let url = Bundle.main.url(forResource: "voice-track", withExtension: "mp4") else {
+            return report(name, false, "找不到測試影片")
+        }
+        setenv("NBTV_NO_DEVICES", "1", 1)
+        let settings = AppSettings(store: nil), ptt = RecordingPTT(), air = SampleCollector()
+        settings.callsign = "N0CALL"
+        settings.sourceKind = .video
+        settings.loopVideo = true
+        settings.txModeID = 14
+        settings.voiceEnabled = true
+        settings.voiceLayout = .overlayV2
+        settings.voiceSource = .video
+        settings.debugPTTDriver = { ptt }
+        let model = AppModel(settings: settings, live: true)
+        model.debugUseSimulatedOutput { air.append($0) }
+        model.start()
+        defer { model.shutdown() }
+        func open(_ file: URL) -> Bool {
+            var ok: Bool?
+            model.openVideo(file, autoplay: false) { ok = $0 }
+            return Demo.wait(timeout: 10) { ok != nil } && ok == true && Demo.wait(timeout: 5) { model.canTransmit }
+        }
+        guard open(url), model.voiceWithTransmit else { return report(name, false, "無法以影片音軌發射") }
+        // 從檔案後段開始發射，越過結尾再從頭播。兩段有聲之間是靜音。
+        model.scrubVideo(to: 4.1, editing: false)
+        guard Demo.wait(timeout: 3, until: { abs(model.videoPosition - 4.1) < 0.1 }) else { return report(name, false, "無法定位影片") }
+        model.startTransmit()
+        var loudBeforeLoop = false, quietBeforeLoop = false, loudAfterLoop = false
+        let played = Demo.wait(timeout: 15) {
+            guard model.voiceTxOn, let db = model.voiceTxLevelDb else { return false }
+            let t = model.videoPosition
+            if (4.25..<4.90).contains(t), db > -35 { loudBeforeLoop = true }
+            if (5.25..<5.90).contains(t), db < -65 { quietBeforeLoop = true }
+            if loudBeforeLoop, (0.25..<0.90).contains(t), db > -35 { loudAfterLoop = true }
+            return loudAfterLoop && t > 2.5
+        }
+        model.toggleVideoPlayback()
+        let pausedAt = model.videoPosition
+        let paused = Demo.wait(timeout: 3) { !model.videoPlaying && (model.voiceTxLevelDb ?? 0) < -65 }
+        let stayed = abs(model.videoPosition - pausedAt) < 0.15
+        model.toggleVideoPlayback()
+        let resumed = Demo.wait(timeout: 3) { model.videoPosition > pausedAt + 0.15 && (model.voiceTxLevelDb ?? -120) > -35 }
+        model.stopTransmit()
+        guard Demo.wait(timeout: 10, until: { model.txPhase == .idle }) else { return report(name, false, "發射未正常收尾") }
+        guard let rx = VoiceReceiver(layout: .overlayV2) else { return report(name, false, "無法建立接收器") }
+        let captured = air.take() + Demo.silence(seconds: 1)
+        var decoded = [Float](), synced = false
+        for index in stride(from: 0, to: captured.count, by: 960) {
+            decoded += rx.process(Array(captured[index..<min(index + 960, captured.count)]))
+            synced = synced || rx.status.synced
+        }
+        guard played, loudBeforeLoop, quietBeforeLoop, paused, stayed, resumed, synced,
+              decoded.count > NBTV.sampleRate, Demo.power(decoded) > 1e-6, rx.status.oversEnded == 1 else {
+            return report(name, false, "循環前後有聲=\(loudBeforeLoop)/\(loudAfterLoop)，原檔靜音=\(quietBeforeLoop)，暫停/續播=\(paused && stayed)/\(resumed)，同步=\(synced)，解碼=\(decoded.count) 個取樣，結束=\(rx.status.oversEnded)，\(model.notice ?? "")")
+        }
+        settings.voiceLayout = .overlay
+        guard !model.voiceWithTransmit else { return report(name, false, "影片音軌不應啟動 V1 發射") }
+        settings.voiceLayout = .overlayV2
+        let silent = FileManager.default.temporaryDirectory.appendingPathComponent("nbtv-no-track-\(getpid()).mp4")
+        defer { try? FileManager.default.removeItem(at: silent) }
+        guard let picture = NBTV.image(fromRGB: image), Demo.makeVideo(at: silent, from: picture, seconds: 2, fps: 2),
+              open(silent), !model.voiceWithTransmit else { return report(name, false, "無音軌影片誤啟用語音") }
+        model.startTransmit()
+        guard Demo.wait(timeout: 8, until: { model.txFramesSent >= 1 }) else { return report(name, false, "無音軌影片未送出畫面") }
+        let pictureOnly = !model.voiceTxOn && model.notice == L("這部影片沒有音軌，這次只送畫面")
+        model.stopTransmit()
+        let stopped = Demo.wait(timeout: 8) { model.txPhase == .idle }
+        report(name, pictureOnly && stopped, String(format: "解出 %.2f 秒影片語音，結束標記 %d 次；無音軌影片只送畫面", Double(decoded.count) / Double(NBTV.sampleRate), rx.status.oversEnded))
+    }
+
+    private static func testMovieVoiceLevel() {
+        let name = "影片音軌：過大音量進入 RADE V2 前自動衰減"
+        guard Voice.available else { return report(name, nil, "未建置語音編解碼器") }
+        let speech = speechLike(seconds: 1.2)
+        for layout in [VoiceLayout.standard, .overlayV2] {
+            for scale: Float in [0.1, 8] {
+                let pcm = speech.map { $0 * scale }
+                guard let movie = VoiceSender(layout: layout), let mic = VoiceSender(layout: layout) else {
+                    return report(name, false, "無法建立發射機")
+                }
+                let fromMovie = movie.process(pcm, source: .video) + movie.finish()
+                let fromMic = mic.process(pcm, source: .microphone) + mic.finish()
+                guard !fromMovie.isEmpty, fromMovie.count == fromMic.count else {
+                    return report(name, false, "影片處理改變了發射長度")
+                }
+                let error = zip(fromMovie, fromMic).reduce(0.0) { sum, pair in
+                    let difference = Double(pair.0 - pair.1)
+                    return sum + difference * difference
+                } / Double(fromMovie.count)
+                guard scale < 1 ? error < 1e-10 : error > 1e-6 else {
+                    return report(name, false, "版面 \(layout.title)，來源倍率 \(scale)，影片與麥克風的波形均方差 \(error)")
+                }
+            }
+        }
+        report(name, true, "FM 與短波的低音量輸入保留原波形，高音量輸入經保護，發射長度相同")
+    }
 
     /// 像語音的測試聲音（48 kHz）：基頻慢慢起伏的一串諧波，音量一陣一陣的。內容不重要，要的是有東西可以編。
     private static func speechLike(seconds: Double) -> [Float] {

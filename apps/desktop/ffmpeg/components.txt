@@ -1,10 +1,11 @@
 # Windows 的下載包附的 ffmpeg.exe 裡有什麼：給 ffmpeg 的 configure 的選項，一行一個（# 之後是說明）。
 # build-windows.sh 讀這個檔案。先全部關掉（--disable-everything），再一樣一樣打開。
 #
-# nbtv-gui 用 ffmpeg 做三件事（apps/desktop/src/sources.cpp、app.cpp）：
+# nbtv-gui 用 ffmpeg 讀寫影音：
 #   1. 影片檔當發射來源：讀使用者的影片檔，每秒取 10 格、縮到 512 點以內，用 PPM 從管線送給 app
 #   2. 把收到的畫面存成 .mp4：從管線收 RGB，放大、貼上印了訊雜比的那一塊，用 x264 編成 H.264
 #   3. 不給輸出檔時印出影片的資訊（多長、畫面多大）：這個包不附 ffprobe，app 改讀這個
+#   4. 選「影片音軌」時，取第一條音軌、轉成單聲道 48 kHz 浮點 PCM 交給 RADE V2
 # 另外說明文件裡「用 ffmpeg 把照片轉成 96×72 的 PPM」也要能用（讀圖片、寫 PPM）。
 # 改了這個檔案，CI 會重新建置 ffmpeg（快取的鍵是這個檔案與 build-windows.sh 的內容）；check.sh 用 samples/ 檢查讀不讀得了。
 
@@ -56,22 +57,28 @@
 # ---- 解碼：圖片（JPEG 是 mjpeg）
 --enable-decoder=png,apng,gif,bmp,webp,tiff,targa,qoi,ppm,pgm,pgmyuv,pbm,pam
 
-# ---- 切開原始串流（讀 .ts、.mpg 與原始串流時要用；聲音只用來認出串流，不解碼：app 一律 -an）
+# ---- 解碼：影片的音軌
+--enable-decoder=aac,aac_latm,alac,mp3,mp2,ac3,eac3,opus,vorbis,flac,wmav1,wmav2
+--enable-decoder=pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_u8
+
+# ---- 切開原始串流（讀 .ts、.mpg 與原始串流時要用）
 --enable-parser=h264,hevc,vp8,vp9,av1,mpeg4video,mpegvideo,h263,vc1,mjpeg
 --enable-parser=png,gif,bmp,webp,pnm
---enable-parser=aac,ac3,mpegaudio
+--enable-parser=aac,aac_latm,ac3,mpegaudio,opus,vorbis,flac
 
 # ---- 濾鏡（ffmpeg 自己一定要的 crop、format、null、transpose、hflip、vflip、rotate、trim 等由 configure 自動打開；
 #      手機直拍的影片轉正靠的就是這幾個）
 --enable-filter=scale      # 縮小（來源）、放大（存影片）、像素格式的轉換
 --enable-filter=fps        # 來源每秒取 10 格
 --enable-filter=split,overlay   # 存影片時把印了訊雜比的那一塊貼回左上角
+--enable-filter=aresample      # 音軌轉為單聲道、對齊時間並重取樣
 
 # ---- 寫出去
 --enable-encoder=libx264   # 存成 .mp4
 --enable-encoder=ppm       # 來源的畫面送給 app（image2pipe）、把照片轉成 PPM
 --enable-encoder=rawvideo
---enable-muxer=mp4,image2,image2pipe,rawvideo,null
+--enable-encoder=pcm_f32le
+--enable-muxer=mp4,image2,image2pipe,rawvideo,null,pcm_f32le
 
 # ---- 通訊協定：只有本機的檔案與管線
 --enable-protocol=file,pipe

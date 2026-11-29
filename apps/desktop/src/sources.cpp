@@ -495,6 +495,7 @@ std::string find_ffmpeg_tool(const char* name) {
 
 struct VideoInfo {
     double duration = 0;   // 秒；問不出來是 0
+    bool has_audio = false;
     int width = 0;         // 畫面原本的大小；問不出來是 0
     int height = 0;
 };
@@ -522,7 +523,7 @@ VideoInfo probe_video(const std::string& path) {
     const std::string ffprobe = ffprobe_beside_ffmpeg();
     if (!ffprobe.empty()) {
         // 印出來的是「width=1920」「height=1080」「duration=38.000000」各一行
-        if (const auto text = run_and_capture({ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "default=noprint_wrappers=1", path}, 10)) {
+        if (const auto text = run_and_capture({ffprobe, "-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration", "-of", "default=noprint_wrappers=1", path}, 10)) {
             const auto number_after = [&text](const char* key) -> double {
                 const std::size_t at = text->find(key);
                 return at == std::string::npos ? 0.0 : std::atof(text->c_str() + at + std::strlen(key));
@@ -530,6 +531,7 @@ VideoInfo probe_video(const std::string& path) {
             info.width = static_cast<int>(number_after("width="));
             info.height = static_cast<int>(number_after("height="));
             info.duration = number_after("duration=");
+            info.has_audio = text->find("codec_type=audio") != std::string::npos;
             if (info.duration > 0) return info;
         }
     }
@@ -538,6 +540,7 @@ VideoInfo probe_video(const std::string& path) {
     if (ffmpeg.empty()) return info;
     const auto text = run_and_capture({ffmpeg, "-hide_banner", "-nostdin", "-i", path}, 10, true);
     if (!text) return info;
+    info.has_audio = text->find(" Audio: ") != std::string::npos;
     if (const std::size_t at = text->find("Duration: "); at != std::string::npos) {
         int hours = 0, minutes = 0;
         double seconds = 0;
@@ -618,6 +621,7 @@ std::optional<std::string> FileSource::open(const std::string& path) {
         std::lock_guard<std::mutex> lock(mutex_);
         path_ = path;
         image_ = false;
+        has_audio_ = info.has_audio;
         duration_ = info.duration;
         native_width_ = info.width;
         native_height_ = info.height;
@@ -643,6 +647,7 @@ void FileSource::close() {
     std::lock_guard<std::mutex> lock(mutex_);
     path_.clear();
     image_ = false;
+    has_audio_ = false;
     duration_ = 0;
     native_width_ = 0;
     native_height_ = 0;
@@ -661,6 +666,19 @@ bool FileSource::is_open() const {
 bool FileSource::is_image() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return image_;
+}
+
+bool FileSource::has_audio() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return has_audio_;
+}
+
+void FileSource::set_audio_sink(AudioSink sink, AudioFailure failed) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    audio_sink_ = std::move(sink);
+    audio_failed_ = std::move(failed);
+    ++audio_version_;
+    if (audio_decoder_) audio_decoder_->kill(true);
 }
 
 std::string FileSource::path() const {
@@ -746,10 +764,69 @@ void FileSource::stop_decoder() {
         std::lock_guard<std::mutex> lock(mutex_);
         ++generation_;
         if (decoder_) decoder_->kill(true);   // 管線跟著斷，讀的那條執行緒就會結束
+        if (audio_decoder_) audio_decoder_->kill(true);
     }
     if (reader_.joinable()) reader_.join();
     std::lock_guard<std::mutex> lock(mutex_);
     decoder_.reset();
+    audio_decoder_.reset();
+}
+
+// 和影片的第 k 格一起交出同一段 100 毫秒的聲音。暫停、拖曳、循環或發射中才啟用皆從該格的媒體位置讀取。
+void FileSource::read_frame_audio(std::uint64_t generation, double position, std::optional<std::uint64_t>& sink_version) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (generation != generation_ || !audio_sink_ || !has_audio_) return;
+    const bool opening = sink_version != audio_version_;
+    if (opening) {
+        sink_version = audio_version_;
+        char start[32];
+        std::snprintf(start, sizeof start, "%.3f", position);
+        Process::Options options;
+        options.args = {ffmpeg_path(), "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-ss", start, "-i", path_, "-map", "0:a:0", "-vn", "-sn", "-dn",
+                        "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "48000", "-f", "f32le", "-c:a", "pcm_f32le", "pipe:1"};
+        options.pipe_stdout = true;
+        options.pipe_stderr = true;
+        audio_error_.clear();
+        audio_decoder_ = Process::spawn(options, &audio_error_);
+        if (!audio_decoder_ && audio_failed_) audio_failed_(path_, audio_error_);
+    }
+    // 音軌可能比畫面早結束。剩下的媒體時間補靜音，讓語音編碼器持續持有同步。
+    std::vector<float> samples(static_cast<std::size_t>(kSampleRate / kDecodeFps), 0.0f);
+    if (!audio_decoder_) {
+        audio_sink_(std::move(samples));
+        return;
+    }
+    SDL_IOStream* stream = audio_decoder_->out();
+    SDL_IOStream* errors = audio_decoder_->err();
+    lock.unlock();   // 讀管線時仍可在主執行緒停止／殺掉解碼器；stop_decoder 會先 join 再解構它。
+    // 同時讀兩條管線，避免壞檔把 stderr 寫滿之後卡住。Windows 的背景行程不提供結束碼，
+    // 因此也要保留 ffmpeg 的 error 訊息，正常讀完（含定位到音軌尾端以後）則只補靜音。
+    const auto drain_errors = [&] {
+        char message[512];
+        while (const std::size_t n = SDL_ReadIO(errors, message, sizeof message))
+            audio_error_.append(message, std::min(n, 1024 - audio_error_.size()));
+    };
+    const std::size_t wanted = samples.size() * sizeof(float);
+    std::size_t bytes = 0;
+    while (bytes < wanted) {
+        drain_errors();
+        const std::size_t n = SDL_ReadIO(stream, reinterpret_cast<char*>(samples.data()) + bytes, wanted - bytes);
+        if (n) bytes += n;
+        else if (SDL_GetIOStatus(stream) == SDL_IO_STATUS_NOT_READY) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        else break;
+    }
+    int exit_code = 0;
+    if (bytes < wanted) {
+        audio_decoder_->wait(0.2, &exit_code);
+        drain_errors();
+    }
+    lock.lock();
+    if (generation != generation_ || sink_version != audio_version_) return;
+    if (bytes < wanted) {
+        audio_decoder_.reset();
+        if ((exit_code != 0 || !audio_error_.empty()) && audio_failed_) audio_failed_(path_, audio_error_.empty() ? path_ : audio_error_);
+    }
+    audio_sink_(std::move(samples));
 }
 
 void FileSource::decode_loop(std::uint64_t generation, double from, bool single_frame) {
@@ -785,6 +862,7 @@ void FileSource::decode_loop(std::uint64_t generation, double from, bool single_
         // 第 k 格在開始後 k÷10 秒換上去。
         const auto began = std::chrono::steady_clock::now();
         long frames = 0;
+        std::optional<std::uint64_t> audio_version;
         while (std::shared_ptr<SourceFrame> frame = read_ppm(stream)) {
             if (!single_frame) {
                 const auto due = began + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(static_cast<double>(frames) / kDecodeFps));
@@ -798,7 +876,7 @@ void FileSource::decode_loop(std::uint64_t generation, double from, bool single_
                     std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(due - now, std::chrono::milliseconds(20)));
                 }
             }
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::unique_lock<std::mutex> lock(mutex_);
             if (generation != generation_) return;
             // 原本的大小：解出來的這一格是縮小過的。手機直拍的影片，檔案裡記的是橫的大小加上「要轉 90 度」，
             // ffmpeg 解出來已經轉好了——方向和記的不一樣時寬高對調
@@ -809,12 +887,20 @@ void FileSource::decode_loop(std::uint64_t generation, double from, bool single_
             }
             frame_ = frame;
             ++version_;
-            if (!single_frame) position_ = from + static_cast<double>(frames) / kDecodeFps;
+            if (!single_frame) {
+                position_ = from + static_cast<double>(frames) / kDecodeFps;
+                if (audio_sink_ && has_audio_) {
+                    const double position = position_;
+                    lock.unlock();
+                    read_frame_audio(generation, position, audio_version);
+                }
+            }
             ++frames;
         }
         // 讀到結尾：影片播完了（或被叫停、ffmpeg 出錯）
         std::lock_guard<std::mutex> lock(mutex_);
         if (generation != generation_ || single_frame) return;
+        audio_decoder_.reset();   // 影片可能比音軌短；循環到開頭前也要關掉舊的管線。
         if (loop_ && frames > 0) {
             from = 0;   // 循環播放：從頭再來
             continue;

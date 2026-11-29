@@ -177,7 +177,7 @@ final class AppModel: ObservableObject {
     @Published var voiceRxSynced = false     // 收到的訊號裡有語音，而且同步到了
     @Published var voiceRxSnrDb: Double?     // 那時候語音的訊雜比
     @Published var voiceTxOn = false         // 這一次發射正在送語音（麥克風那一條路開起來了）
-    @Published var voiceTxLevelDb: Double?   // 那時候麥克風的音量（dBFS）；其他時候是 nil
+    @Published var voiceTxLevelDb: Double?   // 麥克風或影片音軌的原始音量（dBFS）
     /// 要讓使用者看到的訊息（裝置或 PTT 出錯等），顯示在底列。
     @Published var notice: String?
     /// PTT 的指令沒有成功、電台可能還按著發射時的警告（主視窗疊一條顯示，要使用者自己按掉，見 PTTWarningBanner）；平常是 nil。
@@ -263,11 +263,13 @@ final class AppModel: ObservableObject {
     // 一次只解一張。上一張還沒解完又排進新的一張，等著的那一張就換成新的（電腦慢的時候預覽跳著更新，發射不受影響）。
     private let txPreviewQueue = DispatchQueue(label: "nbtv.txpreview", qos: .userInitiated)
     private var txPreviewBusy = false
+    private var txPreviewActiveNumber: Int? // 撤回預排的圖片時清掉，以免把舊預覽套到取代它的同號圖片
     private var txPreviewWaiting: (values: [Float], modeID: Int, number: Int, session: Int)?
     private let pttQueue = DispatchQueue(label: "nbtv.ptt", qos: .userInitiated)
     private var pttDriver: PTTDriver?
     private var onAir: [OnAirFrame] = []
     private let voicePath = VoiceTransmitPath()
+    private(set) var txVoiceSource: VoiceSource = .microphone
     private var txVoiceLayout: VoiceLayout?   // 這一次發射是和語音一起送的話，用的是哪一種版面；不是的話是 nil
     private var txVoiceActive = false         // 語音那一條路真的開起來了（麥克風開不了的話畫面照送，只是沒有語音）
     private var txVoiceFinished = false       // 這一次發射的語音已經收尾了
@@ -280,7 +282,9 @@ final class AppModel: ObservableObject {
     private var txTailState = 0         // 0：還沒排尾巴，1：正在取，2：已排入
     private var txLastRGB: Data?        // 這次發射最近送出的那一格；來源一時沒有畫面時重送它
     private var txPendingImage: URL?    // 圖片序列：已經取走、正在編碼，還沒排進輸出佇列的那一張（見 putBackImage）
-    private var txEndsAfterFirst = false  // 圖片序列只剩一張要送：第一張排進去之後就收尾（見 goOnAir）
+    private var txLastImageQueued = false  // 圖片序列最後一張排好了，輪到它播時自動收尾
+    private var imageSelectionRevision = 0  // 使用者更換位置或檔案時更新；自動前進不算
+    private var txImageStyle: (scale: ScaleMode, canvas: Int)?  // 預排圖片的縮放與畫布版本，清空可取消還在編的圖片
     private var txTimer: Timer?
     private var txTap: DebugTap.Stream?        // 除錯用：排進輸出佇列的取樣原樣記到檔案（見 DebugTap）
     private var txTapLogged = Date.distantPast
@@ -568,7 +572,18 @@ final class AppModel: ObservableObject {
 
     /// 現在按下發射的話會不會和語音一起送：開關開著，而且選的模式配得上選的版面（「標準」「窄」配 FM 用的模式，「疊加」配短波的）。
     /// 定時發射一律不送語音：沒有人在的時候不開麥克風。
-    var voiceWithTransmit: Bool { voiceOn && !scheduledRun && settings.voiceLayout.supports(Modes.find(settings.txModeID)) }
+    var voiceWithTransmit: Bool { voiceOn && !scheduledRun && movieVoiceProblem == nil && settings.voiceLayout.supports(Modes.find(settings.txModeID)) }
+
+    var movieVoiceProblem: String? {
+        guard settings.voiceSource == .video else { return nil }
+        guard settings.sourceKind == .video, settings.voiceLayout.supportsMovieAudio else {
+            return L("影片音軌需要影片來源與 RADE V2 版面")
+        }
+        guard video.audioTrack != nil else {
+            return video.url == nil ? L("尚未選擇影片檔") : L("這部影片沒有音軌，這次只送畫面")
+        }
+        return nil
+    }
 
     /// 解出來的語音從設定的喇叭播。開不了只是聽不到語音，接收照常。
     private func startSpeaker() {
@@ -605,6 +620,17 @@ final class AppModel: ObservableObject {
 
     /// 這一次發射要和語音一起送：打開麥克風、開始編碼。麥克風開不了的話畫面照送，只是沒有語音。
     private func startVoicePath(_ layout: VoiceLayout, output: AudioOutput) {
+        if txVoiceSource == .video {
+            do {
+                try voicePath.startMovie(layout: layout, video: video, output: output)
+                txVoiceActive = true
+                voiceTxOn = true
+            } catch {
+                voicePath.stop()
+                notice = L("無法讀取影片音軌：%@", error.localizedDescription)
+            }
+            return
+        }
         let device = output.simulated ? nil : AudioDevices.resolve(uid: settings.microphoneUID, input: true)
         if !output.simulated, device == nil {
             notice = L("找不到麥克風，這次發射沒有語音")
@@ -904,6 +930,7 @@ final class AppModel: ObservableObject {
 
     func setSourceKind(_ kind: SourceKind) {
         guard settings.sourceKind != kind else { return }
+        if settings.sourceKind == .images { invalidateImageLookahead(selectionChanged: true) }
         scheduleRestoreSource = nil   // 定時發射中使用者自己換了來源：結束後就不再換回去
         settings.sourceKind = kind
         restartSource()
@@ -1080,7 +1107,7 @@ final class AppModel: ObservableObject {
     //
     // 使用者選一批圖片（或一個資料夾），照檔名排好（見 ImageSequenceSource.files）。imageIndex 是「下一張要送的」，
     // 右側欄的預覽就是它。發射時每準備一張畫面就取這一張、位置往後移一張；沒有勾循環播放的話，
-    // 最後一張排進輸出佇列之後自動收尾（和影片播完一樣），位置回到第一張。
+    // 播到最後一張時自動收尾，位置回到第一張。
     // 取走了卻沒有完整送出去的那一張會退回去，下一次發射從它開始，所以不會有哪一張被跳過：
     // 按停止時已經排進去、還沒開始播的（stopTransmit）；送到一半被切掉的、還沒開始送就取消的（endTransmit）。
     // 讀圖在 previewQueue 上做。讀不到的檔案從序列裡拿掉，並在底列說明。
@@ -1113,6 +1140,7 @@ final class AppModel: ObservableObject {
     }
 
     private func setImages(_ files: [URL]) {
+        invalidateImageLookahead(selectionChanged: true)
         imageFiles = files
         imageIndex = 0
         previewQueue.async { [images] in images.forget() }
@@ -1133,6 +1161,7 @@ final class AppModel: ObservableObject {
     /// 圖片序列：改「下一張要送的」是第幾張（0 起算；超出範圍就停在第一張或最後一張）。
     func selectImage(_ index: Int) {
         guard !imageFiles.isEmpty else { return }
+        invalidateImageLookahead(selectionChanged: true)
         let clamped = min(max(index, 0), imageFiles.count - 1)
         if clamped != imageIndex { imageIndex = clamped }
     }
@@ -1199,6 +1228,7 @@ final class AppModel: ObservableObject {
     /// （勾了循環播放的話，找到最後一張還沒有，再從第一張找）。都讀不到時 rgb 是 nil、last 是 true。
     /// 位置在這一格確定要用的時候才往後移（見 accept）：取了之後才發現這次發射已經取消的話，這一張就不算取走。
     private func captureNextImage(_ completion: @escaping (SourceCapture) -> Void) {
+        let revision = imageSelectionRevision
         let files = imageFiles, mode = settings.scaleMode, size = txPictureSize
         let start = min(imageIndex, max(files.count - 1, 0))
         let candidates = files.isEmpty ? [] : Array(files[start...]) + (settings.loopImages ? Array(files[..<start]) : [])
@@ -1214,9 +1244,11 @@ final class AppModel: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.removeUnreadableImages(unreadable)
                 // 後面沒有讀得到的了：這一輪到此為止，位置回到第一張
-                if taken == nil, self.imageIndex != 0 { self.imageIndex = 0 }
+                if revision == self.imageSelectionRevision {
+                    self.removeUnreadableImages(unreadable)
+                    if taken == nil, self.imageIndex != 0 { self.imageIndex = 0 }
+                }
                 completion(SourceCapture(rgb: taken?.rgb, last: taken == nil, image: taken?.url))
             }
         }
@@ -1265,9 +1297,9 @@ final class AppModel: ObservableObject {
             queuedMonitorRows.removeAll()
         }
         publishTransmitDisplay()
-        // 和語音一起送的時候：麥克風的音量（整數的 dB，變了才更新）
-        let microphone = isOnAir && txVoiceActive && !txVoiceFinished ? voicePath.levelDb.rounded() : nil
-        if microphone != voiceTxLevelDb { voiceTxLevelDb = microphone }
+        // 發射期間顯示語音來源的電平（整數的 dB，變了才更新）。
+        let sourceLevel = isOnAir && txVoiceActive && !txVoiceFinished ? voicePath.levelDb.rounded() : nil
+        if sourceLevel != voiceTxLevelDb { voiceTxLevelDb = sourceLevel }
         // 發射來源
         if video.url != nil {
             // 畫面只在來源是影片檔時才取；播放的位置與狀態隨時照實更新（來源是鏡頭時影片也可能開著，定時發射要用）
@@ -1365,7 +1397,7 @@ final class AppModel: ObservableObject {
     // MARK: - 發射
     //
     // 流程：取來源的一格 → 編碼（txQueue）→ 按下 PTT（pttQueue）→ 開輸出裝置、排入 0.3 秒靜音與第一張
-    // → 每張快播完時取來源當下那一格編下一張，緊接著排進去 → 按停止後送完目前這張、補上尾巴 → 放開 PTT → 回到接收。
+    // → 每張依來源準備下一張，緊接著排進去 → 按停止後送完目前這張、補上尾巴 → 放開 PTT → 回到接收。
     // 這些步驟分散在幾條佇列上，每一步回到主執行緒時都要先確認這次發射還沒被取消（txSession 沒變）。
 
     func toggleTransmit() {
@@ -1413,9 +1445,12 @@ final class AppModel: ObservableObject {
         txDisplay = nil
         txLastRGB = nil
         txPendingImage = nil
-        txEndsAfterFirst = false
+        txLastImageQueued = false
+        txImageStyle = nil
         // 這一次是不是和語音一起送，按下去的時候就定了：發射中改開關不影響這一次
         let duplex = voiceWithTransmit ? settings.voiceLayout : nil
+        if voiceOn, !scheduledRun, let problem = movieVoiceProblem { notice = problem }
+        txVoiceSource = settings.voiceSource
         txVoiceLayout = duplex
         txVoiceActive = false
         txVoiceFinished = false
@@ -1433,7 +1468,7 @@ final class AppModel: ObservableObject {
                 // 圖片序列只剩這一張要送（沒有勾循環播放）：它排進去之後就收尾（見 goOnAir）。
                 // 影片不會在第一張就播完（停在結尾的影片，上面已經先回到開頭了）
                 let ended = self.accept(capture)
-                self.txEndsAfterFirst = ended && capture.image != nil
+                self.txLastImageQueued = ended && capture.image != nil
                 self.txLastRGB = rgb
                 let picture = self.applyCanvas(to: rgb)   // 畫布的字在這裡印上去；txLastRGB 留的是沒有印字的
                 let apart = mode.previewApart
@@ -1441,7 +1476,7 @@ final class AppModel: ObservableObject {
                     // 上一次若有編好卻沒送出去的幀（取消、PTT 失敗），先取消它，再把重取樣濾波器清乾淨
                     self.transmitter.discardLast()
                     _ = self.transmitter.finish()
-                    self.transmitter.setDuplex(duplex)   // 和語音一起送：發射機給的是放慢、搬好位置的「畫面那一半」
+                    self.transmitter.setDuplex(duplex)
                     self.transmitter.setMode(mode.id)
                     if mode.adjustableGroups { self.transmitter.setHQGroups(hqGroups) }
                     self.transmitter.setCallsign(callsign)
@@ -1572,7 +1607,7 @@ final class AppModel: ObservableObject {
         guard enqueue(first) else { return }
         if let layout = txVoiceLayout { startVoicePath(layout, output: engine.output) }
         // 圖片序列只剩這一張：不再準備下一張，送完它就收尾
-        if txEndsAfterFirst { stopAfterQueuedFrames() }
+        if txLastImageQueued { stopAfterQueuedFrames() }
         // 來源是影片檔：開始送音訊的同時讓影片開始播放（已經在播的不動）。
         // 不循環的影片播完之後，再送出它的最後一格就自動停止（見 prepareNextFrame）。
         if settings.sourceKind == .video, video.url != nil, !video.isPlaying {
@@ -1630,6 +1665,7 @@ final class AppModel: ObservableObject {
         txPreviewWaiting = nil
         guard job.session == txSession else { return }   // 那一次發射已經結束
         txPreviewBusy = true
+        txPreviewActiveNumber = job.number
         txPreviewQueue.async { [weak self] in
             let began = Date()
             let image = LearnedModel.preview(values: job.values, modeID: job.modeID).flatMap { NBTV.image(fromRGB: $0) }
@@ -1637,7 +1673,7 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.txPreviewBusy = false
-                if job.session == self.txSession, let image {
+                if job.session == self.txSession, self.txPreviewActiveNumber == job.number, let image {
                     if let index = self.onAir.firstIndex(where: { $0.number == job.number }) { self.onAir[index].preview = image }
                     if job.number <= self.txFrameNumber { self.txPreview = image }
                     AppModel.trace?(String(format: "第 %d 張的預覽另外解好了（%.0f 毫秒）%@", job.number, spent * 1000,
@@ -1650,6 +1686,14 @@ final class AppModel: ObservableObject {
 
     private func txTick() {
         guard let engine, txPhase == .transmitting || txPhase == .stopping else { return }
+        if txVoiceActive, !txVoiceFinished, txVoiceSource == .video {
+            let session = txSession
+            voicePath.updateMovie(settings.sourceKind == .video ? video : nil) { [weak self] error in
+                guard let self, self.txSession == session, !self.txVoiceFinished else { return }
+                self.notice = L("無法讀取影片音軌：%@", error.localizedDescription)
+                self.voiceTxOn = false
+            }
+        }
         // 輸出裝置還有沒有來取取樣（佇列空了它也照樣來取，取到的是靜音）。USB 音效卡中途斷線、系統的音訊服務卡住時
         // 它就不來了：已經播到哪裡不會再前進，下面每一步（排下一張、收尾、定時發射的上限）都等不到。
         let pulled = engine.output.renderedFrames, now = ProcessInfo.processInfo.systemUptime
@@ -1708,8 +1752,20 @@ final class AppModel: ObservableObject {
         while onAir.count > 1, let first = onAir.first, first.end <= position { onAir.removeFirst() }
 
         if txPhase == .transmitting {
-            // 目前這張快播完時，取來源當下那一格做下一張
-            if !txPreparing, Double(txEnd - position) / Double(NBTV.sampleRate) < prepareLead { prepareNextFrame() }
+            if let style = txImageStyle, style.scale != settings.scaleMode || style.canvas != canvasVersion {
+                invalidateImageLookahead(selectionChanged: false)
+            }
+            if txLastImageQueued && !settings.loopImages {
+                // 前一張還在播時，使用者仍可按停止並把已排好的最後一張退回。
+                if let last = onAir.last, position >= last.start { stopAfterQueuedFrames() }
+            } else if !txPreparing {
+                // 檔案已知順序，目前這張開始播就能把下一張排好。只預排一張，按停止時才退得回去。
+                // 影片和鏡頭要取新畫面，仍然在目前這張接近結尾時才取。
+                let ready = settings.sourceKind == .images
+                    ? onAir.count == 1 && position >= onAir[0].start
+                    : Double(txEnd - position) / Double(NBTV.sampleRate) < prepareLead
+                if ready { prepareNextFrame() }
+            }
         } else if !txPreparing {
             if txTailState == 0 {
                 queueTail()
@@ -1738,11 +1794,13 @@ final class AppModel: ObservableObject {
 
     private func prepareNextFrame() {
         txPreparing = true
+        let image = settings.sourceKind == .images, revision = imageSelectionRevision
+        txImageStyle = image ? (settings.scaleMode, canvasVersion) : nil
         let session = txSession
         let started = Date()
         captureSourceFrame { [weak self] capture in
             guard let self, session == self.txSession else { return }
-            guard self.txPhase == .transmitting else {
+            guard self.txPhase == .transmitting, !image || self.txImageStyle != nil else {
                 DebugTap.log("準備下一張：已經不在發射")
                 self.txPreparing = false
                 return
@@ -1750,7 +1808,7 @@ final class AppModel: ObservableObject {
             // 圖片序列已經沒有圖片可以送（剩下的都讀不到，底列有說明）：不重送上一張，目前這張送完就收尾
             if capture.rgb == nil, capture.last {
                 self.txPreparing = false
-                self.stopAfterQueuedFrames()
+                if !image || revision == self.imageSelectionRevision { self.stopAfterQueuedFrames() }
                 return
             }
             // 來源一時沒有畫面（剛切換來源）：重送上一格，不要讓電台空著發射
@@ -1767,7 +1825,9 @@ final class AppModel: ObservableObject {
                     + (capture.image.map { "，圖片「\($0.lastPathComponent)」" } ?? ""))
             }
             // 來源到這一格為止（影片播完了，這是它的最後一格；不循環的圖片序列送到最後一張）：這一張排進去之後就收尾
-            let lastPicture = self.accept(capture)
+            let sameSelection = !image || revision == self.imageSelectionRevision
+            let lastPicture = sameSelection && self.accept(capture)
+            if !sameSelection { self.txPendingImage = capture.image }  // 換圖已經太晚：這張照送，後續從使用者指定的位置接著送
             self.txLastRGB = rgb
             let picture = self.applyCanvas(to: rgb)   // 發射中改了畫布的字，下一張就照新的印
             let apart = Modes.find(self.txModeID)?.previewApart ?? false
@@ -1779,12 +1839,13 @@ final class AppModel: ObservableObject {
                     guard session == self.txSession else { return }
                     // 下一次要提早多久：以這次從取畫面到編好的時間為準；比上次快的話慢慢降回來
                     self.txPrepareSeconds = max(Date().timeIntervalSince(started), self.txPrepareSeconds * 0.8)
-                    if let frame, self.txPhase == .transmitting {
-                        self.enqueue(frame)
+                    if let frame, self.txPhase == .transmitting, !image || self.txImageStyle != nil {
+                        guard self.enqueue(frame) else { return }
                         DebugTap.log(String(format: "準備這一張花了 %.0f 毫秒，下一張提早 %.2f 秒開始準備", self.txPrepareSeconds * 1000, self.prepareLead))
                         AppModel.trace?(String(format: "第 %d 張編好排入（編碼 %.0f 毫秒，前一張還剩 %.2f 秒）", self.txNextNumber - 1, spent * 1000,
                                                Double(self.txEnd - Int64(frame.samples.count) - (self.engine?.output.playedSamples ?? 0)) / Double(NBTV.sampleRate)))
-                        if lastPicture { self.stopAfterQueuedFrames() }
+                        self.txLastImageQueued = revision == self.imageSelectionRevision && capture.image != nil && capture.image == self.imageFiles.last
+                        if !image && lastPicture { self.stopAfterQueuedFrames() }
                     } else {
                         // 編好之後才發現已經按了停止：這張不送，發射機也回到編它之前的狀態（見 queueTail）
                         if frame == nil { DebugTap.log(String(format: "編碼失敗（花了 %.0f 毫秒）：這一張沒有東西可以送", spent * 1000)) }
@@ -1800,6 +1861,25 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// 手動改圖或樣式時，留足重新編碼的時間才撤回下一張；快到邊界時讓已準備的音訊接著播。
+    private func invalidateImageLookahead(selectionChanged: Bool) {
+        if selectionChanged {
+            imageSelectionRevision += 1
+            txLastImageQueued = false
+        }
+        guard txPhase == .transmitting, txImageStyle != nil, let engine, let first = onAir.first,
+              Double(first.end - engine.output.playedSamples) / Double(NBTV.sampleRate) > prepareLead else { return }
+        if txPreparing {
+            putBackImage(txPendingImage)
+            txPendingImage = nil
+        } else {
+            guard onAir.count == 2, let dropped = dropQueuedFrame() else { return }
+            putBackImage(dropped.image)
+        }
+        txImageStyle = nil
+        txLastImageQueued = false
     }
 
     /// 停止發射：送完目前這張後放開 PTT、回到接收。
@@ -1855,6 +1935,8 @@ final class AppModel: ObservableObject {
     private func dropQueuedFrame() -> OnAirFrame? {
         guard let engine, let next = onAir.last, engine.output.discardQueued(from: next.start) else { return nil }
         onAir.removeLast()
+        if txPreviewWaiting?.number == next.number { txPreviewWaiting = nil }
+        if txPreviewActiveNumber == next.number { txPreviewActiveNumber = nil }
         txEnd = next.start
         txNextNumber = next.number
         txQueue.async { self.transmitter.discardLast() }   // 發射機也回到編它之前的狀態（見 queueTail）

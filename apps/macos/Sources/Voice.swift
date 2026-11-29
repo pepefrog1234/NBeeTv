@@ -5,8 +5,14 @@
 // 編解碼器在核心之外的 voice 模組；建置時沒有把它編進來的話，Voice.available 是 false，介面上不會出現這個功能。
 // 合成與分離由核心做（nbtv.h 的 nbtv_duplex_*）。
 import CNBTV
+import AVFoundation
 import CoreAudio
 import Foundation
+
+enum VoiceSource: String, CaseIterable {
+    case microphone, video
+    var title: String { self == .video ? L("影片音軌") : L("麥克風") }
+}
 
 /// 版面：語音與畫面怎麼放在同一個音訊通道裡。
 enum VoiceLayout: String, CaseIterable {
@@ -36,6 +42,7 @@ enum VoiceLayout: String, CaseIterable {
     var isOverlay: Bool { self == .overlay || self == .overlayV2 }
     /// 這個版面的語音用哪一版的編解碼器（NBTV_VOICE_RADE_V1 或 NBTV_VOICE_RADE_V2）
     var codec: Int32 { nbtv_duplex_voice_codec(code) }
+    var supportsMovieAudio: Bool { codec == NBTV_VOICE_RADE_V2 }
     /// 一幀在空中的時間是原來的幾倍（疊加是 1：沒有放慢）
     var slowFactor: Double { nbtv_duplex_slow_factor(code) }
     /// 畫面佔到多高的頻率（Hz）
@@ -83,6 +90,7 @@ final class VoiceSender {
         }
         self.encoder = encoder
         self.mixer = mixer
+        nbtv_duplex_tx_set_voice_gain_db(mixer, nbtv_duplex_app_voice_gain_db(layout.code))
     }
 
     deinit {
@@ -91,8 +99,13 @@ final class VoiceSender {
     }
 
     /// 推入語音，回傳多出來的那一段音訊（還沒湊滿一段時是空的）。
-    func process(_ speech: [Float]) -> [Float] {
-        speech.withUnsafeBufferPointer { nbtv_voice_tx_push(encoder, $0.baseAddress, Int32($0.count)) }
+    func process(_ speech: [Float], source: VoiceSource) -> [Float] {
+        speech.withUnsafeBufferPointer { pcm in
+            switch source {
+            case .microphone: nbtv_voice_tx_push(encoder, pcm.baseAddress, Int32(pcm.count))
+            case .video: nbtv_voice_tx_push_movie(encoder, pcm.baseAddress, Int32(pcm.count))
+            }
+        }
         return drain()
     }
 
@@ -178,12 +191,41 @@ final class VoiceReceiver {
     }
 }
 
-/// 發射時語音走的那一條路：麥克風 → 編碼 → 排進輸出的語音佇列。編碼在自己的佇列上做。
+/// 每次只讀播放器剛播過的一段。拖曳、循環或介面停頓時直接跟到新位置，不把等待期間的音訊累積到電台輸出。
+private final class MovieVoiceInput {
+    private var reader: MovieAudioReader?
+    private var track: AVAssetTrack?
+    private var generation = -1
+    private var cursor = 0
+    private var lastTick = ProcessInfo.processInfo.systemUptime
+
+    func pull(asset: AVAsset?, track: AVAssetTrack?, position: Double, generation: Int, now: Double) throws -> [Float] {
+        let rate = Double(NBTV.sampleRate)
+        let elapsed = min(NBTV.sampleRate / 4, max(0, Int(((now - lastTick) * rate).rounded())))
+        lastTick = now
+        let end = max(0, Int((position * rate).rounded()))
+        let advanced = end - cursor
+        if track !== self.track || generation != self.generation || advanced < 0 || advanced > NBTV.sampleRate / 4 {
+            self.track = track
+            self.generation = generation
+            cursor = end
+            reader = nil
+            if let asset, let track { reader = try MovieAudioReader(asset: asset, track: track, from: end) }
+        }
+        let start = cursor
+        cursor = end
+        if let reader, start < end { return try reader.read(start..<end) }
+        return [Float](repeating: 0, count: elapsed)   // 暫停時維持語音時鐘
+    }
+}
+
+/// 麥克風或影片音軌 → 編碼 → 輸出的語音佇列。解碼檔案與語音編碼都在自己的佇列上做。
 final class VoiceTransmitPath {
     private let microphone = AudioInput()
     private let queue = DispatchQueue(label: "nbtv.voice.tx", qos: .userInitiated)
     // 以下只在 queue 上讀寫
     private var sender: VoiceSender?
+    private var movie: MovieVoiceInput?
     private weak var output: AudioOutput?
     private var active = false
     private var level = -120.0
@@ -196,7 +238,7 @@ final class VoiceTransmitPath {
         }
     }
 
-    /// 最近一小段麥克風的音量（均方根，dBFS）；還沒有聲音時是 −120。
+    /// 最近一小段來源音量（均方根，dBFS）。影片在編碼器的電平保護前量測。
     var levelDb: Double {
         levelLock.lock()
         defer { levelLock.unlock() }
@@ -228,12 +270,41 @@ final class VoiceTransmitPath {
         queue.async { self.feed(samples) }
     }
 
+    /// 影片來源用同一個 VoiceSender，完全不開麥克風。播放器的位置只能在主執行緒取一次快照。
+    func startMovie(layout: VoiceLayout, video: VideoFileSource, output: AudioOutput) throws {
+        try start(layout: layout, microphoneID: nil, output: output)
+        let asset = video.player.currentItem?.asset, track = video.seeking ? nil : video.audioTrack
+        let position = video.position, generation = video.seekGeneration
+        try queue.sync {
+            let source = MovieVoiceInput()
+            _ = try source.pull(asset: asset, track: track, position: position, generation: generation, now: ProcessInfo.processInfo.systemUptime)
+            movie = source
+        }
+    }
+
+    func updateMovie(_ video: VideoFileSource?, onError: @escaping (Error) -> Void) {
+        let asset = video?.player.currentItem?.asset, track = video?.seeking == true ? nil : video?.audioTrack
+        let position = video?.position ?? 0, generation = video?.seekGeneration ?? -1
+        let now = ProcessInfo.processInfo.systemUptime
+        queue.async {
+            guard self.active, let movie = self.movie else { return }
+            do {
+                let pcm = try movie.pull(asset: asset, track: track, position: position, generation: generation, now: now)
+                self.feed(pcm, source: .video)
+            } catch {
+                self.movie = nil
+                DispatchQueue.main.async { onError(error) }
+            }
+        }
+    }
+
     /// 這一次發射快結束了：不再收麥克風，把剩下的語音與「結束」的標記排進去。
     func finish() {
         microphone.stop()
         queue.sync {
             guard active, let sender else { return }
             active = false
+            movie = nil
             let tail = sender.finish()
             if !tail.isEmpty { output?.enqueueVoice(tail) }
         }
@@ -244,6 +315,7 @@ final class VoiceTransmitPath {
         microphone.stop()
         queue.sync {
             active = false
+            movie = nil
             sender = nil
             output = nil
             setLevel(-120)
@@ -256,12 +328,12 @@ final class VoiceTransmitPath {
         levelLock.unlock()
     }
 
-    private func feed(_ samples: [Float]) {
+    private func feed(_ samples: [Float], source: VoiceSource = .microphone) {
         guard active, let sender, !samples.isEmpty else { return }
         var energy = 0.0
-        for v in samples { energy += Double(v) * Double(v) }
+        for v in samples where v.isFinite { energy += Double(v) * Double(v) }
         setLevel(10 * log10(max(energy / Double(samples.count), 1e-12)))
-        let voice = sender.process(samples)
+        let voice = sender.process(samples, source: source)
         if !voice.isEmpty { output?.enqueueVoice(voice) }
     }
 }

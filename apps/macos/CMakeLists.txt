@@ -46,6 +46,7 @@ set(NBTV_APP_RESOURCES
   ${PROJECT_SOURCE_DIR}/core/tests/data/coffee.ppm
   ${PROJECT_SOURCE_DIR}/core/tests/data/rocket.ppm
   ${PROJECT_SOURCE_DIR}/core/tests/data/cat.ppm
+  ${PROJECT_SOURCE_DIR}/apps/desktop/ffmpeg/samples/voice-track.mp4
   ${PROJECT_SOURCE_DIR}/models/261123-1.bin
   ${PROJECT_SOURCE_DIR}/models/261122-3.bin
   ${PROJECT_SOURCE_DIR}/models/261122-4.bin
@@ -96,6 +97,7 @@ endif()
 set(NBTV_APP_HEADERS
   CNBTV/nbtv_shim.h
   CNBTV/module.modulemap
+  ${PROJECT_SOURCE_DIR}/apps/duplex_gain.h
   ${PROJECT_SOURCE_DIR}/core/include/nbtv/nbtv.h
   ${PROJECT_SOURCE_DIR}/voice/include/nbtv/voice.h
 )

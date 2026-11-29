@@ -318,7 +318,7 @@ struct SidePanel: View {
             HStack(spacing: 8) {
                 CheckBox(isOn: Binding(get: { settings.voiceEnabled }, set: { settings.voiceEnabled = $0 }), title: L("同時送語音"))
                     .disabled(!idle)
-                    .help(L("發射時把麥克風語音和畫面一起送，接收時播放對方的語音。短波可選疊加 V1 或疊加 V2，收發兩端須選相同版本。"))
+                    .help(L("發射時將所選語音來源與畫面一起送。接收時播放對方的語音。"))
                 Spacer(minLength: 0)
                 // 版面是下拉選單：選項排成一列的話，名稱比較長的語言放不下
                 Button {
@@ -337,6 +337,19 @@ struct SidePanel: View {
             }
             .opacity(usable || settings.voiceEnabled ? 1 : 0.6)
             if settings.voiceEnabled {
+                HStack(spacing: 8) {
+                    Text(L("語音來源")).font(Theme.ui(12))
+                    Spacer(minLength: 0)
+                    Button {
+                        showPopupMenu(VoiceSource.allCases.map { source in
+                            PopupItem(title: source.title, selected: source == settings.voiceSource) { settings.voiceSource = source }
+                        })
+                    } label: { PopupButtonLabel(title: settings.voiceSource.title).fixedSize() }
+                    .buttonStyle(.plain)
+                    .disabled(!idle)
+                    .accessibilityLabel(L("語音來源"))
+                    .accessibilityValue(settings.voiceSource.title)
+                }
                 Text(voiceNote)
                     .font(Theme.ui(12))
                     .foregroundColor(Theme.secondary)
@@ -350,12 +363,16 @@ struct SidePanel: View {
     /// 開關下面的那一行：正在和語音一起送、正在收對方的語音，或現在按下發射會怎麼送。
     private var voiceNote: String {
         let settings = model.settings
-        if model.voiceTxOn { return model.voiceTxLevelDb.map { L("語音發射中 · 麥克風 %@", AppModel.dbText($0)) } ?? L("語音發射中") }
+        if model.voiceTxOn {
+            guard let level = model.voiceTxLevelDb else { return L("語音發射中") }
+            return model.txVoiceSource == .video ? L("語音發射中 · 影片音軌 %@", AppModel.dbText(level)) : L("語音發射中 · 麥克風 %@", AppModel.dbText(level))
+        }
         if model.isOnAir { return L("這一次發射沒有語音") }
         if model.voiceRxSynced {
             return model.voiceRxSnrDb.map { L("收到語音 · 訊雜比 %@", AppModel.snrText($0)) } ?? L("收到語音")
         }
         let layout = settings.voiceLayout
+        if let problem = model.movieVoiceProblem { return problem }
         guard let mode = Modes.find(settings.txModeID), layout.supports(mode) else {
             return layout.isOverlay ? L("FM 請選標準或窄版面") : L("短波請選疊加 V1 或疊加 V2")
         }
