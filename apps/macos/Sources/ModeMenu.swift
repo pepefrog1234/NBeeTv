@@ -1,5 +1,5 @@
-// 收發模式選單：有權重檔的短波模式（9–14）排在前面；FM 模式分成三組：
-// 畫面 96×72、幀裡沒有導頻的（模式 3）；大畫面、幀裡有導頻的（模式 15）；大畫面、沒有導頻的（模式 4 到 7）。
+// 收發模式選單：有權重檔的短波模式（8–14）排在前面；FM 模式分成三組：
+// 畫面 96×72、幀裡沒有導頻的（模式 3）；大畫面、幀裡有導頻的（模式 15）；大畫面、沒有導頻的（模式 4–7 與 2）。
 // 每一列的資料都取自核心的模式表。
 import SwiftUI
 
@@ -79,9 +79,10 @@ struct ModeMenuView: View {
                           L("畫面 %@，比較清楚。給 VHF／UHF 的 FM 用：訊號弱時比上面的模式差，不適合短波", picture.text))
                     ForEach(large) { row($0) }
                 }
-                if let picture = free.first?.pictureSize {
+                if !free.isEmpty {
+                    let sizes = free.reduce(into: [String]()) { if !$0.contains($1.pictureSize.text) { $0.append($1.pictureSize.text) } }
                     group(L("FM 大畫面，幀裡沒有導頻（實驗中）"),
-                          L("畫面 %@。同樣的時間多送 2 成的資料；只給訊號穩定的 FM 用，不適合短波", picture.text))
+                          L("畫面 %@。同樣的時間多送 2 成的資料；只給訊號穩定的 FM 用，不適合短波", sizes.joined(separator: L("、"))))
                     ForEach(free) { row($0) }
                 }
             }

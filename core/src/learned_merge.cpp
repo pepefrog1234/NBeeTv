@@ -21,7 +21,8 @@ constexpr std::uint32_t kFormatVersion = 1;
 // 結構編號（標頭的第二個數）：1 是「先估計差距、再決定閘」，沒收到的幀以旗標表示
 constexpr std::uint32_t kStructure = 1;
 
-constexpr int kGrid = kGridH * kGridW;  // 108 個位置
+constexpr int kBaseGrid = kGridH * kGridW;  // 96×72 對應 9×12 = 108 個位置
+constexpr int kMaxGridScale = 8;
 constexpr int kPooled = 6;              // 每個前面的幀、每個位置合起來算的量有幾個
 constexpr int kRuleInputs = 4;
 constexpr int kMaxFrames = 16;
@@ -30,6 +31,22 @@ constexpr int kMaxRuleWidth = 256;
 
 // 把大小差很多的數壓到差不多的範圍，保留正負
 inline float squash(float v) { return std::asinh(v / 0.02f) / 4.0f; }
+
+// 由一幀的實數個數與潛在通道數推回 4:3 潛在網格（9×12 的整數倍：96×72 為 9×12、192×144 為 18×24、288×216 為 27×36）。
+bool grid_shape_for(std::size_t count, int latent, int& grid_h, int& grid_w) {
+    if (latent <= 0 || count == 0 || count % static_cast<std::size_t>(latent) != 0) return false;
+    const std::size_t grid = count / static_cast<std::size_t>(latent);
+    if (grid == 0 || grid % static_cast<std::size_t>(kBaseGrid) != 0) return false;
+    const std::size_t s2 = grid / static_cast<std::size_t>(kBaseGrid);
+    for (int s = 1; s <= kMaxGridScale; ++s) {
+        if (static_cast<std::size_t>(s * s) == s2) {
+            grid_h = kGridH * s;
+            grid_w = kGridW * s;
+            return true;
+        }
+    }
+    return false;
+}
 
 }  // namespace
 
@@ -137,14 +154,21 @@ std::unique_ptr<LearnedMerge> LearnedMerge::load(std::span<const std::uint8_t> f
 
 std::uint32_t LearnedMerge::merge_id() const { return impl_->id; }
 std::uint32_t LearnedMerge::model_id() const { return impl_->model_id; }
-int LearnedMerge::value_count() const { return impl_->latent * kGrid; }
+int LearnedMerge::latent_channels() const { return impl_->latent; }
+int LearnedMerge::value_count(int image_width, int image_height) const {
+    if (image_width <= 0 || image_height <= 0 || image_width % 8 != 0 || image_height % 8 != 0) return 0;
+    return impl_->latent * (image_height / 8) * (image_width / 8);
+}
 int LearnedMerge::frames() const { return impl_->frames; }
 
 bool LearnedMerge::merge(std::span<const float> values, std::span<const float> noise_var, std::span<const Earlier> earlier,
                          std::span<float> merged_values, std::span<float> merged_noise_var) const {
     const Impl& m = *impl_;
-    const std::size_t n = static_cast<std::size_t>(value_count());
-    if (values.size() != n || noise_var.size() != n || merged_values.size() != n || merged_noise_var.size() != n) return false;
+    int grid_h = 0, grid_w = 0;
+    if (!grid_shape_for(values.size(), m.latent, grid_h, grid_w)) return false;
+    const int grid = grid_h * grid_w;
+    const std::size_t n = values.size();
+    if (noise_var.size() != n || merged_values.size() != n || merged_noise_var.size() != n) return false;
     const int latent = m.latent;
     const int slots = m.frames - 1;
 
@@ -171,18 +195,18 @@ bool LearnedMerge::merge(std::span<const float> values, std::span<const float> n
     // 最後接上這一幀的 −log10(雜訊)/3 × 潛在通道。沒收到的幀整段是 0。
     const int per_frame = 2 * latent + kPooled + 1;
     Map feats;
-    feats.shape(kGridH, kGridW, per_frame * slots + latent);
-    std::vector<float> mean_d2(kGrid), mean_noise(kGrid), excess(kGrid);
+    feats.shape(grid_h, grid_w, per_frame * slots + latent);
+    std::vector<float> mean_d2(static_cast<std::size_t>(grid)), mean_noise(static_cast<std::size_t>(grid)), excess(static_cast<std::size_t>(grid));
     for (int j = 0; j < slots; ++j) {
         if (have[static_cast<std::size_t>(j)] == 0) continue;
         const std::span<const float> yj = earlier[static_cast<std::size_t>(j)].values;
         const std::span<const float> vj = earlier[static_cast<std::size_t>(j)].noise_var;
         const int base = per_frame * j;
-        for (int p = 0; p < kGrid; ++p) {
+        for (int p = 0; p < grid; ++p) {
             float* f = feats.v.data() + static_cast<std::size_t>(p) * static_cast<std::size_t>(feats.c) + base;
             float sum_d2 = 0.0f, sum_noise = 0.0f;
             for (int c = 0; c < latent; ++c) {
-                const std::size_t i = static_cast<std::size_t>(c) * kGrid + static_cast<std::size_t>(p);
+                const std::size_t i = static_cast<std::size_t>(c) * static_cast<std::size_t>(grid) + static_cast<std::size_t>(p);
                 const float d = values[i] - yj[i];
                 const float d2 = d * d;
                 const float noise = 0.5f * (noise_var[i] + vj[i]);  // 兩邊雜訊變異數的和（每個實數是 σ²/2）
@@ -197,23 +221,23 @@ bool LearnedMerge::merge(std::span<const float> values, std::span<const float> n
             excess[static_cast<std::size_t>(p)] = mean_d2[static_cast<std::size_t>(p)] - mean_noise[static_cast<std::size_t>(p)];
         }
         float excess_all = 0.0f, noise_all = 0.0f;
-        for (int p = 0; p < kGrid; ++p) {
+        for (int p = 0; p < grid; ++p) {
             excess_all += excess[static_cast<std::size_t>(p)];
             noise_all += mean_noise[static_cast<std::size_t>(p)];
         }
-        excess_all /= static_cast<float>(kGrid);
-        noise_all /= static_cast<float>(kGrid);
-        for (int y = 0; y < kGridH; ++y)
-            for (int x = 0; x < kGridW; ++x) {
-                const int p = y * kGridW + x;
+        excess_all /= static_cast<float>(grid);
+        noise_all /= static_cast<float>(grid);
+        for (int y = 0; y < grid_h; ++y)
+            for (int x = 0; x < grid_w; ++x) {
+                const int p = y * grid_w + x;
                 // 周圍 3×3 的平均；邊上只算格子裡面的
                 float box = 0.0f;
                 int count = 0;
                 for (int dy = -1; dy <= 1; ++dy)
                     for (int dx = -1; dx <= 1; ++dx) {
                         const int yy = y + dy, xx = x + dx;
-                        if (yy < 0 || yy >= kGridH || xx < 0 || xx >= kGridW) continue;
-                        box += excess[static_cast<std::size_t>(yy * kGridW + xx)];
+                        if (yy < 0 || yy >= grid_h || xx < 0 || xx >= grid_w) continue;
+                        box += excess[static_cast<std::size_t>(yy * grid_w + xx)];
                         ++count;
                     }
                 box /= static_cast<float>(count);
@@ -227,9 +251,9 @@ bool LearnedMerge::merge(std::span<const float> values, std::span<const float> n
                 f[6] = 1.0f;
             }
     }
-    for (int p = 0; p < kGrid; ++p) {
+    for (int p = 0; p < grid; ++p) {
         float* f = feats.v.data() + static_cast<std::size_t>(p) * static_cast<std::size_t>(feats.c) + per_frame * slots;
-        for (int c = 0; c < latent; ++c) f[c] = -std::log10(noise_var[static_cast<std::size_t>(c) * kGrid + static_cast<std::size_t>(p)]) / 3.0f;
+        for (int c = 0; c < latent; ++c) f[c] = -std::log10(noise_var[static_cast<std::size_t>(c) * static_cast<std::size_t>(grid) + static_cast<std::size_t>(p)]) / 3.0f;
     }
 
     // ── 估計：每個位置、每個前面的幀一個數，log10（差距平方的平均）──
@@ -247,8 +271,8 @@ bool LearnedMerge::merge(std::span<const float> values, std::span<const float> n
     std::vector<float> guess_all(static_cast<std::size_t>(slots), 0.0f);
     for (int j = 0; j < slots; ++j) {
         float sum = 0.0f;
-        for (int p = 0; p < kGrid; ++p) sum += guess.v[static_cast<std::size_t>(p) * static_cast<std::size_t>(slots) + static_cast<std::size_t>(j)];
-        guess_all[static_cast<std::size_t>(j)] = sum / static_cast<float>(kGrid);
+        for (int p = 0; p < grid; ++p) sum += guess.v[static_cast<std::size_t>(p) * static_cast<std::size_t>(slots) + static_cast<std::size_t>(j)];
+        guess_all[static_cast<std::size_t>(j)] = sum / static_cast<float>(grid);
     }
 
     // ── 閘與合併 ──
@@ -260,8 +284,8 @@ bool LearnedMerge::merge(std::span<const float> values, std::span<const float> n
     std::vector<float> h1(rule_width), h2(rule_width);
     const Kernels& kernel = kernels();
     for (int c = 0; c < latent; ++c)
-        for (int p = 0; p < kGrid; ++p) {
-            const std::size_t i = static_cast<std::size_t>(c) * kGrid + static_cast<std::size_t>(p);
+        for (int p = 0; p < grid; ++p) {
+            const std::size_t i = static_cast<std::size_t>(c) * static_cast<std::size_t>(grid) + static_cast<std::size_t>(p);
             const float w0 = 1.0f / noise_var[i];
             const float l0 = std::log10(noise_var[i] / 2.0f);
             float total = w0, sum = w0 * values[i], spread = w0;

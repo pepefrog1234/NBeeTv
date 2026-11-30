@@ -401,7 +401,7 @@ void test_models(Check& c) {
         return ids;
     };
     const std::vector<int> order = known(modes::menu_order());
-    c.expect(order == std::vector<int>({14, 12, 11, 13, 9, 10, 3, 15, 4, 5, 6, 7}), "選單的順序應該是 14 12 11 13 9 10 3 15 4 5 6 7，得到 " + joined(order));
+    c.expect(order == std::vector<int>({14, 12, 11, 13, 8, 9, 10, 3, 15, 4, 5, 6, 7, 2}), "選單的順序應該是 14 12 11 13 8 9 10 3 15 4 5 6 7 2，得到 " + joined(order));
     // 選單的四組：每個模式剛好在其中一組，接起來就是選單的順序；分組只看畫面的大小與有沒有導頻
     const modes::MenuGroups groups = modes::menu_groups();
     std::vector<int> grouped = ids_of(groups.standard);
@@ -413,9 +413,9 @@ void test_models(Check& c) {
     for (const ModeInfo& mode : groups.quick) c.expect(!mode.large_picture() && mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「FM 快速」那一組");
     for (const ModeInfo& mode : groups.large) c.expect(mode.large_picture() && !mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「FM 大畫面」那一組");
     for (const ModeInfo& mode : groups.pilot_free) c.expect(mode.large_picture() && mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「沒有導頻」那一組");
-    c.expect(known(groups.standard) == std::vector<int>({14, 12, 11, 13, 9, 10}) && known(groups.quick) == std::vector<int>({3}) && known(groups.large) == std::vector<int>({15}) &&
-                 known(groups.pilot_free) == std::vector<int>({4, 5, 6, 7}),
-             "四組應該是 14 12 11 13 9 10｜3｜15｜4 5 6 7，得到 " + joined(ids_of(groups.standard)) + "｜" + joined(ids_of(groups.quick)) + "｜" + joined(ids_of(groups.large)) + "｜" +
+    c.expect(known(groups.standard) == std::vector<int>({14, 12, 11, 13, 8, 9, 10}) && known(groups.quick) == std::vector<int>({3}) && known(groups.large) == std::vector<int>({15}) &&
+                 known(groups.pilot_free) == std::vector<int>({4, 5, 6, 7, 2}),
+             "四組應該是 14 12 11 13 8 9 10｜3｜15｜4 5 6 7 2，得到 " + joined(ids_of(groups.standard)) + "｜" + joined(ids_of(groups.quick)) + "｜" + joined(ids_of(groups.large)) + "｜" +
                  joined(ids_of(groups.pilot_free)));
     std::vector<std::string> used;
     for (const ModeInfo& mode : modes::all()) {
@@ -428,10 +428,10 @@ void test_models(Check& c) {
                  "模式 " + std::to_string(mode.id) + " 配到的模型不對");
         if (std::find(used.begin(), used.end(), mode.model_name) == used.end()) used.push_back(mode.model_name);
         // 「合併最近幾幀」用的權重：命令列工具的那一份對照（tools/model_file.hpp）說這個模式有配的，就要載入而且配得上這個模型；
-        // 沒有配的不能有。現在是模式 11–14 各配一份，192×144 的大畫面沒有
+        // 沒有配的不能有。現在是模式 11–14、3，以及模式 5／15 共用的一份。
         const bool expects_merge = !nbtv::tools::default_merge_path(mode.id).empty();
-        if (mode.id >= 11 && mode.id <= 14) c.expect(expects_merge, "模式 " + std::to_string(mode.id) + " 應該配有合併用的權重");
-        if (mode.id == 15 || (mode.id >= 5 && mode.id <= 7)) c.expect(!expects_merge, "模式 " + std::to_string(mode.id) + " 不應該配有合併用的權重");
+        if ((mode.id >= 11 && mode.id <= 14) || mode.id == 3 || mode.id == 5 || mode.id == 15) c.expect(expects_merge, "模式 " + std::to_string(mode.id) + " 應該配有合併用的權重");
+        if (mode.id == 2 || mode.id == 4 || mode.id == 6 || mode.id == 7 || mode.progressive()) c.expect(!expects_merge, "模式 " + std::to_string(mode.id) + " 不應該配有合併用的權重");
         if (model != nullptr) {
             c.expect(Models::shared().merge_covers(nbtv_model_id(model->handle)) == expects_merge,
                      "模式 " + std::to_string(mode.id) + (expects_merge ? " 的模型沒有配到合併用的權重" : " 的模型不應該配到合併用的權重"));
@@ -439,8 +439,8 @@ void test_models(Check& c) {
     }
     // 載入的每一份模型都有模式在用（模式 5 和 15 共用一份，所以比的是用到的模型有幾種）
     c.expect(used.size() == Models::shared().models().size() && used.size() >= 7,
-             "載入了 " + std::to_string(Models::shared().models().size()) + " 份模型，用到的有 " + std::to_string(used.size()) + " 種（現在的八個模式用七份）");
-    c.expect(Models::shared().merges().size() >= 4, "合併用的權重載入了 " + std::to_string(Models::shared().merges().size()) + " 份（模式 11–14 各一份）");
+             "載入了 " + std::to_string(Models::shared().models().size()) + " 份模型，用到的有 " + std::to_string(used.size()) + " 種");
+    c.expect(Models::shared().merges().size() >= 6, "合併用的權重載入了 " + std::to_string(Models::shared().merges().size()) + " 份");
     std::string names;
     for (const LoadedModel& model : Models::shared().models()) names += (names.empty() ? "" : "、") + model.name;
     c.info("模型 " + names);
@@ -457,15 +457,17 @@ void test_loopback(Check& c) {
         const Picture coffee = picture_or_gray("coffee", mode.picture);
         CoreTransmitter tx;
         c.expect(tx.set_mode(mode.id) && tx.picture_size() == mode.picture, "模式 " + std::to_string(mode.id) + " 設定不了");
-        const int groups = mode.progressive() ? 4 : 1;
+        const int groups = mode.id == 8 ? 2 : mode.progressive() ? 4 : 1;
         std::unique_ptr<App> history;
         if (mode.progressive()) {
             history = std::make_unique<App>(Settings{}, false);
-            c.expect(mode.picture == PictureSize{288, 216} && mode.model_name == (mode.id == 9 ? "261129-1" : "261128-1") &&
+            const PictureSize expected_pic = mode.id == 8 ? PictureSize{192, 144} : PictureSize{288, 216};
+            const char* expected_model = mode.id == 8 ? "261130-6" : (mode.id == 9 ? "261130-7" : "261130-8");
+            c.expect(mode.picture == expected_pic && mode.model_name == expected_model &&
                          voice::supports(&mode, VoiceLayout::overlay) && voice::supports(&mode, VoiceLayout::overlay_v2) && !voice::supports(&mode, VoiceLayout::standard),
                      "短波 HQ 的模型、解析度或語音版面不對");
             if (mode.id == 9) c.expect(mode.picture_seconds(11) == 10.0 && tx.frame_samples() == 10 * kSampleRate, "模式 9 固定十秒");
-            c.expect(tx.set_hq_groups(groups) && !tx.set_hq_groups(3) && !tx.set_hq_groups(12), "HQ 的組數應在 4–11 之間");
+            c.expect(tx.set_hq_groups(mode.id == 10 ? groups : 4) && !tx.set_hq_groups(3) && !tx.set_hq_groups(12), "HQ 的組數應在 4–11 之間");
         }
         tx.set_callsign("BX4ACP");
         const double encode_began = uptime_seconds();
@@ -1308,7 +1310,7 @@ void test_video_stamp(Check& c, const std::string& work) {
     }
     std::vector<std::string> labels;
     for (const App::VideoPicture& picture : App::video_timeline(frames, true).pictures) labels.push_back(picture.label);
-    c.expect(labels == std::vector<std::string>({"SNR 12.3 dB · 261128-1", "SNR −4.7 dB · 261129-1", "SNR 28.0 dB · 261122-3"}), "要印的字是 " + (labels.size() == 3 ? labels[0] + "、" + labels[1] + "、" + labels[2] : std::string("（張數不對）")));
+    c.expect(labels == std::vector<std::string>({"SNR 12.3 dB · 261130-8", "SNR −4.7 dB · 261130-7", "SNR 28.0 dB · 261130-2"}), "要印的字是 " + (labels.size() == 3 ? labels[0] + "、" + labels[1] + "、" + labels[2] : std::string("（張數不對）")));
     auto nonconsecutive = frames;
     nonconsecutive[2].time += 86400.0;
     const auto selected_timeline = App::video_timeline(nonconsecutive, true, true);
@@ -2344,9 +2346,10 @@ void test_pilot_free(Check& c) {
         int id;
         double seconds;
         const char* tier;
+        PictureSize size;
     };
-    const Expected expected[] = {{4, 1.013, "快速"}, {5, 2.293, "標準"}, {6, 2.880, "較細"}, {7, 4.427, "細緻"}};
-    const PictureSize large{192, 144};
+    const PictureSize large{192, 144}, hq_size{288, 216};
+    const Expected expected[] = {{4, 1.013, "快速", large}, {5, 2.293, "標準", large}, {6, 2.880, "較細", large}, {7, 4.427, "細緻", large}, {2, 4.427, "高畫質", hq_size}};
     bool complete = true;
     std::string details;
     for (const Expected& item : expected) {
@@ -2356,15 +2359,15 @@ void test_pilot_free(Check& c) {
             complete = false;
             continue;
         }
-        c.expect(mode->pilot_free() && mode->large_picture() && mode->picture == large, "模式 " + std::to_string(item.id) + " 不是沒有導頻的大畫面");
+        c.expect(mode->pilot_free() && mode->large_picture() && mode->picture == item.size, "模式 " + std::to_string(item.id) + " 不是沒有導頻的大畫面");
         c.expect(std::fabs(mode->frame_seconds - item.seconds) < 0.001, "模式 " + std::to_string(item.id) + " 每張 " + number(mode->frame_seconds, 3) + " 秒，預期 " + number(item.seconds, 3));
-        c.expect(mode->label() == "模式 " + std::to_string(item.id) + " · FM 無導頻" && mode->menu_detail() == item.tier && mode->content_text() == "192×144" && contains(mode->summary(), "沒有導頻") &&
-                     contains(mode->summary(), "192×144") && contains(mode->summary(), mode->model_name),
+        c.expect(mode->label() == "模式 " + std::to_string(item.id) + " · FM 無導頻" && mode->menu_detail() == item.tier && mode->content_text() == item.size.text() && contains(mode->summary(), "沒有導頻") &&
+                     contains(mode->summary(), item.size.text()) && contains(mode->summary(), mode->model_name),
                  "模式 " + std::to_string(item.id) + " 的說明是「" + mode->label() + "」「" + mode->menu_detail() + "」「" + mode->content_text() + "」「" + mode->summary() + "」");
         details += (details.empty() ? "" : "；") + mode->label() + "：" + mode->seconds_text() + "、" + mode->menu_detail() + "、模型 " + mode->model_name;
     }
     // 有導頻的模式都不能被當成這一類
-    for (const int id : {11, 12, 13, 14, 15}) {
+    for (const int id : {8, 9, 10, 11, 12, 13, 14, 15}) {
         if (const ModeInfo* mode = modes::find(id)) c.expect(!mode->pilot_free(), "模式 " + std::to_string(id) + " 被當成沒有導頻的");
     }
     const ModeInfo* five = modes::find(5);

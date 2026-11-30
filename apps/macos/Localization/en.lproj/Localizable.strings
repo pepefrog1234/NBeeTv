@@ -96,6 +96,8 @@
 "FM 無導頻" = "FM no pilots";
 "標準" = "Standard";
 "較細" = "Finer";
+"高畫質" = "High quality";
+"每張 %@ · %@ 的高畫質畫面，幀裡沒有導頻，只給 FM 用，實驗中" = "%@ per frame · high-quality %@ picture, frame without pilots, FM only, experimental";
 "每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中" = "%@ per frame · large %@ picture, frame without pilots, FM only, experimental";
 "FM 大畫面，幀裡沒有導頻（實驗中）" = "Large picture for FM, frame without pilots (experimental)";
 "畫面 %@。同樣的時間多送 2 成的資料；只給訊號穩定的 FM 用，不適合短波" = "%@ picture. Carries 20%% more data in the same time; only for FM with a steady signal, not suited to HF";
@@ -393,8 +395,8 @@
 "每張組數" = "Groups per picture";
 "已收 %d/%d 組" = "%d/%d groups received";
 "收發模式" = "Transmit and receive mode";
-"接收範圍：短波 9–14" = "Receive scope: HF modes 9–14";
-"接收範圍：FM 3–7、15" = "Receive scope: FM modes 3–7 and 15";
+"接收範圍：短波 8–14" = "Receive scope: HF modes 8–14";
+"接收範圍：FM 2–7、15" = "Receive scope: FM modes 2–7 and 15";
 "發射使用所選模式。接收只搜尋同類模式，以減少運算量。" = "You transmit in the selected mode. To reduce CPU use, the receiver searches only modes in the same group.";
 "同類別內換模式會保留接收同步。切換短波與 FM 時，接收器會重新搜尋。" = "Switching modes within a group keeps receiver sync. Switching between HF and FM restarts the search.";
 "以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。" = "In a test with 30 seconds of white noise, median CPU time for sync search was 0.713 s for all modes and 0.323 s for HF only (about 55% less). Actual times depend on the computer and signal.";

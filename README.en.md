@@ -4,7 +4,7 @@
 
 NBeeTV sends and receives color pictures through the audio connection of an amateur radio transceiver. You can send voice alongside the pictures. On HF SSB, you can update a small picture every 0.67 seconds or send a 288×216 photo that builds up over 10 seconds. On VHF or UHF FM, you can send a 192×144 picture about once a second. Use a camera, video file or image sequence as the source.
 
-[Download the desktop app and command-line tools](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.4.1](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.4.1)
+[Download the desktop app and command-line tools](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.5.0](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.0)
 
 ![NBeeTV on macOS showing a received picture, the waterfall and recent pictures](docs/images/app-receiving.en.png)
 
@@ -34,21 +34,23 @@ To save selected pictures as an MP4, click **Select** under **Recent**, choose t
 
 ## Choose a mode
 
-**Transmit and receive mode** sets the transmit mode and the set of modes the receiver searches. **Choose HF to search modes 9–14, or FM to search modes 3–7 and 15.** Changing modes within a group preserves receiver sync. Switching between HF and FM starts a new search. The times below are for pictures sent without voice.
+**Transmit and receive mode** sets the transmit mode and the set of modes the receiver searches. **Choose HF to search modes 8–14, or FM to search modes 2–7 and 15.** Changing modes within a group preserves receiver sync. Switching between HF and FM starts a new search. The times below are for pictures sent without voice.
 
 | Channel | Mode | Picture size | Time per picture | When to use it |
 | --- | --- | --- | --- | --- |
 | HF | 14 | 96×72 | 0.67 s | Fast updates from a camera or image sequence. |
 | HF | 12 | 96×72 | 1.04 s | About one picture per second, with more detail than mode 14. |
 | HF | 11, 13 | 96×72 | 2.72 s | Both take the same time on air. Mode 13 uses a larger network and needs more processing power to decode. |
+| HF | **8** | **192×144** | **5.44 s** | Two groups per picture (2.72 s each). The first group gives the receiver a preview. |
 | HF | **9** | **288×216** | **10.00 s** | Four groups per picture. The first group gives the receiver a preview. |
 | HF | **10** | **288×216** | **10.88–29.92 s** | Choose 4–11 groups per picture at 2.72 s each. Each additional group refines the same picture. |
 | FM | 3 | 96×72 | 0.67 s | Fast updates at the smaller picture size. |
 | FM | 4 | 192×144 | 1.01 s | About one larger picture per second. This mode needs more processing power. |
 | FM | 5, 6, 7 | 192×144 | 2.29, 2.88 and 4.43 s, respectively | Choose the speed for your station. The slower modes preserve more detail. |
+| FM | **2** | **288×216** | **4.43 s** | High-quality pilot-free picture in the same time as mode 7, at higher resolution. |
 | FM | 15 | 192×144 | 2.72 s | Includes pilot signals. The IC-705 recording below illustrates reception in this mode. |
 
-Both stations need matching image models. In modes 9 and 10 the receiver can reconstruct a picture from a subset of the groups. The number of groups received affects the detail you see.
+Both stations need matching image models. In modes 8, 9 and 10 the receiver can reconstruct a picture from a subset of the groups. The number of groups received affects the detail you see.
 
 ## Send voice or video dialogue alongside pictures
 
@@ -75,7 +77,7 @@ The left column shows the source photo. The four columns to its right show simul
 Open a terminal on macOS or Linux and run this example from the extracted command-line tools directory. It downloads the project’s 96×72 test picture, sends it three times in mode 14, applies reproducible HF multipath fading and writes the decoded PPM pictures to `received/`. You can run the whole example without a radio.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.4.1/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.0/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

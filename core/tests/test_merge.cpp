@@ -39,14 +39,13 @@ struct MergeCase {
     double moving_loss;      // 每一幀換一張畫面：合併比不合併最多低多少（上限）
 };
 const MergeCase kCases[] = {
-    // 量到的：同一張畫面 +2.32 dB，每幀換畫面 +0.73 dB
-    {11, "261124-10", 0x0D7460A5u, 0xD6ED61D0u, 2.0, 0.2},
-    // 量到的：同一張畫面 +1.87 dB，每幀換畫面 +0.49 dB（三張測試圖下緣的字幕相同，那一塊合得進來）
-    {12, "261124-8", 0x1759AED1u, 0xBD805526u, 1.5, 0.2},
+    {11, "261130-10", 0xAA95FD96u, 0x91F7F81Du, 2.0, 0.2},
+    {12, "261130-11", 0x676B16D3u, 0x1CC26FE3u, 1.5, 0.2},
     // 量到的：同一張畫面 +2.59 dB，每幀換畫面 +0.72 dB
     {13, "261124-9", 0x2D0E0346u, 0x8D00009Au, 2.2, 0.2},
-    // 量到的：同一張畫面 +1.63 dB，每幀換畫面 +0.13 dB
-    {14, "261124-7", 0x48037DABu, 0xB60B3C50u, 1.3, 0.2},
+    {14, "261130-3", 0xD3B2CC91u, 0xB60B3C50u, 1.3, 0.2},
+    {3, "261130-4", 0x860E14A0u, 0x93C57342u, 1.0, 0.2},
+    {15, "261130-5", 0x5B2DA28Fu, 0x2EC0E238u, 1.3, 0.2},
 };
 
 std::uint32_t le32(const std::uint8_t* p) {
@@ -76,7 +75,16 @@ void test_loader(const MergeCase& expected, const std::vector<std::uint8_t>& fil
     if (merge == nullptr) return;
     CHECK_EQ(merge->merge_id(), expected.merge_id);
     CHECK_EQ(merge->model_id(), expected.model_id);
-    CHECK_EQ(merge->value_count(), find_mode(expected.mode_id)->learned_values);
+    const Mode& mode = *find_mode(expected.mode_id);
+    CHECK_EQ(merge->value_count(mode.image_width, mode.image_height), mode.learned_values);
+    CHECK_EQ(merge->value_count(96, 72), merge->latent_channels() * 108);
+    CHECK_EQ(merge->value_count(192, 144), merge->latent_channels() * 432);
+    CHECK_EQ(merge->value_count(288, 216), merge->latent_channels() * 972);
+    CHECK_EQ(merge->value_count(100, 72), 0);
+    if (expected.mode_id == 15) {
+        CHECK(tools::default_merge_path(5) == tools::default_merge_path(15));
+        CHECK_EQ(merge->value_count(find_mode(5)->image_width, find_mode(5)->image_height), find_mode(5)->learned_values);
+    }
     CHECK_EQ(merge->frames(), 4);
 
     // 不是權重檔
@@ -152,18 +160,19 @@ void test_loader(const MergeCase& expected, const std::vector<std::uint8_t>& fil
 // ---------------------------------------------------------------- 和 PyTorch 對照
 
 // 參考答案檔的格式見 tools/learned/export_merge.py。
-void test_against_pytorch(const LearnedMerge& merge, const std::vector<std::uint8_t>& ref) {
+void test_against_pytorch(const Mode& mode, const LearnedMerge& merge, const std::vector<std::uint8_t>& ref) {
     CHECK(ref.size() > 28);
     if (ref.size() <= 28) return;
     CHECK(std::memcmp(ref.data(), "NBTVMRF1", 8) == 0);
     CHECK_EQ(le32(ref.data() + 8), merge.merge_id());
     CHECK_EQ(le32(ref.data() + 12), merge.model_id());
+    const int expected_values = merge.value_count(mode.image_width, mode.image_height);
     const std::size_t cases = le32(ref.data() + 16), count = le32(ref.data() + 20), frames = le32(ref.data() + 24);
-    CHECK_EQ(static_cast<int>(count), merge.value_count());
+    CHECK_EQ(static_cast<int>(count), expected_values);
     CHECK_EQ(static_cast<int>(frames), merge.frames());
     const std::size_t per_case = 4 + (2 * frames + 2) * count * 4;
     CHECK_EQ(ref.size(), 28 + cases * per_case);
-    if (static_cast<int>(count) != merge.value_count() || static_cast<int>(frames) != merge.frames() || ref.size() != 28 + cases * per_case)
+    if (static_cast<int>(count) != expected_values || static_cast<int>(frames) != merge.frames() || ref.size() != 28 + cases * per_case)
         return;
 
     double worst_value = 0.0, worst_var = 0.0;
@@ -195,8 +204,8 @@ void test_against_pytorch(const LearnedMerge& merge, const std::vector<std::uint
 
 // ---------------------------------------------------------------- 邊界情形
 
-void test_edges(const LearnedMerge& merge) {
-    const std::size_t n = static_cast<std::size_t>(merge.value_count());
+void test_edges(const Mode& mode, const LearnedMerge& merge) {
+    const std::size_t n = static_cast<std::size_t>(merge.value_count(mode.image_width, mode.image_height));
     const std::size_t slots = static_cast<std::size_t>(merge.frames() - 1);
     std::vector<float> values(n), noise(n, 0.1f), out(n), out_var(n);
     for (std::size_t i = 0; i < n; ++i) values[i] = 0.7f * std::sin(0.37f * static_cast<float>(i));
@@ -333,7 +342,9 @@ bool same_pictures(const std::vector<RxFrame>& a, const std::vector<RxFrame>& b)
 void test_link(const MergeCase& expected, const std::shared_ptr<const LearnedCodec>& model, const std::shared_ptr<const LearnedMerge>& merge,
                const std::vector<std::uint8_t>& merge_file) {
     const Mode& mode = *find_mode(expected.mode_id);
-    const std::vector<std::uint8_t> cat = test_images::load("cat"), coffee = test_images::load("coffee"), rocket = test_images::load("rocket");
+    const std::vector<std::uint8_t> cat = test_images::load("cat", mode.image_width, mode.image_height),
+                                    coffee = test_images::load("coffee", mode.image_width, mode.image_height),
+                                    rocket = test_images::load("rocket", mode.image_width, mode.image_height);
     sim::ChannelParams weak;
     weak.snr_db = 3.0;
     weak.seed = 5;
@@ -404,34 +415,39 @@ void test_link(const MergeCase& expected, const std::shared_ptr<const LearnedCod
     CHECK(clean_plain > 0.0);
     CHECK_NEAR(clean_merged, clean_plain, 0.15);
 
-    // 差通道（2 ms／1 Hz）、8 dB：衰落吃掉的值可以由前面幾幀補回來
-    sim::ChannelParams poor;
-    CHECK(sim::channel_preset("poor", poor));
-    poor.snr_db = 8.0;
-    poor.seed = 11;
-    const std::vector<std::vector<std::uint8_t>> many(9, cat);
-    const Received poor_audio = transmit(mode, model, many, poor);
-    const std::vector<RxFrame> poor_plain_frames = receive(poor_audio, model, nullptr, false);
-    const std::vector<RxFrame> poor_merged_frames = receive(poor_audio, model, merge, true);
+    // 差通道（2 ms／1 Hz）、8 dB：衰落吃掉的值可以由前面幾幀補回來（無導頻的 FM 模式不適用短波衰落）
     double poor_plain = 0.0, poor_merged = 0.0;
     int poor_pictures = 0;
-    CHECK_EQ(poor_plain_frames.size(), poor_merged_frames.size());
-    for (std::size_t i = 0; i < poor_plain_frames.size() && i < poor_merged_frames.size(); ++i) {
-        if (!poor_plain_frames[i].decoded || !poor_merged_frames[i].decoded) continue;
-        poor_plain += test_images::psnr(poor_plain_frames[i].rgb, cat);
-        poor_merged += test_images::psnr(poor_merged_frames[i].rgb, cat);
-        ++poor_pictures;
+    if (mode.scattered_pilots) {
+        sim::ChannelParams poor;
+        CHECK(sim::channel_preset("poor", poor));
+        poor.snr_db = 8.0;
+        poor.seed = 11;
+        const std::vector<std::vector<std::uint8_t>> many(9, cat);
+        const Received poor_audio = transmit(mode, model, many, poor);
+        const std::vector<RxFrame> poor_plain_frames = receive(poor_audio, model, nullptr, false);
+        const std::vector<RxFrame> poor_merged_frames = receive(poor_audio, model, merge, true);
+        CHECK_EQ(poor_plain_frames.size(), poor_merged_frames.size());
+        for (std::size_t i = 0; i < poor_plain_frames.size() && i < poor_merged_frames.size(); ++i) {
+            if (!poor_plain_frames[i].decoded || !poor_merged_frames[i].decoded) continue;
+            poor_plain += test_images::psnr(poor_plain_frames[i].rgb, cat);
+            poor_merged += test_images::psnr(poor_merged_frames[i].rgb, cat);
+            ++poor_pictures;
+        }
+        CHECK(poor_pictures >= 6);
+        if (poor_pictures > 0) {
+            poor_plain /= poor_pictures;
+            poor_merged /= poor_pictures;
+        }
+        CHECK(poor_merged > poor_plain);
     }
-    CHECK(poor_pictures >= 6);
-    if (poor_pictures > 0) {
-        poor_plain /= poor_pictures;
-        poor_merged /= poor_pictures;
-    }
-    CHECK(poor_merged > poor_plain);
     std::printf("  模式 %d 的收發鏈（貓，合併／不合併）：白雜訊 3 dB 同一張畫面 %.2f／%.2f dB（%+.2f）、每幀換畫面 %.2f／%.2f dB（%+.2f）、"
-                "不加雜訊 %.2f／%.2f dB、差通道 8 dB %.2f／%.2f dB（%+.2f，%d 張）\n",
+                "不加雜訊 %.2f／%.2f dB",
                 mode.id, still_merged, still_plain, still_merged - still_plain, moving_merged, moving_plain, moving_merged - moving_plain,
-                clean_merged, clean_plain, poor_merged, poor_plain, poor_merged - poor_plain, poor_pictures);
+                clean_merged, clean_plain);
+    if (mode.scattered_pilots)
+        std::printf("、差通道 8 dB %.2f／%.2f dB（%+.2f，%d 張）", poor_merged, poor_plain, poor_merged - poor_plain, poor_pictures);
+    std::printf("\n");
 }
 
 }  // namespace
@@ -451,8 +467,9 @@ int main() {
         const std::shared_ptr<const LearnedCodec> model = LearnedCodec::load(model_file);
         if (merge == nullptr || model == nullptr) continue;
         CHECK_EQ(merge->model_id(), model->model_id());
-        test_against_pytorch(*merge, read_file(std::string(NBTV_TEST_DATA_DIR) + "/" + c.name + "_ref.bin"));
-        test_edges(*merge);
+        const Mode& mode = *find_mode(c.mode_id);
+        test_against_pytorch(mode, *merge, read_file(std::string(NBTV_TEST_DATA_DIR) + "/" + c.name + "_ref.bin"));
+        test_edges(mode, *merge);
         test_link(c, model, merge, file);
     }
     return check::finish("merge");

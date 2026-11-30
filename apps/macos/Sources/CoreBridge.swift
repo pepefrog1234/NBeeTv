@@ -74,10 +74,11 @@ enum NBTV {
 enum LearnedModel {
     /// Resources 裡的權重檔（不含副檔名）。檔名就是模型的名稱：「訓練完成的年月日-當天第幾個完成的」。
     /// 哪一份給哪個模式用由核心依模式與權重判斷。
-    /// 依序是模式 11、12、13、14、15 用的；第三、四份是加寬的大型網路（各 46 MB），第五份起的三份畫面是 192×144。
-    /// 模式 5 和 15 共用第五份（同一個模型，只是模式 5 的幀沒有導頻）；接著兩份是模式 6、7 用的（23、36 個通道）。
-    /// 模式 3、4 是加寬模型（各 46 MB），最後兩份是短波 HQ 模式 10、9 的 288×216 模型。
-    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261128-1", "261129-1"]
+    /// 依序是模式 11、12、13、14、15（與 5 共用）、6、7、2、3、4，以及短波 HQ 模式 10、9、8 的模型。
+    static let resourceNames = [
+        "261130-1", "261130-2", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1",
+        "261130-9", "261126-4", "261126-5", "261130-8", "261130-7", "261130-6"
+    ]
 
     /// 載入成功的模型與它的名稱。找不到或損壞的那一份不在裡面：對應的模式不會列在選單裡，收到那種幀也不會有畫面。
     static let loaded: [(name: String, handle: OpaquePointer)] = resourceNames.compactMap { name in
@@ -119,8 +120,8 @@ enum LearnedModel {
 /// 之後所有的接收機共用。少了哪一份，用那個模型的模式就照原來的方式解（模式 15 的大畫面沒有這種權重）。
 enum MergeWeights {
     /// Resources 裡的權重檔（不含副檔名）。檔名是它自己的名稱（訓練完成的年月日-當天第幾個完成的）；
-    /// 配的是哪一個畫面模型記在檔案裡，由核心對應。
-    static let resourceNames = ["261124-10", "261124-8", "261124-9", "261124-7"]
+    /// 配的是哪一個畫面模型記在檔案裡，由核心對應（模式 11、12、13、14、3，以及模式 5／15 共用的一份）。
+    static let resourceNames = ["261130-10", "261130-11", "261124-9", "261130-3", "261130-4", "261130-5"]
 
     static let loaded: [(name: String, handle: OpaquePointer)] = resourceNames.compactMap { name in
         guard let url = Bundle.main.url(forResource: name, withExtension: "bin"),
@@ -141,7 +142,7 @@ enum ReceiveFamily {
     case fm
 
     var code: Int32 { self == .fm ? NBTV_MODE_FAMILY_FM : NBTV_MODE_FAMILY_SHORTWAVE }
-    var description: String { self == .fm ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 9–14") }
+    var description: String { self == .fm ? L("接收範圍：FM 2–7、15") : L("接收範圍：短波 8–14") }
 }
 
 /// 一個傳輸模式，資料取自 nbtv_mode_at()。
@@ -152,13 +153,13 @@ struct ModeInfo: Identifiable, Hashable {
     let payloadSymbols: Int
     let learnedValues: Int  // 一張畫面變成幾個實數
     let learnedWidth: Int   // 模型第一層的通道數
-    var pictureSize = PictureSize.standard   // 畫面的大小：96×72；模式 4–7 與 15 是 192×144
-    var scatteredPilots = true               // 酬載裡有沒有散佈導頻；沒有的是給 FM 用的幀（模式 3–7），同樣的時間多送 2 成的資料
-    var modelName = ""      // 用的模型的名稱（訓練完成的年月日-當天第幾個），例如「261123-1」
+    var pictureSize = PictureSize.standard   // 畫面的大小：96×72、192×144 或 288×216
+    var scatteredPilots = true               // 酬載裡有沒有散佈導頻；沒有的是給 FM 用的幀（模式 2–7），同樣的時間多送 2 成的資料
+    var modelName = ""      // 用的模型的名稱（訓練完成的年月日-當天第幾個），例如「261130-1」
     var largeModel = false  // 用的是加寬的大型網路（運算量約四倍）
 
     var adjustableGroups: Bool { id == 10 }
-    var progressive: Bool { id == 9 || adjustableGroups }
+    var progressive: Bool { id == 8 || id == 9 || adjustableGroups }
     var fm: Bool { !progressive && (pilotFree || largePicture) }
     var receiveFamily: ReceiveFamily { fm ? .fm : .shortwave }
     func pictureSeconds(groups: Int) -> Double {
@@ -171,16 +172,17 @@ struct ModeInfo: Identifiable, Hashable {
     /// 「模式 11」
     var name: String { L("模式 %d", id) }
 
-    /// 幀裡沒有導頻（模式 3–7）。這種幀只能用在訊號穩定、沒有頻偏的 FM 語音通道。
+    /// 幀裡沒有導頻（模式 2–7）。這種幀只能用在訊號穩定、沒有頻偏的 FM 語音通道。
     var pilotFree: Bool { !scatteredPilots }
 
     /// 「中等」；給 FM 用的模式是「FM 大畫面」，幀裡沒有導頻的（不管畫面大小）是「FM 無導頻」
     var detail: String { progressive ? L("短波 HQ") : pilotFree ? L("FM 無導頻") : largePicture ? L("FM 大畫面") : Self.qualityName(payloadSymbols: payloadSymbols) }
 
     /// 模式選單裡那一列的說明。沒有導頻的幾個模式自成一組（標題已經說了是哪一種幀），這裡只寫畫面的細緻程度：
-    /// 一張畫面送的值愈多愈細（模式 3、4 最少，是「快速」；模式 5 和模式 15 一樣多，是「標準」；模式 6 是「較細」；模式 7 是「細緻」）。
+    /// 288×216 的模式 2 是「高畫質」；其餘依實數個數（模式 3、4 是「快速」；模式 5 是「標準」；模式 6 是「較細」；模式 7 是「細緻」）。
     var menuDetail: String {
         guard pilotFree else { return detail }
+        if pictureSize.width >= 288 { return L("高畫質") }
         return learnedValues <= 4000 ? L("快速") : learnedValues <= 8000 ? L("標準") : learnedValues <= 12000 ? L("較細") : L("細緻")
     }
 
@@ -209,6 +211,7 @@ struct ModeInfo: Identifiable, Hashable {
     func summary(groups: Int) -> String {
         let text = id == 9 ? L("每張固定 %@ · %@，分四組逐步接收", secondsText(groups: groups), pictureSize.text)
             : progressive ? L("每張 %@ · %@，每收到一組就更新畫面", secondsText(groups: groups), pictureSize.text)
+            : pilotFree && pictureSize.width >= 288 ? L("每張 %@ · %@ 的高畫質畫面，幀裡沒有導頻，只給 FM 用，實驗中", secondsText, pictureSize.text)
             : pilotFree && largePicture ? L("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", secondsText, pictureSize.text)
             : pilotFree ? L("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", secondsText)
             : largePicture ? L("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", secondsText, pictureSize.text)

@@ -45,26 +45,33 @@ inline std::string model_file_path(const char* name) {
 // 權重檔以模型訓練完成的日期命名：「年月日-當天第幾個完成的」，例如 261123-1 是 2026 年 11 月 23 日完成的第一個。
 // 各個模型的來歷見 tools/learned/README.md 的一覽表。沒有這個模式的權重時回傳空字串。
 inline std::string default_model_path(int mode_id) {
-    const char* name = mode_id == 9    ? "261129-1"
-                       : mode_id == 10 ? "261128-1"
-                       : mode_id == 11 ? "261123-1"
-                       : mode_id == 12 ? "261122-3"
+    const char* name = mode_id == 8    ? "261130-6"
+                       : mode_id == 9  ? "261130-7"
+                       : mode_id == 10 ? "261130-8"
+                       : mode_id == 11 ? "261130-1"
+                       : mode_id == 12 ? "261130-2"
                        : mode_id == 13 ? "261122-4"
                        : mode_id == 14 ? "261123-4"
                        : mode_id == 15 ? "261125-3"
                        : mode_id == 5  ? "261125-3"   // 和模式 15 同一個模型，只是幀裡沒有導頻
                        : mode_id == 6  ? "261126-2"
                        : mode_id == 7  ? "261126-1"
+                       : mode_id == 2  ? "261130-9"   // FM 用、沒有導頻的高畫質畫面：288×216
                        : mode_id == 3  ? "261126-4"   // FM 用、沒有導頻的幀裡最快的：96×72，加寬的模型
                        : mode_id == 4  ? "261126-5"   // 同一種幀的 1 秒大畫面：192×144，加寬的模型
                                        : nullptr;
     return name != nullptr ? model_file_path(name) : std::string();
 }
 
-// 接收端合併最近幾幀用的權重檔（core/src/learned_merge.hpp），每個模式的模型各配一份；沒有的模式回傳空字串
-// （給 FM 用的模式 3–7 與 15 沒有）。
+// 接收端合併最近幾幀用的權重檔（core/src/learned_merge.hpp），每個模式的模型各配一份；沒有的模式回傳空字串。
 inline std::string default_merge_path(int mode_id) {
-    const char* name = mode_id == 11 ? "261124-10" : mode_id == 12 ? "261124-8" : mode_id == 13 ? "261124-9" : mode_id == 14 ? "261124-7" : nullptr;
+    const char* name = mode_id == 11                       ? "261130-10"
+                       : mode_id == 12                     ? "261130-11"
+                       : mode_id == 13                     ? "261124-9"
+                       : mode_id == 14                     ? "261130-3"
+                       : mode_id == 3                      ? "261130-4"
+                       : (mode_id == 5 || mode_id == 15)   ? "261130-5"
+                                                           : nullptr;
     return name != nullptr ? model_file_path(name) : std::string();
 }
 

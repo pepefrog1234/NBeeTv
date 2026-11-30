@@ -1070,7 +1070,7 @@ void UI::draw_side_panel(const Rect& rect) {
     const std::string mode_label = mode != nullptr ? mode->label() : L("沒有可以用的模式");
     const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(settings.hq_groups) : L("app 裡找不到模型的權重檔");
     const std::string mode_heading = L("收發模式");
-    const std::string scope = !mode ? "" : mode->fm() ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 9–14");
+    const std::string scope = !mode ? "" : mode->fm() ? L("接收範圍：FM 2–7、15") : L("接收範圍：短波 8–14");
     const float scope_w = text_width(regular_, 12, scope);
     const bool scope_below = !scope.empty() && text_width(bold_, 12, mode_heading) + S(12) + scope_w > width;
     const float scope_extra = scope_below ? paragraph_height(regular_, 12, scope, width) + S(3) : 0;
@@ -1501,8 +1501,18 @@ void UI::draw_mode_menu() {
                             LF("畫面 %@，比較清楚。給 VHF／UHF 的 FM 用：訊號弱時比上面的模式差，不適合短波", {groups.large.front().picture.text()}), &groups.large});
     }
     if (!groups.pilot_free.empty()) {
+        std::vector<std::string> sizes;
+        std::string joined;
+        for (const ModeInfo& m : groups.pilot_free) {
+            const std::string s = m.picture.text();
+            if (std::find(sizes.begin(), sizes.end(), s) == sizes.end()) {
+                if (!joined.empty()) joined += L("、");
+                joined += s;
+                sizes.push_back(s);
+            }
+        }
         sections.push_back({L("FM 大畫面，幀裡沒有導頻（實驗中）"),
-                            LF("畫面 %@。同樣的時間多送 2 成的資料；只給訊號穩定的 FM 用，不適合短波", {groups.pilot_free.front().picture.text()}), &groups.pilot_free});
+                            LF("畫面 %@。同樣的時間多送 2 成的資料；只給訊號穩定的 FM 用，不適合短波", {joined}), &groups.pilot_free});
     }
     // 每一組的標題是粗體的一行：別的語言比較長、字型又比較寬的時候（Linux 上的英文、西班牙文），選單跟著加寬到放得下，
     // 最多加到 480（再長的在下面折成兩行）

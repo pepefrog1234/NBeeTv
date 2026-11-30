@@ -49,10 +49,10 @@ struct ModelCase {
     double flipped;          // 同上：純色的地方變成另一色的比例（最差的一張）的上限
 };
 const ModelCase kCases[] = {
-    // 量到的：收發鏈 28.3、28.3 dB，衰落谷底 27.5 dB，剪影 30.3 dB、0.0%
-    {11, "261123-1", 0xD6ED61D0u, {28.677, 29.665, 29.837}, 28.149, 28.3, 26.4, 25.8, 28.4, 0.01},
-    // 量到的：收發鏈 23.6、23.8 dB，衰落谷底 23.1 dB，剪影 24.1 dB、1.3%
-    {12, "261122-3", 0xBD805526u, {23.888, 25.168, 24.806}, 23.570, 23.6, 22.0, 21.5, 22.0, 0.025},
+    // 模式 11（261130-1）：新配方升級模型
+    {11, "261130-1", 0x91F7F81Du, {30.284, 31.653, 31.730}, 29.380, 29.2, 27.0, 26.5, 28.6, 0.01},
+    // 模式 12（261130-2）：新配方升級模型
+    {12, "261130-2", 0x1CC26FE3u, {25.008, 26.883, 26.326}, 24.806, 24.6, 22.8, 22.2, 22.5, 0.025},
     // 模式 13：幀和模式 11 相同，模型的每一層加寬一倍。量到的：收發鏈 29.0、29.0 dB，衰落谷底 28.3 dB，剪影 30.6 dB、0.0%
     {13, "261122-4", 0x8D00009Au, {29.539, 30.796, 30.963}, 28.858, 29.0, 27.1, 26.6, 28.7, 0.01},
     // 模式 14：每張 0.667 秒、14 個通道，加寬的模型。量到的：收發鏈 22.1、22.6 dB，衰落谷底 22.4 dB，剪影 23.9 dB、0.6%
@@ -61,7 +61,7 @@ const ModelCase kCases[] = {
     // 它的模型只照 10 dB 以上訓練，訊號弱、有衰落時比模式 11 差得多：剪影那一項是在 0–5 dB 的差通道量的。
     // 量到的：收發鏈 27.1、27.1 dB，衰落谷底 26.1 dB，剪影 26.4 dB、1.2%
     {15, "261125-3", 0x2EC0E238u, {27.064, 29.290, 28.771}, 26.996, 27.1, 25.2, 24.4, 24.5, 0.025},
-    // 模式 5、6、7：FM 用的大畫面，幀裡沒有散佈導頻（結尾多一個參考符號）。這種幀只給通道不變的 FM 用，
+    // 模式 2、5、6、7：FM 用的大畫面／高畫質畫面，幀裡沒有散佈導頻（結尾多一個參考符號）。這種幀只給通道不變的 FM 用，
     // 所以收發鏈不過差通道、也不做剪影過差通道那一項（那兩欄是 0）；白雜訊 10 dB 照樣要過。
     // 模式 5 用的模型和模式 15 相同。量到的：收發鏈（白雜訊 10 dB）27.1 dB，衰落谷底 26.1 dB
     {5, "261125-3", 0x2EC0E238u, {27.064, 29.290, 28.771}, 26.996, 27.1, 0.0, 24.4, 0.0, 0.0},
@@ -69,6 +69,8 @@ const ModelCase kCases[] = {
     {6, "261126-2", 0x62F8C6B0u, {28.333, 30.458, 30.140}, 28.106, 28.3, 0.0, 25.4, 0.0, 0.0},
     // 模式 7：36 個通道。量到的：收發鏈 29.9 dB，衰落谷底 28.6 dB
     {7, "261126-1", 0xB33D1DA6u, {30.381, 32.535, 32.239}, 29.907, 29.9, 0.0, 26.9, 0.0, 0.0},
+    // 模式 2：畫面 288×216 的高畫質 FM 模式，16 個通道（15552 個實數，每張 4.43 秒）
+    {2, "261130-9", 0xE31E93DFu, {30.665, 33.370, 32.537}, 30.376, 30.2, 0.0, 26.5, 0.0, 0.0},
     // 模式 3、4：同一種幀裡快的兩個，用的是加寬的模型（也只照 10 dB 以上訓練）。
     // 模式 3：畫面 96×72、16 個通道，每張 0.667 秒。量到的：收發鏈（白雜訊 10 dB）23.8 dB，衰落谷底 23.5 dB
     {3, "261126-4", 0x93C57342u, {24.685, 26.200, 25.538}, 23.932, 23.8, 0.0, 21.8, 0.0, 0.0},
@@ -180,7 +182,8 @@ void test_loader(const ModelCase& model, const std::vector<std::uint8_t>& file) 
     }
     // 換成另一個合理的大小：讀得進來（網路只有卷積），但實數個數變了，就不是給這個模式用的；識別碼也不一樣
     {
-        const bool big = mode.image_width != kImageWidth;
+        const int scale = mode.image_width / kImageWidth;
+        const bool big = scale > 1;
         const std::uint32_t size = big ? 0u : (std::uint32_t{192} << 16 | 144u);
         std::vector<std::uint8_t> other = file;
         for (int i = 0; i < 4; ++i) other[28 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(size >> (8 * i));
@@ -190,7 +193,7 @@ void test_loader(const ModelCase& model, const std::vector<std::uint8_t>& file) 
         if (resized != nullptr) {
             CHECK_EQ(resized->image_width(), big ? kImageWidth : 192);
             CHECK_EQ(resized->image_height(), big ? kImageHeight : 144);
-            CHECK_EQ(resized->value_count() * (big ? 4 : 1), codec->value_count() * (big ? 1 : 4));
+            CHECK_EQ(resized->value_count() * (big ? scale * scale : 1), codec->value_count() * (big ? 1 : 4));
             CHECK(resized->model_id() != codec->model_id());
             for (const Mode& any : kModes) CHECK(!learned_model_fits(any, *resized));
         }
@@ -370,10 +373,11 @@ void test_round_trip(const ModelCase& model, const LearnedCodec& codec) {
 void test_frame(const ModelCase& model, const LearnedCodec& codec) {
     const Mode& mode = *find_mode(model.mode_id);
     CHECK(learned_model_fits(mode, codec));
-    // 只合「實數個數、寬度與畫面大小」都相同的模式：自己，以及和它共用模型的那一個（模式 5 與 15）
+    // 只合「組數、實數個數、寬度與畫面大小」都相同的模式：自己，以及和它共用模型的那一個（模式 5 與 15）
     auto shares_model = [&](const Mode& other) {
-        return other.learned_values == mode.learned_values && other.learned_width == mode.learned_width &&
-               other.image_width == mode.image_width && other.image_height == mode.image_height;
+        return other.groups == mode.groups && other.learned_values == mode.learned_values &&
+               other.learned_width == mode.learned_width && other.image_width == mode.image_width &&
+               other.image_height == mode.image_height;
     };
     for (const Mode& other : kModes) {
         CHECK_EQ(learned_model_fits(other, codec), shares_model(other));
@@ -1035,8 +1039,9 @@ void test_hq_codec(const Mode& mode, const char* model_name, std::uint32_t crc, 
 }  // namespace
 
 int main() {
-    test_hq_codec(kHqMode, "261128-1", 0x20FB1582u, 3);
-    test_hq_codec(kHq10sMode, "261129-1", 0x7DE331E2u, 1);
+    test_hq_codec(kHqMode, "261130-8", 0x93A9016Eu, 3);
+    test_hq_codec(kHq10sMode, "261130-7", 0x225BC9CCu, 1);
+    test_hq_codec(kHq5sMode, "261130-6", 0x0A7C0403u, 1);
     std::vector<std::shared_ptr<const LearnedCodec>> models;
     std::vector<std::vector<std::uint8_t>> files;
     for (const ModelCase& model : kCases) {

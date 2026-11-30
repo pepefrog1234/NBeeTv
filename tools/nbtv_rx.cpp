@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
                             f.header_ok ? "true" : "false", f.header_ok ? json_string(f.callsign).c_str() : "null", f.sequence,
                             json_number(f.snr_db, "%.2f").c_str(), json_number(f.freq_offset_hz, "%.2f").c_str(),
                             f.model_missing ? "true" : "false", f.image_width, f.image_height);
-                if (f.mode_id == 9 || f.mode_id == 10) std::printf(",\"hq_groups\":%d,\"hq_received\":%d", f.hq_groups, f.hq_received);
+                if (f.mode_id == 8 || f.mode_id == 9 || f.mode_id == 10) std::printf(",\"hq_groups\":%d,\"hq_received\":%d", f.hq_groups, f.hq_received);
                 std::printf("}\n");
                 std::fflush(stdout);
             } else {
