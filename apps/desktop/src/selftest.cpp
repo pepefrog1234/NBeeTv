@@ -388,13 +388,13 @@ void test_models(Check& c) {
     c.expect(missing.empty() && static_cast<int>(modes::all().size()) == nbtv_mode_count(),
              "核心的模式表有 " + std::to_string(nbtv_mode_count()) + " 個模式，這裡有模型的是 " + joined(ids_of(modes::all())) + "；沒有模型的：" + joined(missing) +
                  "（權重檔要在 models/ 裡，哪個模式用哪一份寫在 tools/model_file.hpp）");
-    for (const int id : {11, 12, 13, 14, 9, 10, 15, 3, 4, 5, 6, 7}) c.expect(modes::find(id) != nullptr, "少了模式 " + std::to_string(id));
+    for (const int id : {11, 12, 13, 14, 8, 9, 10, 15, 2, 3, 4, 5, 6, 7}) c.expect(modes::find(id) != nullptr, "少了模式 " + std::to_string(id));
     c.expect(modes::default_id() == 11, "預設是模式 11");
-    // 選單的順序與分組：只看現在這十個模式之間的先後與各自在哪一組。之後模式表多了別的模式，夾在裡面不影響這幾條
+    // 選單的順序與分組：只看現在這十四個模式之間的先後與各自在哪一組。之後模式表多了別的模式，夾在裡面不影響這幾條
     const auto known = [&ids_of](const std::vector<ModeInfo>& list) {
         std::vector<int> ids;
         for (const int id : ids_of(list)) {
-            for (const int wanted : {11, 12, 13, 14, 9, 10, 15, 3, 4, 5, 6, 7}) {
+            for (const int wanted : {11, 12, 13, 14, 8, 9, 10, 15, 2, 3, 4, 5, 6, 7}) {
                 if (id == wanted) ids.push_back(id);
             }
         }
