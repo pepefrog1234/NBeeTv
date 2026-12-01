@@ -109,6 +109,7 @@ private:
     void draw_settings();
     void draw_update_offer(float width, float height);
     void draw_ptt_warning(const Rect& rect);
+    float draw_models_missing(const Rect& rect);
     void draw_snr_badge(ImDrawList* dl, float x, float y, const App::ReceivedFrame& frame, float size, bool compact) const;
 
     // 開檔、存檔

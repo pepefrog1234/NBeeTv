@@ -17,11 +17,13 @@ Official releases include the image models and the RADE voice codecs. Choose the
 | Platform | Package name ends in | Getting started |
 | --- | --- | --- |
 | macOS 14 or later | `-macos-arm64-app.zip` or `-macos-x86_64-app.zip` | Unzip the Apple-notarized `NBTV.app` and drag it to Applications. |
-| Windows 10/11 x64 or Windows 11 Arm64 | `-windows-x86_64.zip` or `-windows-arm64.zip` | Unzip and open `nbtv-gui.exe`. Keep the `models/` folder next to it. The package includes the command-line tools and FFmpeg. |
+| Windows 10/11 x64 or Windows 11 Arm64 | `-windows-x86_64.zip` or `-windows-arm64.zip` | Extract the whole ZIP first, then open the extracted `nbtv-gui.exe` (do not run it from inside the ZIP file). Keep the `models/` folder next to it. The package includes the command-line tools and FFmpeg. |
 | Linux x86_64 or arm64 | `-linux-x86_64.tar.gz` or `-linux-arm64.tar.gz` | Extract and run `./nbtv-gui`. Keep the `models/` folder next to it. The GUI requires glibc 2.35 or later. Install FFmpeg to read and write video. |
 | macOS 11 or later, command-line tools only | `-macos-arm64.tar.gz` or `-macos-x86_64.tar.gz` | Extract and run the tools in Terminal. |
 
 If you’re upgrading from v0.3.1, download the new version manually once. Starting with v0.4.0, the desktop app offers to update when a new stable release is available. With your approval, it downloads the update, verifies its SHA-256 checksum and waits until the station is idle before restarting.
+
+If the mode menu in the Windows or Linux desktop app will not open and reads “No modes available”, the `models/` folder is not next to the program. Extract the whole downloaded archive and start the app from the extracted folder.
 
 ## Your first reception and transmission
 

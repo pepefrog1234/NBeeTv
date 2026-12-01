@@ -163,6 +163,9 @@ std::vector<int> without_model();
 const ModeInfo* find(int id);
 /// 沒有選過（或原本選的模式已經不存在）時用的模式：模式 11；沒有它的模型的話，用手上有的第一個。
 int default_id();
+/// 權重檔原本該在的資料夾：執行檔旁邊的 models（給人看的寫法，Windows 上是反斜線）。
+/// 一個模式都沒有的時候（all() 是空的）介面用它告訴使用者去哪裡看——最常見的原因是下載的壓縮檔沒有整個解開。
+std::string model_folder();
 }  // namespace modes
 
 /// 接收機交出來的一幀。

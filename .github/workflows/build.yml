@@ -395,6 +395,12 @@ jobs:
       # Linux 的包不附 ffmpeg，用的是機器上 apt 裝的。
       # 「同時送語音」那一項也不准略過：編解碼器要真的編進去了，發射、接收、開關都走一遍。
       # 視窗程式在 Windows 上沒有主控台可以印字，所以結果一律另外寫進檔案（--report）再印出來。
+      #   4. 有人回報「開不起來」的時候靠得住的幾件事：
+      #      - 沒有給 --report 時，啟動的經過要寫進設定檔旁邊的紀錄檔；
+      #      - 啟動到一半出錯（NBTV_FAIL_AT 是故意出錯的開關）：要留下原因、照結束碼回報，不能卡住；
+      #        Windows 上連「當掉」也要記下代碼與位置；
+      #      - 只把 nbtv-gui 拿出來、旁邊沒有 models/（下載的壓縮檔沒有整個解開，最常見的錯誤用法）：
+      #        要開得起來，畫面上要說清楚少了什麼（自我測試的 ui-no-models 那一項，這裡不准略過）。
       - name: 解開下載包，跑桌面 app 的檢查
         run: |
           work="$RUNNER_TEMP/桌面 gui"
@@ -461,6 +467,35 @@ jobs:
           run live $window "$gui" --settings "$work/settings.txt" --quit-after 5
           grep -q "畫了" live.log
           test -s "$work/settings.txt"
+          # 沒有給 --report：啟動的經過寫進設定檔旁邊的紀錄檔
+          timeout 120 $window "$gui" --settings "$work/log-check.txt" --quit-after 3
+          cat "$work/log-check.txt.log"
+          grep -q "啟動完成" "$work/log-check.txt.log"
+          grep -q "畫了" "$work/log-check.txt.log"
+          # 啟動到一半出錯：留下原因、回報失敗、不卡住
+          if NBTV_FAIL_AT=window timeout 120 $window "$gui" --settings "$work/fail-check.txt" --quit-after 3; then
+            echo "::error::故意出錯的那一次沒有回報失敗"
+            exit 1
+          fi
+          cat "$work/fail-check.txt.log"
+          grep -q "出錯，無法繼續：" "$work/fail-check.txt.log"
+          grep -q "NBTV_FAIL_AT window" "$work/fail-check.txt.log" || echo "::warning::紀錄檔裡沒有例外的內容（只知道出了錯）"
+          if [ "$RUNNER_OS" = Windows ]; then
+            if NBTV_FAIL_AT=crash:window timeout 120 "$gui" --settings "$work/crash-check.txt" --quit-after 3; then
+              echo "::error::故意當掉的那一次沒有回報失敗"
+              exit 1
+            fi
+            cat "$work/crash-check.txt.log"
+            grep -q "出錯，無法繼續：0xC000001D @ " "$work/crash-check.txt.log"
+          fi
+          # 只有執行檔、旁邊沒有 models/（專案的 models/ 這時候也藏起來了）：開得起來，畫面上說清楚
+          alone="$work/只有執行檔"
+          mkdir -p "$alone"
+          cp "$gui" "$alone/"
+          NBTV_SELFTEST_REQUIRE=no-models run alone-selftest "$alone/nbtv-gui$exe" --selftest --only ui-no-models --work "$work/alone-selftest"
+          run alone timeout 120 $window "$alone/nbtv-gui$exe" --settings "$work/alone-settings.txt" --quit-after 3
+          grep -q "找不到任何模型的權重檔" alone.log
+          grep -q "畫了" alone.log
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}

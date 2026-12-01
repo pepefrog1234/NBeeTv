@@ -7,6 +7,8 @@
 // 可以一起用的：
 //   --settings 檔案      設定存在這個檔案（預設在系統給這個 app 的設定目錄裡）
 //   --report 檔案        --selftest、--snapshot 印的內容也寫一份進這個檔案
+//                        開視窗時沒有給的話，啟動的經過會寫進設定檔旁邊的 nbtv-gui.log（每次啟動從頭寫），
+//                        有人回報「開不起來」的時候請他附上這個檔案
 //   --quit-after 秒數    開視窗之後過這麼久自己結束（檢查「開得起來」用）
 // 給自己用的：
 //   nbtv-gui --ptt-watchdog 連接埠 行程   見 ptt.cpp 的 HamlibPTT
@@ -20,9 +22,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <exception>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -173,15 +179,160 @@ bool SDLCALL expose_watch(void* userdata, SDL_Event* event) {
     return true;
 }
 
+/// 開視窗的時候啟動的經過寫進紀錄檔（見 default_log_path）：每一步開始之前先寫一行，前面是啟動到現在過了幾秒。
+/// 卡在哪一步、哪一步特別久，看最後幾行就知道。
+/// step 是這一步的代號（video、models、audio、camera、settings、window、ui、start）。開發與 CI 用：環境變數 NBTV_FAIL_AT
+/// 設成某個代號，啟動到那一步時故意丟出例外；Windows 上寫成「crash:代號」是故意當掉。用來檢查「出了錯會留下紀錄、不會卡住」。
+void stage(const std::string& text, const char* step = nullptr) {
+    static const double started = uptime_seconds();
+    char stamp[32];
+    std::snprintf(stamp, sizeof stamp, "[%7.2f] ", uptime_seconds() - started);
+    log::line(stamp + text);
+    const char* fail = std::getenv("NBTV_FAIL_AT");
+    if (step == nullptr || fail == nullptr) return;
+    if (std::string(fail) == step) throw std::runtime_error(std::string("NBTV_FAIL_AT ") + step);
+#if defined(_WIN32)
+    if (std::string(fail) == std::string("crash:") + step) {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);   // 故意的：不要跳系統的「已停止運作」
+        RaiseException(EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+    }
+#endif
+}
+
+/// 已經開始碰音訊裝置與 PTT 了。之後出了錯只寫紀錄檔、不再跳訊息：訊息開著的時候行程還活著，
+/// 序列埠也還開著——萬一 PTT 正按著，電台會一直發射到有人按掉那個訊息為止。
+bool devices_started = false;
+/// 自動檢查（--quit-after）：沒有人按訊息，出了錯只寫紀錄檔、照結束碼回報，不能停在訊息上。
+bool unattended = false;
+
+/// 程式出了它自己處理不了的錯（沒有人接的例外、當掉）：寫進紀錄檔；還沒碰裝置的話再跳一個訊息說一聲。
+/// 不然視窗只是突然不見（或根本沒出現），回報的人說不出發生了什麼事。
+void report_crash(const std::string& what) {
+    log::line("nbtv-gui：出錯，無法繼續：" + what);
+    if (devices_started || unattended) return;
+    std::string text = LF("程式發生錯誤，無法繼續：%@", {what});
+    if (!log::report_path().empty()) text += "\n\n" + LF("紀錄檔：%@", {log::report_path()});
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, window_title().c_str(), text.c_str(), nullptr);
+}
+
+#if defined(_WIN32)
+/// Windows 的版本（紀錄檔用）：登錄檔裡的名稱與組建編號，例如「Windows 10 Pro，組建 19045.5247（22H2）」。
+/// Windows 11 在這裡的名稱也寫 Windows 10，要看組建編號（22000 以上是 11）。查不到時是空字串。
+std::string windows_build() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", 0, KEY_READ, &key) != ERROR_SUCCESS) return {};
+    const auto text = [&](const wchar_t* name) -> std::string {
+        wchar_t value[128] = {};
+        DWORD size = sizeof value - sizeof(wchar_t), type = 0;
+        if (RegQueryValueExW(key, name, nullptr, &type, reinterpret_cast<LPBYTE>(value), &size) != ERROR_SUCCESS || type != REG_SZ) return {};
+        char utf8[400] = {};
+        WideCharToMultiByte(CP_UTF8, 0, value, -1, utf8, static_cast<int>(sizeof utf8) - 1, nullptr, nullptr);
+        return utf8;
+    };
+    std::string result = text(L"ProductName");
+    const std::string build = text(L"CurrentBuildNumber"), display = text(L"DisplayVersion");
+    if (!build.empty()) result += "，組建 " + build;
+    DWORD revision = 0, size = sizeof revision, type = 0;
+    if (RegQueryValueExW(key, L"UBR", nullptr, &type, reinterpret_cast<LPBYTE>(&revision), &size) == ERROR_SUCCESS && type == REG_DWORD) result += "." + std::to_string(revision);
+    if (!display.empty()) result += "（" + display + "）";
+    RegCloseKey(key);
+    return result;
+}
+
+/// 當掉了（存取到不該碰的記憶體、這顆處理器沒有的指令…）：把例外的代碼與發生在哪個模組的哪裡寫進紀錄檔，
+/// 再交回給原來的處理方式。沒有人接的 C++ 例外在 Windows 上也先到這裡（代碼 0xE06D7363）：只記一行，
+/// 接下來 C 執行階段會呼叫 std::terminate，主執行緒上由 on_terminate 把例外的內容寫出來
+/// （Windows 上 std::set_terminate 每條執行緒各管各的，別的執行緒丟出來的就只有這一行）。
+LPTOP_LEVEL_EXCEPTION_FILTER previous_crash_filter = nullptr;
+LONG WINAPI crash_filter(EXCEPTION_POINTERS* info) {
+    static LONG entered = 0;
+    if (InterlockedExchange(&entered, 1) == 0 && info != nullptr && info->ExceptionRecord != nullptr) {
+        const void* address = info->ExceptionRecord->ExceptionAddress;
+        const DWORD code = info->ExceptionRecord->ExceptionCode;
+        HMODULE module = nullptr;
+        char name[MAX_PATH] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(address), &module) && module != nullptr)
+            GetModuleFileNameA(module, name, sizeof name);
+        const char* file = std::strrchr(name, '\\');
+        char text[MAX_PATH + 96];
+        std::snprintf(text, sizeof text, "0x%08lX @ %s+0x%llX", static_cast<unsigned long>(code), file != nullptr ? file + 1 : name,
+                      static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(address) - reinterpret_cast<std::uintptr_t>(module)));
+        if (code == 0xE06D7363) {
+            log::line(std::string("nbtv-gui：沒有人接的 C++ 例外：") + text);
+            InterlockedExchange(&entered, 0);
+        } else {
+            report_crash(text);
+        }
+    }
+    return previous_crash_filter != nullptr ? previous_crash_filter(info) : EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
+/// 沒有人接的例外：寫進紀錄檔（還沒碰裝置的話跳訊息），然後立刻結束。
+/// 不用 try/catch 包住整個 run_window 來接：例外一路往外丟的時候會先把 App 解構、等各條執行緒收尾，
+/// 萬一卡在那裡，行程還活著、序列埠還開著，PTT 就一直按著。這裡不解構任何東西，行程一結束系統就把埠關掉。
+[[noreturn]] void on_terminate() {
+    std::string what = "std::terminate";
+    if (const std::exception_ptr error = std::current_exception()) {
+        try {
+            std::rethrow_exception(error);
+        } catch (const std::exception& e) {
+            what = e.what();
+        } catch (...) {
+            what = "unknown exception";
+        }
+    }
+    report_crash(what);
+    std::_Exit(1);
+}
+
+/// 紀錄檔的開頭：哪一版、什麼系統、這台電腦的處理器與記憶體、畫面的編解碼用哪一種寫法、執行檔在哪裡。
+void log_environment() {
+    stage(std::string("nbtv-gui ") + nbtv_version_string() + "，" + SDL_GetPlatform() + "，" + std::to_string(SDL_GetNumLogicalCPUCores()) + " 個處理器核心，記憶體 " +
+          std::to_string(SDL_GetSystemRAM()) + " MB，畫面的編解碼：" + nbtv_inference_kernel() + "（最多 " + std::to_string(nbtv_inference_threads()) + " 條執行緒）");
+#if defined(_WIN32)
+    if (const std::string build = windows_build(); !build.empty()) stage(build);
+#endif
+    stage("執行檔在 " + nbtv::tools::program_dir());
+}
+
+/// 開視窗時、沒有用 --report 指定的話，啟動的經過寫到哪裡：設定檔旁邊的 nbtv-gui.log
+/// （用 --settings 指定了別的設定檔時是「那個檔名.log」，兩個同時開著的不會寫到同一個檔案）。查不出設定目錄時是空字串。
+std::string default_log_path(const Options& options) {
+    if (!options.settings_path.empty()) return options.settings_path + ".log";
+    std::string path;
+    if (char* folder = SDL_GetPrefPath("NBeeTv", "nbtv-gui")) {
+        path = std::string(folder) + "nbtv-gui.log";
+        SDL_free(folder);
+    }
+    return path;
+}
+
 int fatal(const std::string& text) {
     log::line("nbtv-gui：" + text);
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, window_title().c_str(), text.c_str(), nullptr);
+    if (unattended) return 1;
+    std::string shown = text;
+    if (!log::report_path().empty()) shown += "\n\n" + LF("紀錄檔：%@", {log::report_path()});
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, window_title().c_str(), shown.c_str(), nullptr);
     return 1;
 }
 
 int run_window(const Options& options, bool check_updates, std::string& restart_version) {
     SDL_SetAppMetadata("NBeeTV", nbtv_version_string(), "tw.yakumo.nbeetv");
+    // 視窗還沒開之前就可能要跳訊息（開不起來、找不到模型）：先照系統的語言，等設定讀進來再照設定的
+    i18n::use(options.language.empty() ? i18n::system_language() : options.language);
+    stage("啟動視訊", "video");
     if (!SDL_Init(SDL_INIT_VIDEO)) return fatal(std::string("SDL_Init: ") + SDL_GetError());
+
+    // 權重檔：全部載進來（第一次用到的時候才載，這裡先做，花多久看得出來）。一個都找不到的話收發都不能用，
+    // 最常見的原因是下載的壓縮檔沒有整個解開——只把執行檔拿出來，或直接從壓縮檔裡面開啟
+    stage("載入模型（" + modes::model_folder() + "）", "models");
+    {
+        std::string found, missing;
+        for (const ModeInfo& mode : modes::all()) found += (found.empty() ? "" : "、") + std::to_string(mode.id);
+        for (const int id : modes::without_model()) missing += (missing.empty() ? "" : "、") + std::to_string(id);
+        stage(modes::all().empty() ? "找不到任何模型的權重檔：不能收發" : "有模型的模式：" + found + (missing.empty() ? "" : "；沒有模型的模式：" + missing));
+    }
 
     Loop loop;
     loop.options = options;
@@ -195,7 +346,9 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
         loop.app->settings.language = options.language;
     } else {
         // 音訊或鏡頭的子系統起不來，視窗還是要開：問題寫在底列
+        stage("啟動音訊", "audio");
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) audio_problem = SDL_GetError();
+        stage("啟動鏡頭", "camera");
         if (!SDL_InitSubSystem(SDL_INIT_CAMERA)) log::line(std::string("nbtv-gui：鏡頭的子系統起不來：") + SDL_GetError());
         std::string path = options.settings_path;
         if (path.empty()) {
@@ -204,11 +357,13 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
                 SDL_free(folder);
             }
         }
+        stage("讀設定（" + path + "）", "settings");
         Settings settings = Settings::load(path);
         if (!options.language.empty()) settings.language = options.language;
         loop.app = std::make_unique<App>(std::move(settings), true);
     }
     App& app = *loop.app;
+    stage("開視窗", "window");
 
     // 視窗：預設 1280×840（放大倍率照主要的螢幕），不超過螢幕可以用的範圍
     const SDL_DisplayID display = SDL_GetPrimaryDisplay();
@@ -230,6 +385,7 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
     loop.scale = window_scale(loop.window);
     SDL_SetWindowMinimumSize(loop.window, std::min(width, static_cast<int>(1040 * loop.scale)), std::min(height, static_cast<int>(700 * loop.scale)));
 
+    stage("準備介面與字型", "ui");
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui_ImplSDL3_InitForSDLRenderer(loop.window, loop.renderer);
@@ -251,9 +407,20 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
     // devices, so a slow child whose launch timed out cannot interrupt the fallback GUI.
     const bool can_start = options.update_handoff.empty() || updates::acknowledge(options.update_handoff);
     if (can_start) {
+        devices_started = !options.demo;
+        stage("開始接收（開音訊裝置）", "start");
         app.start();
         if (!audio_problem.empty()) app.notice = LF("音訊的子系統起不來：%@", {audio_problem});
         SDL_ShowWindow(loop.window);
+        // 找不到模型：視窗裡有一條說明（UI::draw_models_missing），另外跳一個訊息——模式鈕是灰的、按不開，
+        // 不講清楚的話看起來像是程式壞了。自動檢查（--quit-after）時不跳，沒有人按
+        if (modes::all().empty() && !options.demo && !options.quit_after) {
+            loop.step();   // 先畫一格：訊息後面的視窗不是空白的
+            const std::string text = L("找不到模型的權重檔") + "\n\n" +
+                                     L("這個程式要和 models 資料夾放在一起才能收發。請把下載的壓縮檔整個解開（不要直接從壓縮檔裡面開啟），再從解開的資料夾開啟 nbtv-gui。") + "\n\n" +
+                                     LF("找過的位置：%@", {modes::model_folder()});
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, window_title().c_str(), text.c_str(), loop.window);
+        }
     } else {
         loop.running = false;
     }
@@ -262,6 +429,7 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
     if (loop.running && check_updates) update->start(nbtv_version_string());
     loop.started = uptime_seconds();
     loop.last_input = loop.started;
+    stage("啟動完成");
     log::line(std::string("nbtv-gui：視窗 ") + std::to_string(width) + "×" + std::to_string(height) + "，放大 " + std::to_string(loop.scale) + "，繪圖 " +
               (SDL_GetRendererName(loop.renderer) != nullptr ? SDL_GetRendererName(loop.renderer) : "?") + "，音訊 " +
               (SDL_GetCurrentAudioDriver() != nullptr ? SDL_GetCurrentAudioDriver() : "（沒有）") + "，語言 " + i18n::language());
@@ -445,17 +613,34 @@ int main(int argc, char** argv) {
     case Options::Mode::window:
         break;
     }
+    // 開視窗：沒有指定 --report 的話，啟動的經過寫進設定檔旁邊的紀錄檔，每次啟動從頭寫
+    // （由舊版交接過來的那一份接著寫：前面是舊版把它叫起來的經過）
+    if (log::report_path().empty()) {
+        log::report_path() = default_log_path(options);
+        if (!log::report_path().empty() && options.update_handoff.empty()) SDL_RemovePath(log::report_path().c_str());
+    }
+    unattended = options.quit_after.has_value();
+    std::set_terminate(on_terminate);
+#if defined(_WIN32)
+    previous_crash_filter = SetUnhandledExceptionFilter(crash_filter);
+#endif
+    log_environment();
     const bool check_updates = !options.demo && !options.quit_after && !nbtvgui::updates::platform().empty();
     std::vector<std::string> forwarded = args;
     if (!options.update_handoff.empty()) {
         const auto flag = std::find(forwarded.begin(), forwarded.end(), "--update-handoff");
         if (flag != forwarded.end() && flag + 1 != forwarded.end()) forwarded.erase(flag, flag + 2);
-    } else if (check_updates && nbtvgui::updates::redirect(forwarded)) {
-        return 0;
+    } else if (check_updates) {
+        stage("看有沒有已經裝好的新版");
+        if (nbtvgui::updates::redirect(forwarded)) {
+            stage("交給已經裝好的新版，這一份結束");
+            return 0;
+        }
     }
     std::string restart;
     const int result = run_window(options, check_updates, restart);
     if (result || restart.empty() || nbtvgui::updates::activate(restart, forwarded)) return result;
+    devices_started = false;   // 上面那一次已經收乾淨了
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, nbtvgui::L("軟體更新").c_str(), nbtvgui::L("新版未能啟動，將繼續使用原本的版本。").c_str(), nullptr);
     options.update_handoff.clear();
     return run_window(options, false, restart);

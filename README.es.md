@@ -17,11 +17,13 @@ La versión oficial incluye los modelos de imagen y el códec de voz RADE. Elige
 | Plataforma | Terminación del nombre del archivo | Cómo empezar |
 | --- | --- | --- |
 | macOS 14 o posterior | `-macos-arm64-app.zip` o `-macos-x86_64-app.zip` | Descomprime el archivo y arrastra `NBTV.app` a Aplicaciones. La aplicación está notarizada por Apple. |
-| Windows 10/11 x64 o Windows 11 Arm64 | `-windows-x86_64.zip` o `-windows-arm64.zip` | Descomprime el archivo y abre `nbtv-gui.exe`. Deja `models/` junto al ejecutable. Se incluyen las herramientas de línea de comandos y FFmpeg. |
+| Windows 10/11 x64 o Windows 11 Arm64 | `-windows-x86_64.zip` o `-windows-arm64.zip` | Extrae primero todo el ZIP y abre el `nbtv-gui.exe` extraído (no lo abras desde dentro del archivo ZIP). Deja `models/` junto al ejecutable. Se incluyen las herramientas de línea de comandos y FFmpeg. |
 | Linux x86_64 o arm64 | `-linux-x86_64.tar.gz` o `-linux-arm64.tar.gz` | Descomprime el archivo y ejecuta `./nbtv-gui`. Deja `models/` junto al ejecutable. La interfaz gráfica requiere glibc 2.35 o posterior. Para leer o escribir vídeos, instala FFmpeg. |
 | macOS 11 o posterior, solo línea de comandos | `-macos-arm64.tar.gz` o `-macos-x86_64.tar.gz` | Descomprime el archivo y ejecuta las herramientas desde Terminal. |
 
 Para actualizar desde v0.3.1, descarga el paquete manualmente una vez. A partir de v0.4.0, la aplicación avisa cuando hay una nueva versión oficial. Si aceptas, la descarga, comprueba su SHA-256 y espera a que termine la recepción o transmisión en curso antes de reiniciarse.
+
+Si el menú de modos de la aplicación de escritorio para Windows o Linux no se abre y muestra «No hay modos disponibles», falta la carpeta `models/` junto al programa. Extrae por completo el archivo descargado y abre la aplicación desde la carpeta extraída.
 
 ## Primera recepción y transmisión
 

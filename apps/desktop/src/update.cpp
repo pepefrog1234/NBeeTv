@@ -150,7 +150,27 @@ std::string checked(std::vector<std::string> args, const fs::path& work, std::st
     auto* output = SDL_IOFromFile(utf8(log).c_str(), "wb");
     if (!output)
         throw std::runtime_error("Cannot write updater cache");
+#ifdef _WIN32
+    // curl、tar、certutil 是主控台程式：從視窗程式照一般的方式啟動，每一個都會跳出一個黑色的主控台視窗
+    // （每次啟動檢查更新時閃一下，下載安裝時閃好幾下）。用「背景」的方式啟動就不會跳。
+    // 但 SDL 對背景行程一律回報結束碼 0，所以自己另外開一個把手問真正的結束碼（SDL 手上的把手還在，行程編號不會被別人拿去用）；
+    // 問不到就當作失敗，不把沒做完的下載、解包當成做完了。
+    auto* child = spawn(args, output, true);
+    struct Handle {
+        HANDLE value = nullptr;
+        ~Handle() {
+            if (value)
+                CloseHandle(value);
+        }
+    } process;
+    if (child) {
+        const auto pid = SDL_GetNumberProperty(SDL_GetProcessProperties(child), SDL_PROP_PROCESS_PID_NUMBER, 0);
+        if (pid > 0)
+            process.value = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    }
+#else
     auto* child = spawn(args, output, false);
+#endif
     SDL_CloseIO(output);
     if (!child)
         throw std::runtime_error("Cannot start: " + args.front());
@@ -165,6 +185,10 @@ std::string checked(std::vector<std::string> args, const fs::path& work, std::st
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+#ifdef _WIN32
+    DWORD code = 0;
+    status = process.value && GetExitCodeProcess(process.value, &code) ? static_cast<int>(code) : -1;
+#endif
     SDL_DestroyProcess(child);
     if (status != 0)
         throw std::runtime_error(utf8(native_path(args.front()).filename()) + " (exit " + std::to_string(status) + ")");

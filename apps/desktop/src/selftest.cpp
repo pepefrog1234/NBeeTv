@@ -3247,6 +3247,134 @@ void test_ui_pictures(Check& c) {
     }
 }
 
+/// Windows 與 X11 上視窗的座標就是像素，高解析度的螢幕靠「放大倍率」把整個介面放大（筆電預設常是 125%、150%）；
+/// macOS 與 CI 的機器都是 1 倍，其他的介面測試也都是 1 倍。這一項照幾種常見的螢幕與倍率算出 app 真的會開多大的視窗，
+/// 在那個大小、那個倍率下用滑鼠把最基本的事走一遍：按模式的鈕、選單要開在視窗裡、每個模式都捲得到也選得到、設定開得起來。
+void test_ui_scale(Check& c) {
+    const std::string original = i18n::language();
+    struct Display {
+        int width, height;      // 螢幕的像素
+        float scale;            // 系統的放大倍率
+        const char* what;
+        const char* language;
+        bool every_mode;        // 每一個模式都選一次（其他的只選選單裡最前面、中間、最後面的三個）
+    };
+    // 工作列高 40 點；視窗開多大照 main.cpp：預設 1280×840 點，最多到「螢幕可用的範圍減 16、減 48」。
+    // 西班牙文的句子最長；第一個是換算回「點」之後最矮的視窗（1080×536），每一個模式都選一次
+    const Display displays[] = {
+        {1366, 768, 1.25f, "1366×768、125%", "es", true},
+        {1920, 1080, 1.5f, "1920×1080、150%", "es", false},
+        {1024, 768, 1.0f, "1024×768、100%", "es", false},
+        {1920, 1200, 1.75f, "1920×1200、175%", "es", false},
+        {1920, 1080, 1.5f, "1920×1080、150%", "zh-Hant", false},
+    };
+    const std::unique_ptr<App> app = snapshot::make_receiving_app(true);
+    const std::vector<ModeInfo> order = modes::menu_order();
+    for (const Display& display : displays) {
+        const std::string language = display.language;
+        i18n::use(language);
+        const int usable_h = display.height - static_cast<int>(std::lround(40 * display.scale));
+        const int width = std::min(static_cast<int>(std::lround(1280 * display.scale)), display.width - 16);
+        const int height = std::min(static_cast<int>(std::lround(840 * display.scale)), usable_h - 48);
+        const std::string where = language + "、" + display.what + "（視窗 " + std::to_string(width) + "×" + std::to_string(height) + "）";
+        OffscreenUI screen(*app, width, height, 1.0f);
+        if (!screen.ok()) return c.expect(false, "離屏繪圖起不來：" + screen.error());
+        screen.ui().set_scale(display.scale);
+        screen.frames(3);
+        const auto inside = [&](const std::string& id) {
+            const auto rect = screen.ui().rect_of(id);
+            return rect && rect->x >= 0 && rect->y >= 0 && rect->x + rect->w <= width + 0.5f && rect->y + rect->h <= height + 0.5f;
+        };
+        c.expect(inside("##mode") && inside("##transmit") && inside("##settings"), where + "：模式的鈕、發射鈕或設定鈕不在視窗裡");
+        // 按模式的鈕打開選單，用滾輪捲到那一列，按下去，選到的要是它
+        for (std::size_t index = 0; index < order.size(); ++index) {
+            if (!display.every_mode && index != 0 && index != order.size() / 2 && index + 1 != order.size()) continue;
+            const ModeInfo& mode = order[index];
+            const std::string row_id = "##moderow/" + std::to_string(mode.id);
+            if (!screen.click("##mode")) {
+                c.expect(false, where + "：畫面上沒有模式的鈕");
+                break;
+            }
+            screen.frames(3);
+            const auto view = screen.ui().rect_of("##modeview");
+            if (!view) {
+                c.expect(false, where + "：按了模式的鈕，選單沒有打開");
+                keep_screen(screen, "scale-menu-closed-" + std::to_string(width) + "x" + std::to_string(height));
+                break;
+            }
+            c.expect(view->x >= 0 && view->y >= 0 && view->x + view->w <= width + 0.5f && view->y + view->h <= height + 0.5f,
+                     where + "：選單超出視窗（" + number(view->x, 0) + "," + number(view->y, 0) + " " + number(view->w, 0) + "×" + number(view->h, 0) + "）");
+            const auto fully_visible = [&] {
+                const auto row = screen.ui().rect_of(row_id);
+                return row && row->y >= view->y && row->y + row->h <= view->y + view->h + 1;
+            };
+            screen.move_mouse(view->x + view->w / 2, view->y + view->h / 2);
+            for (int step = 0; step < 40 && !fully_visible(); ++step) screen.scroll(-1);
+            if (index + 1 == order.size()) keep_screen(screen, "scale-menu-" + language + "-" + std::to_string(width) + "x" + std::to_string(height));
+            const bool reached = fully_visible();
+            const bool chosen = reached && screen.click(row_id) && app->settings.tx_mode_id == mode.id;
+            c.expect(chosen, where + "：模式 " + std::to_string(mode.id) + (reached ? " 按了沒有選到（選到的是模式 " + std::to_string(app->settings.tx_mode_id) + "）" : " 那一列捲不到"));
+            screen.frames(2);
+            if (screen.ui().rect_of("##modeview")) {
+                c.expect(!chosen, where + "：選了模式 " + std::to_string(mode.id) + " 之後選單沒有關掉");
+                screen.press_escape();
+                screen.frames(2);
+            }
+            if (!chosen) break;   // 一個模式選不到就夠說明問題了，不必每個都報一次
+        }
+        // 設定：開得起來、關得掉，關掉的鈕在視窗裡
+        c.expect(screen.click("##settings") && screen.ui().show_settings, where + "：按設定鈕沒有打開設定");
+        screen.frames(3);
+        c.expect(inside("##closesettings"), where + "：設定的關閉鈕不在視窗裡");
+        if (display.every_mode) keep_screen(screen, "scale-settings-" + language);
+        c.expect(screen.click("##closesettings") && !screen.ui().show_settings, where + "：設定關不掉");
+        screen.frames(2);
+    }
+    i18n::use(original);
+}
+
+/// 找不到任何權重檔的時候（最常見的原因：下載的壓縮檔沒有整個解開——只把 nbtv-gui 拿出來，或直接從壓縮檔裡面開啟）：
+/// app 要開得起來，而且畫面上要說清楚少了什麼、該怎麼辦、去哪裡找過。模式的鈕這時候是灰的、按不開，
+/// 沒有說明的話看起來像是程式壞了（有人就是這樣回報「0.5.3 不能開啟、選擇模式」的）。
+/// 平常這一項略過（找得到權重檔）。要測它：把 nbtv-gui 單獨複製到一個空的資料夾再執行，建置時專案的 models/ 也要不在
+/// （CI 解開下載包檢查時就是這樣跑的）；設 NBTV_SELFTEST_SCREENS 可以把五種語言的畫面各留一張。
+void test_ui_no_models(Check& c) {
+    if (!modes::all().empty()) return c.skip("這裡找得到權重檔（要測這一項：把 nbtv-gui 單獨複製到一個空的資料夾再執行）", "no-models");
+    const std::string folder = modes::model_folder();
+    c.expect(folder.size() > 6 && folder.compare(folder.size() - 6, 6, "models") == 0, "說明裡「找過的位置」不是執行檔旁邊的 models：" + folder);
+    const std::string original = i18n::language();
+    const int width = 1280, height = 840;
+    for (const std::string& language : i18n::languages()) {
+        i18n::use(language);
+        App app(Settings::load(""), false);
+        OffscreenUI screen(app, width, height, 1.0f);
+        if (!screen.ok()) return c.expect(false, "離屏繪圖起不來：" + screen.error());
+        screen.frames(3);
+        keep_screen(screen, "no-models-" + language);
+        c.expect(screen.distinct_colors() > 10, language + "：沒有權重檔時畫面是空的");
+        // 主視窗上方那一條說明：有畫出來、整條在視窗裡、高度放得下標題、兩三行說明與路徑
+        const auto banner = screen.ui().rect_of("##modelsmissing");
+        c.expect(banner.has_value(), language + "：沒有權重檔時畫面上沒有說明");
+        if (banner) {
+            c.expect(banner->x >= 0 && banner->y >= 0 && banner->x + banner->w <= width && banner->y + banner->h <= height && banner->w > 400 && banner->h >= 70 && banner->h < 260,
+                     language + "：說明的位置或大小不對（" + number(banner->x, 0) + "," + number(banner->y, 0) + " " + number(banner->w, 0) + "×" + number(banner->h, 0) + "）");
+        }
+        // 模式的鈕還在，按了不會打開選單（沒有東西可以選）；說明還留著
+        c.expect(screen.ui().rect_of("##mode").has_value(), language + "：沒有權重檔時模式的鈕不見了");
+        screen.click("##mode");
+        screen.frames(3);
+        c.expect(!screen.ui().rect_of("##modeview"), language + "：沒有權重檔時模式的選單打開了");
+        c.expect(screen.ui().rect_of("##modelsmissing").has_value(), language + "：按了模式的鈕之後說明不見了");
+        // 設定照樣打得開、關得掉（填呼號、選裝置不需要模型）
+        c.expect(screen.click("##settings") && screen.ui().show_settings, language + "：沒有權重檔時設定打不開");
+        screen.frames(3);
+        if (language == "es") keep_screen(screen, "no-models-settings-" + language);
+        c.expect(screen.click("##closesettings") && !screen.ui().show_settings, language + "：沒有權重檔時設定關不掉");
+        screen.frames(2);
+    }
+    i18n::use(original);
+}
+
 void test_ui_click(Check& c) {
     const std::unique_ptr<App> app = snapshot::make_receiving_app(true);
     OffscreenUI screen(*app, 1280, 840, 1.0f);
@@ -4483,6 +4611,8 @@ int run(const Options& options) {
         {"ui-render", "介面：各語言、各面板、各種視窗大小", [&work](Check& c) { test_ui_render(c, work); }},
         {"ui-pictures", "介面：主畫面與預覽照原樣放大（96×72 與 192×144）", test_ui_pictures},
         {"ui-click", "介面：按鈕、選單、輸入框", test_ui_click},
+        {"ui-no-models", "介面：找不到權重檔時要說清楚", test_ui_no_models},
+        {"ui-scale", "介面：Windows 的顯示放大倍率與小螢幕（用滑鼠開選單、選模式、開設定）", test_ui_scale},
         {"ui-images", "介面：圖片序列的上一張、下一張、滑桿，從按鈕發射", [&work](Check& c) { test_ui_images(c, work); }},
         {"ui-transmit", "介面：從按鈕發射", test_ui_transmit},
         {"voice", "同時送語音：發射、接收、開關", test_voice},

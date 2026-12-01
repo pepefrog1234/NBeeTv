@@ -50,3 +50,11 @@
 "正在下載並驗證更新…" = "Downloading and verifying the update…";
 "新版未能啟動，將繼續使用原本的版本。" = "The update could not start. The previous version will reopen.";
 "需要系統工具 %@ 才能更新。安裝後請再檢查一次。" = "Updating requires the system tool %@. Install it and check again.";
+
+// 找不到模型的權重檔（下載的壓縮檔沒有整個解開：只拿了執行檔，或直接從壓縮檔裡面開啟）；出錯時的訊息與紀錄檔
+"找不到模型的權重檔" = "Model weight files not found";
+"這個程式要和 models 資料夾放在一起才能收發。請把下載的壓縮檔整個解開（不要直接從壓縮檔裡面開啟），再從解開的資料夾開啟 nbtv-gui。" = "This program can only transmit and receive with the models folder next to it. Extract the whole downloaded archive (do not open the program from inside the archive), then start nbtv-gui from the extracted folder.";
+"找過的位置：%@" = "Looked in: %@";
+"缺少模型" = "Models missing";
+"程式發生錯誤，無法繼續：%@" = "The program ran into an error and cannot continue: %@";
+"紀錄檔：%@" = "Log file: %@";

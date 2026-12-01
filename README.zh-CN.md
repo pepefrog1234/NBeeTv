@@ -17,11 +17,13 @@ NBeeTV 让业余电台通过音频收发彩色图像，还能把语音和图像�
 | 平台 | 文件名结尾 | 启动方法 |
 | --- | --- | --- |
 | macOS 14 及以上 | `-macos-arm64-app.zip` 或 `-macos-x86_64-app.zip` | 解压，将通过 Apple 公证的 `NBTV.app` 拖入“应用程序”。 |
-| Windows 10／11 x64、Windows 11 Arm64 | `-windows-x86_64.zip` 或 `-windows-arm64.zip` | 解压后运行 `nbtv-gui.exe`，保留同目录的 `models/`。包含命令行工具和 FFmpeg。 |
+| Windows 10／11 x64、Windows 11 Arm64 | `-windows-x86_64.zip` 或 `-windows-arm64.zip` | 先把 ZIP 整个解压，再运行解压出来的 `nbtv-gui.exe`（不要直接在 ZIP 文件里打开），保留同目录的 `models/`。包含命令行工具和 FFmpeg。 |
 | Linux x86_64／arm64 | `-linux-x86_64.tar.gz` 或 `-linux-arm64.tar.gz` | 解压后运行 `./nbtv-gui`，保留同目录的 `models/`。图形界面需要 glibc 2.35 及以上，读写视频需另装 FFmpeg。 |
 | macOS 11 及以上，仅命令行 | `-macos-arm64.tar.gz` 或 `-macos-x86_64.tar.gz` | 解压后在终端运行工具。 |
 
 从 v0.3.1 升级需手动下载一次。从 v0.4.0 起，桌面应用会提示新的正式版。得到你的同意后，它会下载并校验 SHA-256，等收发空闲时重新启动。
+
+如果 Windows 或 Linux 桌面应用的模式菜单打不开，上面显示“没有可用的模式”，说明它旁边没有 `models/` 文件夹。请把下载的压缩包整个解压，再从解压出来的文件夹启动。
 
 ## 第一次收发
 

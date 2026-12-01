@@ -625,7 +625,9 @@ void UI::draw(float width, float height) {
     draw_side_panel(aside);
     draw_top_bar(top_bar);
     draw_bottom_bar(bottom_bar);
-    if (app_.ptt_warning) draw_ptt_warning(Rect{main.x + pad, main.y + S(10), content_w, 0});
+    float banner_y = main.y + S(10);
+    if (modes::all().empty()) banner_y += draw_models_missing(Rect{main.x + pad, banner_y, content_w, 0}) + S(8);
+    if (app_.ptt_warning) draw_ptt_warning(Rect{main.x + pad, banner_y, content_w, 0});
 
     draw_mode_menu();
     draw_schedule_menu();
@@ -680,6 +682,13 @@ void UI::draw_top_bar(const Rect& rect) {
         ring = kTx;
         ink = kTxInk;
         dot = kTxInk;
+    } else if (modes::all().empty()) {
+        // 一個模式的權重檔都找不到：收不了也發不了，不要寫「接收中」。原因與做法在主視窗上方那一條（draw_models_missing）
+        state = L("缺少模型");
+        dot = kTx;
+        ink = kTx;
+        fill = rgb(0x2B2118);
+        ring = rgb(0x6E4A2C);
     } else {
         state = L("接收中");
         detail = !app_.synced ? L("等待訊號") : app_.sync_callsign.empty() ? L("已同步") : LF("已同步 %@", {app_.sync_callsign});
@@ -781,6 +790,48 @@ void UI::draw_ptt_warning(const Rect& rect) {
     if (ImGui::InvisibleButton("##pttwarning", ImVec2(button_rect.w, button_rect.h))) app_.ptt_warning.reset();
 }
 
+/// 一個模式的權重檔都找不到（模式鈕是灰的、按不開，收發都不能用）：主視窗上方疊一條橘色的說明，一直留著。
+/// 最常見的原因是下載的壓縮檔沒有整個解開——直接從壓縮檔裡面開啟，或只把執行檔拿出來——所以把做法與找過的位置都寫出來。
+/// 回傳這一條有多高。
+float UI::draw_models_missing(const Rect& rect) {
+    // 畫在主視窗這一層（不是最上層）：設定面板與選單打開時蓋在它上面，不會被它擋住
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const std::string title = L("找不到模型的權重檔");
+    const std::string body = L("這個程式要和 models 資料夾放在一起才能收發。請把下載的壓縮檔整個解開（不要直接從壓縮檔裡面開啟），再從解開的資料夾開啟 nbtv-gui。");
+    const float wrap_w = rect.w - S(32);
+    // 找過的位置：路徑中間沒有空白，照寬度一個字一個字折（wrap 不會把一個單字從中間斷開）
+    std::vector<std::string> where;
+    {
+        const std::string value = LF("找過的位置：%@", {modes::model_folder()});
+        std::string line;
+        for (std::size_t i = 0; i < value.size();) {
+            const unsigned char lead = static_cast<unsigned char>(value[i]);
+            const std::size_t length = std::min<std::size_t>(lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4, value.size() - i);
+            const std::string piece = value.substr(i, length);
+            i += length;
+            if (!line.empty() && text_width(regular_, 11.5f, line + piece) > wrap_w) {
+                where.push_back(line);
+                line.clear();
+            }
+            line += piece;
+        }
+        if (!line.empty()) where.push_back(line);
+    }
+    const float body_h = paragraph_height(regular_, 12.5f, body, wrap_w);
+    const float where_line = S(11.5f) * kLineSpacing;
+    const float h = S(12) + S(22) + body_h + S(4) + static_cast<float>(where.size()) * where_line + S(12);
+    note_hit("##modelsmissing", Rect{rect.x, rect.y, rect.w, h});   // 不是可以按的元件：測試用它知道這一條有畫出來、畫在哪裡
+    dl->AddRectFilled(ImVec2(rect.x, rect.y), ImVec2(rect.right(), rect.y + h), kTx, S(9));
+    text(dl, bold_, 13.5f, rect.x + S(16), rect.y + S(12), kTxInk, title);
+    float y = rect.y + S(12) + S(22);
+    y += paragraph(dl, regular_, 12.5f, rect.x + S(16), y, wrap_w, kTxInk, body) + S(4);
+    for (const std::string& line : where) {
+        text(dl, regular_, 11.5f, rect.x + S(16), y + (where_line - S(11.5f)) / 2, kTxInk, line);
+        y += where_line;
+    }
+    return h;
+}
+
 // ---------------------------------------------------------------- 左邊：畫面、訊號、最近收到、瀑布圖
 
 void UI::draw_picture_panel(const Rect& rect) {
@@ -824,6 +875,8 @@ void UI::draw_picture_panel(const Rect& rect) {
     if (frame != nullptr) {
         picture(dl, frame->picture, image, radius, ImDrawFlags_RoundTop);
         if (app_.settings.show_frame_snr) draw_snr_badge(dl, image.x + S(10), image.y + S(10), *frame, 13, false);
+    } else if (modes::all().empty()) {
+        placeholder(L("缺少模型"), L("找不到模型的權重檔"));
     } else {
         placeholder(L("等待訊號"), L("偵測到同步訊號後會自動解碼並顯示畫面"));
     }
@@ -1073,7 +1126,7 @@ void UI::draw_side_panel(const Rect& rect) {
     const bool split_tx = hf_split && app_.voice_with_transmit();
     const double slow = split_tx ? voice::slow_factor(settings.voice_layout) : 1.0;
     const int groups = settings.picture_groups(settings.tx_mode_id, split_tx);
-    const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(groups, slow) : L("app 裡找不到模型的權重檔");
+    const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(groups, slow) : L("找不到模型的權重檔");
     const std::string mode_heading = L("收發模式");
     const std::string scope = !mode ? "" : mode->fm() ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 8–14");
     const float scope_w = text_width(regular_, 12, scope);
@@ -1086,6 +1139,7 @@ void UI::draw_side_panel(const Rect& rect) {
     else if (busy && app_.video_plays_once()) hint = L("影片播完會自動停止，也可以隨時按停止");
     else if (busy && app_.images_play_once()) hint = L("圖片送完會自動停止，也可以隨時按停止");
     else if (busy) hint = L("送完目前這張後放開 PTT，自動回到接收");
+    else if (modes::all().empty()) hint = L("找不到模型的權重檔");
     else if (settings.callsign.empty()) hint = L("還沒設定呼號，請先到設定裡填寫");
     else if (!app_.can_transmit()) hint = L("等來源有畫面後才能發射");
     else if (app_.video_plays_once()) hint = LF("以 %@ 發射，影片播完自動停止", {settings.callsign});
@@ -1606,7 +1660,7 @@ void UI::draw_mode_menu() {
         if (sections.empty()) {
             text(dl, regular_, 12.5f, origin.x + S(12), y, kSecondary, L("沒有可以用的模式"));
             y += S(22);
-            text(dl, regular_, 11.5f, origin.x + S(12), y, kTertiary, L("app 裡找不到模型的權重檔"));
+            text(dl, regular_, 11.5f, origin.x + S(12), y, kTertiary, L("找不到模型的權重檔"));
             y += S(24);
         }
         ImGui::SetCursorScreenPos(origin);

@@ -208,6 +208,16 @@ int default_id() {
     return all().empty() ? 11 : all().front().id;
 }
 
+std::string model_folder() {
+    const std::string& dir = nbtv::tools::program_dir();
+    if (dir.empty()) return "models";
+#if defined(_WIN32)
+    return dir + "\\models";
+#else
+    return dir + "/models";
+#endif
+}
+
 }  // namespace modes
 
 CoreReceiver::CoreReceiver(int sample_rate) : handle_(nbtv_rx_create(sample_rate)), frame_(std::make_unique<nbtv_rx_frame>()) {
