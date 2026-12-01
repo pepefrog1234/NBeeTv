@@ -1774,10 +1774,9 @@ final class AppModel: ObservableObject {
                 if txVoiceActive, !txVoiceFinished, let layout = txVoiceLayout, Double(txEnd - position) / Double(NBTV.sampleRate) < layout.endSeconds {
                     txVoiceFinished = true
                     voicePath.finish()
-                    // 語音剩下的（最後一小段語音與「結束」的標記）這時候都排進語音的佇列了，要在放開 PTT 之前播完。
-                    // 平常留的那一段靜音夠長；電腦一時忙不過來、這裡晚了的時候，主佇列剩下的會比語音剩下的短：
-                    // 補上不夠的靜音，發射晚一點點結束，標記才不會被切掉
-                    let voiceLeft = engine.output.voiceQueuedSamples + NBTV.sampleRate / 50
+                    // 語音剩下的（最後一小段語音與「結束」的標記，加上中途停過時對齊符號格所需的等待）
+                    // 這時候都排進語音的佇列了，要在放開 PTT 之前播完。
+                    let voiceLeft = engine.output.voiceQueuedSamples + max(layout.gapSamples, NBTV.sampleRate / 50)
                     let left = Int(txEnd - engine.output.playedSamples)
                     if voiceLeft > left {
                         let extra = [Float](repeating: 0, count: voiceLeft - left)
@@ -1787,7 +1786,9 @@ final class AppModel: ObservableObject {
                         DebugTap.log(String(format: "語音收尾晚了：多補 %.0f 毫秒的靜音，等「結束」的標記送完", Double(extra.count) / Double(NBTV.sampleRate) * 1000))
                     }
                 }
-                if position >= txEnd { finishTransmit() }
+                if engine.output.playedSamples >= txEnd && (!txVoiceActive || (txVoiceFinished && engine.output.voiceQueuedSamples == 0)) {
+                    finishTransmit()
+                }
             }
         }
     }

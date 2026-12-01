@@ -3665,11 +3665,12 @@ void test_video_voice(Check& c, const std::string& work) {
             const auto speech = receiver->process(air.data() + at, static_cast<int>(std::min<std::size_t>(960, air.size() - at)));
             heard.insert(heard.end(), speech.begin(), speech.end());
         }
-        // FARGAN 合成後仍應聽得出測試音軌的一秒有聲、一秒靜音。同步時間不是固定值，從前四秒找起點。
+        // FARGAN 合成後仍應聽得出測試音軌的一秒有聲、一秒靜音。同步時間不是固定值，從前四秒（或已解出的完整兩秒週期）找起點。
         double contrast = 0;
-        if (heard.size() >= 4 * kSampleRate) {
+        const int analyze = static_cast<int>(std::min<std::size_t>(heard.size(), 4 * static_cast<std::size_t>(kSampleRate)));
+        if (analyze >= 2 * kSampleRate) {
             std::array<double, 20> envelope{};
-            for (int i = 0; i < 4 * kSampleRate; ++i)
+            for (int i = 0; i < analyze; ++i)
                 envelope[(i / (kSampleRate / 10)) % 20] += static_cast<double>(heard[i]) * heard[i];
             for (int phase = 0; phase < 20; ++phase) {
                 double loud = 0, quiet = 0;
