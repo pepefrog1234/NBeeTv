@@ -33,18 +33,26 @@ bool channel_preset(std::string_view name, ChannelParams& p) {
         p.fading = false;
         p.delay_ms = 0.0;
         p.doppler_hz = 0.0;
-    } else if (name == "poor") {
+    } else if (name == "slow" || name == "mpg") {
         p.fading = true;
-        p.delay_ms = 2.0;
-        p.doppler_hz = 1.0;
+        p.delay_ms = 0.5;
+        p.doppler_hz = 0.1;
     } else if (name == "moderate") {
         p.fading = true;
         p.delay_ms = 1.0;
         p.doppler_hz = 0.5;
-    } else if (name == "slow") {
+    } else if (name == "poor" || name == "mpp") {
         p.fading = true;
-        p.delay_ms = 0.5;
-        p.doppler_hz = 0.1;
+        p.delay_ms = 2.0;
+        p.doppler_hz = 1.0;
+    } else if (name == "mppa") {
+        p.fading = true;
+        p.delay_ms = 3.0;
+        p.doppler_hz = 1.0;
+    } else if (name == "disturbed" || name == "mpd") {
+        p.fading = true;
+        p.delay_ms = 4.0;
+        p.doppler_hz = 2.0;
     } else {
         return false;
     }
@@ -128,8 +136,40 @@ Channel::Channel(const ChannelParams& params, double signal_power) : params_(par
         gain_now_[1] = fader_[1].current;
     }
 
+    inst_freq_hz_ = params_.freq_offset_hz;
+    if (params_.clip_db > 0.0 && signal_power > 0.0) {
+        clip_limit_ = std::sqrt(2.0 * signal_power) * std::pow(10.0, params_.clip_db / 20.0);
+    }
+    if (params_.ssb_filter) {
+        constexpr int kSsbTaps = 129;
+        const int ssb_mid = (kSsbTaps - 1) / 2;
+        const double f_lo = std::clamp(params_.ssb_low_hz, 0.0, 0.49 * kFs);
+        const double f_hi = std::clamp(params_.ssb_high_hz, f_lo + 50.0, 0.49 * kFs);
+        ssb_taps_.resize(kSsbTaps);
+        for (int n = 0; n < kSsbTaps; ++n) {
+            const double k = static_cast<double>(n - ssb_mid);
+            const double ideal = (2.0 * f_hi / kFs) * sinc(2.0 * f_hi * k / kFs) - (2.0 * f_lo / kFs) * sinc(2.0 * f_lo * k / kFs);
+            ssb_taps_[static_cast<std::size_t>(n)] = ideal * kaiser(k / (ssb_mid + 1), 6.0);
+        }
+        ssb_hist_.assign(kSsbTaps, 0.0);
+    }
+
     rs_hist_.clear();
     rs_next_ = static_cast<double>(kResampleHalf);
+}
+
+double Channel::apply_ssb(double x) {
+    if (ssb_taps_.empty()) return x;
+    const std::size_t taps = ssb_taps_.size();
+    ssb_hist_[ssb_pos_] = x;
+    ssb_pos_ = ssb_pos_ + 1 == taps ? 0 : ssb_pos_ + 1;
+    double acc = 0.0;
+    std::size_t idx = ssb_pos_;
+    for (std::size_t t = taps; t-- > 0;) {
+        acc += ssb_taps_[t] * ssb_hist_[idx];
+        idx = idx + 1 == taps ? 0 : idx + 1;
+    }
+    return acc;
 }
 
 void Channel::advance_faders() {
@@ -157,6 +197,11 @@ void Channel::process(std::span<const float> in, std::vector<float>& out) {
         const double re = real_hist_[(real_pos_ + mid) % taps];  // 延遲 mid 個取樣
         cd z(re, im);
 
+        if (clip_limit_ > 0.0) {
+            const double mag = std::abs(z);
+            if (mag > clip_limit_) z *= clip_limit_ / mag;
+        }
+
         if (params_.fading) {
             const double frac = static_cast<double>(fade_phase_) / fade_interval_;
             gain_now_[0] = fader_[0].current + (fader_[0].next - fader_[0].current) * frac;
@@ -172,9 +217,10 @@ void Channel::process(std::span<const float> in, std::vector<float>& out) {
             z = gain_now_[0] * z + gain_now_[1] * delayed;
         }
 
-        if (params_.freq_offset_hz != 0.0) {
+        if (params_.freq_offset_hz != 0.0 || params_.freq_drift_hz_s != 0.0) {
             z *= std::polar(1.0, offset_phase_);
-            offset_phase_ += kTwoPi * params_.freq_offset_hz / kFs;
+            offset_phase_ += kTwoPi * inst_freq_hz_ / kFs;
+            inst_freq_hz_ += params_.freq_drift_hz_s / kFs;
             if (offset_phase_ > kPi) offset_phase_ -= kTwoPi;
             if (offset_phase_ < -kPi) offset_phase_ += kTwoPi;
         }
@@ -187,7 +233,9 @@ void Channel::process(std::span<const float> in, std::vector<float>& out) {
             // 不同的編譯器模擬出來的通道就不一樣
             const double g = rng_.gauss();
             const double i = interference();
-            out.push_back(static_cast<float>(v + noise_sigma_ * g + i));
+            double y = v + noise_sigma_ * g + i;
+            if (params_.ssb_filter) y = apply_ssb(y);
+            out.push_back(static_cast<float>(y));
         }
         pending_.clear();
     } else {
@@ -214,7 +262,9 @@ void Channel::resample_flush(std::vector<float>& out) {
         }
         const double g = rng_.gauss();  // 先雜訊再干擾（見 process）
         const double i = interference();
-        out.push_back(static_cast<float>(acc + noise_sigma_ * g + i));
+        double y = acc + noise_sigma_ * g + i;
+        if (params_.ssb_filter) y = apply_ssb(y);
+        out.push_back(static_cast<float>(y));
         rs_next_ += step;
     }
     // 丟掉不再需要的歷史

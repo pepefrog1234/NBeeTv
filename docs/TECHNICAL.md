@@ -49,7 +49,7 @@
 | `core/include/nbtv/nbtv.h` | 核心對外唯一的介面（C API），各平台的外殼只用它。 |
 | `core/src/` | 核心的實作：OFDM 收發、同步、通道估測、幀的標頭、類神經網路的推論與幀的編解碼。 |
 | `core/tests/` | 單元測試與端對端測試。`data/` 是三張 96×72 的測試圖（模式 15 的測試把它們每個像素重複兩次放大成 192×144），以及各個模型的參考答案。 |
-| `sim/` | 短波通道模擬（Watterson 衰落、雜訊、頻偏、取樣時脈誤差），測試與工具共用。 |
+| `sim/` | 短波通道模擬（ITU-R F.1487／FreeDV `radae` 的 `mpg`、`moderate`、`mpp`、`mppa`、`mpd` 雙路徑瑞利衰落、頻偏與線性漂移、取樣時脈誤差、功放 Hilbert 包絡削波、脈衝雜訊與 SSB 窄通帶濾波），測試與工具共用。 |
 | `voice/` | 即時語音的編解碼器（FreeDV 的 RADE，V1 與 V2）的包裝，給「語音與畫面共用 FM 語音通道」與「語音疊在畫面上」用。選用：預設只有空殼，`-DNBTV_VOICE=ON` 才編進來（見那兩節）。 |
 | `tools/` | 命令列工具：`nbtv-tx`、`nbtv-rx`、`nbtv-chan`、`nbtv-sim`、`nbtv-learned`、`nbtv-duplex`、`nbtv-voice`。`design/` 是產生核心常數用的設計工具，`learned/` 是模型的訓練與匯出程式（Python）。 |
 | `models/` | 模型的權重檔，每個模式一份，以模型訓練完成的日期命名（年月日-當天第幾個，例如 `261123-1.bin`）：模式 11、12、15 的各約 11.8 MB，模式 13、14 的各約 46 MB。另有接收端「合併最近幾幀」用的小網路的權重，每個畫面模型各配一份（各不到 1 MB）。 |
@@ -105,8 +105,10 @@ cmake --build build-desktop --config Release --target nbtv-gui
 # 把影像做成可以直接播放給電台的 WAV（模式 11、三幀；--mode 可以是 8 到 15，或 2 到 7）
 build/tools/nbtv-tx --mode 11 --call N0CALL --out tx.wav core/tests/data/coffee.ppm core/tests/data/cat.ppm core/tests/data/rocket.ppm
 
-# 送過模擬的短波通道：2 ms／1 Hz 的衰落、訊雜比 14 dB、頻偏 37 Hz、取樣時脈快 40 ppm
-build/tools/nbtv-chan --channel poor --snr 14 --offset 37 --ppm 40 tx.wav rx.wav
+# 送過模擬的短波通道：2 ms／1 Hz 的衰落（mpp／poor；另有 mpg、moderate、mppa、mpd）、訊雜比 14 dB、頻偏 37 Hz、時脈快 40 ppm
+build/tools/nbtv-chan --channel mpp --snr 14 --offset 37 --ppm 40 tx.wav rx.wav
+# 再加上電離層／溫漂頻率漂移、功放包絡削波、雷電脈衝雜訊與 300–2600 Hz SSB 窄通帶濾波
+build/tools/nbtv-chan --channel mppa --snr 12 --offset -15 --drift 0.2 --clip-db 4.5 --impulse-rate 1.5 --ssb-filter tx.wav rx.wav
 
 # 解回來，收到的畫面存成 PPM
 mkdir -p out && build/tools/nbtv-rx --out-dir out rx.wav
@@ -784,7 +786,7 @@ Windows 上只有 CI 執行過（見上面）。
 
 ### 短波語音疊加 V1 與 V2
 
-短波模式 9–14 使用原本的圖片調變、組數與發送時序。語音保持在 RADE 原有的音頻位置。桌面 App 的「疊加 V2」使用固定的語音對畫面標稱發射功率比。模式 11 為 −4.5 dB，模式 9、10、12、13、14 為 −3 dB。麥克風與影片音軌都使用當次發射模式的比例。「疊加 V1」維持等標稱功率。兩路共用峰值餘裕，實際送出音訊的均方根會隨內容和比例略變。兩個版本使用各自的語音均方根校準增益。接收語音時，兩站都要選同一版；只收圖仍用一般短波圖片接收器。「疊加 V1」沿用原來的短波設定，「疊加 V2」使用內建的 `rade_c` 測試波形（`23c3746`）。兩者共用現有的圖片模型。
+短波模式 8–14 使用原本的圖片調變、組數與發送時序。語音保持在 RADE 原有的音頻位置。桌面 App 對兩種疊加版面均採用固定的語音對畫面標稱發射功率比：「疊加 V1」為 −2 dB（RADE V1 集中於 728–2228 Hz，佔畫面頻寬約三分之二，全頻設 −2 dB 時該頻帶內的語音功率密度與畫面相當）；「疊加 V2」在模式 11 為 −4.5 dB，其餘短波模式（8、9、10、12、13、14）為 −3 dB。麥克風與影片音軌都使用當次發射模式的比例。兩路共用峰值餘裕，實際送出音訊的均方根會隨內容和比例略變。兩個版本使用各自的語音均方根校準增益。接收語音時，兩站都要選同一版；只收圖仍用一般短波圖片接收器。「疊加 V2」使用內建的 `rade_c` 測試波形（`23c3746`）。兩者共用現有的圖片模型。
 
 模式 10 的配對離線試驗用了 8 張 288×216 圖片、每張 2 個衰落種子、同一段 29.92 秒的英文語音。每張送 11 組，總發射功率固定，兩路約等功率。模擬採用 2 ms 延遲及 1 Hz 都卜勒擴展，兩版在每個 SNR 都收到了 16 張圖。表中列出平均收組數、平均最終 PSNR，以及用同一辨識器對照原音得到的 67 個詞之吻合數中位數。
 

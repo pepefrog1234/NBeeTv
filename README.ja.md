@@ -4,7 +4,7 @@
 
 NBeeTV は、アマチュア無線機の音声入出力を使ってカラー画像を送受信するソフトウェアです。画像には音声も載せられます。短波の SSB では、小さな画像を 0.67 秒ごとに更新したり、288×216 の写真を 10 秒かけて少しずつ表示したりできます。VHF・UHF の FM では、約 1 秒で 192×144 の画像を 1 枚送れます。送信元にはカメラ、動画ファイル、連番画像を使えます。
 
-[デスクトップアプリとコマンドラインツールをダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.5.0 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.0)
+[デスクトップアプリとコマンドラインツールをダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.5.1 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.1)
 
 ![受信した画像、ウォーターフォール、受信履歴を表示した macOS 版 NBeeTV](docs/images/app-receiving.ja.png)
 
@@ -58,7 +58,7 @@ v0.3.1 からは一度手動でダウンロードして更新してください�
 
 | 通信方式とレイアウト | 音声ソース | 画像への影響 |
 | --- | --- | --- |
-| 短波「重ねる V1」 | マイク、動画の音声 | 音声と画像を同じ公称電力で重ねます。画像の伝送速度は変わりません。 |
+| 短波「重ねる V1」 | マイク、動画の音声 | 音声の公称電力を画像より 2 dB 低く設定して重ねます。画像の伝送速度は変わらず、画像だけを受信する局でも表示できます。 |
 | 短波「重ねる V2」 | マイク、動画の音声 | 音声の公称電力を画像よりモード 11 で 4.5 dB、その他の短波モードで 3 dB 低く設定しています。v0.4.0 では全短波モードで 3 dB 低く設定しています。画像は元の速度で送り、画像だけを受信する局でも表示できます。 |
 | FM「標準」／「狭い」 | マイク、動画の音声 | RADE V2 音声と画像に別々の周波数帯を割り当てます。画像 1 枚の伝送時間は、それぞれ上表の 1.5 倍と 1.8 倍になります。 |
 
@@ -77,7 +77,7 @@ v0.3.1 からは一度手動でダウンロードして更新してください�
 macOS または Linux のターミナルで、展開したコマンドラインツールのディレクトリに移動し、以下の例を実行してください。プロジェクトの 96×72 のテスト画像をダウンロードし、モード 14 で 3 回送信します。乱数シードを固定して短波のマルチパスフェージングを再現し、復号した PPM 画像を `received/` に保存します。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.0/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.1/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

@@ -516,31 +516,192 @@ void test_loopback(Check& c) {
     }
 }
 
+std::vector<float> speech_like(double seconds);
+
 void test_channel(Check& c) {
     const Picture rocket = picture_or_gray("rocket");
-    CoreTransmitter tx;
-    tx.set_mode(11);
-    tx.set_callsign("N0CALL");
-    const std::optional<EncodedFrame> frame = tx.encode(rocket);
-    if (!frame) return c.expect(false, "編碼失敗");
-    std::vector<float> signal = frame->samples;
-    const std::vector<float> tail = tx.finish();
-    signal.insert(signal.end(), tail.begin(), tail.end());
-    std::vector<float> audio = demo::silence(0.6);
-    audio.insert(audio.end(), signal.begin(), signal.end());
-    const std::vector<float> pad = demo::silence(0.6);
-    audio.insert(audio.end(), pad.begin(), pad.end());
-    // 訊雜比 14 dB、電台偏了 +12 Hz、輸入音量約 −18 dB
-    const std::vector<float> received = demo::radio_channel(audio, demo::power(signal), 14.0, 12.0, -32, -18.0);
+    const auto with_silence = [](const std::vector<float>& signal, double lead = 0.5, double trail = 0.6) {
+        std::vector<float> out = demo::silence(lead);
+        out.insert(out.end(), signal.begin(), signal.end());
+        const std::vector<float> pad = demo::silence(trail);
+        out.insert(out.end(), pad.begin(), pad.end());
+        return out;
+    };
+    const auto encode_frames = [](int mode_id, const Picture& picture, int count, int groups = 0, std::optional<VoiceLayout> duplex = std::nullopt) {
+        CoreTransmitter tx;
+        tx.set_mode(mode_id);
+        if (groups > 0) tx.set_hq_groups(groups);
+        tx.set_callsign("N0CALL");
+        if (duplex) tx.set_duplex(*duplex);
+        std::vector<float> signal;
+        for (int i = 0; i < count; ++i) {
+            const std::optional<EncodedFrame> f = tx.encode(picture);
+            if (!f) return std::vector<float>{};
+            signal.insert(signal.end(), f->samples.begin(), f->samples.end());
+        }
+        const std::vector<float> tail = tx.finish();
+        signal.insert(signal.end(), tail.begin(), tail.end());
+        return signal;
+    };
+
+    // 1. 基本白雜訊與頻偏，以及純雜訊不誤觸發
+    const std::vector<float> single = encode_frames(11, rocket, 1);
+    if (single.empty()) return c.expect(false, "編碼失敗");
+    const std::vector<float> received = demo::radio_channel(with_silence(single, 0.6, 0.6), demo::power(single), 14.0, 12.0, -32, -18.0);
     const std::vector<DecodedFrame> frames = decode(received);
     c.expect(frames.size() == 1 && frames[0].decoded && frames[0].callsign == "N0CALL", "有雜訊、有頻偏時應該解得出一幀，解出 " + std::to_string(frames.size()));
     if (frames.size() == 1) {
         c.expect(std::fabs(frames[0].snr_db - 14) < 3 && std::fabs(frames[0].offset_hz - 12) < 3, "量到的訊雜比 " + number(frames[0].snr_db, 1) + " dB、頻偏 " + number(frames[0].offset_hz, 1) + " Hz");
-        c.info("訊雜比 " + number(frames[0].snr_db, 1) + " dB，頻偏 " + number(frames[0].offset_hz, 1) + " Hz");
+        c.info("AWGN：訊雜比 " + number(frames[0].snr_db, 1) + " dB，頻偏 " + number(frames[0].offset_hz, 1) + " Hz");
     }
-    // 只有雜訊：不能誤解出畫面
     const std::vector<float> noise = demo::radio_channel(demo::silence(6), 0, std::nullopt, 0, -32, std::nullopt, 7);
     c.expect(decode(noise).empty(), "只有雜訊時不應該解出任何一幀");
+
+    // 2. MPP 雙路徑天波衰落（2 ms／1 Hz）＋線性頻率漂移＋功放 Hilbert 削波＋脈衝雜訊＋窄通帶 SSB（300–2600 Hz）
+    demo::HfChannelSpec mpp = demo::HfChannelSpec::mpp(12.0);
+    mpp.offset_hz = -14.0;
+    mpp.drift_hz_s = 0.25;
+    mpp.clip_db = 4.5;
+    mpp.impulse_rate = 1.5;
+    mpp.impulse_db = 18.0;
+    mpp.impulse_ms = 12.0;
+    mpp.passband_low_hz = 300.0;
+    mpp.passband_high_hz = 2600.0;
+    mpp.seed = 202601;
+    const std::vector<float> m11_four = encode_frames(11, rocket, 4);
+    const std::vector<DecodedFrame> mpp_frames = decode(demo::hf_channel(with_silence(m11_four), demo::power(m11_four), mpp));
+    int mpp_good = 0;
+    for (const DecodedFrame& f : mpp_frames) mpp_good += (f.decoded && f.header_ok && f.callsign == "N0CALL" && f.picture != nullptr) ? 1 : 0;
+    c.expect(mpp_good >= 3, "MPP 複合短波失真下模式 11 應至少解出 3/4 幀完整標頭與畫面，實際 " + std::to_string(mpp_good) + "/4");
+    if (!mpp_frames.empty() && mpp_frames.back().picture) {
+        const double q = demo::psnr(*mpp_frames.back().picture, rocket);
+        c.expect(q > 19.5, "MPP 複合短波失真下模式 11 的畫面品質過低：" + number(q, 1) + " dB");
+        c.info("MPP 複合失真（2 ms／1 Hz、漂移 +0.25 Hz/s、削波 4.5 dB、脈衝雜訊、300–2600 Hz）：模式 11 解出 " + std::to_string(mpp_good) + "/4 張、PSNR " + number(q, 1) + " dB");
+    }
+
+    if (const ModeInfo* m8 = modes::find(8)) {
+        const Picture rocket_192 = picture_or_gray("rocket", m8->picture);
+        const std::vector<float> m8_pic = encode_frames(8, rocket_192, 1, 2);
+        demo::HfChannelSpec mpp8 = mpp;
+        mpp8.seed = 202608;
+        const std::vector<DecodedFrame> m8_frames = decode(demo::hf_channel(with_silence(m8_pic), demo::power(m8_pic), mpp8));
+        c.expect(m8_frames.size() == 2 && m8_frames.back().decoded && m8_frames.back().hq_received == 2 && m8_frames.back().picture != nullptr,
+                 "MPP 複合短波失真下模式 8 應收齊 2/2 組，實際收到 " + std::to_string(m8_frames.size()) + " 幀");
+        if (!m8_frames.empty() && m8_frames.back().picture) {
+            const double q8 = demo::psnr(*m8_frames.back().picture, rocket_192);
+            c.expect(q8 > 19.0, "MPP 複合短波失真下模式 8 的畫面品質過低：" + number(q8, 1) + " dB");
+            c.info("MPP 複合失真：模式 8（192×144 漸進 2/2 組）PSNR " + number(q8, 1) + " dB");
+        }
+    }
+
+    // 3. MPD 劇烈擾動電離層（4 ms 多路徑延遲、2 Hz 都卜勒擴散，接近符號保護區間上限）
+    demo::HfChannelSpec mpd = demo::HfChannelSpec::mpd(14.0);
+    mpd.offset_hz = 19.0;
+    mpd.drift_hz_s = -0.2;
+    mpd.seed = 202602;
+    const std::vector<DecodedFrame> mpd_frames = decode(demo::hf_channel(with_silence(m11_four), demo::power(m11_four), mpd));
+    int mpd_good = 0;
+    for (const DecodedFrame& f : mpd_frames) mpd_good += (f.decoded && f.header_ok && f.picture != nullptr) ? 1 : 0;
+    c.expect(mpd_good >= 3, "MPD（4 ms／2 Hz）劇烈電離層擾動下模式 11 應至少解出 3/4 幀，實際 " + std::to_string(mpd_good) + "/4");
+    if (!mpd_frames.empty() && mpd_frames.back().picture) {
+        const double q_mpd = demo::psnr(*mpd_frames.back().picture, rocket);
+        c.expect(q_mpd > 18.5, "MPD（4 ms／2 Hz）下模式 11 畫面品質過低：" + number(q_mpd, 1) + " dB");
+        c.info("MPD（4 ms／2 Hz、漂移 −0.20 Hz/s）：模式 11 解出 " + std::to_string(mpd_good) + "/4 張、PSNR " + number(q_mpd, 1) + " dB");
+    }
+
+    // 4. 多路徑衰落下的靜態多幀合併（Gate v2）：連續 6 張在 MPP 8 dB 下，合併後第 4–6 張應優於單幀獨立解碼
+    demo::HfChannelSpec mpp_weak = demo::HfChannelSpec::mpp(8.0);
+    mpp_weak.offset_hz = 8.0;
+    mpp_weak.seed = 202603;
+    const std::vector<float> m11_six = encode_frames(11, rocket, 6);
+    const std::vector<float> faded_six = demo::hf_channel(with_silence(m11_six), demo::power(m11_six), mpp_weak);
+    const auto decode_merging = [&faded_six](bool merging) {
+        CoreReceiver rx;
+        rx.set_merging(merging);
+        std::vector<DecodedFrame> out;
+        for (std::size_t at = 0; at < faded_six.size(); at += 960) {
+            rx.push(faded_six.data() + at, static_cast<int>(std::min<std::size_t>(960, faded_six.size() - at)));
+            while (std::optional<DecodedFrame> f = rx.poll_frame()) {
+                if (f->decoded && f->picture) out.push_back(std::move(*f));
+            }
+        }
+        return out;
+    };
+    const std::vector<DecodedFrame> plain_six = decode_merging(false), merged_six = decode_merging(true);
+    c.expect(plain_six.size() == 6 && merged_six.size() == 6,
+             "MPP 8 dB 下連續 6 幀應全部解出，單幀 " + std::to_string(plain_six.size()) + "、合併 " + std::to_string(merged_six.size()));
+    if (plain_six.size() == 6 && merged_six.size() == 6) {
+        c.expect(plain_six[0].picture->rgb == merged_six[0].picture->rgb, "多路徑下第一幀無前幀可合，結果應完全相同");
+        double plain_tail = 0, merged_tail = 0;
+        for (std::size_t i = 3; i < 6; ++i) {
+            plain_tail += demo::psnr(*plain_six[i].picture, rocket) / 3.0;
+            merged_tail += demo::psnr(*merged_six[i].picture, rocket) / 3.0;
+        }
+        c.expect(merged_tail > plain_tail + 0.25,
+                 "MPP 衰落下合併最近幾幀應提升畫質：單幀 " + number(plain_tail, 2) + " dB、合併 " + number(merged_tail, 2) + " dB");
+        c.info("MPP 8 dB 多幀合併：第 4–6 張平均 PSNR 由 " + number(plain_tail, 2) + " dB 提升至 " + number(merged_tail, 2) + " dB");
+    }
+
+    // 5. 短波語音＋畫面同頻疊加經過多路徑衰落通道（V2 −4.5 dB 配 MPP 2 ms／1 Hz；V1 −2.0 dB 配中度多路徑 1 ms／0.5 Hz）
+    if (voice::available()) {
+        const std::vector<float> speech = speech_like(8.2);
+        struct OverlayCase {
+            VoiceLayout layout;
+            double delay_ms;
+            double doppler_hz;
+            double snr_db;
+            std::uint64_t seed;
+            const char* label;
+        };
+        const OverlayCase overlay_cases[] = {
+            {VoiceLayout::overlay_v2, 2.0, 1.0, 13.0, 202604, "疊加 V2（−4.5 dB，MPP 2 ms／1 Hz）"},
+            {VoiceLayout::overlay, 1.0, 0.5, 13.0, 202605, "疊加 V1（−2.0 dB，多路徑 1 ms／0.5 Hz）"},
+        };
+        for (const OverlayCase& oc : overlay_cases) {
+            const std::vector<float> pic_half = encode_frames(11, rocket, 4, 0, oc.layout);
+            const std::unique_ptr<VoiceSender> sender = VoiceSender::create(oc.layout, 11, VoiceSource::microphone);
+            if (pic_half.empty() || !sender) {
+                c.expect(false, std::string(oc.label) + " 建立發射波形失敗");
+                continue;
+            }
+            double level_db = 0;
+            std::vector<float> voice_half = sender->process(speech.data(), static_cast<int>(speech.size()), level_db);
+            const std::vector<float> vtail = sender->finish();
+            voice_half.insert(voice_half.end(), vtail.begin(), vtail.end());
+            std::vector<float> composite(std::max(pic_half.size(), voice_half.size()), 0.0f);
+            for (std::size_t i = 0; i < pic_half.size(); ++i) composite[i] += pic_half[i];
+            for (std::size_t i = 0; i < voice_half.size(); ++i) composite[i] += voice_half[i];
+
+            demo::HfChannelSpec spec;
+            spec.delay_ms = oc.delay_ms;
+            spec.doppler_hz = oc.doppler_hz;
+            spec.snr_db = oc.snr_db;
+            spec.offset_hz = -9.0;
+            spec.drift_hz_s = 0.15;
+            spec.passband_low_hz = 300.0;
+            spec.passband_high_hz = 2600.0;
+            spec.seed = oc.seed;
+            const std::vector<float> on_air = demo::hf_channel(with_silence(composite, 0.5, 0.8), demo::power(composite), spec);
+
+            const std::vector<DecodedFrame> rx_pics = decode(on_air);
+            int decoded_pics = 0;
+            for (const DecodedFrame& f : rx_pics) decoded_pics += (f.decoded && f.mode_id == 11 && f.picture != nullptr) ? 1 : 0;
+            const std::unique_ptr<VoiceReceiver> vrx = VoiceReceiver::create(oc.layout);
+            std::vector<float> heard;
+            bool synced = false;
+            if (vrx) {
+                for (std::size_t at = 0; at < on_air.size(); at += 960) {
+                    const std::vector<float> chunk = vrx->process(on_air.data() + at, static_cast<int>(std::min<std::size_t>(960, on_air.size() - at)));
+                    heard.insert(heard.end(), chunk.begin(), chunk.end());
+                    synced = synced || vrx->status().synced;
+                }
+            }
+            const double heard_sec = static_cast<double>(heard.size()) / kSampleRate;
+            c.expect(decoded_pics >= 3 && synced && heard_sec > 2.0 && demo::power(heard) > 1e-6,
+                     std::string(oc.label) + "：畫面解出 " + std::to_string(decoded_pics) + "/4 張，語音解出 " + number(heard_sec, 1) + " 秒");
+            c.info(std::string(oc.label) + "：畫面解出 " + std::to_string(decoded_pics) + "/4 張，語音解出 " + number(heard_sec, 1) + " 秒");
+        }
+    }
 }
 
 void test_scale(Check& c) {
@@ -3325,8 +3486,7 @@ bool has_one_terminal_v2_marker(const std::vector<float>& air, const std::vector
     return nbtv_selftest_has_one_v2_marker(air.data(), air.size(), marker.data(), marker.size()) != 0;
 }
 
-void check_overlay_voice_gain(Check& c, int mode_id, float gain_db) {
-    constexpr VoiceLayout layout = VoiceLayout::overlay_v2;
+void check_overlay_voice_gain(Check& c, VoiceLayout layout, int mode_id, float gain_db) {
     const auto picture = picture_or_gray("rocket");
 
     // 以獨立的核心混音器明確設定預期的功率比，產生第一張畫面與語音結束碼的基準波形。
@@ -3337,8 +3497,9 @@ void check_overlay_voice_gain(Check& c, int mode_id, float gain_db) {
     const auto frame = raw.encode(picture);
     using Mixer = std::unique_ptr<nbtv_duplex_tx, decltype(&nbtv_duplex_tx_destroy)>;
     using Encoder = std::unique_ptr<nbtv_voice_tx, decltype(&nbtv_voice_tx_destroy)>;
-    Mixer ref(nbtv_duplex_tx_create(duplex_code(layout)), nbtv_duplex_tx_destroy);
-    Encoder encoder(nbtv_voice_tx_create(NBTV_VOICE_RADE_V2), nbtv_voice_tx_destroy);
+    const int code = duplex_code(layout);
+    Mixer ref(nbtv_duplex_tx_create(code), nbtv_duplex_tx_destroy);
+    Encoder encoder(nbtv_voice_tx_create(nbtv_duplex_voice_codec(code)), nbtv_voice_tx_destroy);
     if (!frame || !ref || !encoder) return c.expect(false, "無法建立基準發射機");
     nbtv_duplex_tx_set_voice_gain_db(ref.get(), gain_db);
     nbtv_duplex_tx_push_picture(ref.get(), frame->samples.data(), static_cast<int>(frame->samples.size()));
@@ -3358,9 +3519,9 @@ void check_overlay_voice_gain(Check& c, int mode_id, float gain_db) {
     rig.app->settings.voice_enabled = true;
     rig.app->settings.voice_layout = layout;
     rig.app->start_transmit();
-    c.expect(rig.wait(10, [&] { return rig.app->tx_frames_sent >= 1; }), "疊加 V2 功率比測試送不出第一張");
+    c.expect(rig.wait(10, [&] { return rig.app->tx_frames_sent >= 1; }), voice::layout_title(layout) + " 功率比測試送不出第一張");
     rig.app->stop_transmit();
-    c.expect(rig.wait_idle(10), "疊加 V2 功率比測試沒有收尾");
+    c.expect(rig.wait_idle(10), voice::layout_title(layout) + " 功率比測試沒有收尾");
     const auto air = rig.sink->drain();
     const auto emitted = [&air](const std::vector<float>& expected) {
         const auto active = [](float sample) { return std::fabs(sample) > 0.01f; };
@@ -3368,15 +3529,16 @@ void check_overlay_voice_gain(Check& c, int mode_id, float gain_db) {
         const auto end = std::find_if(expected.rbegin(), expected.rend(), active).base();
         return first < end && std::search(air.begin(), air.end(), first, end, [](float a, float b) { return std::fabs(a - b) < 1e-5f; }) != air.end();
     };
-    const std::string reference = "模式 " + std::to_string(mode_id) + " 的 " + number(gain_db, 1) + " dB 基準波形";
+    const std::string reference = voice::layout_title(layout) + " 模式 " + std::to_string(mode_id) + " 的 " + number(gain_db, 1) + " dB 基準波形";
     c.expect(emitted(expected_picture), "實際送出的畫面應吻合" + reference);
     c.expect(emitted(expected_end), "實際送出的語音結束碼應吻合" + reference);
 }
 
 void test_overlay_voice_gain(Check& c) {
     if (!voice::available()) return c.skip("這份程式沒有語音編解碼器", "voice");
-    check_overlay_voice_gain(c, 11, -4.5f);
-    check_overlay_voice_gain(c, 14, -3.0f);
+    check_overlay_voice_gain(c, VoiceLayout::overlay, 11, -2.0f);
+    check_overlay_voice_gain(c, VoiceLayout::overlay_v2, 11, -4.5f);
+    check_overlay_voice_gain(c, VoiceLayout::overlay_v2, 14, -3.0f);
 }
 
 void test_video_voice(Check& c, const std::string& work) {
@@ -3837,7 +3999,7 @@ void test_voice(Check& c) {
         }
     }
 
-    // 8. 版面選「疊加」、短波的模式：畫面照平常的速度送，RADE V1 的語音疊在同一個頻帶上，兩邊功率相同
+    // 8. 版面選「疊加」、短波的模式：畫面照平常的速度送，RADE V1 的語音以 −2 dB 疊在同一個頻帶上
     rig.app->settings.voice_layout = VoiceLayout::overlay;
     if (modes::find(3) != nullptr) {
         rig.app->settings.tx_mode_id = 3;
@@ -4206,7 +4368,7 @@ int run(const Options& options) {
         {"models", "模型與模式", test_models},
         {"hq-transmit", "HQ 模式的整張模擬音訊與漸進接收", test_hq_transmit},
         {"loopback", "每個模式的收發", test_loopback},
-        {"channel", "有雜訊、有頻偏的收訊", test_channel},
+        {"channel", "短波多路徑衰落、頻率漂移與收發機失真的收訊", test_channel},
         {"fm", "FM 大畫面（模式 15）：畫面的大小跟著模式", [&work](Check& c) { test_large_picture(c, work); }},
         {"fm-pilotfree", "FM 無導頻的大畫面（模式 4 到 7）：模式表與選單、連續發射中換模式", test_pilot_free},
         {"fm-fast", "FM 無導頻的快速模式（模式 3、4）：預覽另外解、連續發射不能斷", test_fast_fm},

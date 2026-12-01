@@ -4,7 +4,7 @@
 
 NBeeTV sends and receives color pictures through the audio connection of an amateur radio transceiver. You can send voice alongside the pictures. On HF SSB, you can update a small picture every 0.67 seconds or send a 288×216 photo that builds up over 10 seconds. On VHF or UHF FM, you can send a 192×144 picture about once a second. Use a camera, video file or image sequence as the source.
 
-[Download the desktop app and command-line tools](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.5.0](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.0)
+[Download the desktop app and command-line tools](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.5.1](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.1)
 
 ![NBeeTV on macOS showing a received picture, the waterfall and recent pictures](docs/images/app-receiving.en.png)
 
@@ -58,7 +58,7 @@ Turn on **Send voice too** and select the same voice layout at both stations. To
 
 | Channel and layout | Voice source | Effect on pictures |
 | --- | --- | --- |
-| HF **Overlay V1** | Microphone or video soundtrack | Voice and picture share the channel at equal nominal power. Pictures keep their original timing. |
+| HF **Overlay V1** | Microphone or video soundtrack | The app sets voice power 2 dB below picture power. Pictures keep their original timing, and stations receiving pictures only can still decode them. |
 | HF **Overlay V2** | Microphone or video soundtrack | The app sets voice power 4.5 dB below picture power in mode 11 and 3 dB below in other HF modes. In v0.4.0 the difference is 3 dB in all HF modes. Picture timing stays the same, and stations receiving pictures only can still decode them. |
 | FM **Standard** or **Narrow** | Microphone or video soundtrack | RADE V2 voice and pictures occupy separate frequency bands. Each picture takes 1.5 times the listed duration with Standard, or 1.8 times with Narrow. |
 
@@ -77,7 +77,7 @@ The left column shows the source photo. The four columns to its right show simul
 Open a terminal on macOS or Linux and run this example from the extracted command-line tools directory. It downloads the project’s 96×72 test picture, sends it three times in mode 14, applies reproducible HF multipath fading and writes the decoded PPM pictures to `received/`. You can run the whole example without a radio.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.0/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.1/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

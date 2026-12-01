@@ -4,7 +4,7 @@
 
 NBeeTV permite enviar y recibir imágenes en color por la conexión de audio de un equipo de radioaficionado. También puedes transmitir voz junto con las imágenes. En onda corta (HF) con SSB puedes enviar una imagen pequeña cada 0,67 segundos o una foto de 288×216 que aparece por etapas a lo largo de 10 segundos. En FM de VHF o UHF puedes enviar una imagen de 192×144 aproximadamente cada segundo. La fuente puede ser una cámara, un vídeo o una secuencia de imágenes.
 
-[Descargar la aplicación y las herramientas de línea de comandos](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.5.0](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.0)
+[Descargar la aplicación y las herramientas de línea de comandos](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.5.1](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.1)
 
 ![NBeeTV en recepción en macOS. Se ven la imagen recibida, la cascada y el historial de imágenes.](docs/images/app-receiving.es.png)
 
@@ -58,7 +58,7 @@ Activa «Enviar voz a la vez» en ambas estaciones y selecciona la misma disposi
 
 | Canal y disposición | Fuentes de voz disponibles | Efecto en la imagen |
 | --- | --- | --- |
-| HF «Superpuesta V1» | Micrófono o audio del vídeo | La voz y la imagen se superponen con la misma potencia nominal. La imagen conserva su velocidad original. |
+| HF «Superpuesta V1» | Micrófono o audio del vídeo | La potencia nominal de la voz está 2 dB por debajo de la imagen. La imagen conserva su velocidad original y también la pueden recibir las estaciones que solo reciben imágenes. |
 | HF «Superpuesta V2» | Micrófono o audio del vídeo | La potencia de la voz está 4,5 dB por debajo de la imagen en el modo 11 y 3 dB por debajo en los demás modos de onda corta. La v0.4.0 usa 3 dB en todos ellos. La imagen conserva su velocidad y también la pueden recibir las estaciones que solo reciben imágenes. |
 | FM «Estándar» o «Estrecha» | Micrófono o audio del vídeo | La voz RADE V2 y la imagen ocupan bandas distintas. El tiempo por imagen se multiplica por 1,5 o por 1,8, respectivamente, respecto a la tabla anterior. |
 
@@ -77,7 +77,7 @@ La primera columna muestra el original. Las demás corresponden a 20, 10, 5 y 0 
 Abre un terminal en macOS o Linux y ejecuta este ejemplo en el directorio donde descomprimiste las herramientas. Descarga la imagen de prueba de 96×72 del proyecto, la transmite tres veces en modo 14 y simula un canal de HF con desvanecimiento por multitrayecto. La semilla fija permite repetir la prueba. Las imágenes decodificadas se guardan en formato PPM en `received/`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.0/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.1/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

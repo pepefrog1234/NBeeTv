@@ -173,6 +173,244 @@ enum Demo {
         return (0..<count).map { real[$0] * Float(gain) }
     }
 
+    /// 模擬真實短波天波傳播與 SSB 收發機失真（參考 ITU-R F.1487 與 FreeDV radae 的 ch 模擬器）：
+    ///   * 發射端 Hilbert 複數包絡削波（clipDb > 0 時限制包絡峰值對均方根比，模擬功放／ALC 飽和）
+    ///   * Watterson 雙路徑瑞利衰落（高斯形都卜勒頻譜，兩路各佔一半功率；預設為 MPP：2 ms 延遲、1 Hz 都卜勒擴散）
+    ///   * 頻率偏移與線性頻率漂移 df/dt（電台溫漂或電離層都卜勒變化）
+    ///   * 以 3 kHz 雜訊頻寬計的高斯白雜訊，以及隨機間隔的脈衝雜訊叢發（雷電天電／切換突波）
+    ///   * 接收端 SSB 帶通濾波器（預設 300–2600 Hz，兩側各 100 Hz 餘弦過渡帶）
+    struct HfChannelSpec {
+        var delayMs: Double = 2.0
+        var dopplerHz: Double = 1.0
+        var snrDb: Double? = 12.0
+        var offsetHz: Double = 0.0
+        var driftHzPerSec: Double = 0.0
+        var clipDb: Double = 0.0
+        var impulseRate: Double = 0.0
+        var impulseDb: Double = 18.0
+        var impulseMs: Double = 15.0
+        var passbandLowHz: Double = 300.0
+        var passbandHighHz: Double = 2600.0
+        var outputLevelDb: Double? = -18.0
+        var seed: UInt64 = 2026
+
+        static func mpg(snrDb: Double? = 14.0) -> Self { Self(delayMs: 0.5, dopplerHz: 0.1, snrDb: snrDb) }
+        static func mpp(snrDb: Double? = 12.0) -> Self { Self(delayMs: 2.0, dopplerHz: 1.0, snrDb: snrDb) }
+        static func mppa(snrDb: Double? = 13.0) -> Self { Self(delayMs: 3.0, dopplerHz: 1.0, snrDb: snrDb) }
+        static func mpd(snrDb: Double? = 14.0) -> Self { Self(delayMs: 4.0, dopplerHz: 2.0, snrDb: snrDb) }
+    }
+
+    static func hfChannel(_ input: [Float], signalPower: Double, spec: HfChannelSpec = HfChannelSpec()) -> [Float] {
+        let count = input.count
+        guard count > 0 else { return [] }
+        let rate = Double(NBTV.sampleRate)
+        var log2n = vDSP_Length(1)
+        while (1 << log2n) < count { log2n += 1 }
+        let size = 1 << log2n
+        let half = size / 2
+        guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else { return input }
+        defer { vDSP_destroy_fftsetup(setup) }
+
+        // 1. 以 FFT 求解析訊號 z[n] = x[n] + j·H{x[n]}
+        var real = [Float](repeating: 0, count: size)
+        var imag = [Float](repeating: 0, count: size)
+        real.replaceSubrange(0..<count, with: input)
+        real.withUnsafeMutableBufferPointer { re in
+            imag.withUnsafeMutableBufferPointer { im in
+                var split = DSPSplitComplex(realp: re.baseAddress!, imagp: im.baseAddress!)
+                vDSP_fft_zip(setup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
+                re[0] = 0; im[0] = 0; re[half] = 0; im[half] = 0
+                let scale = Float(2.0 / Double(size))
+                for k in 1..<half {
+                    re[k] *= scale
+                    im[k] *= scale
+                }
+                for k in (half + 1)..<size {
+                    re[k] = 0
+                    im[k] = 0
+                }
+                vDSP_fft_zip(setup, &split, 1, log2n, FFTDirection(kFFTDirection_Inverse))
+            }
+        }
+        var anaRe = Array(real.prefix(count))
+        var anaIm = Array(imag.prefix(count))
+        if spec.clipDb > 0, signalPower > 0 {
+            let limit = Float((2.0 * signalPower).squareRoot() * pow(10.0, spec.clipDb / 20.0))
+            for i in 0..<count {
+                let mag = hypot(anaRe[i], anaIm[i])
+                if mag > limit {
+                    let s = limit / mag
+                    anaRe[i] *= s
+                    anaIm[i] *= s
+                }
+            }
+        }
+
+        // 2. Watterson 高斯都卜勒雙路徑瑞利衰落（每 10 ms 更新一次增益，中間線性內插）
+        var rng = Random(seed: spec.seed)
+        func cgauss() -> (Double, Double) {
+            let r = rng.gauss()
+            let m = rng.gauss()
+            let invSqrt2 = 0.70710678118654752440
+            return (r * invSqrt2, m * invSqrt2)
+        }
+        struct Fader {
+            var taps: [Double] = []
+            var histRe: [Double] = []
+            var histIm: [Double] = []
+            var pos = 0
+            var curRe = 1.0, curIm = 0.0
+            var nextRe = 1.0, nextIm = 0.0
+            func filter() -> (Double, Double) {
+                var ar = 0.0, ai = 0.0
+                var idx = pos
+                let n = histRe.count
+                for t in taps {
+                    ar += t * histRe[idx]
+                    ai += t * histIm[idx]
+                    idx += 1
+                    if idx == n { idx = 0 }
+                }
+                return (ar, ai)
+            }
+        }
+        let fading = spec.dopplerHz > 0
+        let delay = (fading && spec.delayMs > 0) ? Int((spec.delayMs * 1e-3 * rate).rounded()) : 0
+        let paths = delay > 0 ? 2 : 1
+        let fadeInterval = NBTV.sampleRate / 100
+        var faders = [Fader(), Fader()]
+        if fading {
+            let fadeRate = rate / Double(fadeInterval)
+            let sigma = max(spec.dopplerHz, 0.01) / 2.0
+            let sigmaT = 1.0 / (2.0 * 2.0.squareRoot() * .pi * sigma)
+            let halfTaps = min(2000, Int(ceil(4.5 * sigmaT * fadeRate)))
+            let pathPower = 1.0 / Double(paths)
+            for p in 0..<paths {
+                var energy = 0.0
+                for n in -halfTaps...halfTaps {
+                    let u = 2.0 * .pi * sigma * (Double(n) / fadeRate)
+                    let v = exp(-u * u)
+                    faders[p].taps.append(v)
+                    energy += v * v
+                }
+                let scale = (pathPower / energy).squareRoot()
+                for k in faders[p].taps.indices { faders[p].taps[k] *= scale }
+                let len = faders[p].taps.count
+                faders[p].histRe = [Double](repeating: 0, count: len)
+                faders[p].histIm = [Double](repeating: 0, count: len)
+                for k in 0..<len {
+                    let g = cgauss()
+                    faders[p].histRe[k] = g.0
+                    faders[p].histIm[k] = g.1
+                }
+                let c0 = faders[p].filter()
+                faders[p].curRe = c0.0; faders[p].curIm = c0.1
+                let gNext = cgauss()
+                faders[p].histRe[faders[p].pos] = gNext.0
+                faders[p].histIm[faders[p].pos] = gNext.1
+                faders[p].pos = (faders[p].pos + 1) % len
+                let c1 = faders[p].filter()
+                faders[p].nextRe = c1.0; faders[p].nextIm = c1.1
+            }
+        }
+
+        // 3. 逐取樣合成多路徑、頻偏與線性漂移，再疊加白雜訊與脈衝雜訊叢發
+        let noiseSigma = (signalPower > 0 && spec.snrDb != nil) ? (8.0 * signalPower / pow(10.0, spec.snrDb! / 10.0)).squareRoot() : 0.0
+        let impulseSigma = (signalPower > 0 && spec.impulseRate > 0) ? (signalPower * pow(10.0, spec.impulseDb / 10.0)).squareRoot() : 0.0
+        let impulseLen = max(1, Int((spec.impulseMs * 1e-3 * rate).rounded()))
+        var fadePhase = 0, impulseLeft = 0
+        var phase = 0.0, instHz = spec.offsetHz
+        for i in 0..<size { real[i] = 0; imag[i] = 0 }
+        for i in 0..<count {
+            var zr = Double(anaRe[i]), zi = Double(anaIm[i])
+            if fading {
+                let frac = Double(fadePhase) / Double(fadeInterval)
+                let g0r = faders[0].curRe + (faders[0].nextRe - faders[0].curRe) * frac
+                let g0i = faders[0].curIm + (faders[0].nextIm - faders[0].curIm) * frac
+                var fr = g0r * zr - g0i * zi
+                var fi = g0r * zi + g0i * zr
+                if paths == 2, i >= delay {
+                    let dr = Double(anaRe[i - delay]), di = Double(anaIm[i - delay])
+                    let g1r = faders[1].curRe + (faders[1].nextRe - faders[1].curRe) * frac
+                    let g1i = faders[1].curIm + (faders[1].nextIm - faders[1].curIm) * frac
+                    fr += g1r * dr - g1i * di
+                    fi += g1r * di + g1i * dr
+                }
+                zr = fr; zi = fi
+                fadePhase += 1
+                if fadePhase == fadeInterval {
+                    fadePhase = 0
+                    for p in 0..<paths {
+                        faders[p].curRe = faders[p].nextRe
+                        faders[p].curIm = faders[p].nextIm
+                        let g = cgauss()
+                        faders[p].histRe[faders[p].pos] = g.0
+                        faders[p].histIm[faders[p].pos] = g.1
+                        faders[p].pos = (faders[p].pos + 1) % faders[p].histRe.count
+                        let nxt = faders[p].filter()
+                        faders[p].nextRe = nxt.0
+                        faders[p].nextIm = nxt.1
+                    }
+                }
+            }
+            if spec.offsetHz != 0 || spec.driftHzPerSec != 0 {
+                let c = cos(phase), s = sin(phase)
+                let rr = zr * c - zi * s
+                let ri = zr * s + zi * c
+                zr = rr; zi = ri
+                phase += 2.0 * .pi * instHz / rate
+                instHz += spec.driftHzPerSec / rate
+                if phase > .pi { phase -= 2.0 * .pi }
+                else if phase < -.pi { phase += 2.0 * .pi }
+            }
+            var y = zr
+            if noiseSigma > 0 { y += noiseSigma * rng.gauss() }
+            if impulseSigma > 0 {
+                if impulseLeft == 0, rng.uniform() < spec.impulseRate / rate { impulseLeft = impulseLen }
+                if impulseLeft > 0 {
+                    impulseLeft -= 1
+                    y += impulseSigma * rng.gauss()
+                }
+            }
+            real[i] = Float(y)
+        }
+
+        // 4. SSB 收發機帶通濾波器（預設 300–2600 Hz，兩側各 100 Hz 餘弦過渡帶，通帶外 −50 dB）
+        real.withUnsafeMutableBufferPointer { re in
+            imag.withUnsafeMutableBufferPointer { im in
+                var split = DSPSplitComplex(realp: re.baseAddress!, imagp: im.baseAddress!)
+                vDSP_fft_zip(setup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
+                let binHz = rate / Double(size)
+                let lo = spec.passbandLowHz, hi = spec.passbandHighHz
+                re[0] = 0; im[0] = 0; re[half] = 0; im[half] = 0
+                for k in 1..<half {
+                    let hz = Double(k) * binHz
+                    var g = 0.003
+                    if hz >= lo, hz <= hi {
+                        g = 1.0
+                    } else if hz > lo - 100.0, hz < lo {
+                        g = max(g, 0.5 - 0.5 * cos(.pi * (hz - (lo - 100.0)) / 100.0))
+                    } else if hz > hi, hz < hi + 100.0 {
+                        g = max(g, 0.5 + 0.5 * cos(.pi * (hz - hi) / 100.0))
+                    }
+                    let fg = Float(g)
+                    re[k] *= fg
+                    im[k] *= fg
+                    re[size - k] = re[k]
+                    im[size - k] = -im[k]
+                }
+                vDSP_fft_zip(setup, &split, 1, log2n, FFTDirection(kFFTDirection_Inverse))
+            }
+        }
+        var gain = 1.0 / Double(size)
+        if let outputLevelDb = spec.outputLevelDb, signalPower > 0 {
+            let bwHz = max(100.0, spec.passbandHighHz - spec.passbandLowHz + 100.0)
+            let total = signalPower + (spec.snrDb.map { signalPower / pow(10.0, $0 / 10.0) * (bwHz / 3000.0) } ?? 0)
+            gain *= pow(10.0, outputLevelDb / 20.0) / total.squareRoot()
+        }
+        return (0..<count).map { real[$0] * Float(gain) }
+    }
+
     /// 把一段音訊分塊餵給接收機與頻譜分析（像音訊裝置那樣一次一小段）。
     /// 回傳每一塊的更新（狀態、解出來的幀、頻譜列），順序與實際接收時相同。
     static func receive(_ audio: [Float], receiver: CoreReceiver = CoreReceiver(), spectrum: CoreSpectrum = CoreSpectrum()) -> [RxUpdate] {

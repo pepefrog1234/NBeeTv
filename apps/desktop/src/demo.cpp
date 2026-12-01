@@ -175,6 +175,164 @@ std::vector<float> radio_channel(const std::vector<float>& input, double signal_
     return output;
 }
 
+std::vector<float> hf_channel(const std::vector<float>& input, double signal_power, const HfChannelSpec& spec) {
+    const std::size_t count = input.size();
+    if (count == 0) return {};
+    std::size_t size = 2;
+    while (size < count) size <<= 1;
+    const std::size_t half = size / 2;
+
+    // 1. 以 FFT 求解析訊號 z[n] = x[n] + j·H{x[n]}，供包絡削波、雙路徑衰落與連續相位頻率漂移使用
+    std::vector<std::complex<float>> data(size);
+    for (std::size_t i = 0; i < count; ++i) data[i] = input[i];
+    fft(data, false);
+    data[0] = 0;
+    data[half] = 0;
+    const float inv_size_2 = static_cast<float>(2.0 / static_cast<double>(size));
+    for (std::size_t k = 1; k < half; ++k) data[k] *= inv_size_2;
+    for (std::size_t k = half + 1; k < size; ++k) data[k] = 0;
+    fft(data, true);
+
+    std::vector<std::complex<float>> analytic(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(count));
+    if (spec.clip_db > 0 && signal_power > 0) {
+        const float limit = static_cast<float>(std::sqrt(2.0 * signal_power) * std::pow(10.0, spec.clip_db / 20.0));
+        for (std::complex<float>& z : analytic) {
+            const float mag = std::abs(z);
+            if (mag > limit) z *= limit / mag;
+        }
+    }
+
+    // 2. Watterson 高斯都卜勒雙路徑瑞利衰落（每 10 ms 更新一次增益，中間線性內插）
+    Random rng(spec.seed);
+    const auto cgauss = [&rng]() {
+        const double re = rng.gauss();
+        const double im = rng.gauss();
+        constexpr double kInvSqrt2 = 0.70710678118654752440;
+        return std::complex<double>(re * kInvSqrt2, im * kInvSqrt2);
+    };
+    struct Fader {
+        std::vector<double> taps;
+        std::vector<std::complex<double>> history;
+        std::size_t pos = 0;
+        std::complex<double> current{1.0, 0.0}, next{1.0, 0.0};
+        std::complex<double> filter() const {
+            std::complex<double> acc(0.0, 0.0);
+            std::size_t idx = pos;
+            for (const double t : taps) {
+                acc += t * history[idx];
+                idx = idx + 1 == history.size() ? 0 : idx + 1;
+            }
+            return acc;
+        }
+    };
+    const bool fading = spec.doppler_hz > 0;
+    const int delay = (fading && spec.delay_ms > 0) ? static_cast<int>(std::lround(spec.delay_ms * 1e-3 * kSampleRate)) : 0;
+    const int paths = delay > 0 ? 2 : 1;
+    constexpr int kFadeInterval = kSampleRate / 100;  // 10 ms（100 Hz）
+    Fader faders[2];
+    if (fading) {
+        const double fade_rate = static_cast<double>(kSampleRate) / kFadeInterval;
+        const double sigma = std::max(spec.doppler_hz, 0.01) / 2.0;
+        const double sigma_t = 1.0 / (2.0 * std::sqrt(2.0) * kPi * sigma);
+        const int half_taps = std::min(2000, static_cast<int>(std::ceil(4.5 * sigma_t * fade_rate)));
+        const double path_power = 1.0 / paths;
+        for (int p = 0; p < paths; ++p) {
+            Fader& f = faders[p];
+            double energy = 0;
+            for (int n = -half_taps; n <= half_taps; ++n) {
+                const double u = 2.0 * kPi * sigma * (static_cast<double>(n) / fade_rate);
+                const double v = std::exp(-u * u);
+                f.taps.push_back(v);
+                energy += v * v;
+            }
+            const double scale = std::sqrt(path_power / energy);
+            for (double& v : f.taps) v *= scale;
+            f.history.resize(f.taps.size());
+            for (std::complex<double>& h : f.history) h = cgauss();
+            f.current = f.filter();
+            f.history[f.pos] = cgauss();
+            f.pos = f.pos + 1 == f.history.size() ? 0 : f.pos + 1;
+            f.next = f.filter();
+        }
+    }
+
+    // 3. 逐取樣合成多路徑、頻偏與線性漂移，再疊加白雜訊與脈衝雜訊叢發
+    const double noise_sigma = (signal_power > 0 && spec.snr_db) ? std::sqrt(8.0 * signal_power / std::pow(10.0, *spec.snr_db / 10.0)) : 0.0;
+    const double impulse_sigma = (signal_power > 0 && spec.impulse_rate > 0) ? std::sqrt(signal_power * std::pow(10.0, spec.impulse_db / 10.0)) : 0.0;
+    const int impulse_len = std::max(1, static_cast<int>(std::lround(spec.impulse_ms * 1e-3 * kSampleRate)));
+    int fade_phase = 0, impulse_left = 0;
+    double phase = 0.0, inst_hz = spec.offset_hz;
+    std::fill(data.begin(), data.end(), std::complex<float>(0.0f, 0.0f));
+    for (std::size_t i = 0; i < count; ++i) {
+        std::complex<double> z(analytic[i].real(), analytic[i].imag());
+        if (fading) {
+            const double frac = static_cast<double>(fade_phase) / kFadeInterval;
+            const std::complex<double> g0 = faders[0].current + (faders[0].next - faders[0].current) * frac;
+            std::complex<double> faded = g0 * z;
+            if (paths == 2 && i >= static_cast<std::size_t>(delay)) {
+                const std::complex<float> d = analytic[i - static_cast<std::size_t>(delay)];
+                const std::complex<double> g1 = faders[1].current + (faders[1].next - faders[1].current) * frac;
+                faded += g1 * std::complex<double>(d.real(), d.imag());
+            }
+            z = faded;
+            if (++fade_phase == kFadeInterval) {
+                fade_phase = 0;
+                for (int p = 0; p < paths; ++p) {
+                    Fader& f = faders[p];
+                    f.current = f.next;
+                    f.history[f.pos] = cgauss();
+                    f.pos = f.pos + 1 == f.history.size() ? 0 : f.pos + 1;
+                    f.next = f.filter();
+                }
+            }
+        }
+        if (spec.offset_hz != 0.0 || spec.drift_hz_s != 0.0) {
+            z *= std::polar(1.0, phase);
+            phase += 2.0 * kPi * inst_hz / kSampleRate;
+            inst_hz += spec.drift_hz_s / kSampleRate;
+            if (phase > kPi) phase -= 2.0 * kPi;
+            else if (phase < -kPi) phase += 2.0 * kPi;
+        }
+        double y = z.real();
+        if (noise_sigma > 0.0) y += noise_sigma * rng.gauss();
+        if (impulse_sigma > 0.0) {
+            if (impulse_left == 0 && rng.uniform() < spec.impulse_rate / kSampleRate) impulse_left = impulse_len;
+            if (impulse_left > 0) {
+                --impulse_left;
+                y += impulse_sigma * rng.gauss();
+            }
+        }
+        data[i] = std::complex<float>(static_cast<float>(y), 0.0f);
+    }
+
+    // 4. SSB 收發機帶通濾波器（預設 300–2600 Hz，兩側各 100 Hz 餘弦過渡帶，通帶外 −50 dB）
+    fft(data, false);
+    const double bin_hz = static_cast<double>(kSampleRate) / static_cast<double>(size);
+    const double lo = spec.passband_low_hz, hi = spec.passband_high_hz;
+    data[0] = 0;
+    data[half] = 0;
+    for (std::size_t k = 1; k < half; ++k) {
+        const double hz = static_cast<double>(k) * bin_hz;
+        double gain = 0.003;
+        if (hz >= lo && hz <= hi) gain = 1.0;
+        else if (hz > lo - 100.0 && hz < lo) gain = std::max(gain, 0.5 - 0.5 * std::cos(kPi * (hz - (lo - 100.0)) / 100.0));
+        else if (hz > hi && hz < hi + 100.0) gain = std::max(gain, 0.5 + 0.5 * std::cos(kPi * (hz - hi) / 100.0));
+        data[k] *= static_cast<float>(gain);
+        data[size - k] = std::conj(data[k]);
+    }
+    fft(data, true);
+
+    double gain = 1.0 / static_cast<double>(size);
+    if (spec.output_level_db && signal_power > 0) {
+        const double bw_hz = std::max(100.0, hi - lo + 100.0);
+        const double total = signal_power + (spec.snr_db ? signal_power / std::pow(10.0, *spec.snr_db / 10.0) * (bw_hz / 3000.0) : 0.0);
+        gain *= std::pow(10.0, *spec.output_level_db / 20.0) / std::sqrt(total);
+    }
+    std::vector<float> output(count);
+    for (std::size_t i = 0; i < count; ++i) output[i] = static_cast<float>(data[i].real() * gain);
+    return output;
+}
+
 std::vector<RxUpdate> receive(const std::vector<float>& audio) {
     CoreReceiver receiver;
     receiver.set_merging(true);   // 和 app 接收時一樣

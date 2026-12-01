@@ -21,7 +21,12 @@ struct ChannelParams {
     bool add_noise = true;
     double snr_db = 30.0;       // 訊號平均功率 ÷（N0 × 3 kHz）
     double freq_offset_hz = 0.0;
+    double freq_drift_hz_s = 0.0;  // 頻率線性漂移率 df/dt（Hz／秒；電台溫漂或電離層都卜勒變化）
     double clock_ppm = 0.0;     // 正值表示接收端的取樣時脈偏快
+    double clip_db = 0.0;       // 發射端 Hilbert 複數包絡削波門檻（相對平均包絡振幅的 dB；<= 0 表示不削波）
+    bool ssb_filter = false;    // 是否套用 SSB 收發機帶通濾波器（對應 radae 的 ssbfilt）
+    double ssb_low_hz = 300.0;  // SSB 通帶下緣（Hz）
+    double ssb_high_hz = 2600.0;// SSB 通帶上緣（Hz）
     // 干擾（功率都相對於訊號的平均功率，dB）
     double tone_hz = 0.0;       // 單頻載波的頻率；0 表示沒有
     double tone_db = 0.0;
@@ -31,7 +36,9 @@ struct ChannelParams {
     std::uint64_t seed = 1;
 };
 
-// 草案與 ITU-R F.1487 用的幾個通道：awgn、poor（2 ms／1 Hz）、moderate（1 ms／0.5 Hz）、slow（0.5 ms／0.1 Hz）。
+// ITU-R F.1487 與 FreeDV radae 用的短波通道預設集：
+//   awgn、mpg／slow（0.5 ms／0.1 Hz）、moderate（1 ms／0.5 Hz）、
+//   mpp／poor（2 ms／1 Hz）、mppa（3 ms／1 Hz）、mpd／disturbed（4 ms／2 Hz）。
 // 名稱不認得時回傳 false。
 bool channel_preset(std::string_view name, ChannelParams& params);
 
@@ -79,10 +86,18 @@ private:
     cd gain_now_[2];
 
     double offset_phase_ = 0.0;
+    double inst_freq_hz_ = 0.0;
+    double clip_limit_ = 0.0;
     double signal_power_ = 0.0;
     double tone_phase_ = 0.0;
     int impulse_left_ = 0;  // 目前這次脈衝還剩幾個取樣
     double interference();  // 下一個取樣的干擾值
+
+    // SSB 帶通濾波器（實數 FIR，在雜訊與干擾之後套用）
+    std::vector<double> ssb_taps_;
+    std::vector<double> ssb_hist_;
+    std::size_t ssb_pos_ = 0;
+    double apply_ssb(double x);
 
     // 時脈誤差：以加窗 sinc 內插重取樣
     std::vector<double> rs_hist_;

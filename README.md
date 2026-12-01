@@ -4,7 +4,7 @@
 
 NBeeTV 讓業餘無線電台透過音訊收發彩色畫面，也能把語音和畫面一起送出。在短波 SSB 上，可以每 0.67 秒更新一張小圖，或用 10 秒逐步收齊一張 288×216 的照片。在 VHF／UHF FM 上，則可以每約 1 秒傳一張 192×144 的畫面。鏡頭、影片與圖片序列都能當作來源。
 
-[下載桌面版與命令列工具](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.5.0 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.0)
+[下載桌面版與命令列工具](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.5.1 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.1)
 
 ![NBeeTV 的 macOS 接收畫面，包含收到的圖片、瀑布圖與接收歷史](docs/images/app-receiving.zh-Hant.png)
 
@@ -58,7 +58,7 @@ NBeeTV 讓業餘無線電台透過音訊收發彩色畫面，也能把語音和�
 
 | 通道與版面 | 可用的語音來源 | 對圖片的影響 |
 | --- | --- | --- |
-| 短波「疊加 V1」 | 麥克風、影片音軌 | 語音與畫面以相同的標稱功率疊加，維持原本的圖片速度。 |
+| 短波「疊加 V1」 | 麥克風、影片音軌 | 語音標稱功率設為比畫面低 2 dB，維持原本的圖片速度，只收圖的電台也能接收。 |
 | 短波「疊加 V2」 | 麥克風、影片音軌 | 模式 11 將語音設為比畫面低 4.5 dB，其他短波模式低 3 dB（v0.4.0 全部低 3 dB）。圖片維持原速，只收圖的電台也能接收。 |
 | FM「標準」／「窄」 | 麥克風、影片音軌 | RADE V2 語音和畫面分佔不同頻帶，每張圖片的時間分別為表列值的 1.5 倍與 1.8 倍。 |
 
@@ -77,7 +77,7 @@ NBeeTV 讓業餘無線電台透過音訊收發彩色畫面，也能把語音和�
 以下以 macOS／Linux 的終端機示範，在解壓後的命令列工具目錄執行。它會下載專案的 96×72 測試圖，以模式 14 送三次，加入可重現的短波多徑衰落，再將解出的 PPM 圖片存進 `received/`。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.0/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.1/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

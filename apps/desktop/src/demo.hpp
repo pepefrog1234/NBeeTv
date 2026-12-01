@@ -38,6 +38,59 @@ std::vector<float> silence(double seconds);
 std::vector<float> radio_channel(const std::vector<float>& input, double signal_power, std::optional<double> snr_db, double shift_hz, double noise_only_level_db = -32,
                                  std::optional<double> output_level_db = std::nullopt, std::uint64_t seed = 2026);
 
+/// 模擬真實短波天波傳播與 SSB 收發機失真（參考 ITU-R F.1487 與 FreeDV radae 的 ch 模擬器）：
+///   * 發射端 Hilbert 複數包絡削波（clip_db > 0 時限制包絡峰值對均方根比，模擬功放／ALC 飽和）
+///   * Watterson 雙路徑瑞利衰落（高斯形都卜勒頻譜，兩路各佔一半功率；預設為 MPP：2 ms 延遲、1 Hz 都卜勒擴散）
+///   * 頻率偏移與線性頻率漂移 df/dt（電台溫漂或電離層都卜勒變化）
+///   * 以 3 kHz 雜訊頻寬計的高斯白雜訊，以及隨機間隔的脈衝雜訊叢發（雷電天電／切換突波）
+///   * 接收端 SSB 帶通濾波器（預設 300–2600 Hz，兩側各 100 Hz 餘弦過渡帶）
+struct HfChannelSpec {
+    double delay_ms = 2.0;
+    double doppler_hz = 1.0;
+    std::optional<double> snr_db = 12.0;
+    double offset_hz = 0.0;
+    double drift_hz_s = 0.0;
+    double clip_db = 0.0;
+    double impulse_rate = 0.0;
+    double impulse_db = 18.0;
+    double impulse_ms = 15.0;
+    double passband_low_hz = 300.0;
+    double passband_high_hz = 2600.0;
+    std::optional<double> output_level_db = -18.0;
+    std::uint64_t seed = 2026;
+
+    static HfChannelSpec mpg(std::optional<double> snr = 14.0) {
+        HfChannelSpec s;
+        s.delay_ms = 0.5;
+        s.doppler_hz = 0.1;
+        s.snr_db = snr;
+        return s;
+    }
+    static HfChannelSpec mpp(std::optional<double> snr = 12.0) {
+        HfChannelSpec s;
+        s.delay_ms = 2.0;
+        s.doppler_hz = 1.0;
+        s.snr_db = snr;
+        return s;
+    }
+    static HfChannelSpec mppa(std::optional<double> snr = 13.0) {
+        HfChannelSpec s;
+        s.delay_ms = 3.0;
+        s.doppler_hz = 1.0;
+        s.snr_db = snr;
+        return s;
+    }
+    static HfChannelSpec mpd(std::optional<double> snr = 14.0) {
+        HfChannelSpec s;
+        s.delay_ms = 4.0;
+        s.doppler_hz = 2.0;
+        s.snr_db = snr;
+        return s;
+    }
+};
+
+std::vector<float> hf_channel(const std::vector<float>& input, double signal_power, const HfChannelSpec& spec = {});
+
 /// 把一段音訊分塊餵給接收機與頻譜分析（像音訊裝置那樣一次一小段）。回傳每一塊的更新，順序與實際接收時相同。
 std::vector<RxUpdate> receive(const std::vector<float>& audio);
 

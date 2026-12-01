@@ -231,6 +231,7 @@ enum SelfTest {
         }
         run("update") { testUpdatePolicy() }
         run("core") { testCoreLoopback(coffee) }
+        run("channel") { testHfChannel(coffee, rocket) }
         run("hq10") { testHQ(coffee, rocket, modeID: 10) }
         run("hq9") { testHQ(coffee, rocket, modeID: 9) }
         run("hq8") { testHQ(coffee, rocket, modeID: 8) }
@@ -544,6 +545,169 @@ enum SelfTest {
             report("核心收發（\(mode.label)）", good.count == 2 && worst < 3,
                    String(format: "收到 %d/2 張，和預覽平均差 %.1f／255", good.count, worst))
         }
+    }
+
+    /// 短波多路徑天波傳播與收發機失真測試（參考 ITU-R F.1487 與 FreeDV radae 的 ch 模擬器）：
+    ///   * MPP（2 ms／1 Hz）複合失真：雙路徑瑞利衰落＋線性頻率漂移＋功放 Hilbert 削波＋脈衝雜訊＋300–2600 Hz 窄通帶（模式 11 與模式 8 漸進）
+    ///   * MPD（4 ms／2 Hz）劇烈電離層擾動（接近符號保護區間上限）
+    ///   * MPP 8 dB 下的靜態多幀合併（Gate v2）畫質增益
+    ///   * 短波語音＋畫面同頻疊加（V2 −4.5 dB、V1 −2.0 dB）經多路徑衰落後同時解出畫面與語音
+    private static func testHfChannel(_ coffee: Data, _ rocket: Data) {
+        let name = "短波多路徑衰落、頻率漂移與收發機失真的收訊"
+        var problems: [String] = []
+        var details: [String] = []
+
+        func withSilence(_ signal: [Float], lead: Double = 0.5, trail: Double = 0.6) -> [Float] {
+            Demo.silence(seconds: lead) + signal + Demo.silence(seconds: trail)
+        }
+        func encodeFrames(modeID: Int, rgb: Data, count: Int, groups: Int = 0, duplex: VoiceLayout? = nil) -> [Float]? {
+            let tx = CoreTransmitter()
+            guard tx.setMode(modeID) else { return nil }
+            if groups > 0 { tx.setHQGroups(groups) }
+            tx.setCallsign("N0CALL")
+            if let duplex { _ = tx.setDuplex(duplex, modeID: modeID) }
+            var out: [Float] = []
+            for _ in 0..<count {
+                guard let f = tx.encode(rgb: rgb) else { return nil }
+                out += f.samples
+            }
+            out += tx.finish()
+            return out
+        }
+
+        // 1. 基本白雜訊＋頻偏與純雜訊不誤觸發
+        if let single = encodeFrames(modeID: 11, rgb: rocket, count: 1) {
+            let rx = Demo.radioChannel(withSilence(single, lead: 0.6, trail: 0.6), signalPower: Demo.power(single), snrDb: 14.0, shiftHz: 12.0, outputLevelDb: -18.0)
+            let frames = Demo.receive(rx).flatMap(\.frames)
+            if frames.count != 1 || !frames[0].decoded || frames[0].callsign != "N0CALL" {
+                problems.append("AWGN 14 dB／+12 Hz 應解出 1 幀，實際 \(frames.count) 幀")
+            } else if abs(frames[0].snrDb - 14.0) >= 3.0 || abs(frames[0].offsetHz - 12.0) >= 3.0 {
+                problems.append(String(format: "AWGN 量到訊雜比 %.1f dB、頻偏 %.1f Hz", frames[0].snrDb, frames[0].offsetHz))
+            }
+        } else {
+            problems.append("模式 11 編碼失敗")
+        }
+        let pureNoise = Demo.radioChannel(Demo.silence(seconds: 6), signalPower: 0, snrDb: nil, shiftHz: 0, seed: 7)
+        if !Demo.receive(pureNoise).flatMap(\.frames).isEmpty { problems.append("只有雜訊時誤解出了畫面") }
+
+        // 2. MPP（2 ms／1 Hz）複合短波失真：模式 11 與模式 8（192×144 漸進 2 組）
+        var mpp = Demo.HfChannelSpec.mpp(snrDb: 12.0)
+        mpp.offsetHz = -14.0
+        mpp.driftHzPerSec = 0.25
+        mpp.clipDb = 4.5
+        mpp.impulseRate = 1.5
+        mpp.impulseDb = 18.0
+        mpp.impulseMs = 12.0
+        mpp.passbandLowHz = 300.0
+        mpp.passbandHighHz = 2600.0
+        mpp.seed = 202601
+        if let m11Four = encodeFrames(modeID: 11, rgb: rocket, count: 4) {
+            let frames = Demo.receive(Demo.hfChannel(withSilence(m11Four), signalPower: Demo.power(m11Four), spec: mpp)).flatMap(\.frames)
+            let good = frames.filter { $0.decoded && $0.headerOK && $0.callsign == "N0CALL" && $0.rgb != nil }
+            if good.count < 3 {
+                problems.append("MPP 複合失真下模式 11 只解出 \(good.count)/4 幀")
+            } else if let rgb = good.last?.rgb {
+                let err = difference(rgb, rocket)
+                if err > 24.0 { problems.append(String(format: "MPP 複合失真下模式 11 平均像素誤差過大：%.1f／255", err)) }
+                details.append(String(format: "MPP 複合失真（2 ms／1 Hz、漂移 +0.25 Hz/s、削波 4.5 dB、脈衝雜訊）：模式 11 %d/4 張、平均差 %.1f／255", good.count, err))
+            }
+        }
+        if let m8 = Modes.find(8), let rocket192 = Demo.enlarge(rocket, to: m8.pictureSize),
+           let m8Pic = encodeFrames(modeID: 8, rgb: rocket192, count: 1, groups: 2) {
+            var mpp8 = mpp
+            mpp8.seed = 202608
+            let frames = Demo.receive(Demo.hfChannel(withSilence(m8Pic), signalPower: Demo.power(m8Pic), spec: mpp8)).flatMap(\.frames)
+            if frames.count != 2 || frames.last?.decoded != true || frames.last?.hqReceived != 2 || frames.last?.rgb == nil {
+                problems.append("MPP 複合失真下模式 8 收到 \(frames.count) 幀（組數 \(frames.last?.hqReceived ?? 0)/2）")
+            } else if let rgb = frames.last?.rgb {
+                let err8 = difference(rgb, rocket192)
+                if err8 > 25.0 { problems.append(String(format: "MPP 複合失真下模式 8 平均像素誤差過大：%.1f／255", err8)) }
+                details.append(String(format: "模式 8（192×144 漸進 2/2 組）平均差 %.1f／255", err8))
+            }
+        }
+
+        // 3. MPD（4 ms／2 Hz）劇烈電離層擾動
+        var mpd = Demo.HfChannelSpec.mpd(snrDb: 14.0)
+        mpd.offsetHz = 19.0
+        mpd.driftHzPerSec = -0.2
+        mpd.seed = 202602
+        if let m11Four = encodeFrames(modeID: 11, rgb: coffee, count: 4) {
+            let frames = Demo.receive(Demo.hfChannel(withSilence(m11Four), signalPower: Demo.power(m11Four), spec: mpd)).flatMap(\.frames)
+            let good = frames.filter { $0.decoded && $0.headerOK && $0.rgb != nil }
+            if good.count < 3 {
+                problems.append("MPD（4 ms／2 Hz）下模式 11 只解出 \(good.count)/4 幀")
+            } else if let rgb = good.last?.rgb {
+                let errMpd = difference(rgb, coffee)
+                if errMpd > 26.0 { problems.append(String(format: "MPD（4 ms／2 Hz）下模式 11 平均像素誤差過大：%.1f／255", errMpd)) }
+                details.append(String(format: "MPD（4 ms／2 Hz）%d/4 張、平均差 %.1f／255", good.count, errMpd))
+            }
+        }
+
+        // 4. MPP 8 dB 多路徑衰落下的靜態多幀合併（Gate v2）
+        var mppWeak = Demo.HfChannelSpec.mpp(snrDb: 8.0)
+        mppWeak.offsetHz = 8.0
+        mppWeak.seed = 202603
+        if let six = encodeFrames(modeID: 11, rgb: rocket, count: 6) {
+            let fadedSix = Demo.hfChannel(withSilence(six), signalPower: Demo.power(six), spec: mppWeak)
+            func decodeSix(merging: Bool) -> [Data] {
+                let rx = CoreReceiver()
+                rx.setMerging(merging)
+                return Demo.receive(fadedSix, receiver: rx).flatMap(\.frames).filter { $0.decoded && $0.modeID == 11 }.compactMap(\.rgb)
+            }
+            let plain = decodeSix(merging: false), merged = decodeSix(merging: true)
+            if plain.count != 6 || merged.count != 6 {
+                problems.append("MPP 8 dB 多幀合併收到 \(plain.count)／\(merged.count) 張，預期各 6 張")
+            } else {
+                let before = plain[3...].map { difference($0, rocket) }.reduce(0, +) / 3.0
+                let after = merged[3...].map { difference($0, rocket) }.reduce(0, +) / 3.0
+                if plain[0] != merged[0] || !(after + 0.15 < before) {
+                    problems.append(String(format: "MPP 8 dB 下多幀合併未明顯改善畫質：單幀 %.2f、合併 %.2f", before, after))
+                } else {
+                    details.append(String(format: "MPP 8 dB 合併後平均差 %.1f→%.1f／255", before, after))
+                }
+            }
+        }
+
+        // 5. 短波語音＋畫面同頻疊加經多路徑衰落同時解碼（V2 −4.5 dB 配 MPP 2 ms／1 Hz；V1 −2.0 dB 配 1 ms／0.5 Hz）
+        if Voice.available {
+            let speech = speechLike(seconds: 8.2)
+            let cases: [(layout: VoiceLayout, delayMs: Double, dopplerHz: Double, snrDb: Double, seed: UInt64, label: String)] = [
+                (.overlayV2, 2.0, 1.0, 13.0, 202604, "疊加 V2（−4.5 dB，MPP 2 ms／1 Hz）"),
+                (.overlay, 1.0, 0.5, 13.0, 202605, "疊加 V1（−2.0 dB，多路徑 1 ms／0.5 Hz）"),
+            ]
+            for oc in cases {
+                guard let picHalf = encodeFrames(modeID: 11, rgb: rocket, count: 4, duplex: oc.layout),
+                      let sender = VoiceSender(layout: oc.layout, modeID: 11),
+                      let vrx = VoiceReceiver(layout: oc.layout) else {
+                    problems.append("\(oc.label) 建立收發器失敗")
+                    continue
+                }
+                let voiceHalf = sender.process(speech, source: .microphone) + sender.finish()
+                var composite = [Float](repeating: 0, count: max(picHalf.count, voiceHalf.count))
+                for i in picHalf.indices { composite[i] += picHalf[i] }
+                for i in voiceHalf.indices { composite[i] += voiceHalf[i] }
+                let spec = Demo.HfChannelSpec(delayMs: oc.delayMs, dopplerHz: oc.dopplerHz, snrDb: oc.snrDb,
+                                              offsetHz: -9.0, driftHzPerSec: 0.15, passbandLowHz: 300.0, passbandHighHz: 2600.0, seed: oc.seed)
+                let onAir = Demo.hfChannel(withSilence(composite, lead: 0.5, trail: 0.8), signalPower: Demo.power(composite), spec: spec)
+                let pics = Demo.receive(onAir).flatMap(\.frames).filter { $0.decoded && $0.modeID == 11 && $0.rgb != nil }
+                var heard: [Float] = []
+                var synced = false
+                let chunk = NBTV.sampleRate / 50
+                var at = 0
+                while at < onAir.count {
+                    heard += vrx.process(Array(onAir[at..<min(at + chunk, onAir.count)]))
+                    synced = synced || vrx.status.synced
+                    at += chunk
+                }
+                let heardSec = Double(heard.count) / Double(NBTV.sampleRate)
+                if pics.count < 3 || !synced || heardSec < 2.0 || Demo.power(heard) <= 1e-6 {
+                    problems.append(String(format: "%@：畫面 %d/4 張、語音 %.1f 秒（同步 %@）", oc.label, pics.count, heardSec, synced ? "有" : "無"))
+                } else {
+                    details.append(String(format: "%@：畫面 %d/4 張、語音 %.1f 秒", oc.label, pics.count, heardSec))
+                }
+            }
+        }
+        report(name, problems.isEmpty, problems.isEmpty ? details.joined(separator: "；") : problems.joined(separator: "；"))
     }
 
     /// 模式 4、5、6、7：給 FM 用的大畫面，幀裡沒有導頻（同樣的時間多送 2 成的資料）。
@@ -2890,13 +3054,13 @@ enum SelfTest {
             return (Demo.power(Array(pcm[(first + 1000)..<(first + 20000)])),
                     Demo.power(Array(pcm[(last - 3900)..<(last - 200)])))
         }
-        func reference(_ rgb: Data, modeID: Int, gain: Float) -> (picture: Double, voice: Double)? {
+        func reference(_ rgb: Data, layout: VoiceLayout, modeID: Int, gain: Float) -> (picture: Double, voice: Double)? {
             let tx = CoreTransmitter(sampleRate: 12000)
             tx.setCallsign("N0CALL")
             guard tx.setMode(modeID), let frame = tx.encode(rgb: rgb),
-                  let mixer = nbtv_duplex_tx_create(NBTV_DUPLEX_OVERLAY_V2) else { return nil }
+                  let mixer = nbtv_duplex_tx_create(layout.code) else { return nil }
             defer { nbtv_duplex_tx_destroy(mixer) }
-            guard let encoder = nbtv_voice_tx_create(NBTV_VOICE_RADE_V2) else { return nil }
+            guard let encoder = nbtv_voice_tx_create(layout.codec) else { return nil }
             defer { nbtv_voice_tx_destroy(encoder) }
             nbtv_duplex_tx_set_voice_gain_db(mixer, gain)
             nbtv_duplex_tx_push_picture(mixer, frame.samples, Int32(frame.samples.count))
@@ -2915,7 +3079,7 @@ enum SelfTest {
             return powers(picture + voice)
         }
         setenv("NBTV_NO_DEVICES", "1", 1)
-        func measure(modeID: Int, source: VoiceSource, expected: Float, legacyGain: Int) -> (picture: Double, voice: Double)? {
+        func measure(layout: VoiceLayout, modeID: Int, source: VoiceSource, expected: Float, legacyGain: Int) -> (picture: Double, voice: Double)? {
             let suite = "NBeeTV.selftest.overlay.\(UUID().uuidString)"
             guard let store = UserDefaults(suiteName: suite) else { return nil }
             defer { store.removePersistentDomain(forName: suite) }
@@ -2927,7 +3091,7 @@ enum SelfTest {
             settings.txModeID = modeID
             settings.voiceEnabled = true
             settings.voiceSource = source
-            settings.voiceLayout = .overlayV2
+            settings.voiceLayout = layout
             settings.outputLevelDb = 0
             settings.debugPTTDriver = { ptt }
             let model = AppModel(settings: settings, live: true)
@@ -2936,7 +3100,7 @@ enum SelfTest {
             defer { model.shutdown() }
             model.openVideo(url, autoplay: false)
             guard Demo.wait(timeout: 10, until: { model.canTransmit && model.sourcePreview != nil }),
-                  let rgb = bytes(of: model.sourcePreview), let base = reference(rgb, modeID: modeID, gain: expected) else { return nil }
+                  let rgb = bytes(of: model.sourcePreview), let base = reference(rgb, layout: layout, modeID: modeID, gain: expected) else { return nil }
             model.startTransmit()
             guard Demo.wait(timeout: 8, until: { model.txFramesSent >= 1 }), model.voiceTxOn else { return nil }
             model.stopTransmit()
@@ -2945,13 +3109,18 @@ enum SelfTest {
             return (10 * log10(actual.picture / base.picture), 10 * log10(actual.voice / base.voice))
         }
         var details = [String]()
-        let cases: [(Int, VoiceSource, Float, Int)] = [(11, .microphone, -4.5, 0), (11, .video, -4.5, -6), (14, .microphone, -3, -6)]
-        for (modeID, source, expected, old) in cases {
-            guard let delta = measure(modeID: modeID, source: source, expected: expected, legacyGain: old) else {
-                return report(name, false, "模式 \(modeID)、\(source.title)：無法量測")
+        let cases: [(VoiceLayout, Int, VoiceSource, Float, Int)] = [
+            (.overlay, 11, .microphone, -2.0, 0),
+            (.overlayV2, 11, .microphone, -4.5, 0),
+            (.overlayV2, 11, .video, -4.5, -6),
+            (.overlayV2, 14, .microphone, -3.0, -6),
+        ]
+        for (layout, modeID, source, expected, old) in cases {
+            guard let delta = measure(layout: layout, modeID: modeID, source: source, expected: expected, legacyGain: old) else {
+                return report(name, false, "\(layout.title) 模式 \(modeID)、\(source.title)：無法量測")
             }
             let measuredPicture = source == .microphone
-            details.append(String(format: "模式 %d、%@、舊設定 %d dB：目標 %.1f dB，語音與基準差 %.2f dB", modeID, source.title, old, expected, delta.voice)
+            details.append(String(format: "%@ 模式 %d、%@、舊設定 %d dB：目標 %.1f dB，語音與基準差 %.2f dB", layout.title, modeID, source.title, old, expected, delta.voice)
                            + (measuredPicture ? String(format: "、畫面差 %.2f dB", delta.picture) : ""))
             guard abs(delta.voice) < 0.10, !measuredPicture || abs(delta.picture) < 0.10 else {
                 return report(name, false, details.joined(separator: "；"))
@@ -3465,7 +3634,7 @@ enum SelfTest {
             }
         }
 
-        // 8. 版面選「疊加」、短波的模式：畫面照平常的速度送，RADE V1 的語音疊在同一個頻帶上，兩邊功率相同
+        // 8. 版面選「疊加」、短波的模式：畫面照平常的速度送，RADE V1 的語音以 −2 dB 疊在同一個頻帶上
         settings.voiceLayout = .overlay
         Demo.spin(0.1)
         if let fm = Modes.find(3) {

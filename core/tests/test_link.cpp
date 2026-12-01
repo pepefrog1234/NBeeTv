@@ -185,6 +185,69 @@ void test_fading() {
     std::printf("  模式 11 差通道 14 dB：%d/6\n", r.decoded);
 }
 
+// 參照 FreeDV radae（ch.c、ctests）的複合短波傳播與收發機失真：
+//   1. MPD 擾動電離層（4 ms 延遲、2 Hz 都卜勒擴散，貼近 4 ms 循環字首上限）＋ NVIS 3 ms 多路徑（MPPA）；
+//   2. MPP 多路徑下同時存在初始頻偏、線性頻率漂移（df/dt）、取樣時脈誤差、功放 Hilbert 削波、脈衝雜訊與 300–2600 Hz SSB 通帶濾波。
+void test_radae_hf_conditions() {
+    {
+        const Mode& m11 = *find_mode(11);
+        const auto rgb = test_images::load("cat", m11.image_width, m11.image_height);
+        sim::ChannelParams mpd;
+        CHECK(sim::channel_preset("mpd", mpd));
+        mpd.snr_db = 13.0;
+        mpd.freq_offset_hz = -28.0;
+        mpd.seed = 81;
+        const LinkResult r = run_link(m11, 6, rgb, mpd);
+        int pictures = 0;
+        for (const RxFrame& f : r.frames) pictures += f.decoded ? 1 : 0;
+        CHECK(pictures >= 5);
+        CHECK(r.decoded >= 4);
+        std::printf("  模式 11 MPD 擾動通道（4 ms／2 Hz、13 dB、−28 Hz）：畫面 %d/6、標頭 %d/6\n", pictures, r.decoded);
+    }
+    {
+        const Mode& m8 = *find_mode(8);
+        const auto rgb = test_images::load("rocket", m8.image_width, m8.image_height);
+        sim::ChannelParams mppa;
+        CHECK(sim::channel_preset("mppa", mppa));
+        mppa.snr_db = 11.0;
+        mppa.freq_offset_hz = 13.0;
+        mppa.freq_drift_hz_s = 0.2;
+        mppa.ssb_filter = true;
+        mppa.seed = 83;
+        const LinkResult r = run_link(m8, 2, rgb, mppa);
+        int pictures = 0;
+        for (const RxFrame& f : r.frames) pictures += f.decoded ? 1 : 0;
+        CHECK_EQ(pictures, 4);
+        CHECK(r.decoded >= 3);
+        std::printf("  模式 8 MPPA（3 ms／1 Hz、11 dB、漂移 +0.2 Hz/s、SSB 濾波）：組數 %d/4、標頭 %d/4\n", pictures, r.decoded);
+    }
+    {
+        const Mode& m11 = *find_mode(11);
+        const auto rgb = test_images::load("coffee", m11.image_width, m11.image_height);
+        sim::ChannelParams composite;
+        CHECK(sim::channel_preset("mpp", composite));
+        composite.snr_db = 12.0;
+        composite.freq_offset_hz = 17.0;
+        composite.freq_drift_hz_s = -0.15;
+        composite.clock_ppm = 75.0;
+        composite.clip_db = 4.5;
+        composite.ssb_filter = true;
+        composite.ssb_low_hz = 320.0;
+        composite.ssb_high_hz = 2580.0;
+        composite.impulse_rate = 1.5;
+        composite.impulse_db = 18.0;
+        composite.impulse_ms = 15.0;
+        composite.seed = 89;
+        const LinkResult r = run_link(m11, 5, rgb, composite);
+        int pictures = 0;
+        for (const RxFrame& f : r.frames) pictures += f.decoded ? 1 : 0;
+        CHECK(pictures >= 4);
+        CHECK(r.decoded >= 4);
+        std::printf("  模式 11 複合短波失真（MPP＋漂移＋75 ppm＋4.5 dB 削波＋脈衝＋窄 SSB）：畫面 %d/5、標頭 %d/5、PSNR %.1f dB\n",
+                    pictures, r.decoded, mean_psnr(r.frames, rgb));
+    }
+}
+
 // 弱訊號：0 dB、頻偏 130 Hz 下仍要從第一幀就鎖定（S0 的頻偏與定時估計在這裡都很吵，
 // 靠 S1 與導頻的驗證把它們修正回來）
 void test_weak_signal() {
@@ -1431,6 +1494,7 @@ int main() {
     test_frequency_offset();
     test_clock_offset();
     test_fading();
+    test_radae_hf_conditions();
     test_free_awgn();
     test_free_clock_offset();
     test_free_impulse_noise();
