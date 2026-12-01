@@ -76,8 +76,10 @@ enum LearnedModel {
     /// 哪一份給哪個模式用由核心依模式與權重判斷。
     /// 依序是模式 11、12、13、14、15 用的；第三、四份是加寬的大型網路（各 46 MB），第五份起的三份畫面是 192×144。
     /// 模式 5 和 15 共用第五份（同一個模型，只是模式 5 的幀沒有導頻）；接著兩份是模式 6、7 用的（23、36 個通道）。
-    /// 模式 3、4 是加寬模型（各 46 MB），最後三份是短波 HQ 模式 10、9、8 的模型。
-    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261201-3", "261201-2", "261201-1"]
+    /// 模式 8–10 另有短波分頻單組用的權重。
+    static let singleGroupNames = [8: "261202-1", 9: "261202-2", 10: "261202-3"]
+    static let finetunedNames = [11: "261202-4", 12: "261202-5", 13: "261202-6", 14: "261202-7"]
+    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261201-3", "261201-2", "261201-1"] + singleGroupNames.values.sorted() + finetunedNames.values.sorted()
 
     /// 載入成功的模型與它的名稱。找不到或損壞的那一份不在裡面：對應的模式不會列在選單裡，收到那種幀也不會有畫面。
     static let loaded: [(name: String, handle: OpaquePointer)] = resourceNames.compactMap { name in
@@ -88,8 +90,17 @@ enum LearnedModel {
     }
     static let handles: [OpaquePointer] = loaded.map(\.handle)
 
-    static func find(modeID: Int) -> (name: String, handle: OpaquePointer)? {
-        loaded.first { nbtv_model_supports_mode($0.handle, Int32(modeID)) != 0 }
+    static let namesByID = Dictionary(uniqueKeysWithValues: loaded.map { (nbtv_model_id($0.handle), $0.name) })
+    static let regularModels = loaded.filter { !finetunedNames.values.contains($0.name) }
+
+    static func find(modeID: Int, singleGroup: Bool = false, finetuned: Bool = false) -> (name: String, handle: OpaquePointer)? {
+        if singleGroup || finetuned {
+            let name = singleGroup ? singleGroupNames[modeID] : finetunedNames[modeID]
+            return loaded.first { $0.name == name && nbtv_model_supports_mode($0.handle, Int32(modeID)) != 0 }
+        }
+        return regularModels.first {
+            $0.name != singleGroupNames[modeID] && nbtv_model_supports_mode($0.handle, Int32(modeID)) != 0
+        }
     }
     /// 載入成功的各個模型的識別碼（順序同 loaded）
     static let ids: [UInt32] = handles.map { nbtv_model_id($0) }
@@ -165,6 +176,11 @@ struct ModeInfo: Identifiable, Hashable {
         Double(nbtv_mode_picture_samples(Int32(id), Int32(groups))) / Double(NBTV_DUPLEX_PICTURE_RATE)
     }
 
+    func transmitGroups(hqGroups: Int, voice: VoiceLayout?, singleGroup: Bool) -> Int {
+        if progressive, voice == .hfSplitV2, singleGroup { return 1 }
+        return id == 8 ? 2 : id == 9 ? 4 : hqGroups
+    }
+
     /// 畫面比標準的 96×72 大。
     var largePicture: Bool { pictureSize != .standard }
 
@@ -199,20 +215,40 @@ struct ModeInfo: Identifiable, Hashable {
 
     /// 「2.72 秒」
     var secondsText: String { secondsText(groups: 11) }
-    func secondsText(groups: Int) -> String { L("%.2f 秒", pictureSeconds(groups: groups)) }
+    func secondsText(groups: Int, voice: VoiceLayout? = nil, singleGroup: Bool = false) -> String {
+        let count = transmitGroups(hqGroups: groups, voice: voice, singleGroup: singleGroup)
+        if voice == .hfSplitV2, receiveFamily == .shortwave {
+            return L("%.3f 秒", pictureSeconds(groups: count) * VoiceLayout.hfSplitV2.slowFactor)
+        }
+        var seconds = pictureSeconds(groups: count)
+        if let voice, voice.supports(self) { seconds *= voice.slowFactor }
+        return L("%.2f 秒", seconds)
+    }
 
     /// 「類神經網路」或「大型網路」；大畫面的模式是畫面的大小「192×144」
     var contentText: String { largePicture ? pictureSize.text : largeModel ? L("大型網路") : L("類神經網路") }
 
+    func transmitModelName(voice: VoiceLayout?, singleGroup: Bool, finetuned: Bool = false) -> String {
+        guard voice == .hfSplitV2 else { return modelName }
+        if singleGroup, let name = LearnedModel.singleGroupNames[id] { return name }
+        if finetuned, let name = LearnedModel.finetunedNames[id] { return name }
+        return modelName
+    }
+
     /// 右側欄模式鈕下面的說明
     var summary: String { summary(groups: 11) }
-    func summary(groups: Int) -> String {
-        let text = id == 9 ? L("每張固定 %@ · %@，分四組逐步接收", secondsText(groups: groups), pictureSize.text)
-            : progressive ? L("每張 %@ · %@，每收到一組就更新畫面", secondsText(groups: groups), pictureSize.text)
-            : pilotFree && largePicture ? L("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", secondsText, pictureSize.text)
-            : pilotFree ? L("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", secondsText)
-            : largePicture ? L("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", secondsText, pictureSize.text)
-            : largeModel ? L("每張 %@ · 大型的類神經網路編碼，實驗中", secondsText) : L("每張 %@ · 類神經網路編碼，實驗中", secondsText)
+    func summary(groups: Int, voice: VoiceLayout? = nil, singleGroup: Bool = false, finetuned: Bool = false) -> String {
+        let duration = secondsText(groups: groups, voice: voice, singleGroup: singleGroup)
+        if voice == .hfSplitV2, (progressive && singleGroup || LearnedModel.finetunedNames[id] != nil) {
+            let name = transmitModelName(voice: voice, singleGroup: singleGroup, finetuned: finetuned)
+            return L("每張 %@ · %@ · 模型 %@", duration, pictureSize.text, name)
+        }
+        let text = id == 9 ? L("每張固定 %@ · %@，分四組逐步接收", duration, pictureSize.text)
+            : progressive ? L("每張 %@ · %@，每收到一組就更新畫面", duration, pictureSize.text)
+            : pilotFree && largePicture ? L("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", duration, pictureSize.text)
+            : pilotFree ? L("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", duration)
+            : largePicture ? L("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", duration, pictureSize.text)
+            : largeModel ? L("每張 %@ · 大型的類神經網路編碼，實驗中", duration) : L("每張 %@ · 類神經網路編碼，實驗中", duration)
         return modelName.isEmpty ? text : text + L(" · 模型 %@", modelName)
     }
 
@@ -257,6 +293,11 @@ enum Modes {
 
 /// 接收機交出來的一幀。
 struct DecodedFrame {
+    struct HQIdentity {
+        let receptionID: UInt64
+        let pictureNumber: Int
+        let callsign: String
+    }
     let modeID: Int
     let decoded: Bool       // 有畫面
     let modelMissing: Bool  // 收到了一幀，但權重和對方的不同（或 app 裡沒有那個模式的權重檔），所以沒有畫面
@@ -267,18 +308,26 @@ struct DecodedFrame {
     let offsetHz: Double
     var hqGroups = 0
     var hqReceived = 0
+    var hqIdentity: HQIdentity? = nil
+    var airtimeFactor = 1.0
+    var decodedModelID: UInt32 = 0
+    var pictureStartSample: Int64 = 0
+    var airStart: Date?
+    var rxSession: UUID?
+    var receivedSpeech: ReceivedSpeechWindow?
     let rgb: Data?          // 有畫面時是「寬×高×3」：96×72，模式 4–7 與 15 是 192×144（見 NBTV.pictureSize(ofRGB:)）
 }
 
 final class CoreReceiver {
     private let handle: OpaquePointer
     private let frame: UnsafeMutablePointer<nbtv_rx_frame>
+    private var receivesFinetunedModels = false
 
     init(sampleRate: Int = NBTV.sampleRate) {
         guard let h = nbtv_rx_create(Int32(sampleRate)), let f = nbtv_shim_frame_alloc() else { fatalError("無法建立接收機") }
         handle = h
         frame = f
-        for model in LearnedModel.handles { nbtv_rx_set_model(handle, model) }
+        for model in LearnedModel.regularModels { nbtv_rx_set_model(handle, model.handle) }
         for merge in MergeWeights.handles { nbtv_rx_set_merge(handle, merge) }
     }
 
@@ -293,7 +342,18 @@ final class CoreReceiver {
     /// 語音＋畫面：打開之後收的是合成訊號裡的畫面（先分出畫面那一段、還原成原來的樣子才解），平常的訊號收不到；
     /// nil 關掉。切換時接收機回到初始狀態。
     @discardableResult
-    func setDuplex(_ layout: VoiceLayout?) -> Bool { nbtv_rx_set_duplex(handle, layout?.code ?? NBTV_DUPLEX_OFF) == 0 }
+    func setDuplex(_ layout: VoiceLayout?) -> Bool {
+        guard nbtv_rx_set_duplex(handle, layout?.code ?? NBTV_DUPLEX_OFF) == 0 else { return false }
+        let needsFinetuned = layout == .hfSplitV2
+        if receivesFinetunedModels != needsFinetuned {
+            // 保留一般接收只有一種權重時，標頭漏解仍能顯示畫面的行為。
+            nbtv_rx_set_model(handle, nil)
+            let models = needsFinetuned ? LearnedModel.loaded : LearnedModel.regularModels
+            for model in models { nbtv_rx_set_model(handle, model.handle) }
+            receivesFinetunedModels = needsFinetuned
+        }
+        return true
+    }
 
     /// 要不要把最近幾幀合起來解（預設不要）。只對有配合併用權重的模型有作用；重設不會改變這個設定。
     func setMerging(_ on: Bool) { nbtv_rx_set_merging(handle, on ? 1 : 0) }
@@ -309,7 +369,8 @@ final class CoreReceiver {
     }
 
     func pollFrame() -> DecodedFrame? {
-        guard nbtv_rx_poll_frame(handle, frame) == 1 else { return nil }
+        var hq = nbtv_hq_picture_id()
+        guard nbtv_rx_poll_frame_with_hq_id(handle, frame, &hq) == 1 else { return nil }
         // 畫面的大小跟著模式（核心填在這一幀裡）；緩衝區是照最大的畫面配的
         let bytes = Int(frame.pointee.image_width) * Int(frame.pointee.image_height) * 3
         let decoded = frame.pointee.decoded != 0 && bytes > 0 && bytes <= Int(nbtv_shim_frame_rgb_capacity())
@@ -323,6 +384,10 @@ final class CoreReceiver {
             snrDb: Double(frame.pointee.snr_db),
             offsetHz: Double(frame.pointee.freq_offset_hz),
             hqGroups: Int(frame.pointee.hq_groups), hqReceived: Int(frame.pointee.hq_received),
+            hqIdentity: hq.reception_id == 0 ? nil : .init(receptionID: hq.reception_id, pictureNumber: Int(hq.picture_number),
+                                                           callsign: withUnsafePointer(to: &hq) { String(cString: nbtv_shim_hq_callsign($0)) }),
+            decodedModelID: frame.pointee.decoded_model_id,
+            pictureStartSample: frame.pointee.picture_start_sample,
             rgb: decoded ? Data(bytes: nbtv_shim_frame_rgb(frame), count: bytes) : nil)
     }
 }
@@ -358,6 +423,14 @@ final class CoreTransmitter {
     }
     @discardableResult
     func setHQGroups(_ groups: Int) -> Bool { nbtv_tx_set_hq_groups(handle, Int32(groups)) == 0 }
+
+    @discardableResult
+    func setPictureGroups(modeID: Int, groups: Int) -> Bool { nbtv_tx_set_picture_groups(handle, Int32(modeID), Int32(groups)) == 0 }
+
+    @discardableResult
+    func setFinetunedModel(modeID: Int, enabled: Bool) -> Bool {
+        nbtv_tx_set_finetuned_model(handle, Int32(modeID), enabled ? 1 : 0) == 0
+    }
 
     func setCallsign(_ callsign: String) { nbtv_tx_set_callsign(handle, callsign) }
     /// 一幀最多有幾個取樣（語音＋畫面打開時，實際的個數可能少幾個）

@@ -18,13 +18,13 @@ int main(int argc, char** argv) {
         std::printf(
             "用法：nbtv-tx [選項] 影像.ppm [影像2.ppm …]\n"
             "  --out 檔名      輸出的 WAV（預設 nbtv.wav）\n"
-            "  --mode N        模式編號 8–15 或 3–7（預設 11）。8 是 192×144 的 5.44 秒短波 HQ；9、10 是 288×216 的短波 HQ，9 固定每張 10 秒。\n"
+            "  --mode N        模式編號 8–15 或 3–7（預設 11）。8 是 192×144 的 5.44 秒短波 HQ；9、10 是 288×216 的短波 HQ，9 原四組每張 10 秒。\n"
             "                  15 是給 FM 語音通道用的大畫面；3–7 也是給 FM 用的，幀裡沒有導頻（同樣的時間多送 2 成的資料；只給訊號穩定、沒有頻偏的 FM 用）：\n"
             "                  3 是最快的 96×72（每張 0.67 秒），4–7 是 192×144\n"
             "  --model 檔名    權重檔（預設用 models/ 裡給那個模式的）\n"
             "  --call 呼號     最多 9 個字元\n"
             "  --frames N      總共送幾張圖，影像輪流使用（預設每張影像送一次）\n"
-            "  --hq-groups K   模式 10 每張圖送 4–11 個空中幀，每幀 2.72 秒（預設 11）\n"
+            "  --hq-groups K   模式 8–10 可選 1（微調）；原版為模式 8 的 2 組、9 的 4 組、10 的 4–11 組（預設 11）\n"
             "  --rate N        取樣率 12000 或 48000（預設 48000）\n"
             "  --lead 秒       開頭的靜音（預設 0.5）\n"
             "  --tail 秒       結尾的靜音（預設 0.5）\n"
@@ -46,19 +46,22 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "沒有模式 %d\n", mode_id);
         return 2;
     }
-    const int groups = mode.id == 10 ? args.integer("hq-groups", 11) : mode.id == 9 ? 4 : mode.id == 8 ? 2 : 1;
-    if (args.has("hq-groups") && (mode.id != 10 || nbtv_tx_set_hq_groups(tx, groups) != 0)) {
-        std::fprintf(stderr, "--hq-groups 適用模式 10，可選 4–11 組\n");
+    const int groups = args.integer("hq-groups", mode.id == 10 ? 11 : mode.id == 9 ? 4 : mode.id == 8 ? 2 : 1);
+    if (args.has("hq-groups") && nbtv_tx_set_picture_groups(tx, mode.id, groups) != 0) {
+        std::fprintf(stderr, "--hq-groups 適用模式 8（1、2）、9（1、4）、10（1、4–11）\n");
+        nbtv_tx_destroy(tx);
         return 2;
     }
     {
-        const std::string model_path = args.str("model", default_model_path(mode.id));
+        const std::string model_path = args.str("model", default_model_path(mode.id, groups));
         std::vector<std::uint8_t> bytes;
         nbtv_model* model = read_file(model_path, bytes) ? nbtv_model_load(bytes.data(), bytes.size()) : nullptr;
         if (model == nullptr || !nbtv_model_supports_mode(model, mode.id)) {
             std::fprintf(stderr, "需要權重檔：%s 讀不到、不是權重檔，或不是給這個模式用的\n", model_path.c_str());
             return 1;
         }
+        const auto tuned = nbtv_mode_finetuned_model_id(mode.id);
+        if (tuned && nbtv_model_id(model) == tuned) nbtv_tx_set_finetuned_model(tx, mode.id, 1);
         nbtv_tx_set_model(tx, model);
         nbtv_model_destroy(model);  // 發射機自己留著一份
     }

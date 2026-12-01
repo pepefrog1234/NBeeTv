@@ -97,11 +97,24 @@ final class AppModel: ObservableObject {
         let sequence: Int    // 幀序號；不知道時是 -1
         var hqGroups = 0
         var hqReceived = 0
+        var hqReceptionID: UInt64? = nil
+        var airtimeFactor = 1.0
+        var decodedModelID: UInt32 = 0
+        var airStart: Date?
+        var rxSession: UUID?
+        var receivedSpeech: ReceivedSpeechWindow?
         let time: Date
         let snrDb: Double    // 收到這一張時接收機量到的訊雜比（3 kHz 雜訊頻寬）
 
-        /// modeID 是接收機交出這一張圖時的模式；模式表包含它實際載入的權重名稱。
-        var modelName: String { Modes.find(modeID)?.modelName ?? "" }
+        /// 實收畫面使用核心回報的解碼權重。示範資料未記錄識別碼時，沿用該模式的預設。
+        var modelName: String {
+            if decodedModelID != 0 { return LearnedModel.namesByID[decodedModelID] ?? String(format: "%08X", decodedModelID) }
+            if hqGroups == 1, let name = LearnedModel.singleGroupNames[modeID] { return name }
+            return Modes.find(modeID)?.modelName ?? ""
+        }
+        var pictureSeconds: Double {
+            (Modes.find(modeID)?.pictureSeconds(groups: hqGroups) ?? 1) * airtimeFactor
+        }
         var snrStamp: String {
             let snr = "SNR " + AppModel.snrText(snrDb)
             return modelName.isEmpty ? snr : snr + " · " + modelName
@@ -570,9 +583,11 @@ final class AppModel: ObservableObject {
     /// 「同時送語音」現在有沒有作用：app 裡有語音的編解碼器，而且開關開著。
     var voiceOn: Bool { Voice.available && settings.voiceEnabled }
 
-    /// 現在按下發射的話會不會和語音一起送：開關開著，而且選的模式配得上選的版面（「標準」「窄」配 FM 用的模式，「疊加」配短波的）。
+    /// 現在按下發射的話會不會和語音一起送：開關開著，而且選的模式配得上選的版面。
     /// 定時發射一律不送語音：沒有人在的時候不開麥克風。
-    var voiceWithTransmit: Bool { voiceOn && !scheduledRun && movieVoiceProblem == nil && settings.voiceLayout.supports(Modes.find(settings.txModeID)) }
+    var requestedTransmitVoiceLayout: VoiceLayout? { voiceOn && !scheduledRun && movieVoiceProblem == nil ? settings.voiceLayout : nil }
+    var displayedTransmitVoiceLayout: VoiceLayout? { txPhase == .idle ? requestedTransmitVoiceLayout : txVoiceLayout }
+    var voiceWithTransmit: Bool { requestedTransmitVoiceLayout?.supports(Modes.find(settings.txModeID)) == true }
 
     var movieVoiceProblem: String? {
         guard settings.voiceSource == .video else { return nil }
@@ -660,6 +675,7 @@ final class AppModel: ObservableObject {
         guard let engine else { return }
         engine.speaker.simulated = true
         engine.speaker.simulatedSink = speakerSink
+        if let mode = Modes.find(settings.txModeID) { engine.setReceiveFamily(mode.receiveFamily) }
         try? engine.startReceiving(deviceID: nil, voice: voiceOn ? settings.voiceLayout : nil)
         if voiceOn { try? engine.startSpeaker(deviceID: 0) }
     }
@@ -721,16 +737,20 @@ final class AppModel: ObservableObject {
         }
         lastResult = .ok
         if frame.headerOK, !frame.callsign.isEmpty { syncCallsign = frame.callsign }
-        let hq = frame.headerOK && frame.hqGroups > 0
-        let sequence = hq ? frame.sequence >> 4 : frame.headerOK ? frame.sequence : -1
-        let callsign = frame.headerOK ? frame.callsign : ""
+        let sequence = frame.hqIdentity?.pictureNumber ?? (frame.headerOK ? frame.sequence : -1)
+        let callsign = frame.hqIdentity?.callsign ?? (frame.headerOK ? frame.callsign : "")
         var received = ReceivedFrame(image: image, modeID: frame.modeID, callsign: callsign, sequence: sequence,
-                                     hqGroups: frame.hqGroups, hqReceived: frame.hqReceived, time: time, snrDb: frame.snrDb)
-        if hq, let last = history.first, sequence >= 0, last.sequence == sequence, last.modeID == frame.modeID,
-           last.callsign == callsign, last.hqGroups == frame.hqGroups,
-           last.hqReceived <= frame.hqReceived, time.timeIntervalSince(last.time) <= (Modes.find(frame.modeID)?.pictureSeconds(groups: frame.hqGroups) ?? 0) {
-            received.id = last.id
-            history[0] = received
+                                     hqGroups: frame.hqGroups, hqReceived: frame.hqReceived, hqReceptionID: frame.hqIdentity?.receptionID,
+                                     airtimeFactor: frame.airtimeFactor, decodedModelID: frame.decodedModelID,
+                                     airStart: frame.airStart, rxSession: frame.rxSession, receivedSpeech: frame.receivedSpeech,
+                                     time: time, snrDb: frame.snrDb)
+        if let receptionID = received.hqReceptionID, let index = history.firstIndex(where: { $0.hqReceptionID == receptionID }) {
+            received.id = history[index].id
+            if index == 0 { history[0] = received }
+            else {
+                history.remove(at: index)
+                history.insert(received, at: 0)
+            }
         } else {
             history.insert(received, at: 0)
         }
@@ -820,7 +840,11 @@ final class AppModel: ObservableObject {
         guard let index = history.firstIndex(where: { $0.id == id }) else { return [] }
         /// older 收完之後到 newer 開始送，中間的空檔夠不夠短
         func contiguous(_ older: ReceivedFrame, _ newer: ReceivedFrame) -> Bool {
-            let started = newer.time.addingTimeInterval(-(Modes.find(newer.modeID)?.pictureSeconds(groups: max(1, newer.hqGroups)) ?? 0))
+            guard older.rxSession == newer.rxSession else { return false }
+            if let a = older.airStart, let b = newer.airStart {
+                return b > a && b.timeIntervalSince(a) - older.pictureSeconds < sequenceGapSeconds
+            }
+            let started = newer.time.addingTimeInterval(-newer.pictureSeconds)
             return started.timeIntervalSince(older.time) < sequenceGapSeconds
         }
         // 1. 時間上接在一起的那一串（history 是新的在前：往後是更早的，往前是更晚的）
@@ -870,20 +894,25 @@ final class AppModel: ObservableObject {
     static func videoTimeline(for frames: [ReceivedFrame], stampSNR: Bool = false,
                               manualSelection: Bool = false) -> (pictures: [SequenceVideo.Picture], lastHold: Double) {
         guard let first = frames.first, let last = frames.last else { return ([], 0) }
-        func duration(_ frame: ReceivedFrame) -> Double {
-            Modes.find(frame.modeID)?.pictureSeconds(groups: max(1, frame.hqGroups)) ?? 1
-        }
         var start = 0.0
         var pictures: [SequenceVideo.Picture] = []
         for (index, frame) in frames.enumerated() {
-            if !manualSelection { start = frame.time.timeIntervalSince(first.time) }
-            pictures.append(.init(image: frame.image, start: start, label: stampSNR ? frame.snrStamp : nil))
-            if manualSelection, index + 1 < frames.count {
-                let gap = max(0, frames[index + 1].time.timeIntervalSince(frame.time))
-                start += min(gap, duration(frame))
+            let sourceTime = frame.airStart ?? frame.time
+            if !manualSelection { start = sourceTime.timeIntervalSince(first.airStart ?? first.time) }
+            let next = index + 1 < frames.count ? frames[index + 1] : nil
+            let continuousSpeech = next?.receivedSpeech != nil && next?.rxSession == frame.rxSession
+            let speech = !manualSelection && continuousSpeech
+                ? frame.receivedSpeech : frame.receivedSpeech?.prefix(seconds: frame.pictureSeconds)
+            pictures.append(.init(image: frame.image, start: start, label: stampSNR ? frame.snrStamp : nil,
+                                  receivedSpeech: speech))
+            if manualSelection, let next {
+                let gap = (next.airStart ?? next.time).timeIntervalSince(sourceTime)
+                // A late HQ group can place its picture start before the previous reception.
+                let contiguous = next.rxSession == frame.rxSession && gap > 0
+                start += contiguous ? min(gap, frame.pictureSeconds) : frame.pictureSeconds
             }
         }
-        return (pictures, max(1, duration(last)))
+        return (pictures, max(1, last.pictureSeconds))
     }
 
     /// 把主畫面顯示的那一張所在的一段存成影片檔（.mp4、H.264、每秒 24 格）。只有一張的不存。
@@ -1455,7 +1484,8 @@ final class AppModel: ObservableObject {
         txVoiceActive = false
         txVoiceFinished = false
         let callsign = settings.callsign
-        let hqGroups = settings.hqGroups
+        let finetuned = duplex == .hfSplitV2 && settings.hfSplitFinetunedModes.contains(mode.id)
+        let groups = mode.transmitGroups(hqGroups: settings.hqGroups, voice: duplex, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
         DebugTap.log("按下發射：模式 \(mode.id)、來源 \(settings.sourceKind.rawValue)\(duplex != nil ? "、和語音一起送" : "")")
         let encodeFirst = { [weak self] in
             guard let self, session == self.txSession else { return }
@@ -1476,9 +1506,12 @@ final class AppModel: ObservableObject {
                     // 上一次若有編好卻沒送出去的幀（取消、PTT 失敗），先取消它，再把重取樣濾波器清乾淨
                     self.transmitter.discardLast()
                     _ = self.transmitter.finish()
-                    self.transmitter.setDuplex(duplex, modeID: mode.id)
-                    self.transmitter.setMode(mode.id)
-                    if mode.adjustableGroups { self.transmitter.setHQGroups(hqGroups) }
+                    guard self.transmitter.setDuplex(duplex, modeID: mode.id), self.transmitter.setMode(mode.id),
+                          !mode.progressive || self.transmitter.setPictureGroups(modeID: mode.id, groups: groups),
+                          LearnedModel.finetunedNames[mode.id] == nil || self.transmitter.setFinetunedModel(modeID: mode.id, enabled: finetuned) else {
+                        DispatchQueue.main.async { self.firstFrameReady(nil, session: session) }
+                        return
+                    }
                     self.transmitter.setCallsign(callsign)
                     let began = Date()
                     let frame = self.transmitter.encode(rgb: picture, previewApart: apart)

@@ -62,6 +62,9 @@ std::string Settings::serialized() const {
     put("serialBaud", std::to_string(serial_baud));
     put("txModeID", std::to_string(tx_mode_id));
     put("hqGroups", std::to_string(hq_groups));
+    put("hfSplitGroups", std::to_string(hf_split_groups));
+    put("hfSplitMode9Groups", std::to_string(hf_split_mode9_groups));
+    put("hfSplitMode10Single", hf_split_mode10_single ? "1" : "0");
     put("sourceKind", source_kind == SourceKind::camera ? "camera" : source_kind == SourceKind::images ? "images" : "video");
     put("scaleMode", scale_mode == ScaleMode::fill ? "fill" : "fit");
     put("cameraName", camera_name);
@@ -134,6 +137,9 @@ Settings Settings::load(const std::string& path) {
     s.tx_mode_id = modes::find(mode) != nullptr ? mode : modes::default_id();
     const double groups = number("hqGroups", 11);
     if (groups >= 4 && groups <= 11) s.hq_groups = static_cast<int>(groups);
+    s.hf_split_groups = number("hfSplitGroups", 2) == 1 ? 1 : 2;
+    s.hf_split_mode9_groups = number("hfSplitMode9Groups", 4) == 1 ? 1 : 4;
+    s.hf_split_mode10_single = flag("hfSplitMode10Single", false);
     const std::string source = text("sourceKind", "video");
     s.source_kind = source == "camera" ? SourceKind::camera : source == "images" ? SourceKind::images : SourceKind::video;
     s.scale_mode = text("scaleMode", "fill") == "fit" ? ScaleMode::fit : ScaleMode::fill;
@@ -271,5 +277,21 @@ std::string stamp_text(double time) {
 double now() { return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 
 }  // namespace schedule
+
+int Settings::picture_groups(int mode_id, bool hf_split) const {
+    if (mode_id == 8) return hf_split ? hf_split_groups : 2;
+    if (mode_id == 9) return hf_split ? hf_split_mode9_groups : 4;
+    if (mode_id == 10) return hf_split && hf_split_mode10_single ? 1 : hq_groups;
+    return 1;
+}
+
+void Settings::set_picture_groups(int mode_id, bool hf_split, int groups) {
+    if (hf_split && mode_id == 8) hf_split_groups = groups;
+    if (hf_split && mode_id == 9) hf_split_mode9_groups = groups;
+    if (mode_id == 10) {
+        if (hf_split) hf_split_mode10_single = groups == 1;
+        if (groups >= 4 && groups <= 11) hq_groups = groups;
+    }
+}
 
 }  // namespace nbtvgui

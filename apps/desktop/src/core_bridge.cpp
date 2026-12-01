@@ -45,6 +45,7 @@ Models::Models() {
         add(model_paths, nbtv::tools::default_model_path(info.id));
         add(merge_paths, nbtv::tools::default_merge_path(info.id));
     }
+    for (int id : {8, 9, 10}) add(model_paths, nbtv::tools::default_model_path(id, 1));
     for (const std::string& path : model_paths) {
         std::vector<std::uint8_t> bytes;
         if (!nbtv::tools::read_file(path, bytes)) continue;
@@ -62,9 +63,15 @@ const Models& Models::shared() {
     return models;
 }
 
-const LoadedModel* Models::find(int mode_id) const {
+const LoadedModel* Models::find(int mode_id, int groups) const {
     for (const LoadedModel& model : models_) {
-        if (nbtv_model_supports_mode(model.handle, mode_id)) return &model;
+        if (!nbtv_model_supports_mode(model.handle, mode_id)) continue;
+        if (mode_id >= 8 && mode_id <= 10) {
+            const auto id = nbtv_model_id(model.handle);
+            const bool single = id == NBTV_MODE8_SINGLE_MODEL_ID || id == NBTV_MODE9_SINGLE_MODEL_ID || id == NBTV_MODE10_SINGLE_MODEL_ID;
+            if (single != (groups == 1)) continue;
+        }
+        return &model;
     }
     return nullptr;
 }
@@ -100,19 +107,31 @@ bool ModeInfo::preview_apart() const {
 
 std::string ModeInfo::label() const { return name() + " · " + detail(); }
 
-std::string ModeInfo::seconds_text(int groups) const { return LF("%.2f 秒", {picture_seconds(groups)}); }
+std::string ModeInfo::model_name_for_groups(int groups) const {
+    if (!progressive() || groups != 1) return model_name;
+    const LoadedModel* model = Models::shared().find(id, groups);
+    return model ? model->name : std::string();
+}
+
+std::string ModeInfo::seconds_text(int groups, double slow) const {
+    const double seconds = picture_seconds(groups) * slow;
+    if (progressive() && slow != 1.0) return LF("%.3f 秒", {seconds});
+    return LF("%.2f 秒", {seconds});
+}
 
 std::string ModeInfo::content_text() const { return large_picture() ? picture.text() : large_model ? L("大型網路") : L("類神經網路"); }
 
-std::string ModeInfo::summary(int groups) const {
-    const std::string text = id == 9 ? LF("每張固定 %@ · %@，分四組逐步接收", {seconds_text(groups), picture.text()})
-                             : progressive() ? LF("每張 %@ · %@，每收到一組就更新畫面", {seconds_text(groups), picture.text()})
+std::string ModeInfo::summary(int groups, double slow) const {
+    if (progressive() && groups == 1) return LF("每張 %@ · %@ · 模型 %@", {seconds_text(groups, slow), picture.text(), model_name_for_groups(groups)});
+    const std::string text = id == 9 ? LF("每張固定 %@ · %@，分四組逐步接收", {seconds_text(groups, slow), picture.text()})
+                             : progressive() ? LF("每張 %@ · %@，每收到一組就更新畫面", {seconds_text(groups, slow), picture.text()})
                              : large_picture() && pilot_free() ? LF("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text(), picture.text()})
                              : pilot_free()                  ? LF("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text()})
                              : large_picture()               ? LF("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", {seconds_text(), picture.text()})
                              : large_model                   ? LF("每張 %@ · 大型的類神經網路編碼，實驗中", {seconds_text()})
                                                              : LF("每張 %@ · 類神經網路編碼，實驗中", {seconds_text()});
-    return model_name.empty() ? text : text + LF(" · 模型 %@", {model_name});
+    const auto used_model = model_name_for_groups(groups);
+    return used_model.empty() ? text : text + LF(" · 模型 %@", {used_model});
 }
 
 namespace modes {
@@ -217,8 +236,8 @@ nbtv_rx_status CoreReceiver::status() const {
 }
 
 std::optional<DecodedFrame> CoreReceiver::poll_frame() {
-    if (nbtv_rx_poll_frame(handle_, frame_.get()) != 1) return std::nullopt;
     DecodedFrame frame;
+    if (nbtv_rx_poll_frame_with_hq_id(handle_, frame_.get(), &frame.hq_id) != 1) return std::nullopt;
     frame.mode_id = frame_->mode_id;
     // 畫面的大小跟著模式（核心填在這一幀裡）；緩衝區是照最大的畫面配的，超出它的不拿（不應該發生）
     const PictureSize size{frame_->image_width, frame_->image_height};
@@ -259,6 +278,7 @@ bool CoreTransmitter::set_mode(int id) {
 }
 
 bool CoreTransmitter::set_hq_groups(int groups) { return nbtv_tx_set_hq_groups(handle_, groups) == 0; }
+bool CoreTransmitter::set_picture_groups(int mode_id, int groups) { return nbtv_tx_set_picture_groups(handle_, mode_id, groups) == 0; }
 
 void CoreTransmitter::set_callsign(const std::string& callsign) { nbtv_tx_set_callsign(handle_, callsign.c_str()); }
 

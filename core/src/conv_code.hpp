@@ -14,4 +14,8 @@ void conv_encode_tailbiting(std::span<const std::uint8_t> info, std::span<std::u
 // 作法是把序列繞三圈解碼、取中間一圈的結果，接近最大概似。
 void conv_decode_tailbiting(std::span<const float> llr, std::span<std::uint8_t> info);
 
+// 依整個碼字的軟判決分數列出前四條起迄狀態相同的路徑。每條 n 個位元，依序寫入長度 4n 的緩衝區。
+inline constexpr int kConvListSize = 4;
+void conv_decode_tailbiting_list4(std::span<const float> llr, std::span<std::uint8_t> candidates);
+
 }  // namespace nbtv

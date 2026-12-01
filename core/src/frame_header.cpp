@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 
 #include "bits.hpp"
 #include "callsign.hpp"
 #include "conv_code.hpp"
+#include "learned_frame.hpp"
 
 namespace nbtv {
 
@@ -38,6 +40,23 @@ std::array<std::uint8_t, kHeaderBytes> pack_header(const FrameHeader& h) {
     return bytes;
 }
 
+bool unpack_header(std::span<const std::uint8_t> bits, FrameHeader& header) {
+    std::array<std::uint8_t, kHeaderBytes> bytes{};
+    bits_to_bytes(bits, bytes);
+    const std::uint16_t crc = static_cast<std::uint16_t>((bytes[9] << 8) | bytes[10]);
+    if (crc != crc16(std::span<const std::uint8_t>(bytes.data(), 9))) return false;
+    header.version = bytes[0] >> 4;
+    header.format = bytes[0] & 0xF;
+    header.sequence = bytes[1];
+    std::array<std::uint8_t, kCallsignBytes> call{};
+    std::copy_n(bytes.begin() + 2, kCallsignBytes, call.begin());
+    const auto decoded = decode_callsign(call);
+    header.callsign_valid = decoded.has_value();
+    header.callsign = decoded.value_or(std::string());
+    header.model_tag = bytes[8];
+    return true;
+}
+
 // 一個維度的軟值（正值表示位元較可能是 0）：兩個可能的值各自的 −距離²／雜訊變異數 相減。
 // 每個實數維度的雜訊變異數是複數的一半，所以分母是複數的雜訊變異數，不必再乘 2。
 float axis_llr(float r, float inv_var) {
@@ -63,7 +82,7 @@ void header_encode(const FrameHeader& header, std::span<cf> cells) {
     }
 }
 
-bool header_decode(std::span<const cf> cells, std::span<const float> noise_var, FrameHeader& header) {
+bool header_decode(std::span<const cf> cells, std::span<const float> noise_var, FrameHeader& header, const Mode* list_mode) {
     assert(static_cast<int>(cells.size()) == kHeaderCells && noise_var.size() == cells.size());
     std::array<float, kHeaderCodedBits> llr{};
     for (int r = 0; r < kHeaderRepeats; ++r) {
@@ -76,20 +95,23 @@ bool header_decode(std::span<const cf> cells, std::span<const float> noise_var, 
     }
     std::array<std::uint8_t, kHeaderBits> info{};
     conv_decode_tailbiting(llr, info);
-    std::array<std::uint8_t, kHeaderBytes> bytes{};
-    bits_to_bytes(info, bytes);
-    const std::uint16_t crc = static_cast<std::uint16_t>((bytes[9] << 8) | bytes[10]);
-    if (crc != crc16(std::span<const std::uint8_t>(bytes.data(), 9))) return false;
-    header.version = bytes[0] >> 4;
-    header.format = bytes[0] & 0xF;
-    header.sequence = bytes[1];
-    std::array<std::uint8_t, kCallsignBytes> call{};
-    std::copy_n(bytes.begin() + 2, kCallsignBytes, call.begin());
-    const auto decoded = decode_callsign(call);
-    header.callsign_valid = decoded.has_value();
-    header.callsign = decoded.value_or(std::string());
-    header.model_tag = bytes[8];
-    return true;
+    if (unpack_header(info, header)) return true;
+    if (!list_mode || !std::all_of(llr.begin(), llr.end(), [](float value) { return std::isfinite(value); })) return false;
+
+    std::array<std::uint8_t, kHeaderBits * kConvListSize> candidates{};
+    conv_decode_tailbiting_list4(llr, candidates);
+    for (int rank = 0; rank < kConvListSize; ++rank) {
+        FrameHeader candidate;
+        const auto bits = std::span<const std::uint8_t>(candidates).subspan(rank * kHeaderBits, kHeaderBits);
+        if (!unpack_header(bits, candidate) || !candidate.callsign_valid) continue;
+        const bool valid_format = list_mode->groups == 1 ? candidate.version == 0 && candidate.format == kLearnedFrameFormat
+                                                         : hq_group_count(*list_mode, candidate) != 0;
+        if (valid_format) {
+            header = std::move(candidate);
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace nbtv

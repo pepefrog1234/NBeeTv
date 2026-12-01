@@ -50,3 +50,6 @@
 "正在下載並驗證更新…" = "Downloading and verifying the update…";
 "新版未能啟動，將繼續使用原本的版本。" = "The update could not start. The previous version will reopen.";
 "需要系統工具 %@ 才能更新。安裝後請再檢查一次。" = "Updating requires the system tool %@. Install it and check again.";
+"模式 8–10 可選短波分頻 V2，語音與畫面分開傳送。短波疊加 V1、V2 以原速傳送畫面。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。" = "Modes 8–10 can send voice and picture in separate bands with HF Split V2. HF overlays V1 and V2 send pictures at their original speed. FM Standard and Narrow take 1.5 and 1.8 times as long per picture.";
+"短波分頻 V2 僅適用於模式 8–10，這次只送畫面" = "HF Split V2 requires Mode 8, 9, or 10. Only the picture will be sent.";
+"短波請選疊加 V1 或疊加 V2" = "For HF, select Overlay V1 or Overlay V2.";

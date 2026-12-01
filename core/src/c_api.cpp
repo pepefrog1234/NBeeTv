@@ -31,6 +31,9 @@ static_assert(NBTV_IMAGE_RGB_BYTES == nbtv::kImageRgbBytes);
 static_assert(NBTV_IMAGE_MAX_RGB_BYTES == nbtv::kMaxImageRgbBytes);
 static_assert(NBTV_IMAGE_MAX_WIDTH == nbtv::kMaxImageWidth && NBTV_IMAGE_MAX_HEIGHT == nbtv::kMaxImageHeight);
 static_assert(NBTV_CALLSIGN_MAX == nbtv::kCallsignMaxChars);
+static_assert(NBTV_MODE8_SINGLE_MODEL_ID == nbtv::kMode8SingleModelId);
+static_assert(NBTV_MODE9_SINGLE_MODEL_ID == nbtv::kMode9SingleModelId);
+static_assert(NBTV_MODE10_SINGLE_MODEL_ID == nbtv::kMode10SingleModelId);
 static_assert(NBTV_SPECTRUM_BINS == nbtv::kSpectrumBins);
 static_assert(NBTV_DUPLEX_STANDARD == static_cast<int>(nbtv::DuplexLayout::Standard) && NBTV_DUPLEX_NARROW == static_cast<int>(nbtv::DuplexLayout::Narrow));
 static_assert(NBTV_DUPLEX_OVERLAY == static_cast<int>(nbtv::DuplexLayout::Overlay));
@@ -181,9 +184,14 @@ const char* nbtv_version_string(void) {
 
 /* ---- 模式 ---- */
 
+uint32_t nbtv_mode_finetuned_model_id(int mode_id) {
+    const Mode* mode = nbtv::find_mode(mode_id);
+    return mode ? mode->finetuned_model_id : 0;
+}
+
 int nbtv_mode_picture_samples(int mode_id, int hq_groups) {
     const Mode* mode = nbtv::find_mode(mode_id);
-    if (mode == nullptr || (mode_id == nbtv::kHqMode.id && (hq_groups < nbtv::kMinHqGroups || hq_groups > mode->groups))) return 0;
+    if (mode == nullptr || (mode_id == nbtv::kHqMode.id && !mode->accepts_hq_groups(hq_groups))) return 0;
     return mode->picture_samples(hq_groups);
 }
 
@@ -301,8 +309,21 @@ int nbtv_tx_set_hq_groups(nbtv_tx* tx, int groups) {
     return tx != nullptr && tx->tx.set_hq_groups(groups) ? 0 : -1;
 }
 
+int nbtv_tx_set_mode8_groups(nbtv_tx* tx, int groups) {
+    return tx != nullptr && tx->tx.set_mode8_groups(groups) ? 0 : -1;
+}
+
+int nbtv_tx_set_picture_groups(nbtv_tx* tx, int mode_id, int groups) {
+    return tx != nullptr && tx->tx.set_picture_groups(mode_id, groups) ? 0 : -1;
+}
+
 void nbtv_tx_set_callsign(nbtv_tx* tx, const char* callsign) {
     if (tx != nullptr) tx->tx.set_callsign(nbtv::normalize_callsign(callsign != nullptr ? callsign : ""));
+}
+
+int nbtv_tx_set_finetuned_model(nbtv_tx* tx, int mode_id, int enabled) {
+    if (!tx || (enabled != 0 && enabled != 1)) return -1;
+    return tx->tx.set_finetuned_model(mode_id, enabled != 0) ? 0 : -1;
 }
 
 void nbtv_tx_set_model(nbtv_tx* tx, const nbtv_model* model) {
@@ -315,7 +336,7 @@ void nbtv_tx_set_papr_db(nbtv_tx* tx, float papr_db) {
 
 int nbtv_tx_frame_samples(const nbtv_tx* tx) {
     if (tx == nullptr) return 0;
-    return tx->out_samples(tx->mode->picture_samples(tx->tx.hq_groups()));
+    return tx->out_samples(tx->mode->picture_samples(tx->tx.picture_groups(*tx->mode)));
 }
 
 int nbtv_tx_encode_image(nbtv_tx* tx, const uint8_t* rgb, float* samples, int capacity, uint8_t* preview_rgb,
@@ -510,9 +531,19 @@ void nbtv_rx_get_status(const nbtv_rx* rx, nbtv_rx_status* out) {
 }
 
 int nbtv_rx_poll_frame(nbtv_rx* rx, nbtv_rx_frame* out) {
+    return nbtv_rx_poll_frame_with_hq_id(rx, out, nullptr);
+}
+
+int nbtv_rx_poll_frame_with_hq_id(nbtv_rx* rx, nbtv_rx_frame* out, nbtv_hq_picture_id* hq_id) {
     if (rx == nullptr || out == nullptr) return 0;
     nbtv::RxFrame f;
     if (!rx->rx.poll(f)) return 0;
+    if (hq_id) {
+        *hq_id = {};
+        hq_id->reception_id = f.hq_reception_id;
+        hq_id->picture_number = f.hq_picture_number;
+        std::strncpy(hq_id->callsign, f.hq_callsign.c_str(), NBTV_CALLSIGN_MAX);
+    }
     std::memset(out, 0, sizeof *out);
     out->mode_id = f.mode_id;
     out->model_missing = f.model_missing ? 1 : 0;
@@ -522,6 +553,8 @@ int nbtv_rx_poll_frame(nbtv_rx* rx, nbtv_rx_frame* out) {
     out->sequence = f.header_ok ? f.sequence : -1;
     out->hq_groups = f.hq_groups;
     out->hq_received = f.hq_received;
+    out->start_sample = f.start_sample;
+    out->picture_start_sample = f.hq_reception_id ? f.hq_picture_start_sample : f.start_sample;
     out->snr_db = f.snr_db;
     out->freq_offset_hz = f.freq_offset_hz;
     out->image_width = f.image_width;
@@ -531,6 +564,7 @@ int nbtv_rx_poll_frame(nbtv_rx* rx, nbtv_rx_frame* out) {
         f.rgb.size() == static_cast<std::size_t>(f.image_width) * static_cast<std::size_t>(f.image_height) * 3) {
         std::copy(f.rgb.begin(), f.rgb.end(), out->rgb);
         out->decoded = 1;
+        out->decoded_model_id = f.decoded_model_id;
     }
     return 1;
 }

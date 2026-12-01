@@ -2,16 +2,110 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cmath>
 #include <numeric>
 
+#include "callsign.hpp"
 #include "frame_map.hpp"
 #include "rng.hpp"
 
 namespace nbtv {
 
 namespace {
+
+// header_encode 會把前 88 個 QPSK 格重複一次。合併兩次觀測後，和任一候選碼字的
+// 實內積就是依雜訊倒數加權的正規化相關；權重太集中、幾乎無能量的觀測不用。
+std::vector<cf> soft_header(std::span<const cf> cells, std::span<const float> noise) {
+    constexpr int copy = kHeaderCells / 2;
+    std::array<std::complex<double>, copy> sum{};
+    double weights = 0, squared_weights = 0, energy = 0;
+    for (int i = 0; i < kHeaderCells; ++i) {
+        const double w = 1.0 / std::max(noise[i], 1e-9f);
+        const std::complex<double> y = cells[i];
+        sum[i % copy] += w * y;
+        weights += w;
+        squared_weights += w * w;
+        energy += w * std::norm(y);
+    }
+    // 權重的等效格數至少 32，且等化後 RMS 至少為單位振幅 QPSK 的 0.4。
+    if (!std::isfinite(energy) || weights <= 0 || weights * weights < 32 * squared_weights || energy < 0.16 * weights) return {};
+    const double scale = std::sqrt(weights * energy);
+    std::vector<cf> soft;
+    soft.reserve(copy);
+    for (const auto& y : sum) soft.emplace_back(y / scale);
+    return soft;
+}
+
+bool edge_header_matches(std::span<const cf> soft, const Mode& mode, const FrameHeader& anchor, int group) {
+    if (soft.size() != kHeaderCells / 2 || anchor.callsign.empty()) return false;
+    FrameHeader expected = anchor;
+    expected.sequence = (anchor.sequence & 0xf0) | group;
+    auto score = [&](const FrameHeader& h) {
+        std::array<cf, kHeaderCells> word;
+        header_encode(h, word);
+        float total = 0;
+        for (std::size_t i = 0; i < soft.size(); ++i)
+            total += soft[i].real() * word[i].real() + soft[i].imag() * word[i].imag();
+        return total;
+    };
+    const float match = score(expected);
+    if (!(match >= 0.55f)) return false;
+    // 相同呼號的鄰近碼字本來就有高度相關；逐一比較圖／組序號、模型標記、組數與相似呼號。
+    const float limit = match - 0.065f;
+    FrameHeader alt = expected;
+    const int groups = hq_group_count(mode, expected);
+    for (int seq = 0; seq < 256; ++seq) {
+        alt.sequence = seq;
+        if (seq != expected.sequence && (seq & 15) < groups && score(alt) >= limit) return false;
+    }
+    alt = expected;
+    for (int tag = 0; tag < 256; ++tag) {
+        alt.model_tag = tag;
+        if (tag != expected.model_tag && score(alt) >= limit) return false;
+    }
+    // HQ 的鄰幀也可能是獨立的單組圖，版本、模型和序號會同時改變。
+    if (mode.single_group_model_id) {
+        alt = expected;
+        alt.version = mode.single_group_version;
+        alt.model_tag = static_cast<int>(mode.single_group_model_id & 0xffu);
+        for (int picture = 0; picture < 16; ++picture) {
+            alt.sequence = picture << 4;
+            if (score(alt) >= limit) return false;
+        }
+    }
+    alt = expected;
+    if (mode.id == kHqMode.id) {
+        for (int version = 0; version <= mode.groups - kMinHqGroups; ++version) {
+            alt.version = version;
+            if (version != expected.version && hq_group_count(mode, alt) && score(alt) >= limit) return false;
+        }
+    }
+    alt = expected;
+    // 48 位元呼號只差一個位元時尤其相似，實際字串不一定只差一個字元。
+    const auto packed = encode_callsign(expected.callsign);
+    for (int bit = 0; bit < 8 * kCallsignBytes; ++bit) {
+        auto changed = packed;
+        changed[bit / 8] ^= static_cast<std::uint8_t>(1u << (bit % 8));
+        const auto call = decode_callsign(changed);
+        if (call && encode_callsign(*call) == changed) {
+            alt.callsign = *call;
+            if (score(alt) >= limit) return false;
+        }
+    }
+    for (std::size_t i = 0; i < kCallsignMaxChars && i <= expected.callsign.size(); ++i) {
+        for (char ch : kCallsignAlphabet) {
+            std::string call = expected.callsign;
+            if (i == call.size()) call.push_back(ch);
+            else call[i] = ch;
+            if (normalize_callsign(call) == expected.callsign) continue;
+            alt.callsign = std::move(call);
+            if (score(alt) >= limit) return false;
+        }
+    }
+    return true;
+}
 
 // 0..n−1 的亂數排列：Fisher–Yates 洗牌，亂數是核心自己的 Rng（各平台算出來的相同）。種子是 "LRN1"。
 void shuffle(std::span<std::uint16_t> order, Rng& rng) {
@@ -79,15 +173,22 @@ bool learned_model_fits(const Mode& mode, const LearnedCodec& codec) {
 void LearnedModels::set(std::shared_ptr<const LearnedCodec> model) {
     if (model == nullptr) {
         by_mode_.fill(nullptr);
+        split_by_mode_.fill(nullptr);
         return;
     }
     for (const Mode& mode : kModes) {
-        if (learned_model_fits(mode, *model)) by_mode_[mode.id] = model;
+        if (!learned_model_fits(mode, *model)) continue;
+        const auto id = model->model_id();
+        const bool split = (mode.single_group_model_id && id == mode.single_group_model_id) ||
+                           (mode.finetuned_model_id && id == mode.finetuned_model_id);
+        auto& slots = split ? split_by_mode_ : by_mode_;
+        slots[mode.id] = model;
     }
 }
 
-const LearnedCodec* LearnedModels::find(const Mode& mode) const {
+const LearnedCodec* LearnedModels::find(const Mode& mode, int picture_groups, bool finetuned) const {
     if (mode.id < 0 || mode.id >= kModeIdCount) return nullptr;
+    if (finetuned || (mode.single_group_model_id && picture_groups == 1)) return split_by_mode_[mode.id].get();
     return by_mode_[mode.id].get();
 }
 
@@ -118,7 +219,8 @@ std::vector<cf> learned_pack_group(const Mode& mode, const FrameHeader& header, 
     return cells;
 }
 
-LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std::span<const float> noise_var) {
+LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std::span<const float> noise_var,
+                              bool header_list) {
     assert(static_cast<int>(cells.size()) == mode.data_cells() && noise_var.size() == cells.size());
 
     std::vector<cf> plain(cells.size());
@@ -131,8 +233,10 @@ LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std:
     }
 
     LearnedUnpacked out;
-    out.header_ok = header_decode(std::span<const cf>(plain.data(), static_cast<std::size_t>(kHeaderCells)),
-                                  std::span<const float>(var.data(), static_cast<std::size_t>(kHeaderCells)), out.header);
+    const auto header_cells = std::span<const cf>(plain).first(kHeaderCells);
+    const auto header_var = std::span<const float>(var).first(kHeaderCells);
+    out.header_ok = header_decode(header_cells, header_var, out.header, header_list ? &mode : nullptr);
+    if (!out.header_ok && mode.groups > 1) out.header_soft = soft_header(header_cells, header_var);
     const std::size_t n = static_cast<std::size_t>(mode.group_values());
     out.values.resize(n);
     out.noise_var.resize(n);
@@ -172,7 +276,7 @@ void HqPicture::set_mode(const Mode& mode) {
     mode_id_ = mode.id;
 }
 
-bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start) {
+bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start, bool recover_edges) {
     set_mode(mode);
     if (static_cast<int>(frame.values.size()) != mode.group_values() || frame.values.size() != frame.noise_var.size()) return false;
     const bool anchored = anchor_.format == kHqFrameFormat;
@@ -186,17 +290,35 @@ bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int
 
     if (!frame.header_ok) {
         const auto candidate = previous + slots;
-        if (on_grid && candidate < hq_group_count(mode, anchor_))
+        const int count = group_count(mode);
+        if (on_grid && candidate < count) {
             pending_[static_cast<std::size_t>(candidate)] = {frame.values, frame.noise_var};
+            if (recover_edges && slots == 1 && candidate == count - 1 && groups_[candidate].values.empty() &&
+                edge_header_matches(frame.header_soft, mode, anchor_, static_cast<int>(candidate))) {
+                add(static_cast<int>(candidate), frame.values, frame.noise_var);
+                recovered_tail_start_ = start;
+                return true;
+            }
+        }
+        // 無錨點、已跨圖或上一張未收齊時，這一幀仍可能是下一張的第 0 組。
+        // 只有緊接在後的 CRC 有效第 1 組，才可依其資料驗證這個單一暫存槽。
+        if (recover_edges && !frame.header_soft.empty()) {
+            before_anchor_ = frame;
+            before_start_ = start;
+        } else {
+            before_anchor_ = {};
+            before_start_ = -1;
+        }
         return false;
     }
     const auto& h = frame.header;
     const int group = h.sequence & 15;
-    if (!hq_group_count(mode, h) || !h.callsign_valid) {
+    const int groups = hq_group_count(mode, h);
+    if (!groups || !h.callsign_valid) {
         *this = {};
         return false;
     }
-    const bool same = on_grid && h.callsign == anchor_.callsign && h.model_tag == anchor_.model_tag &&
+    const bool same = groups > 1 && on_grid && h.callsign == anchor_.callsign && h.model_tag == anchor_.model_tag &&
                       h.version == anchor_.version && (h.sequence >> 4) == (anchor_.sequence >> 4);
     if (same && group - previous == slots) {
         for (int g = previous + 1; g < group; ++g) {
@@ -205,7 +327,21 @@ bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int
         }
     } else if (!same || group < previous || (group == previous && slots != 1)) {
         groups_ = {};
+        // 不同接收機或重設後可能在同一個取樣位置收到相同的四位圖號。
+        static std::atomic<std::uint64_t> next_reception_id{1};
+        reception_id_ = next_reception_id.fetch_add(1, std::memory_order_relaxed);
+        picture_start_ = start - static_cast<std::int64_t>(group) * period;
     }
+    if (recover_edges && group == 1 && groups_[0].values.empty() && before_start_ >= 0 &&
+        std::abs((start - before_start_) - period) <= kSymbolSamples && edge_header_matches(before_anchor_.header_soft, mode, h, 0)) {
+        add(0, before_anchor_.values, before_anchor_.noise_var);
+    }
+    before_anchor_ = {};
+    before_start_ = -1;
+    // 同一時槽若重新定時後得到有效標頭，以該觀測取代先前推定值，不能把一份能量算兩次。
+    if (recovered_tail_start_ >= 0 && std::abs(recovered_tail_start_ - start) <= kSymbolSamples &&
+        same && group == group_count(mode) - 1) groups_[group] = {};
+    recovered_tail_start_ = -1;
     // 收音少了一整段時，兩個有效標頭仍可保留各自的組；中間沒有標頭的組一律不猜。
     pending_ = {};
     add(group, frame.values, frame.noise_var);

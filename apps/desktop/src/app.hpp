@@ -62,6 +62,8 @@ public:
         double time = 0;      // 收到的時刻（1970 年起的秒數）
         double snr_db = 0;    // 收到這一張時接收機量到的訊雜比（3 kHz 雜訊頻寬）
         int hq_groups = 0, hq_received = 0;
+        std::uint64_t hq_reception_id = 0;
+        double air_time_factor = 1.0;
     };
 
     /// live 是 false 時不碰任何裝置（算示範圖用）。
@@ -353,6 +355,7 @@ private:
     void after(double seconds, std::function<void()> job);
     void warn_ptt_may_be_keyed(const std::string& reason);
     void start_receiving();
+    std::optional<VoiceLayout> receive_voice_layout() const;
     void start_speaker();
     void start_voice_path(VoiceLayout layout);
     void stop_video_voice(const std::string& problem);

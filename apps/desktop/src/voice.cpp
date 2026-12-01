@@ -22,6 +22,7 @@ const char* layout_key(VoiceLayout layout) {
         case VoiceLayout::narrow: return "narrow";
         case VoiceLayout::overlay: return "overlay";
         case VoiceLayout::overlay_v2: return "overlay-v2";
+        case VoiceLayout::hf_split_v2: return "hf-split-v2";
     }
     return "standard";
 }
@@ -39,19 +40,24 @@ std::string layout_title(VoiceLayout layout) {
         case VoiceLayout::narrow: return L("窄");
         case VoiceLayout::overlay: return L("疊加 V1");
         case VoiceLayout::overlay_v2: return L("疊加 V2");
+        case VoiceLayout::hf_split_v2: return L("短波分頻 V2");
     }
     return {};
 }
 
 bool supports(const ModeInfo* mode, VoiceLayout layout) {
-    return mode != nullptr && mode->fm() != is_overlay(layout);
+    if (!mode) return false;
+    if (layout == VoiceLayout::hf_split_v2) return mode->progressive();
+    return mode->fm() != is_overlay(layout);
 }
 
 double slow_factor(VoiceLayout layout) { return nbtv_duplex_slow_factor(duplex_code(layout)); }
 
-double slowest_factor() {
+double slowest_factor(const ModeInfo& mode) {
     double slowest = 1.0;
-    for (VoiceLayout layout : kLayouts) slowest = std::max(slowest, slow_factor(layout));
+    for (VoiceLayout layout : kLayouts) {
+        if (supports(&mode, layout)) slowest = std::max(slowest, slow_factor(layout));
+    }
     return slowest;
 }
 

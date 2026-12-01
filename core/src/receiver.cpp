@@ -1798,7 +1798,7 @@ void Receiver::process_frame_free() {
     // 只有確定這是一整幀才當成畫面：標頭正確；或是前導符號確認過（而且很明確，或緊接在一張好的後面）、
     // 從頭到尾都有訊號、結尾的參考符號對得上、能量也分散在整個頻帶。
     // 前導符號沒確認到的幀（confirm_next 照節拍接著收的）只有標頭正確才算數。
-    const LearnedUnpacked l = learned_unpack(mode, cells, noise);
+    const LearnedUnpacked l = learned_unpack(mode, cells, noise, tuning_.header_list);
     const bool ok = l.header_ok;
     frame.header_ok = l.header_ok;
     if (l.header_ok) {
@@ -1929,25 +1929,49 @@ void Receiver::remember(const LearnedMerge& merge, const Mode& mode, const Learn
 // 把一幀收到的值解成畫面（whole：確定這是一整幀）。兩種幀共用。
 void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame) {
     // 沒有這個模式用的模型，或標頭說對方用的是另一份權重：解出來只會是雜訊，不交出畫面，只回報收到了一幀
-    const LearnedCodec* model = models_.find(mode);
-    const bool usable = model != nullptr && learned_model_matches(l, *model);
+    const int groups = l.header_ok ? hq_group_count(mode, l.header) :
+                       (hq_.mode_id() == mode.id ? hq_.group_count(mode) : 0);
+    const LearnedCodec* model = models_.find(mode, groups);
+    // 11–14 的兩份權重有相同的網路形狀，靠已通過 CRC 的標頭標記選模。
+    // 只登錄原版時沿用原有的無標頭解碼；允許兩種權重的接收端不猜模型，也不把未辨認的幀混入合併歷史。
+    if (mode.finetuned_model_id) {
+        if (const auto* tuned = models_.find(mode, 0, true)) {
+            if (!l.header_ok) {
+                earlier_.clear();
+                return;
+            }
+            if (learned_model_matches(l, *tuned)) {
+                // 自訂的原版權重可能與微調權重的 8-bit 標記相同。
+                model = model && learned_model_matches(l, *model) ? nullptr : tuned;
+            }
+        }
+    }
+    const bool valid_group = mode.groups == 1 || !l.header_ok || groups > 0;
+    const bool usable = valid_group && model != nullptr && learned_model_matches(l, *model);
     frame.model_missing = whole && !usable;
+    if (!usable && mode.finetuned_model_id) earlier_.clear();
     if (mode.groups > 1) {
         earlier_.clear();
-        frame.hq_groups = l.header_ok ? hq_group_count(mode, l.header) : 0;
+        frame.hq_groups = l.header_ok ? groups : 0;
         if (!whole) return;
         if (!usable) {
             hq_ = {};
             return;
         }
-        if (!hq_.receive(mode, l, frame.start_sample)) return;
+        if (!hq_.receive(mode, l, frame.start_sample, tuning_.hq_recover_edges)) return;
+        frame.hq_groups = hq_.group_count(mode);
         frame.hq_received = hq_.received();
+        frame.hq_reception_id = hq_.reception_id();
+        frame.hq_picture_start_sample = hq_.picture_start_sample();
+        frame.hq_picture_number = hq_.anchor().sequence >> 4;
+        frame.hq_callsign = hq_.anchor().callsign;
         frame.skipped = tuning_.skip_pictures;
         if (frame.skipped) return;
         std::vector<float> values, weight;
         const float snr = hq_.decoder_input(mode, model->min_snr_db(), values, weight);
         frame.rgb.resize(static_cast<std::size_t>(model->rgb_bytes()));
         frame.decoded = model->decode(values, weight, snr, frame.rgb);
+        if (frame.decoded) frame.decoded_model_id = model->model_id();
         return;
     }
     frame.decoded = whole && usable;
@@ -1973,6 +1997,7 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
         LearnedUnpacked merged;
         const int used = merge != nullptr ? merge_earlier(*merge, mode, l, frame, merged) : 0;
         const float told = learned_picture(*model, used > 0 ? merged : l, options, frame.rgb);
+        frame.decoded_model_id = model->model_id();
         if (merge != nullptr) remember(*merge, mode, l, frame);
         else earlier_.clear();
         if (trace_) std::fprintf(stderr, "[rx]   告訴解碼器的訊雜比 %.1f dB（合併了前面 %d 幀）\n", told, used);
@@ -2130,7 +2155,7 @@ bool Receiver::mend_frame(const Acquisition& next) {
     frame.snr_db = est.snr_db;
     frame.freq_offset_hz = static_cast<float>(cfo * kSampleRate);
     frame.start_sample = ta;
-    const LearnedUnpacked l = learned_unpack(mode, cells, noise);
+    const LearnedUnpacked l = learned_unpack(mode, cells, noise, tuning_.header_list);
     frame.header_ok = l.header_ok;
     if (l.header_ok) {
         frame.callsign = l.header.callsign_valid ? l.header.callsign : std::string();
@@ -2255,7 +2280,7 @@ void Receiver::process_frame() {
     // 標頭正確，或是前導符號很明確（或緊接在一張好的後面）、從頭到尾都有導頻（而且不是單頻載波冒充的）、
     // 中途也沒有出現別的前導符號；或是照幀的節拍接在一幀導頻很清楚的幀後面（見下面）。
     // 否則多半只是雜訊、送到一半就停的幀，或是對到別的訊號上；這時頂多回報「有一幀沒解出來」。
-    const LearnedUnpacked l = learned_unpack(mode, cells, noise);
+    const LearnedUnpacked l = learned_unpack(mode, cells, noise, tuning_.header_list);
     const bool ok = l.header_ok;
     frame.header_ok = l.header_ok;
     if (l.header_ok) {

@@ -43,7 +43,10 @@ final class RadioEngine {
 
     /// 輸出佇列要放得下開頭的靜音、一整張，再加上提早排進去的下一張；照最長的模式算，至少 14 秒。
     /// （和語音一起送的時候畫面是放慢的，每一張更長。）
-    let output = AudioOutput(queueSeconds: max(14, 2 * (Modes.all.map { $0.pictureSeconds(groups: 11) * (Voice.available && $0.fm ? VoiceLayout.slowest : 1) }.max() ?? 6) + 2))
+    let output = AudioOutput(queueSeconds: max(14, 2 * (Modes.all.map { mode in
+        let slow = Voice.available ? VoiceLayout.allCases.filter { $0.supports(mode) }.map(\.slowFactor).max() ?? 1 : 1
+        return mode.pictureSeconds(groups: 11) * slow
+    }.max() ?? 6) + 2))
     /// 「同時送語音」開著時，解出來的語音從這裡播。語音是一小段一小段解出來的，先墊一點才開始播。
     let speaker: AudioOutput = {
         let speaker = AudioOutput(queueSeconds: 2)
@@ -54,18 +57,26 @@ final class RadioEngine {
     private let coreQueue = DispatchQueue(label: "nbtv.core", qos: .userInitiated)
     private let receiver = RadioEngine.makeReceiver()
     private var receiveFamily: ReceiveFamily = .shortwave   // 主佇列上的選取狀態
+    private var requestedVoiceLayout: VoiceLayout?
+    private var compatibleVoiceLayout: VoiceLayout? {
+        guard let layout = requestedVoiceLayout, layout.receiveFamily == receiveFamily else { return nil }
+        return layout
+    }
     private let spectrum = CoreSpectrum()
     /// 開始接收了幾次（主執行緒上讀寫）。
     private(set) var generation = 0
     // 以下只在 coreQueue 上讀寫
     private var receiving = false
     private var activeGeneration = 0
+    private var inputSamples = 0
+    private var inputEpoch = Date()
+    private var inputSession = UUID()
+    private var speechArchive: ReceivedSpeechArchive?
     private var pending = RxUpdate()          // 還沒交給介面的更新
     private var lastDelivery: UInt64 = 0      // 上次交給介面的時間（DispatchTime 的奈秒）
     // 「同時送語音」開著時（voiceLayout 不是 nil）：另一個接收機收合成訊號裡的畫面，語音那一路解出來排到喇叭。
     // 疊加的版面用不到另一個接收機：畫面沒有動過，上面那個平常的接收機就收到了
-    private lazy var duplexReceiver = RadioEngine.makeReceiver(family: .fm)
-    private var requestedVoiceLayout: VoiceLayout?
+    private lazy var duplexReceiver = RadioEngine.makeReceiver()
     private var voiceReceiver: VoiceReceiver?
     private var voiceReceiverLayout: VoiceLayout?   // voiceReceiver 是照哪一種版面建立的
     private var voiceLayout: VoiceLayout?
@@ -93,16 +104,19 @@ final class RadioEngine {
         return receiver
     }
 
-    /// 類別切換會捨棄尚未完成的解調及舊的 UI 更新；同類別內切換發射模式時繼續接收。
+    /// 接收機跟著短波或 FM 類別，同類別內切換發射模式時保留同步。
     @discardableResult
     func setReceiveFamily(_ family: ReceiveFamily) -> Bool {
-        guard receiveFamily != family else { return false }
+        let familyChanged = receiveFamily != family
+        let previousLayout = compatibleVoiceLayout
         receiveFamily = family
+        let layout = compatibleVoiceLayout
+        guard familyChanged || previousLayout != layout else { return false }
         generation += 1
         let current = generation
         coreQueue.sync {
-            receiver.setReceiveFamily(family)
-            configureVoice(family: family)
+            if familyChanged { receiver.setReceiveFamily(family) }
+            configureVoice(layout)
             pending = RxUpdate()
             activeGeneration = current
             tapSynced = false
@@ -110,14 +124,18 @@ final class RadioEngine {
         return true
     }
 
-    // 在 coreQueue 上操作。疊加使用短波模式，分頻使用 FM 模式。
-    private func configureVoice(family: ReceiveFamily) {
-        guard let layout = requestedVoiceLayout, layout.isOverlay == (family == .shortwave) else {
-            voiceLayout = nil
-            return
-        }
+    // 在 coreQueue 上操作。分頻接收機先還原畫面的頻帶與速度，再搜尋對應類別的導頻。
+    private func configureVoice(_ layout: VoiceLayout?) {
         voiceLayout = layout
-        if !layout.isOverlay { duplexReceiver.setDuplex(layout) }
+        inputSamples = 0
+        inputEpoch = Date()
+        inputSession = UUID()
+        speechArchive = layout == nil ? nil : ReceivedSpeechArchive()
+        guard let layout else { return }
+        if !layout.isOverlay {
+            duplexReceiver.setReceiveFamily(layout.receiveFamily)
+            duplexReceiver.setDuplex(layout)
+        }
         if voiceReceiverLayout == layout, let voiceReceiver {
             voiceReceiver.reset()
         } else {
@@ -132,10 +150,11 @@ final class RadioEngine {
     func startReceiving(deviceID: AudioDeviceID?, voice: VoiceLayout? = nil) throws {
         generation += 1
         let current = generation
+        requestedVoiceLayout = voice
+        let layout = compatibleVoiceLayout
         coreQueue.sync {
             receiver.reset()
-            requestedVoiceLayout = voice
-            configureVoice(family: receiveFamily)
+            configureVoice(layout)
             spectrum.reset()
             pending = RxUpdate()
             activeGeneration = current
@@ -166,6 +185,7 @@ final class RadioEngine {
         speaker.stop()
         coreQueue.sync {
             receiving = false
+            speechArchive = nil
             rxTap?.close()
             rxTap = nil
         }
@@ -194,33 +214,70 @@ final class RadioEngine {
                 // 對方是和語音一起送的：同步、模式、進度看這個接收機的；輸入音量還是看整段音訊的
                 let level = pending.inputLevelDb
                 pending.take(status)
+                pending.offsetHz /= layout.slowFactor
                 pending.inputLevelDb = level
             }
-            while let frame = duplexReceiver.pollFrame() {
+            while var frame = duplexReceiver.pollFrame() {
+                frame.airtimeFactor = layout.slowFactor
                 DebugTap.log("接收（和語音一起送的）：收到一幀，模式 \(frame.modeID)，\(frame.decoded ? "解碼成功" : "沒有畫面")，序號 \(frame.sequence)")
-                pending.frames.append(frame)
+                record(frame, withSpeech: true)
             }
         }
         guard let voiceReceiver else { return }
-        let speech = voiceReceiver.process(samples)
-        // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚
-        if !speech.isEmpty, speaker.isRunning, speaker.queuedSamples < Int(Voice.speakerLimitSeconds * Double(NBTV.sampleRate)) {
-            speaker.enqueue(speech)
+        // Physical input normally arrives every 20 ms. Use the same timing for queued
+        // input and fast WAV replays, including periods with no decoded speech.
+        let quantum = NBTV.sampleRate / 50
+        if samples.count <= quantum {
+            receiveSpeech(voiceReceiver, samples, end: inputSamples, layout: layout)
+        } else {
+            for i in stride(from: 0, to: samples.count, by: quantum) {
+                let end = min(i + quantum, samples.count)
+                receiveSpeech(voiceReceiver, Array(samples[i..<end]), end: inputSamples - samples.count + end, layout: layout)
+            }
         }
         let voice = voiceReceiver.status
         pending.voiceSynced = voice.synced
         pending.voiceSnrDb = voice.snrDb
     }
 
+    private func receiveSpeech(_ voiceReceiver: VoiceReceiver, _ block: [Float], end: Int, layout: VoiceLayout) {
+        let speech = voiceReceiver.process(block)
+        // Nominal RADE speech delay, measured against the RF waveform with 20 ms input blocks.
+        let delay = NBTV.sampleRate * (layout.codec == NBTV_VOICE_RADE_V1 ? 120 : 80) / 1000
+        speechArchive?.append(speech, endingAt: end - delay)
+        if !voiceReceiver.status.synced { speechArchive?.endOfSpeech() }
+        // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚
+        if !speech.isEmpty, speaker.isRunning, speaker.queuedSamples < Int(Voice.speakerLimitSeconds * Double(NBTV.sampleRate)) {
+            speaker.enqueue(speech)
+        }
+    }
+
+    private func record(_ received: DecodedFrame, withSpeech: Bool) {
+        var frame = received
+        if frame.decoded, let mode = Modes.find(frame.modeID) {
+            let start = Double(frame.pictureStartSample) / Double(NBTV_DUPLEX_PICTURE_RATE) * frame.airtimeFactor
+            frame.airStart = inputEpoch.addingTimeInterval(start)
+            frame.rxSession = inputSession
+            if withSpeech, let speechArchive {
+                let duration = mode.pictureSeconds(groups: frame.hqGroups) * frame.airtimeFactor
+                frame.receivedSpeech = speechArchive.window(startSeconds: start,
+                    seconds: duration + AppModel.sequenceGapSeconds)
+            }
+        }
+        pending.frames.append(frame)
+    }
+
     private func process(_ samples: [Float]) {
         guard receiving else { return }
+        inputSamples += samples.count
+        speechArchive?.advance(to: inputSamples)
         rxTap?.write(samples)
         receiver.push(samples)
         spectrum.push(samples)
         pending.take(receiver.status())
         while let frame = receiver.pollFrame() {
             DebugTap.log("接收：收到一幀，模式 \(frame.modeID)，\(frame.decoded ? "解碼成功" : (frame.modelMissing ? "模型不符，沒有畫面" : "沒解出來"))，標頭\(frame.headerOK ? "正確" : "錯誤")，序號 \(frame.sequence)")
-            pending.frames.append(frame)
+            record(frame, withSpeech: voiceLayout?.isOverlay == true)
         }
         if let voiceLayout { processVoice(samples, layout: voiceLayout) }
         if pending.synced != tapSynced {

@@ -56,6 +56,32 @@ void test_conv_code() {
     CHECK(same);
 }
 
+// 短訊息可窮舉全部閉合碼字，直接核對前四名的順序；88 位元的標頭沿用同一段演算法。
+void test_conv_list4() {
+    Rng rng(771);
+    for (const int n : {6, 10, 12}) {
+        std::vector<float> llr(2 * n);
+        for (float& value : llr) value = static_cast<float>(rng.gauss());
+        std::vector<std::pair<double, int>> ordered;
+        std::vector<std::uint8_t> bits(n), coded(2 * n);
+        for (int word = 0; word < (1 << n); ++word) {
+            for (int i = 0; i < n; ++i) bits[i] = (word >> (n - 1 - i)) & 1;
+            conv_encode_tailbiting(bits, coded);
+            double score = 0;
+            for (int j = 0; j < 2 * n; ++j) score += coded[j] ? -llr[j] : llr[j];
+            ordered.emplace_back(score, word);
+        }
+        std::sort(ordered.rbegin(), ordered.rend());
+        std::vector<std::uint8_t> candidates(kConvListSize * n);
+        conv_decode_tailbiting_list4(llr, candidates);
+        for (int rank = 0; rank < kConvListSize; ++rank) {
+            int word = 0;
+            for (int j = 0; j < n; ++j) word = 2 * word + candidates[rank * n + j];
+            CHECK_EQ(word, ordered[rank].second);
+        }
+    }
+}
+
 // 標頭那 176 格的硬判決（每格兩個位元：實部、虛部，負的是 1）收成位元組
 std::vector<std::uint8_t> header_bits(const std::vector<cf>& cells) {
     std::vector<std::uint8_t> bits;
@@ -157,6 +183,53 @@ void test_header() {
     }
     CHECK(header_decode(half, var, back));
     CHECK_EQ(back.sequence, 200);
+}
+
+void test_header_list4() {
+    // 正確碼字與「只改一個資訊位元、仍用原 CRC」的碼字。兩者相異的軸微微偏向後者，
+    // 所以最優路徑的 CRC 必壞，列表中另有完全合法的原標頭。無須依賴一次亂數恰好出現錯誤。
+    auto marginal = [](const FrameHeader& h) {
+        std::array<std::uint8_t, 88> delta{};
+        std::array<std::uint8_t, 176> flips{};
+        delta[13] = 1;
+        conv_encode_tailbiting(delta, flips);
+        std::vector<cf> cells(kHeaderCells);
+        header_encode(h, cells);
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            const std::size_t j = 2 * (i % delta.size());
+            cells[i] = {cells[i].real() * (flips[j] ? -0.1f : 1.0f), cells[i].imag() * (flips[j + 1] ? -0.1f : 1.0f)};
+        }
+        return cells;
+    };
+    const std::vector<float> noise(kHeaderCells, 1.0f);
+    FrameHeader h, result;
+    h.model_tag = 0xAB;  // 沒有本機模型也要能正確回報對方標頭
+    h.callsign = "N0CALL";
+    for (const int id : {3, 8, 9, 10, 11}) {
+        const Mode& mode = *find_mode(id);
+        h.format = mode.groups > 1 ? kHqFrameFormat : kLearnedFrameFormat;
+        h.version = id == 10 ? 3 : 0;
+        h.sequence = mode.groups > 1 ? 0x51 : 0xFA;
+        const auto cells = marginal(h);
+        CHECK(!header_decode(cells, noise, result));
+        CHECK(header_decode(cells, noise, result, &mode));
+        CHECK(result.version == h.version && result.format == h.format && result.sequence == h.sequence &&
+              result.model_tag == h.model_tag && result.callsign_valid && result.callsign == h.callsign);
+        result.sequence = -17;
+        const Mode* wrong_family = find_mode(mode.groups > 1 ? 11 : 8);
+        CHECK(!header_decode(cells, noise, result, wrong_family));
+        CHECK_EQ(result.sequence, -17);
+    }
+    h.version = 0;
+    h.format = kHqFrameFormat;
+    h.sequence = 3;  // 四組模式合法，但固定兩組的模式不能靠額外候選接受它。
+    h.callsign.clear();
+    CHECK(header_decode(marginal(h), noise, result, find_mode(9)));
+    CHECK(result.callsign_valid && result.callsign.empty());
+    CHECK(!header_decode(marginal(h), noise, result, find_mode(8)));
+    std::vector<cf> clean(kHeaderCells);
+    header_encode(h, clean);
+    CHECK(header_decode(clean, noise, result, find_mode(8)));  // 原本 CRC 正確的標頭仍照舊交給呼叫端判讀
 }
 
 void test_frame_map() {
@@ -505,7 +578,9 @@ void test_hq_mode_switch() {
 
 int main() {
     test_conv_code();
+    test_conv_list4();
     test_header();
+    test_header_list4();
     test_frame_map();
     test_ofdm_modulator();
     test_hq_allocation(kHqMode, 0x1541B649u, 0x33F96397u, 249, 3);

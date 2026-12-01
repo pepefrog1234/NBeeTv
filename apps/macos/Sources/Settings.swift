@@ -26,6 +26,13 @@ final class AppSettings: ObservableObject {
     /// 發射模式的編號，同時決定接收端搜尋短波或 FM
     @Published var txModeID: Int { didSet { store?.set(txModeID, forKey: "txModeID") } }
     @Published var hqGroups: Int { didSet { store?.set(hqGroups, forKey: "hqGroups") } }
+    /// 短波分頻使用單組模型的模式，各自記憶發射選擇。
+    @Published var hfSplitSingleModes: Set<Int> {
+        didSet { store?.set(hfSplitSingleModes.sorted(), forKey: "hfSplitSingleModes") }
+    }
+    @Published var hfSplitFinetunedModes: Set<Int> {
+        didSet { store?.set(hfSplitFinetunedModes.sorted(), forKey: "hfSplitFinetunedModes") }
+    }
     @Published var sourceKind: SourceKind { didSet { store?.set(sourceKind.rawValue, forKey: "sourceKind") } }
     @Published var scaleMode: ScaleMode { didSet { store?.set(scaleMode.rawValue, forKey: "scaleMode") } }
     @Published var cameraID: String { didSet { store?.set(cameraID, forKey: "cameraID") } }
@@ -80,6 +87,13 @@ final class AppSettings: ObservableObject {
         let mode = (store?.object(forKey: "txModeID") as? Int) ?? Modes.defaultID
         txModeID = Modes.find(mode) != nil ? mode : Modes.defaultID
         hqGroups = min(11, max(4, (store?.object(forKey: "hqGroups") as? Int) ?? 11))
+        if let saved = store?.array(forKey: "hfSplitSingleModes") as? [Int] {
+            hfSplitSingleModes = Set(saved).intersection(LearnedModel.singleGroupNames.keys)
+        } else {
+            hfSplitSingleModes = store?.integer(forKey: "hfSplitGroups") == 1 ? [8] : []
+        }
+        let finetuned = store?.array(forKey: "hfSplitFinetunedModes") as? [Int] ?? []
+        hfSplitFinetunedModes = Set(finetuned).intersection(LearnedModel.finetunedNames.keys)
         sourceKind = SourceKind(rawValue: store?.string(forKey: "sourceKind") ?? "") ?? .camera
         scaleMode = ScaleMode(rawValue: store?.string(forKey: "scaleMode") ?? "") ?? .fill
         cameraID = store?.string(forKey: "cameraID") ?? ""

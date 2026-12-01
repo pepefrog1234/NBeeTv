@@ -41,10 +41,15 @@ inline std::string model_file_path(const char* name) {
     return dirs.front() + "/" + file;
 }
 
-// 沒有用 --model 指定時用的權重檔，每個模式各一份。
+// 沒有用 --model 指定時用的權重檔。模式 8–10 依發射組數選擇原版或單組模型。
 // 權重檔以模型訓練完成的日期命名：「年月日-當天第幾個完成的」，例如 261123-1 是 2026 年 11 月 23 日完成的第一個。
 // 各個模型的來歷見 tools/learned/README.md 的一覽表。沒有這個模式的權重時回傳空字串。
-inline std::string default_model_path(int mode_id) {
+inline std::string default_model_path(int mode_id, int groups = 0) {
+    if (groups == 1) {
+        if (mode_id == 8) return model_file_path("261202-1");
+        if (mode_id == 9) return model_file_path("261202-2");
+        if (mode_id == 10) return model_file_path("261202-3");
+    }
     const char* name = mode_id == 8    ? "261201-1"
                        : mode_id == 9  ? "261201-2"
                        : mode_id == 10 ? "261201-3"
@@ -60,6 +65,16 @@ inline std::string default_model_path(int mode_id) {
                        : mode_id == 4  ? "261126-5"   // 同一種幀的 1 秒大畫面：192×144，加寬的模型
                                        : nullptr;
     return name != nullptr ? model_file_path(name) : std::string();
+}
+
+inline std::string hf_split_finetuned_model_path(int mode_id) {
+    switch (mode_id) {
+        case 11: return model_file_path("261202-4");
+        case 12: return model_file_path("261202-5");
+        case 13: return model_file_path("261202-6");
+        case 14: return model_file_path("261202-7");
+        default: return {};
+    }
 }
 
 // 接收端合併最近幾幀用的權重檔（core/src/learned_merge.hpp），每個模式的模型各配一份；沒有的模式回傳空字串

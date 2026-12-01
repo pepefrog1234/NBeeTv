@@ -65,10 +65,11 @@ enum class VoiceLayout {
     narrow = NBTV_DUPLEX_NARROW,      // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
     overlay = NBTV_DUPLEX_OVERLAY,    // 短波疊加 RADE V1
     overlay_v2 = NBTV_DUPLEX_OVERLAY_V2,  // 短波疊加 RADE V2
+    hf_split_v2,                      // 模式 8–10 分頻，沿用窄版面的空中頻帶
 };
 /// 核心的 C API 用的版面代碼
 constexpr int duplex_code(VoiceLayout layout) {
-    return static_cast<int>(layout);
+    return layout == VoiceLayout::hf_split_v2 ? NBTV_DUPLEX_NARROW : static_cast<int>(layout);
 }
 
 /// 把輸入整理成可以傳送的呼號（轉大寫、去掉不能用的字元、最多 9 個字元）。
@@ -94,7 +95,7 @@ public:
     const std::vector<LoadedModel>& models() const { return models_; }
     const std::vector<LoadedMerge>& merges() const { return merges_; }
     /// 核心能用於該模式的模型；沒有的話是 nullptr。
-    const LoadedModel* find(int mode_id) const;
+    const LoadedModel* find(int mode_id, int groups = 0) const;
     /// 這個畫面模型（以識別碼表示）有沒有配合併用的權重（192×144 的大畫面沒有）
     bool merge_covers(std::uint32_t model_id) const;
 
@@ -115,6 +116,7 @@ struct ModeInfo {
     PictureSize picture;      // 畫面的大小：96×72、192×144 或 288×216
     bool scattered_pilots = true;   // 酬載裡有沒有散佈導頻；沒有的是給 FM 用的幀（模式 3–7），同樣的時間多送 2 成的資料
     std::string model_name;   // 用的模型的名稱，例如「261123-1」
+    std::string model_name_for_groups(int groups) const;
     bool large_model = false; // 用的是加寬的大型網路（運算量約四倍）
 
     bool progressive() const { return id == 8 || id == 9 || id == 10; }
@@ -135,9 +137,9 @@ struct ModeInfo {
     std::string detail() const;        // 「中等」；幀裡沒有導頻的模式是「FM 無導頻」，其餘的大畫面模式是「FM 大畫面」
     std::string menu_detail() const;   // 模式選單裡那一列的說明（見 core_bridge.cpp）
     std::string label() const;         // 「模式 11 · 中等」「模式 15 · FM 大畫面」
-    std::string seconds_text(int groups = 11) const;  // 「2.72 秒」
+    std::string seconds_text(int groups = 11, double slow = 1.0) const;  // 「2.72 秒」
     std::string content_text() const;  // 「類神經網路」或「大型網路」；大畫面的模式是畫面的大小「192×144」
-    std::string summary(int groups = 11) const;       // 右側欄模式鈕下面的說明
+    std::string summary(int groups = 11, double slow = 1.0) const;  // 右側欄模式鈕下面的說明
 };
 
 namespace modes {
@@ -176,6 +178,8 @@ struct DecodedFrame {
     double offset_hz = 0;
     PicturePtr picture;          // 有畫面時才有；大小跟著那一幀的模式（96×72，模式 4–7 與 15 是 192×144）
     int hq_groups = 0, hq_received = 0;
+    nbtv_hq_picture_id hq_id{};
+    double air_time_factor = 1.0;
 };
 
 class CoreReceiver {
@@ -228,6 +232,7 @@ public:
     /// 換模式，下一幀生效。模式編號沒有定義時回傳 false，模式與畫面的大小都不變。
     bool set_mode(int id);
     bool set_hq_groups(int groups);
+    bool set_picture_groups(int mode_id, int groups);
     void set_callsign(const std::string& callsign);
     /// 一幀最多有幾個取樣（語音＋畫面打開時，實際的個數可能少幾個）
     int frame_samples() const;

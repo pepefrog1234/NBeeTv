@@ -1,16 +1,20 @@
 // 只透過 C API 做完整的收發：外殼會用到的每個函式都走一遍。
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <random>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "bits.hpp"
 #include "check.hpp"
+#include "learned_frame.hpp"
 #include "nbtv/nbtv.h"
+#include "ofdm_tx.hpp"
 #include "test_images.hpp"
 
 namespace {
@@ -111,6 +115,74 @@ void test_model_supports_mode() {
     }
 }
 
+// 直接指定尾組空中標頭的誤碼位置，整段從正常 12 kHz 收音入口送進 C API。
+void test_hq_recovered_picture_id() {
+    auto* model = load_model("261201-1");
+    CHECK(model != nullptr);
+    if (!model) return;
+    const auto& mode = nbtv::kHq5sMode;
+    std::mt19937 rng(19);
+    std::vector<float> payload(mode.group_values());
+    for (auto& v : payload) v = static_cast<float>(static_cast<int>(rng() % 2001) - 1000) / 1000;
+    std::uint64_t previous_reception = 0;
+    for (int damaged_cells : {10, 18}) {
+        std::vector<float> audio(4800);
+        for (int group = 0; group < 2; ++group) {
+            nbtv::FrameHeader h;
+            h.format = nbtv::kHqFrameFormat;
+            h.sequence = 0x20 + group;
+            h.callsign = "TEST";
+            h.model_tag = nbtv_model_id(model) & 255;
+            auto cells = nbtv::learned_pack_group(mode, h, payload);
+            if (group == 1) {
+                const auto& order = nbtv::learned_cell_order(mode);
+                for (int i = 25; i < 25 + damaged_cells; ++i) {
+                    cells[order[i]] *= -1;
+                    cells[order[i + nbtv::kHeaderCells / 2]] *= -1;
+                }
+            }
+            const auto samples = nbtv::ofdm_modulate(mode, cells, nbtv::kDefaultPaprDb);
+            audio.insert(audio.end(), samples.begin(), samples.end());
+        }
+        audio.resize(audio.size() + 12000); // 最後一組的接收視窗與濾波器尾端
+        auto* rx = nbtv_rx_create(12000);
+        nbtv_rx_set_model(rx, model);
+        nbtv_rx_set_decode_pictures(rx, 0);
+        nbtv_rx_frame frame{};
+        nbtv_hq_picture_id id{};
+        int count = 0;
+        const auto collect = [&] {
+            while (nbtv_rx_poll_frame_with_hq_id(rx, &frame, &id)) {
+                if (count++ == 0) {
+                    CHECK(frame.header_ok && frame.sequence == 32 && frame.skipped && !frame.decoded && frame.hq_received == 1);
+                    CHECK(id.picture_number == 2 && std::strcmp(id.callsign, "TEST") == 0);
+                    CHECK(id.reception_id && id.reception_id != previous_reception);
+                    previous_reception = id.reception_id;
+                    nbtv_rx_set_decode_pictures(rx, 1);
+                } else {
+                    CHECK(!frame.header_ok && frame.sequence == -1 && !frame.callsign[0] && !frame.skipped);
+                    if (damaged_cells == 10) {
+                        CHECK(frame.decoded && frame.hq_groups == 2 && frame.hq_received == 2);
+                        CHECK(id.reception_id == previous_reception && id.picture_number == 2 && std::strcmp(id.callsign, "TEST") == 0);
+                    } else {
+                        CHECK(!frame.decoded && !frame.hq_received);
+                        CHECK(id.reception_id == 0 && id.picture_number == -1 && !id.callsign[0]);
+                    }
+                }
+            }
+        };
+        for (std::size_t at = 0; at < audio.size(); at += 480) {
+            nbtv_rx_push(rx, audio.data() + at, static_cast<int>(std::min<std::size_t>(480, audio.size() - at)));
+            collect();
+        }
+        nbtv_rx_finish(rx);
+        collect();
+        CHECK_EQ(count, 2);
+        nbtv_rx_destroy(rx);
+    }
+    nbtv_model_destroy(model);
+}
+
 void test_hq_picture() {
     nbtv_mode_info mode{};
     CHECK_EQ(nbtv_mode_by_id(10, &mode), 0);
@@ -150,6 +222,204 @@ void test_hq_picture() {
     CHECK_EQ(next.sequence, 16);
     nbtv_tx_destroy(tx);
     nbtv_model_destroy(model);
+}
+
+// 同一段錄音裡原版、微調版、標頭損壞的原版、原版輪流傳送；接收方不需指定發射方的選擇。
+void test_split_finetuned(const nbtv::Mode& mode, const char* original_name, const char* tuned_name) {
+    auto* original = load_model(original_name);
+    auto* tuned = load_model(tuned_name);
+    CHECK(original && tuned);
+    if (!original || !tuned) {
+        nbtv_model_destroy(original);
+        nbtv_model_destroy(tuned);
+        return;
+    }
+    const auto original_id = nbtv_model_id(original), tuned_id = nbtv_model_id(tuned);
+    CHECK_EQ(tuned_id, nbtv_mode_finetuned_model_id(mode.id));
+    CHECK((original_id & 255) != (tuned_id & 255));
+    auto* tx = nbtv_tx_create(12000);
+    CHECK_EQ(nbtv_tx_set_finetuned_model(nullptr, mode.id, 1), -1);
+    CHECK_EQ(nbtv_tx_set_finetuned_model(tx, mode.id, 2), -1);
+    CHECK_EQ(nbtv_tx_set_finetuned_model(tx, 8, 1), -1);
+    CHECK_EQ(nbtv_tx_set_mode(tx, mode.id), 0);
+    nbtv_tx_set_callsign(tx, "BV0TEST");
+    const auto rgb = test_images::load("coffee", mode.image_width, mode.image_height);
+    std::vector<float> air(6000), buffer(mode.frame_samples()), latent(mode.learned_values);
+    nbtv_tx_set_model(tx, original);
+    CHECK_EQ(nbtv_tx_set_finetuned_model(tx, mode.id, 1), 0);
+    CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), buffer.data(), buffer.size(), nullptr, nullptr), -1);
+    nbtv_tx_set_model(tx, tuned);
+    for (int seq = 0; seq < 4; ++seq) {
+        CHECK_EQ(nbtv_tx_set_finetuned_model(tx, mode.id, seq == 1), 0);
+        nbtv_tx_frame_info info{};
+        const int n = nbtv_tx_encode_image(tx, rgb.data(), buffer.data(), buffer.size(), nullptr, &info);
+        CHECK_EQ(n, mode.frame_samples());
+        CHECK_EQ(info.sequence, seq);
+        if (seq == 2) {
+            CHECK_EQ(nbtv_tx_last_values(tx, latent.data(), latent.size()), mode.learned_values);
+            nbtv::FrameHeader h;
+            h.format = nbtv::kLearnedFrameFormat;
+            h.callsign = "BV0TEST";
+            h.sequence = seq;
+            h.model_tag = original_id & 255;
+            auto cells = nbtv::learned_pack_group(mode, h, latent);
+            const auto& order = nbtv::learned_cell_order(mode);
+            std::mt19937 rng(256);
+            for (int k = 0; k < nbtv::kHeaderCells; ++k)
+                cells[order[k]] = nbtv::cf(rng() & 1 ? 0.7f : -0.7f, rng() & 1 ? 0.7f : -0.7f);
+            buffer = nbtv::ofdm_modulate(mode, cells, nbtv::kDefaultPaprDb);
+        }
+        air.insert(air.end(), buffer.begin(), buffer.end());
+    }
+    nbtv_tx_destroy(tx);
+    air.resize(air.size() + 12000);
+    for (bool with_tuned : {false, true}) {
+        auto* rx = nbtv_rx_create(12000);
+        if (with_tuned) nbtv_rx_set_model(rx, tuned);
+        nbtv_rx_set_model(rx, original);
+        int count = 0;
+        auto drain = [&] {
+            nbtv_rx_frame f{};
+            while (nbtv_rx_poll_frame(rx, &f)) {
+                const int seq = count++;
+                CHECK_EQ(f.mode_id, mode.id);
+                CHECK_EQ(f.header_ok, seq != 2);
+                if (f.header_ok) CHECK_EQ(f.sequence, seq);
+                CHECK_EQ(f.picture_start_sample, f.start_sample);
+                CHECK(std::abs(f.start_sample - (6000 + seq * mode.frame_samples())) < nbtv::kSymbolSamples);
+                if ((seq == 1 && !with_tuned) || (seq == 2 && with_tuned)) {
+                    CHECK(!f.decoded && f.decoded_model_id == 0);
+                    CHECK_EQ(f.model_missing, seq == 1);
+                } else {
+                    CHECK(f.decoded && !f.model_missing);
+                    CHECK_EQ(f.decoded_model_id, seq == 1 ? tuned_id : original_id);
+                }
+            }
+        };
+        for (std::size_t i = 0; i < air.size(); i += 960) {
+            nbtv_rx_push(rx, air.data() + i, static_cast<int>(std::min<std::size_t>(960, air.size() - i)));
+            drain();
+        }
+        nbtv_rx_finish(rx);
+        drain();
+        CHECK_EQ(count, 4);
+        nbtv_rx_destroy(rx);
+    }
+    nbtv_model_destroy(original);
+    nbtv_model_destroy(tuned);
+}
+
+// 同一接收機連續接收多組、連續單組，再切回多組。發射預覽和收圖都要選對權重。
+void test_hq_single_and_multi(const nbtv::Mode& mode, const char* original_name, const char* single_name) {
+    auto* original = load_model(original_name);
+    auto* single = load_model(single_name);
+    CHECK(original && single);
+    if (!original || !single) {
+        nbtv_model_destroy(original);
+        nbtv_model_destroy(single);
+        return;
+    }
+    CHECK_EQ(nbtv_model_id(single), mode.single_group_model_id);
+    CHECK_EQ(nbtv_model_supports_mode(single, mode.id), 1);
+    CHECK_EQ(nbtv_model_supports_mode(single, 7), 0);
+    CHECK_EQ(nbtv_tx_set_picture_groups(nullptr, mode.id, 1), -1);
+    // 模式 9、10 經過和 App 相同的窄帶分頻音訊收發，模式 8 保留原速回歸。
+    const bool split = mode.id != 8;
+    const int rate = split ? 48000 : 12000;
+    auto* tx = nbtv_tx_create(rate);
+    CHECK_EQ(nbtv_tx_set_mode(tx, mode.id), 0);
+    CHECK_EQ(nbtv_tx_frame_samples(tx), mode.picture_samples(mode.groups) * (rate / 12000));
+    CHECK_EQ(nbtv_tx_set_picture_groups(tx, mode.id, 3), -1);
+    CHECK_EQ(nbtv_tx_set_picture_groups(tx, 15, 1), -1);
+    if (mode.id == 8) {
+        CHECK_EQ(nbtv_tx_set_mode8_groups(nullptr, 1), -1);
+        CHECK_EQ(nbtv_tx_set_mode8_groups(tx, 3), -1);
+        CHECK_EQ(nbtv_tx_set_mode8_groups(tx, 2), 0);
+    }
+    nbtv_tx_set_model(tx, single);
+    const auto rgb = test_images::load("coffee", mode.image_width, mode.image_height);
+    std::vector<float> buf(nbtv_tx_frame_samples(tx)), values(mode.learned_values), air(rate / 2);
+    CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), buf.data(), static_cast<int>(buf.size()), nullptr, nullptr), -1);
+    nbtv_tx_set_model(tx, nullptr);
+    nbtv_tx_set_model(tx, original);
+    CHECK_EQ(nbtv_tx_set_picture_groups(tx, mode.id, 1), 0);
+    CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), buf.data(), static_cast<int>(buf.size()), nullptr, nullptr), -1);
+    nbtv_tx_set_model(tx, single);
+    if (split) CHECK_EQ(nbtv_tx_set_duplex(tx, NBTV_DUPLEX_NARROW, 0), 0);
+    nbtv_tx_set_callsign(tx, "TEST");
+    const int multi = std::min(4, mode.groups);
+    const std::array<int, 4> requested{multi, 1, 1, multi};
+    for (int picture = 0; picture < static_cast<int>(requested.size()); ++picture) {
+        const int groups = requested[picture];
+        CHECK_EQ(nbtv_tx_set_picture_groups(tx, mode.id, groups), 0);
+        const int samples = mode.picture_samples(groups);
+        const int on_air = split ? samples * 36 / 5 : samples;
+        buf.resize(nbtv_tx_frame_samples(tx));
+        std::vector<std::uint8_t> preview(rgb.size()), reference(rgb.size());
+        nbtv_tx_frame_info info{};
+        const int n = nbtv_tx_encode_image(tx, rgb.data(), buf.data(), static_cast<int>(buf.size()), preview.data(), &info);
+        CHECK(std::abs(n - on_air) <= (split ? 8 : 0));
+        if (mode.picture_guard_samples && n > rate / 20)
+            CHECK(std::all_of(buf.begin() + n - rate / 20, buf.begin() + n, [](float x) { return x == 0; }));
+        CHECK_EQ(info.sequence, picture << 4);
+        CHECK_EQ(nbtv_tx_last_values(tx, values.data(), values.size()), mode.learned_values);
+        CHECK_EQ(nbtv_model_decode_prefix(groups == 1 ? single : original, values.data(), values.size(), groups, reference.data()), 0);
+        CHECK(reference == preview);
+        if (n > 0) air.insert(air.end(), buf.begin(), buf.begin() + n);
+    }
+    std::vector<float> tail(nbtv_tx_tail_samples(tx));
+    const int tail_samples = nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size()));
+    CHECK(tail_samples >= 0 && tail_samples <= static_cast<int>(tail.size()));
+    if (tail_samples > 0) air.insert(air.end(), tail.begin(), tail.begin() + tail_samples);
+    air.resize(air.size() + rate);
+
+    for (bool with_single : {true, false}) {
+        auto* rx = nbtv_rx_create(rate);
+        if (split) CHECK_EQ(nbtv_rx_set_duplex(rx, NBTV_DUPLEX_NARROW), 0);
+        if (with_single) nbtv_rx_set_model(rx, single);
+        nbtv_rx_set_model(rx, original);
+        int count = 0;
+        std::uint64_t last_id = 0;
+        std::int64_t picture_start = 0;
+        auto collect = [&] {
+            nbtv_rx_frame f{};
+            nbtv_hq_picture_id identity{};
+            while (nbtv_rx_poll_frame_with_hq_id(rx, &f, &identity)) {
+                ++count;
+                CHECK(f.mode_id == mode.id && f.header_ok && std::strcmp(f.callsign, "TEST") == 0);
+                const int picture = f.sequence >> 4;
+                CHECK(picture >= 0 && picture < 4);
+                if (picture < 0 || picture >= 4) continue;
+                CHECK_EQ(f.hq_groups, requested[picture]);
+                if (!with_single && requested[picture] == 1) {
+                    CHECK(f.model_missing && !f.decoded && !identity.reception_id);
+                    continue;
+                }
+                CHECK(f.decoded && !f.model_missing && identity.picture_number == picture);
+                CHECK_EQ(f.hq_received, (f.sequence & 15) + 1);
+                CHECK(identity.reception_id != 0);
+                CHECK((identity.reception_id == last_id) == ((f.sequence & 15) != 0));
+                const int group = f.sequence & 15;
+                if (group == 0) picture_start = f.start_sample;
+                CHECK_EQ(f.picture_start_sample, picture_start);
+                CHECK(std::abs(f.start_sample - picture_start - group * mode.frame_samples()) < nbtv::kSymbolSamples);
+                CHECK_EQ(f.decoded_model_id, nbtv_model_id(requested[picture] == 1 ? single : original));
+                last_id = identity.reception_id;
+                CHECK(test_images::psnr(std::vector<std::uint8_t>(f.rgb, f.rgb + rgb.size()), rgb) > 20);
+            }
+        };
+        for (std::size_t i = 0; i < air.size(); i += 960) {
+            nbtv_rx_push(rx, air.data() + i, static_cast<int>(std::min<std::size_t>(960, air.size() - i)));
+            collect();
+        }
+        nbtv_rx_finish(rx);
+        collect();
+        CHECK_EQ(count, 2 * multi + 2);
+        nbtv_rx_destroy(rx);
+    }
+    nbtv_tx_destroy(tx);
+    nbtv_model_destroy(original);
+    nbtv_model_destroy(single);
 }
 
 // 兩種取樣率下的十秒固定時槽，以及從模式 10 切入／切回後的組數、預覽與權重。
@@ -369,7 +639,7 @@ void test_inference_settings() {
     const int before = nbtv_inference_threads();
     CHECK(before >= 1 && before <= 64);
     const std::string kernel = nbtv_inference_kernel();
-    CHECK(kernel == "generic" || kernel == "avx2");
+    CHECK(kernel == "generic" || kernel == "avx2" || kernel == "neon4x4");
     nbtv_set_inference_threads(3);
     CHECK_EQ(nbtv_inference_threads(), 3);
     nbtv_set_inference_threads(1000);
@@ -1495,8 +1765,16 @@ void test_overlay(int layout, int mode_id, const char* weights, double min_psnr)
 
 int main() {
     test_helpers();
+    test_split_finetuned(*nbtv::find_mode(11), "261123-1", "261202-4");
+    test_split_finetuned(*nbtv::find_mode(12), "261122-3", "261202-5");
+    test_split_finetuned(*nbtv::find_mode(13), "261122-4", "261202-6");
+    test_split_finetuned(*nbtv::find_mode(14), "261123-4", "261202-7");
     test_model_supports_mode();
     test_hq_picture();
+    test_hq_single_and_multi(nbtv::kHq5sMode, "261201-1", "261202-1");
+    test_hq_single_and_multi(nbtv::kHq10sMode, "261201-2", "261202-2");
+    test_hq_single_and_multi(nbtv::kHqMode, "261201-3", "261202-3");
+    test_hq_recovered_picture_id();
     test_short_hq_packet();
     test_inference_settings();
     test_skip_pictures(12, "261122-3", nullptr, 23.5);

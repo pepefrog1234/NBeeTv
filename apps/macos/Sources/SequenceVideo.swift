@@ -22,6 +22,7 @@ enum SequenceVideo {
         let image: CGImage
         let start: Double
         var label: String? = nil
+        var receivedSpeech: ReceivedSpeechWindow? = nil
     }
 
     struct Summary {
@@ -52,10 +53,11 @@ enum SequenceVideo {
     static func write(_ pictures: [Picture], lastHold: Double, to url: URL) throws -> Summary {
         guard !pictures.isEmpty else { throw ExportError(message: L("沒有畫面可以存")) }
         let plan = layout(starts: pictures.map(\.start), lastHold: lastHold)
-        try? FileManager.default.removeItem(at: url)
+        let stagingURL = url.deletingLastPathComponent().appendingPathComponent(".nbtv-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: stagingURL) }
         let writer: AVAssetWriter
         do {
-            writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            writer = try AVAssetWriter(outputURL: stagingURL, fileType: .mp4)
         } catch {
             throw ExportError(message: L("無法建立影片檔：%@", error.localizedDescription))
         }
@@ -81,39 +83,125 @@ enum SequenceVideo {
         ])
         guard writer.canAdd(input) else { throw ExportError(message: L("這台電腦不能編 H.264 的影片")) }
         writer.add(input)
+        let ends = Array(plan.first.dropFirst()) + [plan.total]
+        let speech = try SpeechTrack(pictures: pictures, frameEnds: ends, writer: writer)
         guard writer.startWriting() else { throw failure(writer, L("無法開始寫入影片檔")) }
+        defer { if writer.status == .writing { writer.cancelWriting() } }
         writer.startSession(atSourceTime: .zero)
 
-        var frame = 0
-        for (index, picture) in pictures.enumerated() {
-            guard let buffer = pixelBuffer(for: picture, pool: adaptor.pixelBufferPool) else {
-                writer.cancelWriting()
-                throw ExportError(message: L("無法準備影片的畫面"))
-            }
-            // 這一張顯示到下一張開始為止：同一格畫面重複寫進去，影片的格率才是固定的每秒 24 格
-            let end = index + 1 < pictures.count ? plan.first[index + 1] : plan.total
-            while frame < end {
-                var waited = 0
-                while !input.isReadyForMoreMediaData, waited < 10_000 {
-                    usleep(1000)
-                    waited += 1
-                }
-                guard input.isReadyForMoreMediaData,
-                      adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: frameRate)) else {
-                    let error = failure(writer, L("寫入影片檔時失敗"))
-                    writer.cancelWriting()
-                    throw error
-                }
+        // 同一迴圈分別餵給準備好的軌道，避免等著其中一軌時另一軌也在等資料。
+        var frame = 0, index = 0
+        var buffer: CVPixelBuffer?
+        var lastProgress = ProcessInfo.processInfo.systemUptime
+        while frame < plan.total || speech?.finished == false {
+            var advanced = false
+            if frame < plan.total && input.isReadyForMoreMediaData {
+                if buffer == nil { buffer = pixelBuffer(for: pictures[index], pool: adaptor.pixelBufferPool) }
+                guard let pixels = buffer else { throw ExportError(message: L("無法準備影片的畫面")) }
+                let time = CMTime(value: CMTimeValue(frame), timescale: frameRate)
+                guard adaptor.append(pixels, withPresentationTime: time) else { throw failure(writer, L("寫入影片檔時失敗")) }
                 frame += 1
+                if frame == ends[index] {
+                    index += 1
+                    buffer = nil
+                }
+                if frame == plan.total { input.markAsFinished() }
+                advanced = true
+            }
+            if let speech, !speech.finished, speech.input.isReadyForMoreMediaData {
+                guard try speech.appendNext(from: pictures) else { throw failure(writer, L("寫入影片檔時失敗")) }
+                advanced = true
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            if advanced {
+                lastProgress = now
+            } else {
+                guard writer.status == .writing, now - lastProgress < 10 else { throw failure(writer, L("寫入影片檔時失敗")) }
+                usleep(1000)
             }
         }
-        input.markAsFinished()
         writer.endSession(atSourceTime: CMTime(value: CMTimeValue(plan.total), timescale: frameRate))
         let done = DispatchSemaphore(value: 0)
         writer.finishWriting { done.signal() }
         done.wait()
         guard writer.status == .completed else { throw failure(writer, L("影片檔沒有寫完")) }
+        // 同一個目錄內的 rename 是原子操作；編碼或寫入失敗時保留原始檔案。
+        let result = stagingURL.withUnsafeFileSystemRepresentation { source in
+            url.withUnsafeFileSystemRepresentation { destination in rename(source!, destination!) }
+        }
+        guard result == 0 else {
+            throw ExportError(message: L("無法建立影片檔：%@", String(cString: strerror(errno))))
+        }
         return Summary(pictures: pictures.count, videoFrames: plan.total)
+    }
+
+    /// 依影片的實際格界切音，以整數取樣位置避免長片逐張累積捨入誤差。
+    private final class SpeechTrack {
+        let input: AVAssetWriterInput
+        private let format: CMAudioFormatDescription
+        private let spans: [Range<Int>]
+        private var index = 0
+        private var position = 0
+        var finished: Bool { index == spans.count }
+
+        init?(pictures: [Picture], frameEnds: [Int], writer: AVAssetWriter) throws {
+            let rate = ReceivedSpeechWindow.sampleRate
+            var start = 0
+            spans = frameEnds.map { frame in
+                let end = (frame * rate + Int(frameRate) / 2) / Int(frameRate)
+                defer { start = end }
+                return start..<end
+            }
+            guard zip(pictures, spans).contains(where: { picture, span in
+                picture.receivedSpeech?.hasAudio(in: 0..<span.count) == true
+            }) else { return nil }
+            guard let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(rate), channels: 1, interleaved: true) else {
+                throw ExportError(message: L("無法準備影片的音軌"))
+            }
+            format = pcm.formatDescription
+            input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate,
+                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32_000
+            ], sourceFormatHint: format)
+            input.expectsMediaDataInRealTime = false
+            guard writer.canAdd(input) else { throw ExportError(message: L("無法準備影片的音軌")) }
+            writer.add(input)
+        }
+
+        func appendNext(from pictures: [Picture]) throws -> Bool {
+            let span = spans[index]
+            let count = min(4096, span.upperBound - position)
+            let local = position - span.lowerBound
+            let samples = try pictures[index].receivedSpeech?.samples(in: local..<(local + count))
+                ?? [Int16](repeating: 0, count: count)
+            guard samples.count == count, let buffer = sampleBuffer(samples), input.append(buffer) else { return false }
+            position += count
+            if position == span.upperBound {
+                index += 1
+                if finished { input.markAsFinished() }
+            }
+            return true
+        }
+
+        private func sampleBuffer(_ samples: [Int16]) -> CMSampleBuffer? {
+            var block: CMBlockBuffer?
+            let byteCount = samples.count * MemoryLayout<Int16>.size
+            guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: byteCount,
+                    blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: byteCount,
+                    flags: 0, blockBufferOut: &block) == noErr, let block else { return nil }
+            let copied = samples.withUnsafeBytes {
+                CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: byteCount)
+            }
+            let scale = CMTimeScale(ReceivedSpeechWindow.sampleRate)
+            var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: scale),
+                presentationTimeStamp: CMTime(value: CMTimeValue(position), timescale: scale), decodeTimeStamp: .invalid)
+            var bytesPerSample = MemoryLayout<Int16>.size
+            var buffer: CMSampleBuffer?
+            guard copied == noErr, CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: format,
+                    sampleCount: samples.count, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                    sampleSizeEntryCount: 1, sampleSizeArray: &bytesPerSample, sampleBufferOut: &buffer) == noErr else { return nil }
+            return buffer
+        }
     }
 
     private static func failure(_ writer: AVAssetWriter, _ what: String) -> ExportError {

@@ -178,8 +178,13 @@ int LearnedCodec::architecture() const { return impl_->architecture; }
 const Mode* LearnedCodec::hq_mode() const {
     const Mode* mode = nullptr;
     switch (model_id()) {
+        case kMode8SingleModelId:  // 261202-1，保留 36 個通道的網路結構，只傳第 0 組
         case 0xBC85E816u: mode = &kHq5sMode; break;
+        case kMode9SingleModelId:  // 261202-2
+        case 0x7DE331E2u:  // 261129-1，v0.4.0 的模式 9
         case 0xB5481D19u: mode = &kHq10sMode; break;
+        case kMode10SingleModelId:  // 261202-3
+        case 0x20FB1582u:  // 261128-1，v0.4.0 的模式 10
         case 0x7E69D57Fu: mode = &kHqMode; break;
         default: return nullptr;
     }

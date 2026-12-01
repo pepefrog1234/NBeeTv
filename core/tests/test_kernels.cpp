@@ -8,6 +8,7 @@
 #include <limits>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "check.hpp"
@@ -246,9 +247,8 @@ void conv_reference(const Conv& cv, const Map& in, std::vector<double>& out, std
             }
 }
 
-// 照「分 16 路、每一列從第 0 路排起、兩兩相加」的規則用純量算一次；fused 是乘加合成一個運算（std::fma）。
-// avx2 的寫法每一個運算都是指定的，結果必須和 fused 的這一份逐位元相同。
-std::vector<float> conv_by_lanes(const Conv& cv, const Map& in, bool fused) {
+// 以純量重現核心的分路累加、求和順序及乘加是否融合。通用與 AVX2 為 16 路，NEON 4×4 為 4 路。
+std::vector<float> conv_by_lanes(const Conv& cv, const Map& in, bool fused, int lanes = 16) {
     const int ho = (in.h + 2 * cv.pad - cv.k) / cv.stride + 1, wo = (in.w + 2 * cv.pad - cv.k) / cv.stride + 1;
     const int wp = in.w + 2 * cv.pad, seg = cv.k * cv.cin;
     std::vector<float> padded(static_cast<std::size_t>(in.h + 2 * cv.pad) * static_cast<std::size_t>(wp) * static_cast<std::size_t>(cv.cin), 0.0f);
@@ -266,18 +266,24 @@ std::vector<float> conv_by_lanes(const Conv& cv, const Map& in, bool fused) {
                     const float* p = cv.w.data() + (static_cast<std::size_t>(oc) * static_cast<std::size_t>(cv.k) + static_cast<std::size_t>(r)) * static_cast<std::size_t>(seg);
                     for (int i = 0; i < seg; ++i) {
                         if (fused) {
-                            a[i % 16] = std::fma(x[i], p[i], a[i % 16]);
+                            a[i % lanes] = std::fma(x[i], p[i], a[i % lanes]);
                         } else {
                             volatile float product = x[i] * p[i];  // 先存成單精度，編譯器就不能把乘加合起來
-                            a[i % 16] += product;
+                            a[i % lanes] += product;
                         }
                     }
                 }
-                float b[8], c[4];
-                for (int j = 0; j < 8; ++j) b[j] = a[j] + a[j + 8];
-                for (int j = 0; j < 4; ++j) c[j] = b[j] + b[j + 4];
+                float sum;
+                if (lanes == 4) {
+                    sum = (a[0] + a[1]) + (a[2] + a[3]);  // vaddvq_f32
+                } else {
+                    float b[8], c[4];
+                    for (int j = 0; j < 8; ++j) b[j] = a[j] + a[j + 8];
+                    for (int j = 0; j < 4; ++j) c[j] = b[j] + b[j + 4];
+                    sum = (c[0] + c[2]) + (c[1] + c[3]);
+                }
                 out[(static_cast<std::size_t>(oy) * static_cast<std::size_t>(wo) + static_cast<std::size_t>(ox)) * static_cast<std::size_t>(cv.cout) + static_cast<std::size_t>(oc)] =
-                    ((c[0] + c[2]) + (c[1] + c[3])) + cv.b[static_cast<std::size_t>(oc)];
+                    sum + cv.b[static_cast<std::size_t>(oc)];
             }
     return out;
 }
@@ -304,6 +310,7 @@ void test_conv(const Kernels& kernel) {
         {3, 3, 2, 2, 9, 1, 4},      // 核心的列數比補零的上限多（一般寫法走一個一個算的路）
         {18, 24, 64, 64, 3, 1, 1},  // 夠大，會分給別的執行緒
         {36, 48, 3, 32, 5, 1, 2},   // 同上，而且是有尾巴的
+        {5, 8, 16, 19, 3, 1, 1},    // 一塊 16 通道走 NEON，另一塊剩 3 通道走通用核心
     };
     Random random(20261126);
     int index = 0;
@@ -315,6 +322,9 @@ void test_conv(const Kernels& kernel) {
         int ho = 0, wo = 0;
         conv_reference(cv, in, want, magnitude, ho, wo);
 
+        // 模擬重用解碼暫存，漏寫任一格都會留著 NaN。
+        out.shape(ho, wo, cv.cout);
+        std::fill(out.v.begin(), out.v.end(), std::numeric_limits<float>::quiet_NaN());
         set_parallel_threads(8);
         conv2d(cv, in, out, kernel);
         CHECK(out.h == ho && out.w == wo && out.c == s.cout && out.v.size() == want.size());
@@ -333,10 +343,11 @@ void test_conv(const Kernels& kernel) {
         CHECK(same_bits(out.v, single.v));
 
         // 和照規則用純量算的比
-        const bool is_avx2 = std::strcmp(kernel.name, "avx2") == 0;
-        const bool like_fused = same_bits(out.v, conv_by_lanes(cv, in, true));
-        const bool like_plain = same_bits(out.v, conv_by_lanes(cv, in, false));
-        if (is_avx2) CHECK(like_fused);
+        const bool neon_tile = &kernel == neon_kernels() && wo % 4 == 0 && s.cout % 4 == 0 && (s.k * s.cin) % 4 == 0;
+        const int lanes = neon_tile ? 4 : 16;
+        const bool like_fused = same_bits(out.v, conv_by_lanes(cv, in, true, lanes));
+        const bool like_plain = same_bits(out.v, conv_by_lanes(cv, in, false, lanes));
+        if (neon_tile || &kernel == avx2_kernels()) CHECK(like_fused);
         std::printf("  %s 第 %2d 種（%d×%d，%d→%d，%d×%d，步幅 %d）：和照定義算的最大相對差 %.1e；%s\n", kernel.name, ++index, s.w, s.h, s.cin, s.cout, s.k,
                     s.k, s.stride, worst,
                     like_fused && like_plain ? "和照規則算的逐位元相同" : like_fused ? "和「乘加合一」照規則算的逐位元相同" : like_plain ? "和「乘加分開」照規則算的逐位元相同" : "和照規則算的只差在末位");
@@ -364,11 +375,11 @@ void test_conv_nan(const Kernels& kernel) {
         ++cases;
     }
     // 1×1 的核心、28 個輸入通道（尾巴 12 個，多讀 4 個）；以及 21 個（尾巴 5 個，多讀 11 個）
-    for (int cin : {28, 21}) {
+    for (const auto& [width, cin] : {std::pair{5, 28}, std::pair{5, 21}, std::pair{8, 28}}) {
         for (int channel : {0, 1, 3, 10, cin - 1}) {
             Conv cv;
             Map in, out;
-            fill({4, 5, cin, 8, 1, 1, 0}, random, cv, in);
+            fill({4, width, cin, 8, 1, 1, 0}, random, cv, in);
             in.at(1, 2)[channel] = std::numeric_limits<float>::quiet_NaN();
             conv2d(cv, in, out, kernel);
             for (int y = 0; y < out.h; ++y)
@@ -378,7 +389,7 @@ void test_conv_nan(const Kernels& kernel) {
         }
     }
     CHECK_EQ(wrong, 0);
-    CHECK_EQ(cases, 13);
+    CHECK_EQ(cases, 18);
 }
 
 void test_selection() {
@@ -386,14 +397,21 @@ void test_selection() {
     const char* wanted = std::getenv("NBTV_KERNEL");
     const bool forced_generic = wanted != nullptr && std::strcmp(wanted, "generic") == 0;
     CHECK(std::strcmp(generic_kernels().name, "generic") == 0);
-    if (forced_generic || avx2_kernels() == nullptr) CHECK(&chosen == &generic_kernels());
-    else CHECK(&chosen == avx2_kernels());
+    const Kernels* accelerated = neon_kernels() != nullptr ? neon_kernels() : avx2_kernels();
+    CHECK(&chosen == (forced_generic || accelerated == nullptr ? &generic_kernels() : accelerated));
     if (avx2_kernels() != nullptr) CHECK(std::strcmp(avx2_kernels()->name, "avx2") == 0);
+    if (neon_kernels() != nullptr) CHECK(std::strcmp(neon_kernels()->name, "neon4x4") == 0);
+#if (defined(__aarch64__) && defined(__ARM_NEON)) || \
+    (defined(_M_ARM64) && defined(_MSC_VER) && !defined(_M_ARM64EC) && __has_include(<arm64_neon.h>))
+    CHECK(neon_kernels() != nullptr);
+#else
+    CHECK(neon_kernels() == nullptr);
+#endif
 #if !(defined(__x86_64__) || defined(_M_X64))
     CHECK(avx2_kernels() == nullptr);
 #endif
     std::printf("  這台電腦上推論用的是 %s，最多 %d 條執行緒%s\n", chosen.name, parallel_threads(),
-                avx2_kernels() == nullptr ? "" : forced_generic ? "（avx2 可以用，NBTV_KERNEL 指定不用）" : "");
+                accelerated != nullptr && forced_generic ? "（NBTV_KERNEL 指定 generic）" : "");
 }
 
 }  // namespace
@@ -404,6 +422,11 @@ int main() {
     test_gelu(generic_kernels());
     test_conv(generic_kernels());
     test_conv_nan(generic_kernels());
+    if (const Kernels* neon = neon_kernels()) {
+        CHECK(neon->gelu == generic_kernels().gelu);
+        test_conv(*neon);
+        test_conv_nan(*neon);
+    }
     if (const Kernels* avx2 = avx2_kernels()) {
         test_gelu(*avx2);
         test_conv(*avx2);

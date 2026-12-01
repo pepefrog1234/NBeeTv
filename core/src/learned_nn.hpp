@@ -11,6 +11,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <utility>
@@ -204,11 +205,14 @@ struct Map {
     int h = 0, w = 0, c = 0;
     std::vector<float> v;
 
-    void shape(int height, int width, int channels) {
+    enum class Init { zero, overwrite };
+    void shape(int height, int width, int channels, Init init = Init::zero) {
         h = height;
         w = width;
         c = channels;
-        v.assign(static_cast<std::size_t>(h) * static_cast<std::size_t>(w) * static_cast<std::size_t>(c), 0.0f);
+        const auto count = static_cast<std::size_t>(h) * static_cast<std::size_t>(w) * static_cast<std::size_t>(c);
+        if (init == Init::overwrite) v.resize(count);  // 呼叫端接下來會寫遍整個輸出，可沿用暫存內容
+        else v.assign(count, 0.0f);
     }
     std::size_t offset(int y, int x) const {
         return (static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * static_cast<std::size_t>(c);
@@ -254,18 +258,27 @@ inline void conv2d(const Conv& cv, const Map& in, Map& out, const Kernels& kerne
     // 四周補零的輸入；不補零的卷積（1×1）直接用原來的。
     // 核心的一列不是 16 的倍數時，內層迴圈會多讀幾個值再丟掉（learned_kernels.hpp 的 kConvSlack），後面要留位置。
     const bool ragged = (cv.k * cv.cin) % 16 != 0;
-    std::vector<float> padded;
+    std::unique_ptr<float[]> padded;
     const float* src = in.v.data();
     if (cv.pad > 0 || ragged) {
-        padded.assign(static_cast<std::size_t>(in.h + 2 * cv.pad) * row_step + (ragged ? kConvSlack : 0), 0.0f);
+        const auto pad = static_cast<std::size_t>(cv.pad);
+        const auto side = pad * cin;
+        const auto inner = static_cast<std::size_t>(in.w) * cin;
+        const auto count = static_cast<std::size_t>(in.h + 2 * cv.pad) * row_step + (ragged ? kConvSlack : 0);
+        padded = std::make_unique_for_overwrite<float[]>(count);
+        std::fill_n(padded.get(), pad * row_step, 0.0f);
         for (int y = 0; y < in.h; ++y) {
-            const std::size_t first = static_cast<std::size_t>(y + cv.pad) * static_cast<std::size_t>(wp) + static_cast<std::size_t>(cv.pad);
-            std::memcpy(padded.data() + first * cin, in.at(y, 0), static_cast<std::size_t>(in.w) * cin * sizeof(float));
+            float* row = padded.get() + static_cast<std::size_t>(y + cv.pad) * row_step;
+            std::fill_n(row, side, 0.0f);
+            std::memcpy(row + side, in.at(y, 0), inner * sizeof(float));
+            std::fill_n(row + side + inner, side, 0.0f);
         }
-        src = padded.data();
+        // 下邊框和允許向量多讀的尾端都清零；中間已由原圖完整覆寫。
+        std::fill(padded.get() + static_cast<std::size_t>(in.h + cv.pad) * row_step, padded.get() + count, 0.0f);
+        src = padded.get();
     }
 
-    out.shape(ho, wo, cv.cout);
+    out.shape(ho, wo, cv.cout, Map::Init::overwrite);
     ConvTile whole{};
     whole.src = src;
     whole.weights = cv.w.data();
@@ -351,7 +364,7 @@ inline void res_block(const Block& b, Map& x, const float* gamma, const float* b
 // 把通道攤成兩倍的解析度：輸入 h×w×4c → 輸出 2h×2w×c（PyTorch 的 PixelShuffle(2)）
 inline void pixel_shuffle2(const Map& in, Map& out) {
     const int c = in.c / 4;
-    out.shape(in.h * 2, in.w * 2, c);
+    out.shape(in.h * 2, in.w * 2, c, Map::Init::overwrite);
     for (int y = 0; y < in.h; ++y)
         for (int x = 0; x < in.w; ++x) {
             const float* p = in.at(y, x);

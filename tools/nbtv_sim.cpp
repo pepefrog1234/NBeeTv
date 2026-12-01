@@ -57,6 +57,7 @@ Totals run_round(const Mode& mode, sim::ChannelParams params, int burst, const s
     tx.set_callsign("BX4ACP");
     tx.set_papr_db(papr_db);
     tx.set_model(g_model);
+    if (mode.finetuned_model_id && g_model->model_id() == mode.finetuned_model_id) tx.set_finetuned_model(mode.id, true);
     if (mode.id == 10) tx.set_hq_groups(groups);
     std::vector<float> signal;
     for (int i = 0; i < burst; ++i) {

@@ -18,6 +18,7 @@ set(NBTV_APP_SOURCES
   Sources/ImageSequence.swift
   Sources/Canvas.swift
   Sources/SequenceVideo.swift
+  Sources/ReceivedSpeech.swift
   Sources/Settings.swift
   Sources/Localization.swift
   Sources/Waterfall.swift
@@ -59,6 +60,13 @@ set(NBTV_APP_RESOURCES
   ${PROJECT_SOURCE_DIR}/models/261201-3.bin
   ${PROJECT_SOURCE_DIR}/models/261201-2.bin
   ${PROJECT_SOURCE_DIR}/models/261201-1.bin
+  ${PROJECT_SOURCE_DIR}/models/261202-1.bin
+  ${PROJECT_SOURCE_DIR}/models/261202-2.bin
+  ${PROJECT_SOURCE_DIR}/models/261202-3.bin
+  ${PROJECT_SOURCE_DIR}/models/261202-4.bin
+  ${PROJECT_SOURCE_DIR}/models/261202-5.bin
+  ${PROJECT_SOURCE_DIR}/models/261202-6.bin
+  ${PROJECT_SOURCE_DIR}/models/261202-7.bin
   ${PROJECT_SOURCE_DIR}/models/261124-10.bin
   ${PROJECT_SOURCE_DIR}/models/261124-8.bin
   ${PROJECT_SOURCE_DIR}/models/261124-9.bin

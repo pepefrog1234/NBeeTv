@@ -248,8 +248,9 @@ const Kernels& kernels() {
     static const Kernels* const chosen = [] {
         const char* wanted = std::getenv("NBTV_KERNEL");
         if (wanted != nullptr && std::strcmp(wanted, "generic") == 0) return &kGeneric;
-        const Kernels* avx2 = avx2_kernels();
-        return avx2 != nullptr ? avx2 : &kGeneric;
+        if (const Kernels* neon = neon_kernels()) return neon;
+        if (const Kernels* avx2 = avx2_kernels()) return avx2;
+        return &kGeneric;
     }();
     return *chosen;
 }

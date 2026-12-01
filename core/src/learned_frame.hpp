@@ -27,13 +27,14 @@ namespace nbtv {
 // 標頭的「格式」欄：1 是「實數先照 learned_value_order 打散」的排法。（0 是打散之前的試作，已經不用。）
 inline constexpr int kLearnedFrameFormat = 1;
 inline constexpr int kHqFrameFormat = 2;
-inline constexpr int kMinHqGroups = 4;
 inline constexpr int kMaxHqGroups = kHqMode.groups;
 
 // CRC 已驗證的 HQ 標頭宣告幾組；格式或組號不合法時為 0。
-// 模式 10 以 version 表示選定的組數減 4（4..11 組）；固定組數的模式（模式 8、9）version 為 0。
+// 原版 8、9 用版本 0，10 用組數減 4。單組三者各用專用的版本、模型標記與組號 0。
 inline int hq_group_count(const Mode& mode, const FrameHeader& h) {
     if (h.format != kHqFrameFormat || mode.groups <= 1) return 0;
+    if (mode.single_group_model_id && h.model_tag == static_cast<int>(mode.single_group_model_id & 0xffu))
+        return h.version == mode.single_group_version && (h.sequence & 15) == 0 ? 1 : 0;
     const int groups = mode.id == kHqMode.id ? kMinHqGroups + h.version : (h.version == 0 ? mode.groups : 0);
     const int min_groups = mode.id == kHqMode.id ? kMinHqGroups : mode.groups;
     if (groups < min_groups || groups > mode.groups || (h.sequence & 15) >= groups) return 0;
@@ -56,13 +57,14 @@ bool learned_model_fits(const Mode& mode, const LearnedCodec& codec);
 // 註冊時就把模型對到相容的模式；收到前導符號後直接按模式編號取用。
 class LearnedModels {
 public:
-    // 替換所有相容模式的模型。模式 5、15 共用同一份權重；空指標表示全部拿掉。
+    // 各模式分別登錄原版與已知的分頻權重。5、15 共用權重，空指標清除全部。
     void set(std::shared_ptr<const LearnedCodec> model);
     // 這個模式用的模型；沒有的話是空指標。
-    const LearnedCodec* find(const Mode& mode) const;
+    const LearnedCodec* find(const Mode& mode, int picture_groups = 0, bool finetuned = false) const;
 
 private:
     std::array<std::shared_ptr<const LearnedCodec>, kModeIdCount> by_mode_{};
+    std::array<std::shared_ptr<const LearnedCodec>, kModeIdCount> split_by_mode_{};
 };
 
 // 單幀模式：畫面（mode.image_rgb_bytes() 個位元組）→ mode.data_cells() 個格點。HQ 由 TX 編碼一次再分組傳送。
@@ -76,15 +78,18 @@ struct LearnedUnpacked {
     FrameHeader header;            // header_ok 時有效；model_tag 是對方模型識別碼的最低 8 位元
     std::vector<float> values;     // mode.group_values() 個實數，依組內的通道排列
     std::vector<float> noise_var;  // 各實數所在格點的複數雜訊變異數
+    // HQ 標頭解不出來時，兩份 QPSK 依雜訊倒數合併並正規化。只用於對照已有錨點的候選組。
+    std::vector<cf> header_soft;
 };
 
 // cells 是等化後的資料格（mode.data_cells() 個，依傳送順序），noise_var 是各格點等化後的複數雜訊變異數。
-LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std::span<const float> noise_var);
+LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std::span<const float> noise_var,
+                              bool header_list = false);
 
 // 標頭說的排法與模型是不是手上這一份。標頭沒解出來時無從比對，當成是。
 bool learned_model_matches(const LearnedUnpacked& frame, const LearnedCodec& codec);
 
-// 只留一張 HQ 圖。缺標頭的組需等後一個有效標頭確認兩端圖號與節拍才納入。
+// 只留一張 HQ 圖。中間缺標頭的組由兩端確認，首尾組可另由相鄰有效標頭和碼字證據確認。
 class HqPicture {
 public:
     // 模式改變時捨棄先前的組，包括尚在等標頭確認的部分。
@@ -92,8 +97,12 @@ public:
     int mode_id() const { return mode_id_; }
     // frame 來自同一模式與本機模型；傳入 CRC 正確但格式／模型不符的幀前，呼叫端須清除此物件。
     // true 表示本次已確認一組，可產生新的漸進畫面。
-    bool receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start);
+    bool receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start, bool recover_edges = false);
     int received() const;
+    int group_count(const Mode& mode) const { return hq_group_count(mode, anchor_); }
+    const FrameHeader& anchor() const { return anchor_; }
+    std::uint64_t reception_id() const { return reception_id_; }
+    std::int64_t picture_start_sample() const { return picture_start_; }
     // 依實收各組的第 10 百分位雜訊及可靠度產生完整的解碼器輸入，未收到的組填 0。
     float decoder_input(const Mode& mode, float min_snr_db, std::vector<float>& values, std::vector<float>& weight) const;
 
@@ -105,7 +114,12 @@ private:
     std::array<Group, kMaxHqGroups> groups_{}, pending_{};
     int mode_id_ = -1;
     FrameHeader anchor_;
+    std::uint64_t reception_id_ = 0;  // 本機此張組圖的識別碼；收到同一張的後續組時維持不變
+    std::int64_t picture_start_ = 0;  // 此次組圖的第 0 組在取樣軸上的估計起點
     std::int64_t start_ = -1;
+    // 第一組還沒有右側錨點時僅留一個時槽。推定的尾組不能作為後續推定的錨點。
+    LearnedUnpacked before_anchor_;
+    std::int64_t before_start_ = -1, recovered_tail_start_ = -1;
 };
 
 // 模型訓練時，一張畫面的每個格點雜訊一樣大；實際上各格點的雜訊不同（衰落、窄頻干擾）。

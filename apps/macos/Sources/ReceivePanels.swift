@@ -204,6 +204,12 @@ struct PictureSection: View {
     private func meta(_ frame: AppModel.ReceivedFrame, compact: Bool) -> String {
         let mode = Modes.find(frame.modeID)
         var parts = [(compact ? mode?.name : mode?.label) ?? L("模式 %d", frame.modeID)]
+        if frame.airtimeFactor > 1, LearnedModel.finetunedNames[frame.modeID] != nil, frame.decodedModelID != 0 {
+            parts.append(frame.modelName)
+            if !compact {
+                parts.append(MergeWeights.covers(modelID: frame.decodedModelID) ? L("可跨幀合併") : L("逐幀解碼"))
+            }
+        }
         if frame.sequence >= 0 { parts.append(L("第 %d 張", frame.sequence + 1)) }
         if frame.hqGroups > 0 { parts.append(L("已收 %d/%d 組", frame.hqReceived, frame.hqGroups)) }
         parts.append(AppModel.timeText(frame.time))

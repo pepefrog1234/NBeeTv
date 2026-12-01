@@ -1,8 +1,9 @@
 // 類神經網路推論裡最花時間的兩個迴圈：卷積的內積與 GELU。各有幾種寫法，啟動後第一次用到時依 CPU 選一種：
 //   generic  一般的 C++，靠編譯器自動向量化（arm64 上是 NEON；x86-64 上只有 SSE2）；
+//   neon4x4  AArch64 的 NEON 卷積，一次算四個相鄰像素的四個輸出通道；
 //   avx2     x86-64 上用 AVX2 與 FMA 的內建函式寫的（2013 年以後的 Intel、2015 年以後的 AMD 處理器大多有），
 //            一次算 8 個數；CPU 或作業系統不支援時不用它。
-// 每一種算出來的值只差在浮點數的末位（乘加是不是合成一個運算），遠小於通道的雜訊。
+// 卷積的浮點結果會隨累加順序、乘加是否融合而有捨入誤差。
 //
 // 這個標頭刻意只有純資料的結構與函式的宣告：learned_kernels_avx2.cpp 整個檔案是照 AVX2 編譯的，
 // 裡面不能有會和別的檔案共用的行內函式（連結器可能留下照 AVX2 編的那一份，在沒有 AVX2 的電腦上一執行就當掉）。
@@ -56,12 +57,13 @@ struct Kernels {
     void (*gelu)(float* values, std::size_t count);
 };
 
-// 這台電腦上用的那一組。第一次呼叫時決定：x86-64 上 CPU 與作業系統都支援 AVX2 與 FMA 就用 avx2，否則 generic。
-// 環境變數 NBTV_KERNEL=generic 可以指定不用 avx2（對照、除錯用）。
+// 第一次呼叫時選擇目前平台支援的核心。NBTV_KERNEL=generic 可強制使用一般寫法做對照。
 const Kernels& kernels();
 
 const Kernels& generic_kernels();
 // 這台電腦用不了（或不是 x86-64）時是空指標。
 const Kernels* avx2_kernels();
+// 編譯目標支援 AArch64 Advanced SIMD 時可用。
+const Kernels* neon_kernels();
 
 }  // namespace nbtv::nn

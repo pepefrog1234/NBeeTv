@@ -1,6 +1,7 @@
-// 同時送語音（實驗性）：一邊送畫面，一邊送即時的語音。對應 macOS 版的 Voice.swift。兩種做法、四種版面：
+// 同時送語音（實驗性）：一邊送畫面，一邊送即時的語音。對應 macOS 版的 Voice.swift。
 //   標準、窄  給 FM 用的模式。通道的音訊頻帶切成兩段，語音在低的一段（360–1220 Hz），畫面放慢之後搬到高的一段（1335 Hz 起）。
 //             語音的編解碼器是 FreeDV 的 RADE V2。
+//   短波分頻 V2   給短波模式 8–10 使用窄版面的頻帶，畫面放慢 1.8 倍。
 //   疊加      給短波的模式（SSB）。畫面原樣，FreeDV RADE V1 或 V2 的語音直接加在同一頻帶上。收發端使用相同版本解語音。
 // 編解碼器在核心之外的 voice 模組；建置時沒有把它編進來的話，voice::available() 是 false，介面上不會出現這個功能。
 // 合成與分離由核心做（nbtv.h 的 nbtv_duplex_*）。
@@ -33,19 +34,19 @@ bool available();
 /// 編解碼器的名稱與版本，例如「FreeDV RADE V1 + V2 (rade_c 23c3746)」
 std::string codec_name();
 /// 依選單的順序。overlay 的既有設定值固定對應 V1。
-inline constexpr std::array<VoiceLayout, 4> kLayouts{VoiceLayout::standard, VoiceLayout::narrow, VoiceLayout::overlay, VoiceLayout::overlay_v2};
+inline constexpr std::array<VoiceLayout, 5> kLayouts{VoiceLayout::standard, VoiceLayout::narrow, VoiceLayout::overlay, VoiceLayout::overlay_v2, VoiceLayout::hf_split_v2};
 const char* layout_key(VoiceLayout layout);
 VoiceLayout layout_from_key(std::string_view key);
 /// 介面上的名稱（標準、窄、疊加）
 std::string layout_title(VoiceLayout layout);
 /// 語音是直接疊在畫面上的（不是分頻）：畫面沒有動過，平常的接收機就收得到，不必另外用一個接收機
 constexpr bool is_overlay(VoiceLayout layout) { return layout == VoiceLayout::overlay || layout == VoiceLayout::overlay_v2; }
-/// 這個模式能不能照這個版面和語音一起送：分頻的兩種只配給 FM 用的模式（沒有導頻的，或大畫面的），疊加只配短波的模式
+/// 此版面適用的發射模式。短波分頻限模式 8–10。
 bool supports(const ModeInfo* mode, VoiceLayout layout);
 /// 一幀在空中的時間是原來的幾倍（疊加是 1：沒有放慢）
 double slow_factor(VoiceLayout layout);
 /// 放慢最多的那一種是幾倍（輸出佇列照它配置）
-double slowest_factor();
+double slowest_factor(const ModeInfo& mode);
 /// 語音的佇列中途空掉之後，輸出要等到停的長度是這麼多個取樣（48 kHz）的整數倍才接回去，對方的接收端才不必重新同步
 /// （見 AudioOutput::voice_gap_step）。RADE V2 是一個符號（960 個，20 毫秒），V1 是一個數據幀（5760 個，120 毫秒）；
 /// 沒有編解碼器時是 0。

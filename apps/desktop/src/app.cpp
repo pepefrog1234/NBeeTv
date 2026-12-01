@@ -64,7 +64,7 @@ struct App::Engine {
     static double queue_seconds() {
         double longest = 6;
         for (const ModeInfo& mode : modes::all()) {
-            const double slow = mode.fm() && voice::available() ? voice::slowest_factor() : 1.0;
+            const double slow = voice::available() ? voice::slowest_factor(mode) : 1.0;
             longest = std::max(longest, mode.picture_seconds(11) * slow);
         }
         return std::max(14.0, 2 * longest + 2);
@@ -89,7 +89,7 @@ struct App::Engine {
     CoreReceiver duplex_receiver;
     std::unique_ptr<VoiceReceiver> voice_receiver;
     std::optional<VoiceLayout> voice_layout;
-    bool split_picture = false;   // voice_layout 是分頻的那兩種：畫面要另一個接收機（duplex_receiver）收
+    bool split_picture = false;   // 分頻的畫面由 duplex_receiver 收
     CoreSpectrum spectrum;       // 只在 spectrum 這條執行緒上使用
     CoreTransmitter transmitter;
     /// 開始接收了幾次（主執行緒上讀寫）。
@@ -148,6 +148,20 @@ struct App::Engine {
 
     bool is_receiving() const { return input.running(); }
 
+    // rx_worker 上切換分頻支線，保留主接收機和頻譜的連續音訊。
+    void configure_voice(std::optional<VoiceLayout> voice) {
+        voice_layout = voice;
+        split_picture = voice && !voice::is_overlay(*voice);
+        rx_pending.voice_synced.reset();
+        if (!voice) return;
+        if (split_picture) {
+            duplex_receiver.set_duplex(voice);   // 順便清成初始狀態
+            duplex_receiver.set_decode_pictures(!skipping);
+        }
+        if (voice_receiver && voice_receiver->layout() == *voice) voice_receiver->reset();
+        else voice_receiver = VoiceReceiver::create(*voice);
+    }
+
     /// 開始新的一次接收：接收機與頻譜先清成初始狀態，之後交進來的音訊才算這一次的。
     /// voice：「同時送語音」開著時是它的版面——除了平常的訊號，也收和語音一起送的那一種。
     void begin(int family, std::optional<VoiceLayout> voice) {
@@ -158,17 +172,8 @@ struct App::Engine {
             receiver.set_mode_family(family);
             duplex_receiver.set_mode_family(family);
             receiver.set_decode_pictures(true);
-            voice_layout = voice;
-            split_picture = voice && !voice::is_overlay(*voice);
-            if (voice) {
-                if (split_picture) {
-                    duplex_receiver.set_duplex(voice);   // 順便清成初始狀態
-                    duplex_receiver.set_decode_pictures(true);
-                }
-                if (voice_receiver && voice_receiver->layout() == *voice) voice_receiver->reset();
-                else voice_receiver = VoiceReceiver::create(*voice);
-            }
             skipping = false;
+            configure_voice(voice);
             rx_pending = RxUpdate();
             rx_synced.store(false);
         });
@@ -253,16 +258,21 @@ struct App::Engine {
             // 同一段音訊也交給收合成訊號的那個接收機
             duplex_receiver.push(samples.data(), static_cast<int>(samples.size()));
             const nbtv_rx_status other = duplex_receiver.status();
-            if (other.synced != 0) {
+            const bool hf_split = voice_layout == VoiceLayout::hf_split_v2;
+            const double time_factor = hf_split ? voice::slow_factor(*voice_layout) : 1.0;
+            if (other.synced != 0 && (!hf_split || (other.mode_id >= 8 && other.mode_id <= 10))) {
                 // 對方是和語音一起送的：同步、模式、訊雜比看這個接收機的；輸入音量還是看整段音訊的
                 rx_synced.store(true);
                 rx_pending.synced = true;
                 rx_pending.mode_id = other.mode_id;
                 rx_pending.snr_valid = other.snr_valid != 0;
                 rx_pending.snr_db = other.snr_db;
-                rx_pending.offset_hz = other.freq_offset_hz;
+                rx_pending.offset_hz = other.freq_offset_hz / time_factor;
             }
             while (std::optional<DecodedFrame> frame = duplex_receiver.poll_frame()) {
+                if (hf_split && (frame->mode_id < 8 || frame->mode_id > 10)) continue;
+                frame->air_time_factor = time_factor;
+                frame->offset_hz /= time_factor;
                 decoded = decoded || frame->decoded;
                 rx_pending.frames.push_back(std::move(*frame));
             }
@@ -473,15 +483,26 @@ static int receive_family(int mode_id) {
     return mode && mode->fm() ? NBTV_MODE_FAMILY_FM : NBTV_MODE_FAMILY_SHORTWAVE;
 }
 
+std::optional<VoiceLayout> App::receive_voice_layout() const {
+    if (!voice_on() || (settings.voice_layout == VoiceLayout::hf_split_v2 && !voice::supports(modes::find(settings.tx_mode_id), settings.voice_layout))) return std::nullopt;
+    return settings.voice_layout;
+}
+
 void App::choose_mode(int mode_id) {
     if (tx_phase != TxPhase::idle || !modes::find(mode_id)) return;
     const int previous = receive_family(settings.tx_mode_id);
+    const auto previous_voice = receive_voice_layout();
     settings.tx_mode_id = mode_id;
     const int family = receive_family(mode_id);
-    if (engine_ && engine_->active.load() && previous != family) {
+    const auto voice = receive_voice_layout();
+    if (!engine_ || !engine_->active.load()) return;
+    if (previous != family) {
         clear_sync_state();
         clear_voice_state();
-        engine_->begin(family, voice_on() ? std::optional<VoiceLayout>(settings.voice_layout) : std::nullopt);
+        engine_->begin(family, voice);
+    } else if (previous_voice != voice) {
+        clear_voice_state();
+        engine_->rx_worker.post([engine = engine_.get(), voice] { engine->configure_voice(voice); });
     }
 }
 
@@ -496,7 +517,7 @@ void App::start_receiving() {
         return;
     }
     std::string error;
-    const std::optional<VoiceLayout> voice = voice_on() ? std::optional<VoiceLayout>(settings.voice_layout) : std::nullopt;
+    const auto voice = receive_voice_layout();
     if (engine_->start_receiving(device->id, receive_family(settings.tx_mode_id), voice, &error)) {
         active_input_ = device->name;
         input_device_name = device->name;
@@ -686,25 +707,28 @@ void App::add(const DecodedFrame& frame, double time) {
     last_result = LastResult::ok;
     if (frame.header_ok && !frame.callsign.empty()) sync_callsign = frame.callsign;
     ReceivedFrame received;
-    const bool hq = frame.hq_groups > 0 && frame.header_ok;
+    const bool hq = frame.hq_id.reception_id != 0;
     received.picture = frame.picture;
     received.mode_id = frame.mode_id;
-    received.callsign = frame.header_ok ? frame.callsign : std::string();
-    received.sequence = hq ? frame.sequence >> 4 : frame.header_ok ? frame.sequence : -1;
+    received.callsign = hq ? frame.hq_id.callsign : frame.header_ok ? frame.callsign : std::string();
+    received.sequence = hq ? frame.hq_id.picture_number : frame.header_ok ? frame.sequence : -1;
     received.hq_groups = frame.hq_groups;
     received.hq_received = frame.hq_received;
+    received.hq_reception_id = frame.hq_id.reception_id;
+    received.air_time_factor = frame.air_time_factor;
     received.time = time;
     received.snr_db = frame.snr_db;
-    const ModeInfo* mode = hq ? modes::find(frame.mode_id) : nullptr;
-    if (mode && !history.empty() && history.front().mode_id == received.mode_id && history.front().sequence == received.sequence &&
-        history.front().callsign == received.callsign && history.front().hq_groups == received.hq_groups &&
-        history.front().hq_received <= received.hq_received && time - history.front().time <= mode->picture_seconds(received.hq_groups)) {
-        received.id = history.front().id;
-        history.front() = std::move(received);
-    } else {
-        received.id = next_frame_id_++;
-        history.push_front(std::move(received));
+    if (hq) {
+        const auto prior = std::find_if(history.begin(), history.end(), [&](const ReceivedFrame& f) {
+            return f.hq_reception_id == received.hq_reception_id;
+        });
+        if (prior != history.end()) {
+            received.id = prior->id;
+            history.erase(prior);
+        }
     }
+    if (!received.id) received.id = next_frame_id_++;
+    history.push_front(std::move(received));
     while (history.size() > kHistoryLimit) {
         video_frame_ids.erase(history.back().id);
         history.pop_back();
@@ -765,7 +789,7 @@ std::vector<App::ReceivedFrame> App::sequence(std::uint64_t id, const std::deque
     // older 收完之後到 newer 開始送，中間的空檔夠不夠短
     const auto contiguous = [](const ReceivedFrame& older, const ReceivedFrame& newer) {
         const ModeInfo* mode = modes::find(newer.mode_id);
-        const double started = newer.time - (mode != nullptr ? mode->picture_seconds(std::max(1, newer.hq_groups)) : 0.0);
+        const double started = newer.time - (mode != nullptr ? mode->picture_seconds(newer.hq_groups) * newer.air_time_factor : 0.0);
         return started - older.time < kSequenceGapSeconds;
     };
     // 1. 時間上接在一起的那一串（history 是新的在前：往後是更早的，往前是更晚的）
@@ -809,7 +833,7 @@ std::vector<App::ReceivedFrame> App::video_frames() const {
 
 std::string App::frame_stamp(const ReceivedFrame& frame) {
     std::string label = "SNR " + snr_text(frame.snr_db);
-    if (const ModeInfo* mode = modes::find(frame.mode_id)) label += " · " + mode->model_name;
+    if (const ModeInfo* mode = modes::find(frame.mode_id)) label += " · " + mode->model_name_for_groups(frame.hq_groups);
     return label;
 }
 
@@ -833,7 +857,7 @@ App::VideoTimeline App::video_timeline(const std::vector<ReceivedFrame>& frames,
         const ReceivedFrame& frame = frames[i];
         timeline.pictures.push_back({frame.picture, start, stamp_snr ? frame_stamp(frame) : std::string()});
         const ModeInfo* mode = modes::find(frame.mode_id);
-        const double duration = mode ? mode->picture_seconds(std::max(1, frame.hq_groups)) : 1.0;
+        const double duration = mode ? mode->picture_seconds(frame.hq_groups) * frame.air_time_factor : 1.0;
         if (i + 1 == frames.size()) {
             timeline.last_hold = std::max(1.0, duration);
         } else {
@@ -1607,7 +1631,7 @@ void App::start_transmit(bool from_start) {
     tx_voice_finished_ = false;
     const std::string callsign = settings.callsign;
     const int mode_id = mode->id;
-    const int hq_groups = settings.hq_groups;
+    const int hq_groups = settings.picture_groups(mode_id, duplex == VoiceLayout::hf_split_v2);
     note("按下發射：模式 " + std::to_string(mode_id) + (duplex ? "、和語音一起送" : ""));
     const std::function<void()> encode_first = [this, session, callsign, hq_groups, mode_id, duplex] {
         if (session != tx_session_) return;
@@ -1632,7 +1656,7 @@ void App::start_transmit(bool from_start) {
                 transmitter.finish();
                 transmitter.set_mode(mode_id);
                 transmitter.set_duplex(duplex);
-                if (mode_id == 10) transmitter.set_hq_groups(hq_groups);
+                if (mode_id >= 8 && mode_id <= 10) transmitter.set_picture_groups(mode_id, hq_groups);
                 transmitter.set_callsign(callsign);
                 const double began = uptime_seconds();
                 std::optional<EncodedFrame> frame = transmitter.encode(picture, apart);
@@ -1691,7 +1715,7 @@ void App::debug_use_simulated_output(std::function<void(const std::vector<float>
 
 void App::debug_begin_receiving() {
     if (!engine_) return;
-    engine_->begin(receive_family(settings.tx_mode_id), voice_on() ? std::optional<VoiceLayout>(settings.voice_layout) : std::nullopt);
+    engine_->begin(receive_family(settings.tx_mode_id), receive_voice_layout());
     // 喇叭只有換成模擬的才開（測試不碰真的裝置）
     if (voice_on() && engine_->speaker.simulated) engine_->start_speaker(0, nullptr);
 }

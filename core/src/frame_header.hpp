@@ -12,7 +12,7 @@ namespace nbtv {
 
 // 11 位元組：版本與格式 1、幀序號 1、呼號 6、模型識別碼的最低 8 位元 1、CRC-16 2。
 struct FrameHeader {
-    int version = 0;       // 單幀模式為 0；HQ（格式 2）用這四位表示選定組數減 4（0..7）
+    int version = 0;       // HQ 單組依 Mode::single_group_version；模式 10 多組為組數減 4（0..7）
     int format = 0;        // 0..15：畫面的值在幀裡的排法，見 kLearnedFrameFormat（learned_frame.hpp）
     int sequence = 0;      // 0..255；HQ 為高四位圖號、低四位組號，兩者都從 0 起算
     std::string callsign;
@@ -24,7 +24,8 @@ struct FrameHeader {
 void header_encode(const FrameHeader& header, std::span<cf> cells);
 
 // cells、noise_var 是那 kHeaderCells 格等化後的值與複數雜訊變異數。兩份的軟值相加後解碼、檢查 CRC-16；
-// 成功時填入 header 並回傳 true，失敗時 header 不動。
-bool header_decode(std::span<const cf> cells, std::span<const float> noise_var, FrameHeader& header);
+// 傳入 list_mode 時，原解碼的 CRC 失敗後再檢查精確的前四條閉合路徑，接受符合模式格式、CRC 及呼號編碼的候選。
+// 有效的 model_tag 仍交給呼叫端比對。成功時填入 header 並回傳 true，失敗時 header 不動。
+bool header_decode(std::span<const cf> cells, std::span<const float> noise_var, FrameHeader& header, const Mode* list_mode = nullptr);
 
 }  // namespace nbtv

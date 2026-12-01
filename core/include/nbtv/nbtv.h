@@ -51,7 +51,7 @@ const char *nbtv_version_string(void);
 
 /*
  * 一個傳輸模式的幀結構。時間與取樣數以數據機取樣率 12 kHz 計。
- * 類神經網路把畫面變成 learned_values 個實數。模式 8、9、10 以多個空中幀逐組傳送一張畫面。
+ * 類神經網路把畫面變成 learned_values 個實數。模式 8、9、10 每個空中幀傳一組。
  */
 typedef struct nbtv_mode_info {
     int id;                /* 空中的模式編號：3–7 與 8–15 */
@@ -80,11 +80,18 @@ int nbtv_mode_at(int index, nbtv_mode_info *out);
 /* 以空中的模式編號查詢。成功回傳 0；編號沒有定義時回傳 -1。 */
 int nbtv_mode_by_id(int id, nbtv_mode_info *out);
 
-/* 一張圖的時槽長度（12 kHz 取樣，含尾端靜音）。模式 10 使用 hq_groups（4–11）；
- * 其他模式忽略此參數。模式 9 固定 120000 個取樣。模式或組數無效時回傳 0。 */
+/* 一張圖的時槽長度（12 kHz 取樣，含尾端靜音）。模式 8、9、10 傳 1 代表微調單組。
+ * 模式 8、9 其餘值沿用原版兩組、四組。模式 10 的原版組數為 4–11，無效值回傳 0。 */
 int nbtv_mode_picture_samples(int mode_id, int hq_groups);
 
 /* ------------------------------------------------------------------ 模型 */
+
+/* 模式 11–14 的短波分頻微調模型 CRC32；其他模式為 0。 */
+uint32_t nbtv_mode_finetuned_model_id(int mode_id);
+
+#define NBTV_MODE8_SINGLE_MODEL_ID 0x45470107u  /* 261202-1，模式 8 單組分頻權重 */
+#define NBTV_MODE9_SINGLE_MODEL_ID 0x0CF4BF95u  /* 261202-2，模式 9 單組分頻權重 */
+#define NBTV_MODE10_SINGLE_MODEL_ID 0xE07E4DB5u /* 261202-3，模式 10 單組分頻權重 */
 
 /*
  * 畫面的編解碼是一個類神經網路，權重放在獨立的檔案裡（models/ 底下的 .bin）。
@@ -164,9 +171,9 @@ int nbtv_merge_frames(const nbtv_merge *merge);
  * 環境變數 NBTV_THREADS 有設的話用它。nbtv_set_inference_threads 可以改：1 是完全不開執行緒，最多 64，
  * 0 回到預設；整個行程一起生效，隨時可以改。
  *
- * nbtv_inference_kernel 回傳這台電腦上最內層的迴圈用的是哪一種寫法："avx2"（x86-64 上 CPU 與作業系統都支援
- * AVX2 與 FMA 時）或 "generic"（其他情形：一般的 C++，由編譯器向量化）。啟動後第一次用到時決定，之後不變。
- * 兩種寫法的結果只差在浮點數的末位，遠小於通道的雜訊，不影響互通。環境變數 NBTV_KERNEL=generic 可以指定不用 avx2。
+ * nbtv_inference_kernel 回傳卷積核心的名稱。AArch64 使用 "neon4x4"，支援 AVX2 與 FMA 的 x86-64 使用
+ * "avx2"，其他平台使用 "generic"。啟動後第一次推論時選擇，設定 NBTV_KERNEL=generic 可指定通用核心。
+ * 這些核心的浮點運算可能有末位差異。
  */
 int nbtv_inference_threads(void);
 void nbtv_set_inference_threads(int threads);
@@ -192,14 +199,27 @@ void nbtv_tx_destroy(nbtv_tx *tx);
 int nbtv_tx_set_mode(nbtv_tx *tx, int mode_id);
 int nbtv_tx_mode(const nbtv_tx *tx);
 
-/* 設定模式 10 每張圖發送的組數（4–11，預設 11）。可在選模式前設定。模式 8 固定二組，模式 9 固定四組。成功回傳 0，無效時回傳 -1。 */
+/* 設定模式 10 的原版組數（4–11，預設 11）。可在選模式前設定。成功回傳 0，無效時回傳 -1。 */
 int nbtv_tx_set_hq_groups(nbtv_tx *tx, int groups);
+
+/* 獨立設定模式 8 每張發送一組（261202-1）或兩組（預設，261201-1）。每張以新圖號起頭。
+ * 可在選模式或登錄權重之前設定。成功回傳 0，無效時回傳 -1。需登錄所選組數的模型才能編碼。 */
+int nbtv_tx_set_mode8_groups(nbtv_tx *tx, int groups);
+
+/* 設定指定 HQ 模式每張圖的發送組數，各模式獨立記憶。8 可用 1、2；9 可用 1、4；10 可用 1、4–11。
+ * 預設為各模式原版的最多組數。單組需登錄該模式的單組權重。成功回傳 0，無效時回傳 -1。 */
+int nbtv_tx_set_picture_groups(nbtv_tx *tx, int mode_id, int groups);
+
+/* 模式 11–14 選原版（0，預設）或微調權重（1）。各模式獨立記憶，所選權重需另外登錄。
+ * 成功回傳 0；空指標、不支援的模式或無效選項回傳 -1。 */
+int nbtv_tx_set_finetuned_model(nbtv_tx *tx, int mode_id, int enabled);
 
 /* 呼號會先經過 nbtv_callsign_normalize。 */
 void nbtv_tx_set_callsign(nbtv_tx *tx, const char *callsign);
 
 /*
- * 各個模式用的模型。可以設定好幾個，每個模式用實數個數、寬度與畫面大小都和它相同的那一個；三者都相同的再設定一次會取代前一個。
+ * 可登錄多份模型。HQ 各模式的單組與多組各自保留，encode 依 nbtv_tx_set_picture_groups 選擇。
+ * 模式 11–14 的原版與微調權重分別保留。其他相容權重仍依實數個數、寬度與畫面大小取代同用途的模型。
  * model 是 NULL 表示全部拿掉。某個模式沒有模型時，那個模式編不出幀。
  */
 void nbtv_tx_set_model(nbtv_tx *tx, const nbtv_model *model);
@@ -207,7 +227,7 @@ void nbtv_tx_set_model(nbtv_tx *tx, const nbtv_model *model);
 /* 包絡峰均比的目標（dB）：削波門檻比平均包絡功率高這麼多。0 表示用預設值（7 dB），負值表示不削波。 */
 void nbtv_tx_set_papr_db(nbtv_tx *tx, float papr_db);
 
-/* 編一張圖所需的輸出容量，以 tx 的取樣率計。模式 8 含二幀；模式 9 含四幀與 80 ms 靜音；模式 10 含所選的全部空中幀。 */
+/* 編一張圖所需的輸出容量，以 tx 的取樣率計。HQ 含所選的全部空中幀，模式 9 每張另含 80 ms 原速靜音。 */
 int nbtv_tx_frame_samples(const nbtv_tx *tx);
 
 typedef struct nbtv_tx_frame_info {
@@ -290,7 +310,8 @@ void nbtv_rx_reset(nbtv_rx *rx);
 int nbtv_rx_set_mode_family(nbtv_rx *rx, int family);
 
 /*
- * 各個模式用的模型。和發射機一樣可以設定好幾個（每個模式用實數個數、寬度與畫面大小都和它相同的那一個；三者都相同的取代前一個），
+ * 和發射機一樣可設定多份模型。HQ 的單組與原版，以及模式 11–14 的微調與原版，由標頭選擇。
+ * 11–14 登錄微調權重後，只交出標頭辨認成功的畫面。只登錄原版時保留無標頭解碼。
  * model 是 NULL 表示全部拿掉。某個模式沒有模型、或對方用的是另一份權重時，
  * 那個模式的幀照樣會回報（呼號、訊雜比都有），但沒有畫面：decoded = 0、model_missing = 1。
  */
@@ -379,6 +400,9 @@ typedef struct nbtv_rx_frame {
     int skipped;         /* 收到了一幀，但當時關掉了解畫面（nbtv_rx_set_decode_pictures），所以沒有畫面 */
     int hq_groups;       /* 模式 8、9、10 這張圖宣告的發送組數，未知或其他模式為 0 */
     int hq_received;     /* 模式 8、9、10 這張圖已收集到的不同組數，其他模式為 0 */
+    uint32_t decoded_model_id; /* 真正產生 rgb 的模型 CRC32，沒有畫面時為 0 */
+    int64_t start_sample;         /* 幀起點，以最近一次 RX 重設後的 12 kHz 解調輸入取樣計 */
+    int64_t picture_start_sample; /* HQ 預估的第 0 組起點，中途開始接收可為負；其他幀等於 start_sample */
 } nbtv_rx_frame;
 
 /*
@@ -387,6 +411,16 @@ typedef struct nbtv_rx_frame {
  * 前導符號確認過、而且從頭到尾都有導頻；對方送到一半就停的幀、雜訊造成的誤判都不會回報。
  */
 int nbtv_rx_poll_frame(nbtv_rx *rx, nbtv_rx_frame *out);
+
+typedef struct nbtv_hq_picture_id {
+    uint64_t reception_id;  /* 本程式這次組圖的識別碼；同一張的各次漸進輸出相同。0 表示無 HQ 圖片歸屬 */
+    int picture_number;     /* 最近一次確認屬於該圖片的有效標頭所帶的圖號，0..15；無歸屬時為 -1 */
+    char callsign[NBTV_CALLSIGN_MAX + 1];  /* 同一個有效標頭上的呼號（可能留白） */
+} nbtv_hq_picture_id;
+
+/* 和 nbtv_rx_poll_frame 一樣只取一幀；同時可取回該畫面所屬的 HQ 圖片（hq_id 可為 NULL）。
+ * 即使這個空中幀缺少有效標頭，已確認歸屬的漸進畫面仍有圖片識別。out 的 header_ok、sequence、callsign 只描述本幀。 */
+int nbtv_rx_poll_frame_with_hq_id(nbtv_rx *rx, nbtv_rx_frame *out, nbtv_hq_picture_id *hq_id);
 
 /* ------------------------------------------------------------------ 頻譜 */
 

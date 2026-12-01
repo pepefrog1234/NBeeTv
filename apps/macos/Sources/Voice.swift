@@ -1,7 +1,8 @@
-// 同時送語音（實驗性）：一邊送畫面，一邊送即時的語音。兩種做法、四種版面：
+// 同時送語音（實驗性）：一邊送畫面，一邊送即時的語音。
 //   標準、窄  給 FM 用的模式。通道的音訊頻帶切成兩段，語音在低的一段（360–1220 Hz），畫面放慢之後搬到高的一段（1335 Hz 起）。
 //             語音的編解碼器是 FreeDV 的 RADE V2。
 //   疊加 V1、V2  給短波的模式（SSB）。語音維持 RADE 原頻率，畫面維持原來的速度；收音雙方要選同一版。
+//   短波分頻 V2  模式 8–14 的畫面沿用「窄」的頻帶與速度，低頻留給 RADE V2。
 // 編解碼器在核心之外的 voice 模組；建置時沒有把它編進來的話，Voice.available 是 false，介面上不會出現這個功能。
 // 合成與分離由核心做（nbtv.h 的 nbtv_duplex_*）。
 import CNBTV
@@ -20,11 +21,12 @@ enum VoiceLayout: String, CaseIterable {
     case narrow     // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
     case overlay    // 短波 V1 保留舊設定的 rawValue
     case overlayV2 = "overlay-v2"
+    case hfSplitV2 = "hf-split-v2"
 
     var code: Int32 {
         switch self {
         case .standard: return NBTV_DUPLEX_STANDARD
-        case .narrow: return NBTV_DUPLEX_NARROW
+        case .narrow, .hfSplitV2: return NBTV_DUPLEX_NARROW
         case .overlay: return NBTV_DUPLEX_OVERLAY
         case .overlayV2: return NBTV_DUPLEX_OVERLAY_V2
         }
@@ -36,22 +38,27 @@ enum VoiceLayout: String, CaseIterable {
         case .narrow: return L("窄")
         case .overlay: return L("疊加 V1")
         case .overlayV2: return L("疊加 V2")
+        case .hfSplitV2: return L("短波分頻 V2")
         }
     }
     /// 語音是直接疊在畫面上的（不是分頻）：畫面沒有動過，平常的接收機就收得到，不必另外用一個接收機
     var isOverlay: Bool { self == .overlay || self == .overlayV2 }
+    var receiveFamily: ReceiveFamily {
+        switch self {
+        case .standard, .narrow: return .fm
+        case .overlay, .overlayV2, .hfSplitV2: return .shortwave
+        }
+    }
     /// 這個版面的語音用哪一版的編解碼器（NBTV_VOICE_RADE_V1 或 NBTV_VOICE_RADE_V2）
     var codec: Int32 { nbtv_duplex_voice_codec(code) }
     /// 一幀在空中的時間是原來的幾倍（疊加是 1：沒有放慢）
     var slowFactor: Double { nbtv_duplex_slow_factor(code) }
     /// 畫面佔到多高的頻率（Hz）
     var pictureHighHz: Double { nbtv_duplex_picture_high_hz(code) }
-    /// 放慢最多的那一種是幾倍（輸出佇列照它配置）
-    static var slowest: Double { allCases.map(\.slowFactor).max() ?? 1 }
-    /// 這個模式能不能照這個版面和語音一起送：分頻的兩種只配給 FM 用的模式（沒有導頻的，或大畫面的），疊加只配短波的模式
+    /// 這個模式能不能照這個版面和語音一起送。
     func supports(_ mode: ModeInfo?) -> Bool {
         guard let mode else { return false }
-        return mode.fm != isOverlay
+        return mode.receiveFamily == receiveFamily
     }
     /// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段），
     /// V1 每段 120 毫秒（墊兩段）

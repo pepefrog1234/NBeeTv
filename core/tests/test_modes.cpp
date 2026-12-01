@@ -207,6 +207,8 @@ void test_c_api() {
     CHECK_EQ(nbtv_mode_picture_samples(8, 0), 65280);
     CHECK_EQ(nbtv_mode_picture_samples(9, 11), 120000);
     CHECK_EQ(nbtv_mode_picture_samples(9, 0), 120000);
+    CHECK_EQ(nbtv_mode_picture_samples(9, 1), 30720);
+    CHECK_EQ(nbtv_mode_picture_samples(10, 1), 32640);
     CHECK_EQ(nbtv_mode_picture_samples(10, 11), 359040);
     CHECK_EQ(nbtv_mode_picture_samples(10, 3), 0);
     CHECK_EQ(nbtv_mode_picture_samples(10, 12), 0);

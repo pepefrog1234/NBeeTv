@@ -8,6 +8,9 @@ struct ModeMenuView: View {
     /// true：自己畫圓角外框與陰影（示範圖）；false：放在系統的彈出面板裡
     var standalone = true
     var hqGroups = 11
+    var voiceLayout: VoiceLayout?
+    var hfSplitSingleModes: Set<Int> = []
+    var hfSplitFinetunedModes: Set<Int> = []
     let onSelect: (Int) -> Void
 
     var body: some View {
@@ -102,6 +105,7 @@ struct ModeMenuView: View {
 
     private func row(_ mode: ModeInfo) -> some View {
         let selected = mode.id == selectedID
+        let showModel = mode.progressive || (voiceLayout == .hfSplitV2 && LearnedModel.finetunedNames[mode.id] != nil)
         return Button {
             onSelect(mode.id)
         } label: {
@@ -111,13 +115,20 @@ struct ModeMenuView: View {
                 }
                 .frame(width: 16)
                 Text(mode.name).font(Theme.ui(13, selected ? .semibold : .regular)).frame(width: 64, alignment: .leading)
-                Text(mode.menuDetail).foregroundColor(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                Text(mode.secondsText(groups: hqGroups)).font(Theme.mono(13)).frame(width: 64, alignment: .trailing)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(mode.menuDetail)
+                    if showModel {
+                        Text(mode.transmitModelName(voice: voiceLayout, singleGroup: hfSplitSingleModes.contains(mode.id),
+                                                    finetuned: hfSplitFinetunedModes.contains(mode.id))).font(Theme.mono(11))
+                    }
+                }
+                .foregroundColor(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                Text(mode.secondsText(groups: hqGroups, voice: voiceLayout, singleGroup: hfSplitSingleModes.contains(mode.id))).font(Theme.mono(13)).frame(width: 64, alignment: .trailing)
                 Text(mode.contentText).foregroundColor(Theme.secondary).frame(width: 84, alignment: .trailing)
             }
             .lineLimit(1)
             .padding(.horizontal, 8)
-            .frame(height: 30)
+            .frame(height: showModel ? 38 : 30)
             .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Theme.menuSelected : Color.clear))
             .contentShape(Rectangle())
         }

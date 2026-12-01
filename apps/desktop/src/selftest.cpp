@@ -326,9 +326,16 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(back.loop_images && back.stamp_video_snr && back.image_paths == fresh.image_paths, "圖片序列的循環播放與那一批路徑、存影片時印上訊雜比");
     Settings pictures = back;
     pictures.source_kind = SourceKind::images;
+    pictures.voice_layout = VoiceLayout::hf_split_v2;
+    c.expect(pictures.hf_split_groups == 2, "短波分頻預設使用原雙組");
+    c.expect(pictures.picture_groups(9, true) == 4 && pictures.picture_groups(10, true) == 6, "短波分頻預設沿用原版組數");
+    for (int id : {8, 9, 10}) pictures.set_picture_groups(id, true, 1);
     if (!pictures.image_paths.empty()) pictures.image_paths.pop_back();
     pictures.save();
     const Settings fewer = Settings::load(path);
+    c.expect(fewer.hf_split_groups == 1 && fewer.picture_groups(9, true) == 1 && fewer.picture_groups(10, true) == 1, "三個模式的單組設定應可讀回");
+    c.expect(fewer.picture_groups(8, false) == 2 && fewer.picture_groups(9, false) == 4 && fewer.picture_groups(10, false) == 6, "單組設定限短波分頻版面");
+    c.expect(fewer.voice_layout == VoiceLayout::hf_split_v2 && fewer.voice_layout != VoiceLayout::narrow, "短波分頻 V2 的選擇應獨立存檔並讀回");
     c.expect(fewer.source_kind == SourceKind::images && fewer.image_paths.size() == 2 && fewer.image_paths == pictures.image_paths, "來源是圖片序列；那一批少了一張之後，檔案裡不能留著舊的那一行");
     c.expect(fewer.loop_images && fewer.stamp_video_snr, "沒有動到的設定要留著");
     c.expect(back.ptt_summary() != fresh.callsign && !back.ptt_summary().empty() && back.rig_model_title() == "Icom IC-7300", "PTT 的說明");
@@ -437,7 +444,13 @@ void test_models(Check& c) {
                      "模式 " + std::to_string(mode.id) + (expects_merge ? " 的模型沒有配到合併用的權重" : " 的模型不應該配到合併用的權重"));
         }
     }
-    // 載入的每一份模型都有模式在用（模式 5 和 15 共用一份，所以比的是用到的模型有幾種）
+    const std::array<std::uint32_t, 3> single_ids{NBTV_MODE8_SINGLE_MODEL_ID, NBTV_MODE9_SINGLE_MODEL_ID, NBTV_MODE10_SINGLE_MODEL_ID};
+    for (int id : {8, 9, 10}) {
+        const LoadedModel* single = Models::shared().find(id, 1);
+        c.expect(single && nbtv_model_id(single->handle) == single_ids[id - 8] && single->name == "261202-" + std::to_string(id - 7),
+                 "模式 " + std::to_string(id) + " 需要分頻單組微調權重");
+        if (single) used.push_back(single->name);
+    }
     c.expect(used.size() == Models::shared().models().size() && used.size() >= 7,
              "載入了 " + std::to_string(Models::shared().models().size()) + " 份模型，用到的有 " + std::to_string(used.size()) + " 種（現在的八個模式用七份）");
     c.expect(Models::shared().merges().size() >= 4, "合併用的權重載入了 " + std::to_string(Models::shared().merges().size()) + " 份（模式 11–14 各一份）");
@@ -450,9 +463,10 @@ void test_models(Check& c) {
 void test_loopback(Check& c) {
     // 畫面的編碼、解碼用的是哪一種寫法、幾條執行緒（下面的毫秒數跟著它變；環境變數 NBTV_KERNEL、NBTV_THREADS 可以改）
     const std::string kernel = nbtv_inference_kernel();
-    c.expect((kernel == "avx2" || kernel == "generic") && nbtv_inference_threads() >= 1, "推論的設定讀不到");
+    c.expect((kernel == "avx2" || kernel == "neon4x4" || kernel == "generic") && nbtv_inference_threads() >= 1, "推論的設定讀不到");
     c.info(std::string("推論：") + kernel + "，最多 " + std::to_string(nbtv_inference_threads()) + " 條執行緒");
     for (const ModeInfo& mode : modes::menu_order()) {
+        c.expect(voice::supports(&mode, VoiceLayout::hf_split_v2) == mode.progressive(), "短波分頻 V2 適用模式 8–10");
         // 畫面的大小跟著模式：測試圖是 96×72，畫面比較大的模式每個像素重複放大
         const Picture coffee = picture_or_gray("coffee", mode.picture);
         CoreTransmitter tx;
@@ -486,6 +500,26 @@ void test_loopback(Check& c) {
         const double receive_began = uptime_seconds();
         const std::vector<DecodedFrame> frames = decode(audio);
         const double receive_seconds = (uptime_seconds() - receive_began) / 2;
+        if (mode.id == 8 && frames.size() == 4) {
+            DecodedFrame recovered = frames[1];
+            recovered.header_ok = false;
+            recovered.callsign.clear();
+            recovered.sequence = -1;
+            App delayed(Settings{}, false), skipped(Settings{}, false);
+            delayed.add(frames[0], 0);
+            const auto* preview = delayed.displayed_frame();
+            const auto original_id = preview ? preview->id : 0;
+            delayed.add(recovered, 120);
+            skipped.add(recovered, 120);
+            for (const App* app : {&delayed, &skipped}) {
+                const auto* shown = app->displayed_frame();
+                c.expect(app->history.size() == 1 && shown && shown->callsign == "BX4ACP" && shown->sequence == 0 &&
+                             shown->hq_received == 2 && shown->picture == recovered.picture, "回補的尾組應歸入已驗證的原圖，包括首組未顯示時");
+            }
+            c.expect(original_id && delayed.displayed_frame() && delayed.displayed_frame()->id == original_id, "HQ 回補應保留原本的歷史項目");
+            c.expect(frames[0].hq_id.reception_id != 0 && frames[0].hq_id.reception_id == recovered.hq_id.reception_id &&
+                         frames[2].hq_id.reception_id != recovered.hq_id.reception_id, "不同 HQ 畫面應有不同接收識別碼");
+        }
         c.expect(static_cast<int>(frames.size()) == 2 * groups, "模式 " + std::to_string(mode.id) + "：送兩張畫面的空中幀數不對，收到 " + std::to_string(frames.size()));
         c.expect(first->preview != nullptr && first->preview->size == mode.picture, "模式 " + std::to_string(mode.id) + "：發射端的預覽不是 " + mode.picture.text());
         for (std::size_t i = 0; i < frames.size(); ++i) {
@@ -3058,7 +3092,7 @@ void test_ui_render(Check& c, const std::string& work) {
                         images->settings.voice_enabled = true;
                         images->settings.voice_layout = VoiceLayout::overlay;
                         side.frames(3);
-                        c.expect(side.click("##voicelayout") && side.click("##voicelayout/overlay-v2") && images->settings.voice_layout == VoiceLayout::overlay_v2,
+                        c.expect(side.click("##voicelayout") && side.ui().rect_of("##voicelayout/hf-split-v2") && side.click("##voicelayout/overlay-v2") && images->settings.voice_layout == VoiceLayout::overlay_v2,
                                  where + "：語音選單能從原本的 V1 切換到 V2");
                         side.frames(2);
                         c.expect(!side.ui().rect_of("##overlaygain"), where + "：短波 V2 的功率比固定，介面不需顯示選單");
@@ -3073,6 +3107,20 @@ void test_ui_render(Check& c, const std::string& work) {
                                      where + "：來源區捲到底可以調畫布，接收範圍仍在原位");
                         }
                         keep_screen(side, "hq-voice-" + language + "-1040x700");
+                        images->choose_mode(8);
+                        side.frames(2);
+                        c.expect(side.click("##voicelayout") && side.click("##voicelayout/hf-split-v2") && images->settings.voice_layout == VoiceLayout::hf_split_v2 &&
+                                     images->voice_with_transmit(), where + "：模式 8 可從語音選單選取短波分頻 V2");
+                        for (int id : {8, 9, 10}) {
+                            images->choose_mode(id);
+                            const int multi = images->settings.picture_groups(id, false);
+                            side.frames(2);
+                            c.expect(side.click("##hqgroups") && side.click("##hqgroups/1") && images->settings.picture_groups(id, true) == 1,
+                                     where + "：模式 " + std::to_string(id) + " 可選微調單組");
+                            side.frames(2);
+                            c.expect(side.click("##hqgroups") && side.click("##hqgroups/" + std::to_string(multi)) && images->settings.picture_groups(id, true) == multi,
+                                     where + "：可切回原版多組");
+                        }
                         images->settings.voice_enabled = original_voice;
                         images->settings.voice_layout = original_layout;
                         images->choose_mode(original_mode);
@@ -3882,6 +3930,7 @@ void test_voice(Check& c) {
     const std::size_t before = rig.app->history.size();
     rig.app->debug_begin_receiving();
     bool app_heard = false;
+    std::optional<double> last_hq_offset;
     const auto feed = [&](const std::vector<float>& audio) {
         const std::size_t block = static_cast<std::size_t>(kSampleRate / 5);
         for (std::size_t at = 0; at < audio.size(); at += block) {
@@ -3889,6 +3938,7 @@ void test_voice(Check& c) {
             rig.wait(5, [&] { return rig.app->debug_receive_backlog() < 0.001; });
             demo::spin(rig.app.get(), 0.1);   // 狀態是攢一小段時間才交給介面的
             app_heard = app_heard || rig.app->voice_rx_synced;
+            if (rig.app->synced && rig.app->rx_mode_id >= 8 && rig.app->rx_mode_id <= 10 && rig.app->offset_hz) last_hq_offset = rig.app->offset_hz;
         }
     };
     feed(together);
@@ -4066,40 +4116,56 @@ void test_voice(Check& c) {
         c.expect(static_cast<double>(result.speech.size()) / kSampleRate > 1.5, "疊加、語音來不及：對方只解出不到 1.5 秒的語音");
         c.info("疊加、語音一陣一陣地來不及（中途停了 " + std::to_string(gaps) + " 次再接上）：對方照樣解得出語音（「結束」標記 " + std::to_string(result.overs) + " 次）");
     }
-    // 9. 切到短波 V2，測試模式 10 的分組疊圖、收音、語音結束標記與原速。
-    const auto hf = modes::find(10);
-    if (!hf) return c.expect(false, "欠缺模式 10");
-    constexpr auto v2 = VoiceLayout::overlay_v2;
-    constexpr int groups = 4;
-    rig.app->settings.voice_layout = v2;
-    rig.app->choose_mode(hf->id);
-    rig.app->settings.hq_groups = groups;
-    rig.set_still(picture_or_gray("rocket", hf->picture));
-    c.expect(rig.app->voice_with_transmit() && !voice::supports(mode, v2), "疊加 V2 只配短波發射");
-    c.expect(voice::gap_samples(v2) == 960 && voice::start_seconds(v2) == voice::start_seconds(VoiceLayout::standard) &&
-                 voice::end_seconds(v2) == voice::end_seconds(VoiceLayout::standard), "疊加 V2 要使用 V2 的符號與緩衝時序");
-    const auto native = padded(transmit(1));
-    const int sent_hq = rig.app->tx_frames_sent;
-    const double seconds = (static_cast<double>(native.size()) / kSampleRate - 0.5 - App::kPttLeadSeconds - voice::end_seconds(v2)) / std::max(1, sent_hq);
-    c.expect(std::fabs(seconds - hf->picture_seconds(groups)) < 0.1, "疊加 V2 的 HQ 圖片應照原速，每張 " + number(seconds) + " 秒");
-    const auto heard_v2 = listen(native, v2);
-    c.expect(heard_v2.ever_synced && heard_v2.overs == 1 && demo::power(heard_v2.speech) > 1e-7,
-             "疊加 V2 波形應能同步、合成語音並解出一次結束標記");
-    const std::size_t before_v2 = rig.app->history.size();
-    speaker->take();
-    rig.app->debug_begin_receiving();
-    app_heard = false;
-    feed(native);
-    feed(demo::silence(2));
-    rig.app->debug_stop_receiving();
-    c.expect(app_heard && demo::power(speaker->take()) > 1e-7, "切換到疊加 V2 後應收到語音並播出");
-    c.expect(rig.app->history.size() == before_v2 + static_cast<std::size_t>(sent_hq), "模式 10 的漸進圖片應在接收紀錄中每張只留一筆");
-    if (rig.app->history.size() > before_v2) {
-        const auto& received = rig.app->history.front();
-        c.expect(received.mode_id == 10 && received.hq_received == groups, "疊加 V2 收到的最後一張應收齊四組");
+    // 9. 短波 V2 的兩種版面，走 App 的發射、接收與喇叭，檢查整張圖片在空中的時間。
+    struct HqCase { int mode, groups; bool split; };
+    for (const auto [id, groups, split] : {HqCase{10, 4, false}, {8, 1, true}, {8, 2, true}, {9, 1, true}, {10, 1, true}}) {
+        const auto layout = split ? VoiceLayout::hf_split_v2 : VoiceLayout::overlay_v2;
+        const ModeInfo* hf = modes::find(id);
+        if (!hf) return c.expect(false, "欠缺短波 HQ 模型");
+        const auto label = hf->name() + " " + voice::layout_title(layout);
+        rig.app->settings.voice_layout = layout;
+        rig.app->choose_mode(hf->id);
+        rig.app->settings.hq_groups = 4;
+        rig.app->settings.set_picture_groups(id, split, groups);
+        rig.set_still(picture_or_gray("rocket", hf->picture));
+        c.expect(rig.app->voice_with_transmit() && !voice::supports(mode, layout), label + " 應支援短波發射");
+        c.expect(voice::gap_samples(layout) == 960 && voice::start_seconds(layout) == voice::start_seconds(VoiceLayout::standard) &&
+                     voice::end_seconds(layout) == voice::end_seconds(VoiceLayout::standard), label + " 應使用 V2 時序");
+        const auto audio = padded(transmit(1));
+        const int sent_hq = rig.app->tx_frames_sent;
+        const double seconds = (static_cast<double>(audio.size()) / kSampleRate - 0.5 - App::kPttLeadSeconds - voice::end_seconds(layout)) / std::max(1, sent_hq);
+        const double expected_seconds = hf->picture_seconds(groups) * (split ? 1.8 : 1.0);
+        c.expect(std::fabs(seconds - expected_seconds) < 0.1, label + " 每張圖片實際送出 " + number(seconds) + " 秒");
+        const auto heard = listen(audio, layout);
+        c.expect(heard.ever_synced && heard.overs == 1 && demo::power(heard.speech) > 1e-7, label + " 應能同步、合成語音並解出一次結束標記");
+        const std::size_t before_hq = rig.app->history.size();
+        if (split) rig.app->settings.set_picture_groups(id, true, groups == 1 ? rig.app->settings.picture_groups(id, false) : 1);  // RX 依空中標頭選模型
+        speaker->take();
+        rig.app->debug_begin_receiving();
+        app_heard = false;
+        if (split && id == 8) {
+            rig.app->choose_mode(11);
+            feed(audio);
+            c.expect(!app_heard && rig.app->history.size() == before_hq, "切到模式 11 應停止解短波分頻");
+            rig.app->choose_mode(9);  // 三個 HQ 模式共用分頻接收範圍
+        }
+        last_hq_offset.reset();
+        feed(split ? demo::radio_channel(audio, demo::power(audio), std::nullopt, 12.0) : audio);
+        if (split) c.expect(last_hq_offset && std::abs(*last_hq_offset - 12.0) < 2.0, label + " 的電台頻偏應為 +12 Hz，量到 " + number(last_hq_offset.value_or(0)) + " Hz");
+        feed(demo::silence(2));
+        rig.app->debug_stop_receiving();
+        c.expect(app_heard && demo::power(speaker->take()) > 1e-7, label + " 應收到語音並播出");
+        c.expect(rig.app->history.size() == before_hq + static_cast<std::size_t>(sent_hq), label + " 的漸進圖片應在接收紀錄中每張只留一筆");
+        if (rig.app->history.size() > before_hq) {
+            const auto& received = rig.app->history.front();
+            c.expect(received.mode_id == hf->id && received.hq_received == groups && received.callsign == "BX4ACP", label + " 應收齊各組並解出呼號");
+            c.expect(received.hq_groups == groups && App::frame_stamp(received).find(hf->model_name_for_groups(groups)) != std::string::npos,
+                     label + " 接收紀錄應顯示實際發送組數與模型");
+            c.expect(std::abs(App::video_timeline({received}).last_hold - expected_seconds) < 1e-6, label + " 匯出影片時長應符合空中時長");
+        }
+        c.info(label + "：每張 " + number(seconds) + " 秒，語音解出 " + number(heard.speech.size() / double(kSampleRate), 1) +
+               " 秒、結束標記 " + std::to_string(heard.overs) + " 次");
     }
-    c.info("模式 10 疊加 V2：每張 " + number(seconds) + " 秒，語音解出 " + number(heard_v2.speech.size() / double(kSampleRate), 1) +
-           " 秒、結束標記 " + std::to_string(heard_v2.overs) + " 次");
 }
 
 void test_receive_threads(Check& c) {

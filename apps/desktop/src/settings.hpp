@@ -37,6 +37,12 @@ struct Settings {
     /// 發射模式的編號
     int tx_mode_id = 11;
     int hq_groups = 11;
+    int hf_split_groups = 2;  // 模式 8 使用短波分頻時每張的發送組數
+    int hf_split_mode9_groups = 4;
+    bool hf_split_mode10_single = false;
+
+    int picture_groups(int mode_id, bool hf_split) const;
+    void set_picture_groups(int mode_id, bool hf_split, int groups);
     /// 發射來源。第一次啟動時是影片檔（還沒選檔）：不會一打開就把鏡頭開起來
     SourceKind source_kind = SourceKind::video;
     ScaleMode scale_mode = ScaleMode::fill;
@@ -63,7 +69,7 @@ struct Settings {
     /// 同時送語音（程式裡有語音的編解碼器才有，而且只對 FM 用的模式有作用）：發射時把麥克風的語音和畫面一起送，
     /// 接收時也收對方這樣送的訊號，語音從喇叭播出來。預設關著。
     bool voice_enabled = false;
-    /// 和語音一起送時的版面：FM 的分頻（標準或窄）或短波的疊加（V1 或 V2）
+    /// 和語音一起送時的版面：FM 分頻、短波疊加或模式 8–10 的短波分頻
     VoiceLayout voice_layout = VoiceLayout::standard;
     VoiceSource voice_source = VoiceSource::microphone;
     /// 語音用的麥克風與喇叭的名稱；空字串表示用系統預設

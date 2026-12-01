@@ -21,6 +21,7 @@ static inline const uint8_t *nbtv_shim_frame_rgb(const nbtv_rx_frame *frame) { r
 /* rgb 那個陣列有幾個位元組：最大的畫面 */
 static inline int nbtv_shim_frame_rgb_capacity(void) { return NBTV_IMAGE_MAX_RGB_BYTES; }
 static inline const char *nbtv_shim_frame_callsign(const nbtv_rx_frame *frame) { return frame->callsign; }
+static inline const char *nbtv_shim_hq_callsign(const nbtv_hq_picture_id *picture) { return picture->callsign; }
 
 /* 序列埠的數據機控制線：line 是 0（RTS）或 1（DTR）。成功回傳 0。 */
 static inline int nbtv_shim_set_modem_line(int fd, int line, int on) {

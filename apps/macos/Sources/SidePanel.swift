@@ -59,7 +59,7 @@ struct SidePanel: View {
             Rectangle().fill(Theme.separator).frame(height: 1)
             SectionTitle(L("收發模式"))
             modeButton
-            if Modes.find(settings.txModeID)?.adjustableGroups == true {
+            if Modes.find(settings.txModeID)?.adjustableGroups == true, !(settings.voiceEnabled && settings.voiceLayout == .hfSplitV2 && Voice.available) {
                 HStack {
                     Text(L("每張組數")).font(Theme.ui(12)).foregroundColor(Theme.secondary)
                     Spacer()
@@ -289,7 +289,9 @@ struct SidePanel: View {
             .buttonStyle(.plain)
             .accessibilityLabel(L("選擇收發模式：%@", label))
             .popover(isPresented: Binding(get: { model.showModeMenu }, set: { model.showModeMenu = $0 }), arrowEdge: .leading) {
-                ModeMenuView(selectedID: model.settings.txModeID, standalone: false, hqGroups: model.settings.hqGroups) { id in
+                ModeMenuView(selectedID: model.settings.txModeID, standalone: false, hqGroups: model.settings.hqGroups,
+                             voiceLayout: model.requestedTransmitVoiceLayout, hfSplitSingleModes: model.settings.hfSplitSingleModes,
+                             hfSplitFinetunedModes: model.settings.hfSplitFinetunedModes) { id in
                     model.settings.txModeID = id
                     model.showModeMenu = false
                 }
@@ -309,7 +311,9 @@ struct SidePanel: View {
             if model.txPhase != .idle {
                 Text(L("發射中不能更換模式；來源可以隨時切換，下一張生效"))
             } else if let mode = panelMode {
-                Text(mode.summary(groups: model.settings.hqGroups))
+                Text(mode.summary(groups: model.settings.hqGroups, voice: model.displayedTransmitVoiceLayout,
+                                  singleGroup: model.settings.hfSplitSingleModes.contains(mode.id),
+                                  finetuned: model.settings.hfSplitFinetunedModes.contains(mode.id)))
             }
             if let family = panelMode?.receiveFamily {
                 let benchmark = L("以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。")
@@ -327,7 +331,7 @@ struct SidePanel: View {
     // MARK: 同時送語音
 
     /// 「同時送語音」的開關與版面（下拉選單），下面一行說明現在的狀況。app 裡有語音的編解碼器才有這一列；
-    /// 模式要配得上版面才有作用（「標準」「窄」配 FM 用的模式，「疊加」配短波的），發射中不能改（這一次怎麼送，按下發射時就定了）。
+    /// 模式要配得上版面才有作用，發射中不能改。
     private var voiceRow: some View {
         let settings = model.settings
         let usable = settings.voiceLayout.supports(Modes.find(settings.txModeID))
@@ -340,7 +344,8 @@ struct SidePanel: View {
                 Spacer(minLength: 0)
                 // 版面是下拉選單：選項排成一列的話，名稱比較長的語言放不下
                 Button {
-                    showPopupMenu(VoiceLayout.allCases.map { layout in
+                    let layouts = VoiceLayout.allCases.filter { $0 != .hfSplitV2 || $0.supports(Modes.find(settings.txModeID)) }
+                    showPopupMenu(layouts.map { layout in
                         PopupItem(title: layout.title, selected: layout == settings.voiceLayout) { settings.voiceLayout = layout }
                     })
                 } label: {
@@ -351,10 +356,53 @@ struct SidePanel: View {
                 .opacity(settings.voiceEnabled ? 1 : 0.45)
                 .accessibilityLabel(L("和語音一起送時的版面"))
                 .accessibilityValue(settings.voiceLayout.title)
-                .help(L("短波的疊加 V1、V2 將 RADE 語音混在原速畫面上。V2 是實驗波形，收發兩端請使用相同版本。FM 的標準、窄版面將語音與畫面分頻，畫面分別放慢 1.5 倍與 1.8 倍。"))
+                .help(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送。短波疊加 V1、V2 以原速傳送畫面。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"))
             }
             .opacity(usable || settings.voiceEnabled ? 1 : 0.6)
             if settings.voiceEnabled {
+                if let mode = Modes.find(settings.txModeID), mode.progressive, settings.voiceLayout == .hfSplitV2 {
+                    let current = mode.transmitGroups(hqGroups: settings.hqGroups, voice: .hfSplitV2, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
+                    HStack(spacing: 8) {
+                        Text(L("每張組數")).font(Theme.ui(12))
+                        Spacer(minLength: 0)
+                        Button {
+                            let originals = mode.adjustableGroups ? Array(4...11) : [mode.transmitGroups(hqGroups: settings.hqGroups, voice: nil, singleGroup: false)]
+                            showPopupMenu(([1] + originals).map { count in
+                                PopupItem(title: splitGroupsTitle(count), selected: current == count) {
+                                    if count == 1 {
+                                        settings.hfSplitSingleModes.insert(mode.id)
+                                    } else {
+                                        settings.hfSplitSingleModes.remove(mode.id)
+                                        if mode.adjustableGroups { settings.hqGroups = count }
+                                    }
+                                }
+                            })
+                        } label: { PopupButtonLabel(title: splitGroupsTitle(current)).fixedSize() }
+                        .buttonStyle(.plain)
+                        .disabled(!idle)
+                        .accessibilityLabel(L("每張組數"))
+                        .accessibilityValue(splitGroupsTitle(current))
+                        .help(L("選擇發射組數。接收時會自動辨認組數和模型。"))
+                    }
+                } else if settings.voiceLayout == .hfSplitV2, LearnedModel.finetunedNames[settings.txModeID] != nil {
+                    let modeID = settings.txModeID
+                    let tuned = settings.hfSplitFinetunedModes.contains(modeID)
+                    HStack(spacing: 8) {
+                        Text(L("影像模型")).font(Theme.ui(12))
+                        Spacer(minLength: 0)
+                        Button {
+                            showPopupMenu([
+                                PopupItem(title: L("原版"), selected: !tuned) { settings.hfSplitFinetunedModes.remove(modeID) },
+                                PopupItem(title: L("微調版"), selected: tuned) { settings.hfSplitFinetunedModes.insert(modeID) }
+                            ])
+                        } label: { PopupButtonLabel(title: tuned ? L("微調版") : L("原版")).fixedSize() }
+                        .buttonStyle(.plain)
+                        .disabled(!idle)
+                        .accessibilityLabel(L("影像模型"))
+                        .accessibilityValue(tuned ? L("微調版") : L("原版"))
+                        .help(L("選擇此模式的發射模型。接收端依標頭自動辨認。"))
+                    }
+                }
                 HStack(spacing: 8) {
                     Text(L("語音來源")).font(Theme.ui(12))
                     Spacer(minLength: 0)
@@ -378,6 +426,10 @@ struct SidePanel: View {
         }
     }
 
+    private func splitGroupsTitle(_ groups: Int) -> String {
+        groups == 1 ? L("單組（微調）") : L("%d 組（原版）", groups)
+    }
+
     /// 開關下面的那一行：正在和語音一起送、正在收對方的語音，或現在按下發射會怎麼送。
     private var voiceNote: String {
         let settings = model.settings
@@ -395,14 +447,20 @@ struct SidePanel: View {
         let layout = settings.voiceLayout
         if let problem = model.movieVoiceProblem { return problem }
         guard let mode = Modes.find(settings.txModeID), layout.supports(mode) else {
-            return layout.isOverlay ? L("FM 請選標準或窄版面") : L("短波請選疊加 V1 或疊加 V2")
+            if layout == .hfSplitV2 { return L("短波分頻 V2 僅適用於模式 8–14，這次只送畫面") }
+            if Modes.find(settings.txModeID)?.receiveFamily == .shortwave { return L("此模式請選短波分頻 V2 或疊加版面") }
+            return L("FM 請選標準或窄版面")
         }
         if layout.isOverlay {
             let duration = mode.secondsText(groups: settings.hqGroups)
             return layout == .overlayV2 ? L("實驗波形，每張 %@。收發兩端請選疊加 V2。", duration)
                 : L("語音與畫面同頻，每張 %@。收發兩端請選相同的 RADE 版本。", duration)
         }
-        return L("和語音一起送時每張 %@（畫面放慢 %@ 倍）", L("%.2f 秒", mode.frameSeconds * layout.slowFactor), String(format: "%.1f", layout.slowFactor))
+        let duration = mode.secondsText(groups: settings.hqGroups, voice: layout, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
+        if layout == .hfSplitV2 {
+            return L("語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。兩端請選短波分頻 V2。", duration)
+        }
+        return L("和語音一起送時每張 %@（畫面放慢 %@ 倍）", duration, String(format: "%.1f", layout.slowFactor))
     }
 
     /// 輸出音量：送去電台的聲音大小。放在發射鈕上面，發射中可以一邊看電台的 ALC 一邊調，改了立刻生效。

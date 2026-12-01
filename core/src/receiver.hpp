@@ -25,6 +25,7 @@ namespace nbtv {
 struct RxFrame {
     int mode_id = -1;
     bool decoded = false;        // 有畫面（rgb 有效）
+    std::uint32_t decoded_model_id = 0;  // 實際產生畫面的權重 CRC32
     bool model_missing = false;  // 收到了一幀，但沒有設定這個模式的模型，或對方用的是另一份權重，所以沒有畫面
     bool skipped = false;        // 收到了一幀、也解得出來，但設定成先不解畫面（RxTuning::skip_pictures），所以沒有畫面
     bool header_ok = false;      // 標頭（呼號、幀序號）可信。標頭壞了畫面仍可能還原得出來
@@ -32,6 +33,10 @@ struct RxFrame {
     int sequence = -1;
     int hq_groups = 0;          // 格式 2：發射端選了幾組
     int hq_received = 0;        // 已確認屬於本張畫面的組數（含本次確認的缺標頭組）
+    std::uint64_t hq_reception_id = 0;
+    std::int64_t hq_picture_start_sample = 0;
+    int hq_picture_number = -1;
+    std::string hq_callsign;
     float snr_db = 0.0f;
     float freq_offset_hz = 0.0f;
     int image_width = 0;            // 這個模式的畫面大小（像素）：模式 3 與 11–14 是 96×72，模式 4–7 與 15 是 192×144
@@ -98,6 +103,10 @@ struct RxTuning {
     bool mend_steps = true;
     // 是否使用逐符號、逐載波的雜訊估計（見 ChannelEstimate::noise_at）。關掉時每個格點都用同一個雜訊變異數。
     bool noise_map = true;
+    // 一般標頭解碼失敗時，再用 CRC 檢查最多四條符合咬尾條件的候選路徑。
+    bool header_list = true;
+    // 用同一張圖的有效標頭與接收軟值，核對 HQ 首組、尾組的歸屬。
+    bool hq_recover_edges = true;
     // 有散佈導頻的幀：頻帶兩端的載波明顯比一般的乾淨時，照量到的給（ChannelEstimator::estimate 的 1b）。有別的訊號疊在頻帶中間時
     // 才用得上——語音疊在畫面上（duplex.hpp 的「疊加」）就是：大部分的載波被語音蓋住，兩端蓋不到的其實乾淨得多，
     // 照一般的雜訊算就太看輕它們，標頭常常因此解不出來。對方有沒有疊語音是從收到的幀自己看出來的，不必另外告訴接收機；
@@ -137,9 +146,7 @@ public:
     bool set_mode_family(ModeFamily family);
     RxTuning& tuning() { return tuning_; }
 
-    // 各個模式用的模型。每個模式用「實數個數、寬度與畫面大小都和它相同」的那一個，所以要收幾個模式就設定幾個；
-    // 三者都相同的再設定一次會取代前一個，傳空指標表示全部拿掉。某個模式沒有模型時，它的幀只回報
-    // 「收到一幀，但沒有畫面」。reset() 不會清掉模型。
+    // 登錄相容模式的權重。HQ 單組與 11–14 微調各有獨立位置。reset() 保留權重，空指標清除全部。
     void set_model(std::shared_ptr<const LearnedCodec> model) {
         if (!model || (model->hq_mode() && model->hq_mode()->id == hq_.mode_id())) hq_ = {};
         models_.set(std::move(model));

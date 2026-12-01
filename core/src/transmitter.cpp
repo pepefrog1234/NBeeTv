@@ -8,7 +8,7 @@ namespace nbtv {
 
 std::vector<float> Transmitter::learned_frame(const Mode& mode, std::span<const std::uint8_t> rgb, std::vector<std::uint8_t>* preview,
                                               std::vector<float>* values) {
-    const LearnedCodec* model = models_.find(mode);
+    const LearnedCodec* model = model_for(mode);
     if (model == nullptr) return {};
     FrameHeader header;
     header.sequence = sequence_;
@@ -18,18 +18,19 @@ std::vector<float> Transmitter::learned_frame(const Mode& mode, std::span<const 
         if (values != nullptr) values->clear();
         return {};
     }
-    const int groups = mode.picture_groups(hq_groups_);
+    const int groups = picture_groups(mode);
     header.format = mode.groups == 1 ? kLearnedFrameFormat : kHqFrameFormat;
     header.model_tag = static_cast<int>(model->model_id() & 0xFFu);
     const float papr_db = papr_db_ == 0.0f ? kDefaultPaprDb : papr_db_ < 0.0f ? 0.0f : papr_db_;
     std::vector<float> audio;
-    const auto total_samples = static_cast<std::size_t>(mode.picture_samples(hq_groups_));
+    const auto total_samples = static_cast<std::size_t>(mode.picture_samples(groups));
     if (groups > 1) audio.reserve(total_samples);
     const auto per = static_cast<std::size_t>(mode.group_values());
     for (int group = 0; group < groups; ++group) {
         if (mode.groups > 1) {
             header.sequence = ((sequence_ & 15) << 4) | group;
-            header.version = mode.id == kHqMode.id ? groups - kMinHqGroups : 0;
+            if (groups == 1) header.version = mode.single_group_version;
+            else if (mode.id == kHqMode.id) header.version = groups - kMinHqGroups;
         }
         auto cells = learned_pack_group(mode, header, std::span<const float>(latent).subspan(group * per, per));
         auto sound = ofdm_modulate(mode, cells, papr_db);
