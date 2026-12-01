@@ -70,13 +70,13 @@ void test_hq_header_loss() {
         auto wave = ofdm_modulate(mode, cells, kDefaultPaprDb);
         audio.insert(audio.end(), wave.begin(), wave.end());
     };
-    send(0xF0, true, 0x6E);
-    send(0xF1, false, 0x6E);
-    send(0xF2, true, 0x6E);
-    send(0xF3, false, 0x6E);
-    send(0x01, true, 0x6E);   // 新圖的組 0 掉了
-    send(0x02, true, 0x6F);   // 同模式、不同模型
-    send(0x03, true, 0x6E);
+    send(0xF0, true, 0x82);
+    send(0xF1, false, 0x82);
+    send(0xF2, true, 0x82);
+    send(0xF3, false, 0x82);
+    send(0x01, true, 0x82);   // 新圖的組 0 掉了
+    send(0x02, true, 0x83);   // 同模式、不同模型
+    send(0x03, true, 0x82);
     audio.insert(audio.end(), 10000, 0);
     Receiver rx;
     rx.tuning().skip_pictures = true;
@@ -205,8 +205,8 @@ void test_radae_hf_conditions() {
         std::printf("  模式 11 MPD 擾動通道（4 ms／2 Hz、13 dB、−28 Hz）：畫面 %d/6、標頭 %d/6\n", pictures, r.decoded);
     }
     {
-        const Mode& m8 = *find_mode(8);
-        const auto rgb = test_images::load("rocket", m8.image_width, m8.image_height);
+        const Mode& m9 = *find_mode(9);
+        const auto rgb = test_images::load("rocket", m9.image_width, m9.image_height);
         sim::ChannelParams mppa;
         CHECK(sim::channel_preset("mppa", mppa));
         mppa.snr_db = 11.0;
@@ -214,12 +214,12 @@ void test_radae_hf_conditions() {
         mppa.freq_drift_hz_s = 0.2;
         mppa.ssb_filter = true;
         mppa.seed = 83;
-        const LinkResult r = run_link(m8, 2, rgb, mppa);
+        const LinkResult r = run_link(m9, 1, rgb, mppa);
         int pictures = 0;
         for (const RxFrame& f : r.frames) pictures += f.decoded ? 1 : 0;
         CHECK_EQ(pictures, 4);
         CHECK(r.decoded >= 3);
-        std::printf("  模式 8 MPPA（3 ms／1 Hz、11 dB、漂移 +0.2 Hz/s、SSB 濾波）：組數 %d/4、標頭 %d/4\n", pictures, r.decoded);
+        std::printf("  模式 9 MPPA（3 ms／1 Hz、11 dB、漂移 +0.2 Hz/s、SSB 濾波）：組數 %d/4、標頭 %d/4\n", pictures, r.decoded);
     }
     {
         const Mode& m11 = *find_mode(11);
@@ -520,14 +520,14 @@ std::vector<float> foreign_burst(int id, int payload_symbols, int frames, Rng& r
     return signal;
 }
 
-// 別的模式的幀：S1 用的是模式表裡沒有的編號（0、1）。
+// 別的模式的幀：S1 用的是模式表裡沒有的編號（0–2、8）。
 // S0 與導頻和我們的一模一樣，只有 S1 不同。接收機要認得出那不是自己的模式：不同步、不回報任何幀，
 // 也不能因此漏掉緊接著來的、自己認得的發射。
 void test_foreign_modes() {
     const Mode& ours = *find_mode(12);
     const std::vector<float>& own = burst(ours, 2, "N0CALL");
     int runs = 0, bad = 0;
-    for (int id : {0, 1}) {
+    for (int id : {0, 1, 2, 8}) {
         CHECK(find_mode(id) == nullptr);
         for (int payload_symbols : {100, 37}) {
             for (double snr : {99.0, 12.0, 3.0}) {  // 99：不加雜訊
@@ -674,7 +674,7 @@ void test_follow() {
     // 編號 1 的 S1 在奇數載波上和模式 12 的很像（24 個裡 15 個相同），是沒有定義的編號裡最容易混淆的；幀長取和模式 12 相同與不同的各一種。
     // 我們的每一幀都要收到，別人的幀一張都不能變成畫面。
     int runs = 0, bad = 0;
-    for (int id : {0, 1}) {
+    for (int id : {1, 8}) {
         CHECK(find_mode(id) == nullptr);
         for (int payload_symbols : {37, 100}) {
             for (double snr : {99.0, 6.0, 0.0}) {  // 99：不加雜訊
@@ -1427,7 +1427,7 @@ void test_late_next_frame() {
 // 照原來的規則那一幀不算完整，標頭一沒解出來整張就不交出去。這裡的畫面是全黑的（編碼器輸出的值小），幀尾幾乎每次都像 S0；
 // 訊雜比取標頭開始解不出來的兩個點。差的張數不多（實際的錄音也是每段多幾張），所以只要求確實比較多、而且沒有多出不該有的。
 void test_tail_candidate() {
-    const Mode& m = *find_mode(14);
+    const Mode& m = *find_mode(12);
     const std::vector<std::uint8_t> black(static_cast<std::size_t>(m.image_rgb_bytes()), 0);
     const int frames = 24;
     Transmitter tx;
@@ -1468,7 +1468,7 @@ void test_tail_candidate() {
     }
     CHECK(pictures[0] >= pictures[1] + 4);
     CHECK_EQ(extra[0], 0);
-    std::printf("  模式 %d、全黑的畫面、訊雜比 −4 與 −6 dB、共 %d 幀：交出 %d 張，照原來的規則（幀尾像 S0 就不算完整）%d 張（不在幀的位置上的：%d、%d）\n", m.id, sent,
+    std::printf("  模式 12、全黑的畫面、訊雜比 −4 與 −6 dB、共 %d 幀：交出 %d 張，照原來的規則（幀尾像 S0 就不算完整）%d 張（不在幀的位置上的：%d、%d）\n", sent,
                 pictures[0], pictures[1], extra[0], extra[1]);
 }
 

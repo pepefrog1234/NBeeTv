@@ -68,13 +68,13 @@ void test_model_supports_mode() {
     CHECK_EQ(nbtv_model_supports_mode(shared, -1), 0);
     nbtv_model_destroy(shared);
 
-    for (int mode : {8, 9, 10}) {
-        auto file = read_weights(mode == 8 ? "261130-6" : mode == 9 ? "261130-7" : "261130-8");
+    for (int mode : {9, 10}) {
+        auto file = read_weights(mode == 9 ? "261129-1" : "261128-1");
         CHECK(file.size() > 6);
         if (file.size() <= 6) continue;
         nbtv_model* released = nbtv_model_load(file.data(), file.size());
         CHECK_EQ(nbtv_model_supports_mode(released, mode), 1);
-        CHECK_EQ(nbtv_model_supports_mode(released, mode == 10 ? 9 : 10), 0);
+        CHECK_EQ(nbtv_model_supports_mode(released, mode == 9 ? 10 : 9), 0);
 
         // 改最後一個 FP16 權重的最低位元並更新檔尾 CRC，產生同尺寸、可載入的另一份模型。
         file[file.size() - 6] ^= 1;
@@ -87,7 +87,6 @@ void test_model_supports_mode() {
         CHECK_EQ(nbtv_model_width(alternate), nbtv_model_width(released));
         CHECK_EQ(nbtv_model_image_width(alternate), nbtv_model_image_width(released));
         CHECK_EQ(nbtv_model_image_height(alternate), nbtv_model_image_height(released));
-        CHECK_EQ(nbtv_model_supports_mode(alternate, 8), 0);
         CHECK_EQ(nbtv_model_supports_mode(alternate, 9), 0);
         CHECK_EQ(nbtv_model_supports_mode(alternate, 10), 0);
 
@@ -96,7 +95,7 @@ void test_model_supports_mode() {
         CHECK_EQ(nbtv_tx_set_hq_groups(tx, 4), 0);
         const int samples = nbtv_tx_frame_samples(tx);
         std::vector<float> original(samples), after_registration(samples);
-        const auto rgb = test_images::load("coffee", nbtv_model_image_width(released), nbtv_model_image_height(released));
+        const auto rgb = test_images::load("coffee", 288, 216);
         nbtv_tx_set_model(tx, alternate);
         CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), original.data(), samples, nullptr, nullptr), -1);
         nbtv_tx_set_model(tx, released);
@@ -114,10 +113,10 @@ void test_model_supports_mode() {
 void test_hq_picture() {
     nbtv_mode_info mode{};
     CHECK_EQ(nbtv_mode_by_id(10, &mode), 0);
-    nbtv_model* model = load_model("261130-8");
+    nbtv_model* model = load_model("261128-1");
     CHECK(model != nullptr);
     if (!model) return;
-    CHECK_EQ(nbtv_model_id(model), 0x93a9016eu);
+    CHECK_EQ(nbtv_model_id(model), 0x20fb1582u);
     nbtv_tx* tx = nbtv_tx_create(48000);
     nbtv_tx_set_model(tx, model);
     CHECK_EQ(nbtv_tx_set_mode(tx, 10), 0);
@@ -154,7 +153,7 @@ void test_hq_picture() {
 
 // 兩種取樣率下的十秒固定時槽，以及從模式 10 切入／切回後的組數、預覽與權重。
 void test_short_hq_packet() {
-    nbtv_model* model = load_model("261130-7");
+    nbtv_model* model = load_model("261129-1");
     CHECK(model != nullptr);
     if (!model) return;
     const auto rgb = test_images::load("coffee", 288, 216);
@@ -211,7 +210,7 @@ void loopback(int rate, int mode_id, const char* weights, const char* image_name
     nbtv_tx* tx = nbtv_tx_create(rate);
     CHECK(tx != nullptr);
     CHECK_EQ(nbtv_tx_mode(tx), 11);  // 預設是模式表的第一個
-    for (int gone : {0, 1, 16}) CHECK_EQ(nbtv_tx_set_mode(tx, gone), -1);  // 沒有定義，或已經移除的編號
+    for (int gone : {0, 1, 2, 8, 16}) CHECK_EQ(nbtv_tx_set_mode(tx, gone), -1);  // 沒有定義，或已經移除的編號
     CHECK_EQ(nbtv_tx_mode(tx), 11);
     CHECK_EQ(nbtv_tx_set_mode(tx, mode_id), 0);
     CHECK_EQ(nbtv_tx_mode(tx), mode_id);
@@ -517,7 +516,7 @@ void test_skip_pictures(int mode_id, const char* weights, const char* merge_weig
 // 取消已經編好、但決定不送的那一幀：之後的尾巴與幀序號要和「從來沒編過那一幀」完全一樣。
 void test_discard_last() {
     const std::vector<std::uint8_t> a = test_images::load("coffee"), b = test_images::load("rocket");
-    nbtv_model* model = load_model("261130-2");
+    nbtv_model* model = load_model("261122-3");
     if (model == nullptr) return;
     for (int rate : {48000, 12000}) {
         nbtv_tx* tx = nbtv_tx_create(rate);
@@ -792,9 +791,7 @@ void test_merging(int mode_id, const char* weights, const char* merge_weights) {
     CHECK_EQ(nbtv_merge_model_id(merge), nbtv_model_id(model));  // 配的就是這個模式的模型
     CHECK_EQ(nbtv_merge_frames(merge), 4);
 
-    nbtv_mode_info mode{};
-    CHECK_EQ(nbtv_mode_by_id(mode_id, &mode), 0);
-    const std::vector<std::uint8_t> rgb = test_images::load("cat", mode.image_width, mode.image_height);
+    const std::vector<std::uint8_t> rgb = test_images::load("cat");
     const int rate = 12000, count = 5;
     nbtv_tx* tx = nbtv_tx_create(rate);
     nbtv_tx_set_callsign(tx, "n0call");
@@ -836,10 +833,8 @@ void test_merging(int mode_id, const char* weights, const char* merge_weights) {
         for (std::size_t pos = 0; pos < audio.size(); pos += chunk) {
             nbtv_rx_push(rx, audio.data() + pos, static_cast<int>(std::min(chunk, audio.size() - pos)));
             nbtv_rx_frame f;
-            while (nbtv_rx_poll_frame(rx, &f)) {
-                const std::size_t bytes = static_cast<std::size_t>(f.image_width) * static_cast<std::size_t>(f.image_height) * 3;
-                pictures.push_back(f.decoded ? std::vector<std::uint8_t>(f.rgb, f.rgb + bytes) : std::vector<std::uint8_t>());
-            }
+            while (nbtv_rx_poll_frame(rx, &f))
+                pictures.push_back(f.decoded ? std::vector<std::uint8_t>(f.rgb, f.rgb + NBTV_IMAGE_RGB_BYTES) : std::vector<std::uint8_t>());
         }
         return pictures;
     };
@@ -892,7 +887,7 @@ void test_merging(int mode_id, const char* weights, const char* merge_weights) {
 }
 
 void test_two_models() {
-    nbtv_model* models[2] = {load_model("261130-1"), load_model("261130-2")};
+    nbtv_model* models[2] = {load_model("261123-1"), load_model("261122-3")};
     if (models[0] == nullptr || models[1] == nullptr) {
         for (nbtv_model* m : models) nbtv_model_destroy(m);
         return;
@@ -962,7 +957,7 @@ void test_two_models() {
 
 // 模式 11 與 13 的實數一樣多，模型的寬度不同：各用各的模型，設定其中一個不會讓另一個模式也能用
 void test_two_widths() {
-    nbtv_model* narrow = load_model("261130-1");
+    nbtv_model* narrow = load_model("261123-1");
     nbtv_model* wide = load_model("261122-4");
     if (narrow == nullptr || wide == nullptr) {
         nbtv_model_destroy(narrow);
@@ -1033,7 +1028,7 @@ void test_two_widths() {
 // 壞掉的取樣（NaN、無限大、極大的值）不可以把接收機弄壞：以前只要一個 NaN，搜尋同步訊號用的滑動平均就永遠是 NaN，
 // 之後什麼幀都收不到；音量與頻譜的讀數也變成非數值，外殼把它們轉成整數時會當掉。
 void test_bad_samples(int rate) {
-    nbtv_model* model = load_model("261130-2");
+    nbtv_model* model = load_model("261122-3");
     if (model == nullptr) return;
     nbtv_tx* tx = nbtv_tx_create(rate);
     nbtv_rx* rx = nbtv_rx_create(rate);
@@ -1503,30 +1498,27 @@ int main() {
     test_hq_picture();
     test_short_hq_packet();
     test_inference_settings();
-    test_skip_pictures(12, "261130-2", nullptr, 24.5);
-    test_skip_pictures(12, "261130-2", "261130-11", 24.5);
+    test_skip_pictures(12, "261122-3", nullptr, 23.5);
+    test_skip_pictures(12, "261122-3", "261124-8", 23.5);
     test_skip_pictures(5, "261125-3", nullptr, 26.0);  // 幀裡沒有導頻的模式
     test_discard_last();
     test_finish();
     // 下限：各個模型對那張圖不加雜訊時的 PSNR（test_learned.cpp 的對照表）減 0.3 dB
-    loopback(12000, 11, "261130-1", "coffee", 29.8);
-    loopback(48000, 12, "261130-2", "rocket", 26.4);
+    loopback(12000, 11, "261123-1", "coffee", 28.3);
+    loopback(48000, 12, "261122-3", "rocket", 24.8);
     loopback(48000, 13, "261122-4", "coffee", 29.2);
     loopback(12000, 14, "261123-4", "rocket", 23.7);
     loopback(48000, 15, "261125-3", "rocket", 29.0);  // FM 用的大畫面：192×144
-    loopback(48000, 5, "261125-3", "cat", 26.5);      // 沒有導頻的幀（和模式 15 同一個模型）
-    loopback(48000, 2, "261130-9", "rocket", 32.8);   // FM 用的 288×216 高畫質畫面
+    loopback(48000, 5, "261125-3", "cat", 28.4);      // 沒有導頻的幀（和模式 15 同一個模型）
     loopback(12000, 3, "261126-4", "rocket", 25.9);   // 同一種幀裡最快的：96×72，加寬的模型
     loopback(48000, 4, "261126-5", "coffee", 24.8);   // 同一種幀的 1 秒大畫面，加寬的模型
-    test_model_handling(11, "261130-1", 29.8);
-    test_model_handling(12, "261130-2", 24.5);
+    test_model_handling(11, "261123-1", 28.3);
+    test_model_handling(12, "261122-3", 23.5);
     test_model_handling(13, "261122-4", 29.4);
     test_model_handling(14, "261123-4", 22.0);
     test_model_handling(15, "261125-3", 27.0);
-    test_merging(14, "261123-4", "261130-3");
-    test_merging(12, "261130-2", "261130-11");
-    test_merging(3, "261126-4", "261130-4");
-    test_merging(15, "261125-3", "261130-5");
+    test_merging(14, "261123-4", "261124-7");
+    test_merging(12, "261122-3", "261124-8");
     test_two_models();
     test_two_widths();
     test_duplex(3, "261126-4", 24.2);  // 語音與畫面共用 FM 語音通道（下限：那張圖直接收是 24.7 dB）

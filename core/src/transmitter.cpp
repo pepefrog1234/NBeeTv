@@ -29,7 +29,7 @@ std::vector<float> Transmitter::learned_frame(const Mode& mode, std::span<const 
     for (int group = 0; group < groups; ++group) {
         if (mode.groups > 1) {
             header.sequence = ((sequence_ & 15) << 4) | group;
-            header.version = mode.id == kHqMode.id ? groups - kMinHqGroups : 0;
+            header.version = groups - kMinHqGroups;
         }
         auto cells = learned_pack_group(mode, header, std::span<const float>(latent).subspan(group * per, per));
         auto sound = ofdm_modulate(mode, cells, papr_db);

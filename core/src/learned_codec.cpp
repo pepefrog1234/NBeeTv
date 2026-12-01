@@ -178,9 +178,8 @@ int LearnedCodec::architecture() const { return impl_->architecture; }
 const Mode* LearnedCodec::hq_mode() const {
     const Mode* mode = nullptr;
     switch (model_id()) {
-        case 0x0A7C0403u: mode = &kHq5sMode; break;
-        case 0x225BC9CCu: mode = &kHq10sMode; break;
-        case 0x93A9016Eu: mode = &kHqMode; break;
+        case 0x7DE331E2u: mode = &kHq10sMode; break;
+        case 0x20FB1582u: mode = &kHqMode; break;
         default: return nullptr;
     }
     if (architecture() != 2 || image_width() != mode->image_width || image_height() != mode->image_height ||

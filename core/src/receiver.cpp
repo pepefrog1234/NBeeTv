@@ -1887,7 +1887,7 @@ const LearnedMerge* Receiver::find_merge(std::uint32_t model_id) const {
 
 int Receiver::merge_earlier(const LearnedMerge& merge, const Mode& mode, const LearnedUnpacked& frame, const RxFrame& info,
                             LearnedUnpacked& merged) const {
-    if (frame.values.size() != static_cast<std::size_t>(merge.value_count(mode.image_width, mode.image_height))) return 0;
+    if (frame.values.size() != static_cast<std::size_t>(merge.value_count())) return 0;
     const int slots = merge.frames() - 1;
     std::vector<LearnedMerge::Earlier> earlier(static_cast<std::size_t>(slots));
     const double frame_samples = static_cast<double>(mode.frame_samples());

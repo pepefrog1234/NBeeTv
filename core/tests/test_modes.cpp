@@ -67,11 +67,9 @@ const ModeRow kModeSpec[] = {
     {5, 86, 2.293, 4067, 7782, 18, 32, 192, 144},    // 和模式 15 同一個模型；83 個酬載符號，資料格數剛好一樣
     {6, 108, 2.880, 5145, 9938, 23, 32, 192, 144},
     {7, 166, 4.427, 7987, 15622, 36, 32, 192, 144},
-    {2, 166, 4.427, 7987, 15622, 16, 32, 288, 216},  // 幀和模式 7 相同，畫面是 288×216 的高畫質（16 個通道）
     // 同一種幀裡快的兩個，模型是加寬的：3 的畫面是 96×72（和模式 14 一樣是 25 個符號，省下導頻多放 2 個通道），4 是 192×144
     {3, 25, 0.667, 1078, 1804, 16, 64, 96, 72},
     {4, 38, 1.013, 1715, 3078, 7, 64, 192, 144},
-    {8, 102, 2.720, 4067, 7782, 36, 32, 192, 144},   // 短波 5.44 秒高畫質：分二組，每組 18 個通道
     {9, 93, 2.480, 3701, 7050, 28, 32, 288, 216},
     {10, 102, 2.720, 4067, 7782, 88, 32, 288, 216},
 };
@@ -100,8 +98,8 @@ void test_mode_table() {
         CHECK_EQ(m->learned_values, row.latent_channels * grid);
         CHECK_EQ(m->latent_channels(), row.latent_channels);
         CHECK_EQ(m->learned_width, row.width);
-        CHECK_EQ(m->groups, row.id == 10 ? 11 : row.id == 9 ? 4 : row.id == 8 ? 2 : 1);
-        CHECK_EQ(m->clean_channels, row.id == 8 ? 5 : m->groups > 1 ? 2 : 0);
+        CHECK_EQ(m->groups, row.id == 10 ? 11 : row.id == 9 ? 4 : 1);
+        CHECK_EQ(m->clean_channels, m->groups > 1 ? 2 : 0);
         CHECK_EQ(m->group_channels() * m->groups, row.latent_channels);
         CHECK_EQ(m->group_values() * m->groups, m->learned_values);
         CHECK(m->group_values() <= m->value_capacity());          // 每幀一組
@@ -109,16 +107,15 @@ void test_mode_table() {
         // 格點交錯的乘數約是資料格數的 0.31 倍：相鄰的兩個格點在幀裡隔了三成
         CHECK_NEAR(static_cast<double>(m->cell_multiplier) / m->data_cells(), 0.31, 0.005);
     }
-    // 發射機、接收機靠「組數、實數個數、模型寬度與畫面大小」決定哪個模型給哪個模式用。都相同的兩個模式用的是同一個模型，
+    // 發射機、接收機靠「實數個數、模型寬度與畫面大小」決定哪個模型給哪個模式用。三者都相同的兩個模式用的是同一個模型，
     // 那只能是幀的種類不同（一個有散佈導頻、一個沒有）；現在只有模式 5 與 15 這一對。編號也兩兩不同。
     int shared = 0;
     for (const Mode& a : kModes) {
         for (const Mode& b : kModes) {
             if (&a == &b) continue;
             CHECK(a.id != b.id);
-            const bool same_model = a.groups == b.groups && a.learned_values == b.learned_values &&
-                                    a.learned_width == b.learned_width && a.image_width == b.image_width &&
-                                    a.image_height == b.image_height;
+            const bool same_model = a.learned_values == b.learned_values && a.learned_width == b.learned_width &&
+                                    a.image_width == b.image_width && a.image_height == b.image_height;
             if (!same_model) continue;
             CHECK(a.scattered_pilots != b.scattered_pilots);
             CHECK((a.id == 5 && b.id == 15) || (a.id == 15 && b.id == 5));
@@ -136,15 +133,14 @@ void test_mode_table() {
     CHECK(m11.payload_symbols == m15.payload_symbols && m11.cell_multiplier == m15.cell_multiplier &&
           m11.learned_values == m15.learned_values && m11.learned_width == m15.learned_width);
     CHECK(m15.image_width == 2 * m11.image_width && m15.image_height == 2 * m11.image_height);
-    for (int id : {2, 9, 10}) CHECK(find_mode(id)->image_width == kMaxImageWidth && find_mode(id)->image_height == kMaxImageHeight);
+    CHECK(find_mode(10)->image_width == kMaxImageWidth && find_mode(10)->image_height == kMaxImageHeight);
     for (int id : {11, 12, 13, 14}) CHECK(find_mode(id)->image_width == kImageWidth && find_mode(id)->image_height == kImageHeight);
-    // 有散佈導頻的是 8–15；2–7 沒有。其中 4–7 是 192×144，2 是 288×216，3 是 96×72
-    for (int id : {8, 9, 10, 11, 12, 13, 14, 15}) CHECK(find_mode(id)->scattered_pilots);
+    // 有散佈導頻的是 11–15；3–7 沒有。其中 4–7 是 192×144 的大畫面，3 的畫面是 96×72
+    for (int id : {10, 11, 12, 13, 14, 15}) CHECK(find_mode(id)->scattered_pilots);
     for (int id : {4, 5, 6, 7}) {
         const Mode& m = *find_mode(id);
         CHECK(!m.scattered_pilots && m.image_width == m15.image_width && m.image_height == m15.image_height);
     }
-    CHECK(!find_mode(2)->scattered_pilots);
     // 模式 3 和模式 14 一樣長（都是 25 個符號），畫面也一樣大、模型一樣寬；省下導頻之後資料格多 15%，多放 2 個通道
     const Mode& m3 = *find_mode(3);
     const Mode& m14 = *find_mode(14);
@@ -165,14 +161,14 @@ void test_mode_table() {
 }
 
 void test_undefined_ids() {
-    for (int id : {-1, 0, 1, 16}) CHECK(find_mode(id) == nullptr);
+    for (int id : {-1, 0, 1, 2, 8, 16}) CHECK(find_mode(id) == nullptr);
     // 沒有散佈導頻的幀結尾的參考符號用的是 S1 的第 0 條序列：它不能是任何模式的編號
     CHECK(find_mode(kTailReferenceId) == nullptr);
 }
 
 void test_c_api() {
-    CHECK(std::strcmp(nbtv_version_string(), "0.5.1") == 0);
-    CHECK_EQ(nbtv_mode_count(), 14);
+    CHECK(std::strcmp(nbtv_version_string(), "0.5.2") == 0);
+    CHECK_EQ(nbtv_mode_count(), 12);
     CHECK_EQ(NBTV_IMAGE_MAX_RGB_BYTES, kMaxImageRgbBytes);
     for (int i = 0; i < nbtv_mode_count(); ++i) {
         nbtv_mode_info a{};
@@ -204,17 +200,14 @@ void test_c_api() {
     CHECK_EQ(nbtv_mode_at(-1, &x), -1);
     CHECK_EQ(nbtv_mode_at(nbtv_mode_count(), &x), -1);
     CHECK_EQ(nbtv_mode_at(0, nullptr), -1);
-    CHECK_EQ(nbtv_mode_by_id(0, &x), -1);
-    CHECK_EQ(nbtv_mode_picture_samples(8, 11), 65280);
-    CHECK_EQ(nbtv_mode_picture_samples(8, 0), 65280);
+    CHECK_EQ(nbtv_mode_by_id(8, &x), -1);
     CHECK_EQ(nbtv_mode_picture_samples(9, 11), 120000);
     CHECK_EQ(nbtv_mode_picture_samples(9, 0), 120000);
     CHECK_EQ(nbtv_mode_picture_samples(10, 11), 359040);
     CHECK_EQ(nbtv_mode_picture_samples(10, 3), 0);
     CHECK_EQ(nbtv_mode_picture_samples(10, 12), 0);
     CHECK_EQ(nbtv_mode_picture_samples(14, 0), 8000);
-    CHECK_EQ(nbtv_mode_picture_samples(2, 0), 53120);
-    CHECK_EQ(nbtv_mode_picture_samples(1, 4), 0);
+    CHECK_EQ(nbtv_mode_picture_samples(8, 4), 0);
     CHECK_EQ(nbtv_mode_by_id(1, &x), -1);
     CHECK_EQ(nbtv_mode_by_id(11, nullptr), -1);
 }

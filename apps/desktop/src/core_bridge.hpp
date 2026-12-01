@@ -95,7 +95,7 @@ public:
     const std::vector<LoadedMerge>& merges() const { return merges_; }
     /// 核心能用於該模式的模型；沒有的話是 nullptr。
     const LoadedModel* find(int mode_id) const;
-    /// 這個畫面模型（以識別碼表示）有沒有配合併用的權重
+    /// 這個畫面模型（以識別碼表示）有沒有配合併用的權重（192×144 的大畫面沒有）
     bool merge_covers(std::uint32_t model_id) const;
 
 private:
@@ -117,11 +117,11 @@ struct ModeInfo {
     std::string model_name;   // 用的模型的名稱，例如「261123-1」
     bool large_model = false; // 用的是加寬的大型網路（運算量約四倍）
 
-    bool progressive() const { return id == 8 || id == 9 || id == 10; }
+    bool progressive() const { return id == 9 || id == 10; }
     bool fm() const { return !progressive() && (pilot_free() || large_picture()); }
     double picture_seconds(int groups) const { return nbtv_mode_picture_samples(id, groups) / 12000.0; }
     bool large_picture() const { return picture != kStandardPicture; }
-    /// 幀裡沒有導頻（模式 2–7）。這種幀只能用在訊號穩定、沒有頻偏的 FM 語音通道。
+    /// 幀裡沒有導頻（模式 3–7）。這種幀只能用在訊號穩定、沒有頻偏的 FM 語音通道。
     bool pilot_free() const { return !scattered_pilots; }
     /// 發射時「對方看到的畫面」要不要另外解（不接在編碼後面）。編碼和預覽的解碼原本是一口氣做完的；
     /// 加寬的模型配上大畫面（模式 4）只用一條執行緒時編一張約 0.4 秒、解一張約 0.7 秒（M4 Max），接在一起比一幀還長。

@@ -96,8 +96,6 @@
 "FM 無導頻" = "FM sin pilotos";
 "標準" = "Estándar";
 "較細" = "Más fina";
-"高畫質" = "Alta calidad";
-"每張 %@ · %@ 的高畫質畫面，幀裡沒有導頻，只給 FM 用，實驗中" = "%@ por imagen · imagen de alta calidad de %@, trama sin pilotos, solo para FM, experimental";
 "每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中" = "%@ por imagen · imagen grande de %@, trama sin pilotos, solo para FM, experimental";
 "FM 大畫面，幀裡沒有導頻（實驗中）" = "Imagen grande para FM, trama sin pilotos (experimental)";
 "畫面 %@。同樣的時間多送 2 成的資料；只給訊號穩定的 FM 用，不適合短波" = "Imagen de %@. Lleva un 20 %% más de datos en el mismo tiempo; solo para FM con señal estable, no apta para HF";
@@ -395,8 +393,8 @@
 "每張組數" = "Grupos por imagen";
 "已收 %d/%d 組" = "%d/%d grupos recibidos";
 "收發模式" = "Modo de transmisión y recepción";
-"接收範圍：短波 8–14" = "Recepción: modos de HF 8–14";
-"接收範圍：FM 2–7、15" = "Recepción: modos de FM 2–7 y 15";
+"接收範圍：短波 9–14" = "Recepción: modos de HF 9–14";
+"接收範圍：FM 3–7、15" = "Recepción: modos de FM 3–7 y 15";
 "發射使用所選模式。接收只搜尋同類模式，以減少運算量。" = "Se transmite en el modo elegido. Para reducir el uso de CPU, el receptor solo busca los modos del mismo grupo.";
 "同類別內換模式會保留接收同步。切換短波與 FM 時，接收器會重新搜尋。" = "Al cambiar de modo dentro de un grupo se conserva la sincronización. Al pasar de HF a FM o viceversa, el receptor reinicia la búsqueda.";
 "以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。" = "En una prueba con 30 s de ruido blanco, la mediana del tiempo de CPU para buscar la sincronización fue de 0.713 s con todos los modos y de 0.323 s solo con HF (aproximadamente un 55 % menos). El tiempo depende del equipo y de la señal.";

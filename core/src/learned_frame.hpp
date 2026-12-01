@@ -31,12 +31,9 @@ inline constexpr int kMinHqGroups = 4;
 inline constexpr int kMaxHqGroups = kHqMode.groups;
 
 // CRC 已驗證的 HQ 標頭宣告幾組；格式或組號不合法時為 0。
-// 模式 10 以 version 表示選定的組數減 4（4..11 組）；固定組數的模式（模式 8、9）version 為 0。
 inline int hq_group_count(const Mode& mode, const FrameHeader& h) {
-    if (h.format != kHqFrameFormat || mode.groups <= 1) return 0;
-    const int groups = mode.id == kHqMode.id ? kMinHqGroups + h.version : (h.version == 0 ? mode.groups : 0);
-    const int min_groups = mode.id == kHqMode.id ? kMinHqGroups : mode.groups;
-    if (groups < min_groups || groups > mode.groups || (h.sequence & 15) >= groups) return 0;
+    const int groups = kMinHqGroups + h.version;
+    if (h.format != kHqFrameFormat || groups < kMinHqGroups || groups > mode.groups || (h.sequence & 15) >= groups) return 0;
     return groups;
 }
 

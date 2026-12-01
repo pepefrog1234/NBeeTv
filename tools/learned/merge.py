@@ -37,9 +37,8 @@ class Gate(nn.Module):
         nn.init.zeros_(self.rule[-1].bias)
 
     def estimate(self, y, var, have=None):
-        """y、var：[B,K,C,H,W]（H×W 為畫面縮小 8 倍的格子），第 0 個是現在這一幀，第 j 個是 j 幀之前的。have：[B,K-1]，前面第 j 幀有沒有收到
-        （沒收到的那一幀，y 與 var 填什麼都可以，這裡不會用到）。回傳 [B,K-1,H,W]：log10（差距平方的平均）。"""
-        gh, gw = y.shape[-2], y.shape[-1]
+        """y、var：[B,K,C,9,12]，第 0 個是現在這一幀，第 j 個是 j 幀之前的。have：[B,K-1]，前面第 j 幀有沒有收到
+        （沒收到的那一幀，y 與 var 填什麼都可以，這裡不會用到）。回傳 [B,K-1,9,12]：log10（差距平方的平均）。"""
         y0, v0 = y[:, 0], var[:, 0]
         yp, vp = y[:, 1:], var[:, 1:]
         if have is None:
@@ -49,7 +48,7 @@ class Gate(nn.Module):
         vp = torch.where(here, vp, torch.ones_like(vp))
         d2 = (y0[:, None] - yp).pow(2)
         noise = 0.5 * (v0[:, None] + vp)                       # 兩邊雜訊變異數的和（每個實數的雜訊變異數是 σ²/2）
-        m = d2.mean(dim=2)                                     # [B,J,H,W]
+        m = d2.mean(dim=2)                                     # [B,J,9,12]
         nz = noise.mean(dim=2)
         e = m - nz                                             # 這個位置差距平方的估計：平均起來是對的，但很吵
         e_box = F.avg_pool2d(e, 3, stride=1, padding=1, count_include_pad=False)
@@ -62,7 +61,7 @@ class Gate(nn.Module):
         pooled = torch.stack([torch.log10(m + 1e-4), torch.log10(nz), squash(e), squash(e_box), squash(e_all), torch.log10(n_all)], dim=2)
         value = torch.cat([torch.log1p(d2 / noise), -torch.log10(vp) / 3.0], dim=2)
         # 沒收到的那一幀：它的每一個輸入都是 0，最後一個旗標也是 0
-        flag = here.float().expand(-1, -1, 1, gh, gw)
+        flag = here.float().expand(-1, -1, 1, 9, 12)
         slot = torch.cat([value, pooled], dim=2) * here.float()
         feats = torch.cat([torch.cat([slot, flag], dim=2).flatten(1, 2), -torch.log10(v0) / 3.0], dim=1)
         return self.estimator(feats).clamp(-4.0, 0.7)
@@ -113,7 +112,7 @@ def pick_device(name=""):
 
 def load_gate(path, device="cpu"):
     """讀訓練存下來的檢查點（train_merge.py 的 ema.pt／gate.pt）。回傳（Gate，檢查點的內容）。"""
-    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    ckpt = torch.load(path, map_location="cpu")
     if ckpt.get("structure") != STRUCTURE:
         raise SystemExit(f"{path} 不是這個版本的閘（結構編號不符）")
     gate = Gate(ckpt["latent"], ckpt["frames"], ckpt["width"], ckpt.get("depth", 2), ckpt.get("rule_width", 32))

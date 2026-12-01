@@ -234,7 +234,6 @@ enum SelfTest {
         run("channel") { testHfChannel(coffee, rocket) }
         run("hq10") { testHQ(coffee, rocket, modeID: 10) }
         run("hq9") { testHQ(coffee, rocket, modeID: 9) }
-        run("hq8") { testHQ(coffee, rocket, modeID: 8) }
         run("rx-family") { testReceiveFamily(coffee) }
         run("mode-menu") { testModeMenu(snapshots: option("--menu-snapshots", in: arguments)) }
         run("window-resize") { testWindowResize(coffee) }
@@ -301,34 +300,31 @@ enum SelfTest {
 
     private static func testHQ(_ firstImage: Data, _ secondImage: Data, modeID: Int) {
         let name = "短波 HQ 模式 \(modeID)"
-        let expectedSize = modeID == 8 ? PictureSize(width: 192, height: 144) : PictureSize(width: 288, height: 216)
-        guard let mode = Modes.find(modeID), mode.pictureSize == expectedSize,
+        guard let mode = Modes.find(modeID), mode.pictureSize == PictureSize(width: 288, height: 216),
               let firstRGB = Demo.enlarge(firstImage, to: mode.pictureSize),
               let secondRGB = Demo.enlarge(secondImage, to: mode.pictureSize) else {
-            report(name, false, "欠缺 \(expectedSize.text) 的模式或測試圖")
+            report(name, false, "欠缺 288×216 的模式或測試圖")
             return
         }
-        let fixed = modeID != 10
-        let groups = modeID == 8 ? 2 : 4
+        let fixed = modeID == 9
         let tx = CoreTransmitter()
         tx.setCallsign("N0CALL")
         guard tx.setMode(mode.id), tx.setHQGroups(fixed ? 11 : 4), !tx.setHQGroups(3), !tx.setHQGroups(12),
               let first = tx.encode(rgb: firstRGB), let second = tx.encode(rgb: secondRGB) else {
-            report(name, false, "\(groups) 組的兩張圖片無法編碼")
+            report(name, false, "四組的兩張圖片無法編碼")
             return
         }
-        let expectedSeconds = modeID == 8 ? 5.44 : modeID == 9 ? 10.0 : 10.88
-        let expectedModel = modeID == 8 ? "261130-6" : modeID == 9 ? "261130-7" : "261130-8"
+        let expectedSeconds = fixed ? 10.0 : 10.88
         let samples = Int((expectedSeconds * Double(NBTV.sampleRate)).rounded())
         let tail = tx.finish()
         let audio = Demo.silence(seconds: 0.3) + first.samples + second.samples + tail + Demo.silence(seconds: 0.5)
         let frames = Demo.receive(audio).flatMap(\.frames)
         let model = AppModel(settings: AppSettings(store: nil), live: false)
         let start = Date()
-        var ok = frames.count == 2 * groups && mode.progressive && mode.adjustableGroups == !fixed && mode.receiveFamily == .shortwave
-            && mode.modelName == expectedModel && VoiceLayout.overlay.supports(mode) && !VoiceLayout.standard.supports(mode)
+        var ok = frames.count == 8 && mode.progressive && mode.adjustableGroups == !fixed && mode.receiveFamily == .shortwave
+            && mode.modelName == (fixed ? "261129-1" : "261128-1") && VoiceLayout.overlay.supports(mode) && !VoiceLayout.standard.supports(mode)
             && first.samples.count == samples && second.samples.count == samples && abs(mode.pictureSeconds(groups: 4) - expectedSeconds) < 0.00001
-        if modeID == 9 {
+        if fixed {
             let overlay = CoreTransmitter()
             guard overlay.setMode(mode.id), overlay.setDuplex(.overlay, modeID: mode.id), let overlaid = overlay.encode(rgb: firstRGB) else {
                 report(name, false, "無法產生疊加語音版面的畫面音訊")
@@ -340,24 +336,19 @@ enum SelfTest {
             report("模式 9 的 48 kHz 音訊與收尾", exact,
                    "單送 \(first.samples.count) + \(tail.count) 個取樣，疊加 \(overlaid.samples.count) + \(overlayTail.count) 個取樣")
             let id = LearnedModel.id(modeID: mode.id)
-            ok = ok && id == 0x225BC9CC && mode.pictureSeconds(groups: 11) == 10 && mode.secondsText(groups: 11) == mode.secondsText(groups: 4)
+            ok = ok && id == 0x7DE331E2 && mode.pictureSeconds(groups: 11) == 10 && mode.secondsText(groups: 11) == mode.secondsText(groups: 4)
                 && mode.summary.contains("分四組") && mode.frameSeconds == 2.48 && Modes.menuOrder.contains(where: { $0.id == modeID })
-        } else if modeID == 8 {
-            let id = LearnedModel.id(modeID: mode.id)
-            ok = ok && id == 0x0A7C0403 && abs(mode.pictureSeconds(groups: 11) - 5.44) < 0.00001 && mode.secondsText(groups: 11) == mode.secondsText(groups: 4)
-                && mode.frameSeconds == 2.72 && Modes.menuOrder.contains(where: { $0.id == modeID })
         } else {
-            let id = LearnedModel.id(modeID: mode.id)
-            ok = ok && id == 0x93A9016E && abs(mode.pictureSeconds(groups: 11) - 29.92) < 0.00001
+            ok = ok && abs(mode.pictureSeconds(groups: 11) - 29.92) < 0.00001
         }
         for (i, frame) in frames.enumerated() {
-            model.add(frame, time: start.addingTimeInterval(Double(i / groups) * expectedSeconds + Double(i % groups) * mode.frameSeconds))
+            model.add(frame, time: start.addingTimeInterval(Double(i / 4) * expectedSeconds + Double(i % 4) * mode.frameSeconds))
             ok = ok && frame.modeID == modeID && frame.decoded && frame.headerOK && frame.callsign == "N0CALL"
-                && frame.hqGroups == groups && frame.hqReceived == i % groups + 1 && frame.sequence == (i / groups) * 16 + i % groups
-                && model.history.count == i / groups + 1 && model.displayedFrame?.hqReceived == frame.hqReceived
-            if i % groups == groups - 1 { ok = ok && difference(frame.rgb ?? Data(), i < groups ? first.preview : second.preview) < 3 }
+                && frame.hqGroups == 4 && frame.hqReceived == i % 4 + 1 && frame.sequence == (i / 4) * 16 + i % 4
+                && model.history.count == i / 4 + 1 && model.displayedFrame?.hqReceived == frame.hqReceived
+            if i % 4 == 3 { ok = ok && difference(frame.rgb ?? Data(), i < 4 ? first.preview : second.preview) < 3 }
         }
-        report(name, ok, "每張 \(first.samples.count) 個取樣，收到 \(frames.count)/\(2 * groups) 組，歷史共有 \(model.history.count)/2 張")
+        report(name, ok, "每張 \(first.samples.count) 個取樣，收到 \(frames.count)/8 組，歷史共有 \(model.history.count)/2 張")
     }
 
     private static func testWindowResize(_ rgb: Data) {
@@ -548,9 +539,9 @@ enum SelfTest {
     }
 
     /// 短波多路徑天波傳播與收發機失真測試（參考 ITU-R F.1487 與 FreeDV radae 的 ch 模擬器）：
-    ///   * MPP（2 ms／1 Hz）複合失真：雙路徑瑞利衰落＋線性頻率漂移＋功放 Hilbert 削波＋脈衝雜訊＋300–2600 Hz 窄通帶（模式 11 與模式 8 漸進）
+    ///   * MPP（2 ms／1 Hz）複合失真：雙路徑瑞利衰落＋線性頻率漂移＋功放 Hilbert 削波＋脈衝雜訊＋300–2600 Hz 窄通帶
     ///   * MPD（4 ms／2 Hz）劇烈電離層擾動（接近符號保護區間上限）
-    ///   * MPP 8 dB 下的靜態多幀合併（Gate v2）畫質增益
+    ///   * MPP 8 dB 下的靜態多幀合併畫質增益
     ///   * 短波語音＋畫面同頻疊加（V2 −4.5 dB、V1 −2.0 dB）經多路徑衰落後同時解出畫面與語音
     private static func testHfChannel(_ coffee: Data, _ rocket: Data) {
         let name = "短波多路徑衰落、頻率漂移與收發機失真的收訊"
@@ -643,7 +634,7 @@ enum SelfTest {
             }
         }
 
-        // 4. MPP 8 dB 多路徑衰落下的靜態多幀合併（Gate v2）
+        // 4. MPP 8 dB 多路徑衰落下的靜態多幀合併
         var mppWeak = Demo.HfChannelSpec.mpp(snrDb: 8.0)
         mppWeak.offsetHz = 8.0
         mppWeak.seed = 202603
@@ -717,22 +708,19 @@ enum SelfTest {
     ///   * 一幀接一幀地送，中間換模式（15 → 5 → 7）：每一幀都要收到，模式與畫面都對
     ///     （核心的收發在「核心收發」那一項每個模式各跑過一次；這裡看的是連續發射中換成另一種幀）
     private static func testPilotFree(_ image: Data) {
-        let name = "FM 無導頻的大畫面（模式 4–7、2）"
-        let large = PictureSize(width: 192, height: 144)
-        let hqSize = PictureSize(width: 288, height: 216)
-        let expected: [(id: Int, seconds: Double, tier: String, size: PictureSize)] = [
-            (4, 1.013, "快速", large), (5, 2.293, "標準", large), (6, 2.880, "較細", large), (7, 4.427, "細緻", large), (2, 4.427, "高畫質", hqSize)
-        ]
+        let name = "FM 無導頻的大畫面（模式 4 到 7）"
+        let expected: [(id: Int, seconds: Double, tier: String)] = [(4, 1.013, "快速"), (5, 2.293, "標準"), (6, 2.880, "較細"), (7, 4.427, "細緻")]
         var problems: [String] = []
         var details: [String] = []
+        let large = PictureSize(width: 192, height: 144)
         for item in expected {
             guard let mode = Modes.find(item.id) else {
                 problems.append("app 裡沒有模式 \(item.id)（少了它的權重檔）")
                 continue
             }
-            if !mode.pilotFree || !mode.largePicture || mode.pictureSize != item.size { problems.append("模式 \(item.id) 不是沒有導頻的大畫面") }
+            if !mode.pilotFree || !mode.largePicture || mode.pictureSize != large { problems.append("模式 \(item.id) 不是沒有導頻的大畫面") }
             if abs(mode.frameSeconds - item.seconds) > 0.001 { problems.append(String(format: "模式 %d 每張 %.3f 秒", item.id, mode.frameSeconds)) }
-            if mode.label != "模式 \(item.id) · FM 無導頻" || mode.menuDetail != item.tier || mode.contentText != item.size.text
+            if mode.label != "模式 \(item.id) · FM 無導頻" || mode.menuDetail != item.tier || mode.contentText != "192×144"
                 || !mode.summary.contains("沒有導頻") || !mode.summary.contains(mode.modelName) {
                 problems.append("模式 \(item.id) 的說明是「\(mode.label)」「\(mode.menuDetail)」「\(mode.contentText)」「\(mode.summary)」")
             }
@@ -746,8 +734,8 @@ enum SelfTest {
             if five.modelName != fifteen.modelName || five.learnedValues != fifteen.learnedValues { problems.append("模式 5 和 15 用的不是同一個模型") }
             if five.frameSeconds >= fifteen.frameSeconds { problems.append("模式 5 沒有比模式 15 快") }
         }
-        let tailIDs = Array(Modes.menuOrder.map(\.id).suffix(6))
-        if tailIDs != [15, 4, 5, 6, 7, 2] { problems.append("選單最後六個是模式 \(tailIDs)，應該是 15、4、5、6、7、2") }
+        let tailIDs = Array(Modes.menuOrder.map(\.id).suffix(5))
+        if tailIDs != [15, 4, 5, 6, 7] { problems.append("選單最後五個是模式 \(tailIDs)，應該是 15、4、5、6、7") }
 
         // 連續發射中換模式：15（有導頻）→ 5 → 7，各兩幀，中間沒有空檔
         if problems.isEmpty, let picture = Demo.enlarge(image, to: large) {
@@ -1156,13 +1144,12 @@ enum SelfTest {
                 report("合併最近幾幀（\(mode.label)）", nil, "這個模式的模型沒有配合併用的權重")
                 continue
             }
-            let picture = Demo.enlarge(image, to: mode.pictureSize) ?? image
             let tx = CoreTransmitter()
             tx.setMode(mode.id)
             tx.setCallsign("n0call")
             var signal: [Float] = []
             for _ in 0..<6 {
-                guard let frame = tx.encode(rgb: picture) else {
+                guard let frame = tx.encode(rgb: image) else {
                     report("合併最近幾幀（\(mode.label)）", false, "編碼失敗")
                     return
                 }
@@ -1193,14 +1180,14 @@ enum SelfTest {
                 report("合併最近幾幀（\(mode.label)）", false, "收到 \(plain.count)／\(merged.count) 張，應該各 6 張")
                 continue
             }
-            let before = plain[3...].map { difference($0, picture) }.reduce(0, +) / 3
-            let after = merged[3...].map { difference($0, picture) }.reduce(0, +) / 3
+            let before = plain[3...].map { difference($0, image) }.reduce(0, +) / 3
+            let after = merged[3...].map { difference($0, image) }.reduce(0, +) / 3
             report("合併最近幾幀（\(mode.label)）", plain[0] == merged[0] && after < before,
                    String(format: "訊雜比 3 dB、同一張畫面：第 4–6 張和原圖平均差 %.1f／255，不合併是 %.1f", after, before))
             // app 接收用的接收機固定開著合併（設定裡已經沒有這個選項）：解出來的要和打開合併的一模一樣，而且和沒有合併的不同
             if !checkedAppReceiver {
                 checkedAppReceiver = true
-                let app = Demo.receive(audio, receiver: RadioEngine.makeReceiver(family: mode.receiveFamily)).flatMap(\.frames)
+                let app = Demo.receive(audio, receiver: RadioEngine.makeReceiver()).flatMap(\.frames)
                     .filter { $0.decoded && $0.modeID == mode.id }.compactMap(\.rgb)
                 report("合併最近幾幀：app 的接收機固定開著", app == merged && app != plain,
                        app == merged ? "\(mode.name) 的 6 張和打開合併的逐位元相同" : "和打開合併的結果不同")
@@ -1932,7 +1919,7 @@ enum SelfTest {
         }
         var problems: [String] = []
         let labels = AppModel.videoTimeline(for: frames, stampSNR: true).pictures.map { $0.label ?? "（沒有）" }
-        if labels != ["SNR 12.3 dB · 261130-7", "SNR −4.7 dB · 261130-8", "SNR 28.0 dB · 261130-2"] { problems.append("要印的字是 \(labels.joined(separator: "、"))") }
+        if labels != ["SNR 12.3 dB · 261129-1", "SNR −4.7 dB · 261128-1", "SNR 28.0 dB · 261122-3"] { problems.append("要印的字是 \(labels.joined(separator: "、"))") }
         if AppModel.videoTimeline(for: frames).pictures.contains(where: { $0.label != nil }) { problems.append("沒有要印的時候時間軸裡卻有字") }
 
         // 那一塊字佔的位置：在左上角、不大（蓋住的畫面不到 4%）
@@ -1975,20 +1962,15 @@ enum SelfTest {
             let rect = rects[index]
             let match = difference(stamped.corners[at], own, width: cornerWidth, in: rect)
             let unstamped = difference(stamped.corners[at], bare, width: cornerWidth, in: rect)
-            // 印上別張的訊雜比或別的模型名會是什麼樣子：在能區分兩份字樣的像素上核對實際 MP4
+            // 印上別張的訊雜比會是什麼樣子：兩塊字佔的範圍合起來比
             var confused = 255.0
             for other in 0..<3 where other != index {
                 guard let wrong = expected(labels[other]) else { continue }
-                var delta = 0, count = 0
-                for j in 0..<min(own.count, wrong.count, stamped.corners[at].count) {
-                    let o = Int(own[j]), w = Int(wrong[j]), s = Int(stamped.corners[at][j])
-                    if abs(o - w) < 32 { continue }
-                    delta += abs(s - w) - abs(s - o)
-                    count += 1
-                }
-                confused = min(confused, count > 0 ? Double(delta) / Double(count) : 0.0)
+                let both = rect.union(rects[other])
+                confused = min(confused, difference(stamped.corners[at], wrong, width: cornerWidth, in: both)
+                                   - difference(stamped.corners[at], own, width: cornerWidth, in: both))
             }
-            if match > 12 || unstamped < 20 || confused < 20 {
+            if match > 12 || unstamped < 20 || confused < 5 {
                 problems.append(String(format: "第 %d 張左上角不是「%@」（和預期的平均差 %.1f、和沒印字的差 %.1f、印成別張的話多差 %.1f）", index + 1, labels[index],
                                        match, unstamped, confused))
             }

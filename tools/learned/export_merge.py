@@ -40,7 +40,7 @@ import zlib
 import numpy as np
 import torch
 
-from export import STANDARD_PICTURE, read_picture, read_ppm, read_weights
+from export import read_ppm, read_weights
 from merge import STRUCTURE, Gate, fuse
 from model import JSCC, psnr_uint8, widths_of
 
@@ -108,7 +108,7 @@ if __name__ == "__main__":
     args = p.parse_args()
 
     model_state, model_latent, model_id, model_arch = read_weights(args.model)
-    ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    ckpt = torch.load(args.checkpoint, map_location="cpu")
     if ckpt.get("structure") != STRUCTURE:
         raise SystemExit("檢查點不是這個版本的閘（結構編號不符）")
     if ckpt["latent"] != model_latent or ckpt.get("model_id") != model_id:
@@ -129,21 +129,14 @@ if __name__ == "__main__":
         out_path, images = args.reference[0], args.reference[1:]
         if len(images) < 3:
             raise SystemExit("--reference 要給至少三張測試圖")
-        picture = read_picture(args.model)
-        times = picture[0] // STANDARD_PICTURE[0]
-        if (picture[0], picture[1]) != (STANDARD_PICTURE[0] * times, STANDARD_PICTURE[1] * times):
-            raise SystemExit("參考答案只做得出畫面是 96×72 整數倍的模型")
-        model = JSCC(model_latent, model_arch, widths_of(model_state), picture)
+        model = JSCC(model_latent, model_arch, widths_of(model_state))
         model.load_state_dict(model_state)
         model.eval()
         L = model.real_dims
         gen = torch.Generator().manual_seed(1)
         with torch.no_grad():
-            pictures = [
-                torch.from_numpy(np.ascontiguousarray(read_ppm(path).repeat(times, axis=0).repeat(times, axis=1))).permute(2, 0, 1)[None].float().div(255.0)
-                for path in images
-            ]
-            z = [model.encode(x) for x in pictures]                                    # 每張圖的通道值 [1,C,H,W]
+            pictures = [torch.from_numpy(read_ppm(path).copy()).permute(2, 0, 1)[None].float().div(255.0) for path in images]
+            z = [model.encode(x) for x in pictures]                                    # 每張圖的通道值 [1,C,9,12]
         a, b, c = 0, 1, 2
 
         def white(snr_db):
