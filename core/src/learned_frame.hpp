@@ -57,14 +57,14 @@ bool learned_model_fits(const Mode& mode, const LearnedCodec& codec);
 // 註冊時就把模型對到相容的模式；收到前導符號後直接按模式編號取用。
 class LearnedModels {
 public:
-    // 各模式分別登錄原版與已知的分頻權重。5、15 共用權重，空指標清除全部。
+    // 各模式分別登錄原版與 HQ 單組分頻權重。5、15 共用權重，空指標清除全部。
     void set(std::shared_ptr<const LearnedCodec> model);
     // 這個模式用的模型；沒有的話是空指標。
-    const LearnedCodec* find(const Mode& mode, int picture_groups = 0, bool finetuned = false) const;
+    const LearnedCodec* find(const Mode& mode, int picture_groups = 0) const;
 
 private:
     std::array<std::shared_ptr<const LearnedCodec>, kModeIdCount> by_mode_{};
-    std::array<std::shared_ptr<const LearnedCodec>, kModeIdCount> split_by_mode_{};
+    std::array<std::shared_ptr<const LearnedCodec>, kModeIdCount> single_by_mode_{};
 };
 
 // 單幀模式：畫面（mode.image_rgb_bytes() 個位元組）→ mode.data_cells() 個格點。HQ 由 TX 編碼一次再分組傳送。

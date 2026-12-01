@@ -67,16 +67,6 @@ inline std::string default_model_path(int mode_id, int groups = 0) {
     return name != nullptr ? model_file_path(name) : std::string();
 }
 
-inline std::string hf_split_finetuned_model_path(int mode_id) {
-    switch (mode_id) {
-        case 11: return model_file_path("261202-4");
-        case 12: return model_file_path("261202-5");
-        case 13: return model_file_path("261202-6");
-        case 14: return model_file_path("261202-7");
-        default: return {};
-    }
-}
-
 // 接收端合併最近幾幀用的權重檔（core/src/learned_merge.hpp），每個模式的模型各配一份；沒有的模式回傳空字串
 // （給 FM 用的模式 3–7 與 15 沒有）。
 inline std::string default_merge_path(int mode_id) {

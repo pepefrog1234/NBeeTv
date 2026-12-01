@@ -65,7 +65,7 @@ enum class VoiceLayout {
     narrow = NBTV_DUPLEX_NARROW,      // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
     overlay = NBTV_DUPLEX_OVERLAY,    // 短波疊加 RADE V1
     overlay_v2 = NBTV_DUPLEX_OVERLAY_V2,  // 短波疊加 RADE V2
-    hf_split_v2,                      // 模式 8–10 分頻，沿用窄版面的空中頻帶
+    hf_split_v2,                      // 短波模式 8–14 分頻，沿用窄版面的空中頻帶
 };
 /// 核心的 C API 用的版面代碼
 constexpr int duplex_code(VoiceLayout layout) {

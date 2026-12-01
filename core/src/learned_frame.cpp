@@ -173,22 +173,20 @@ bool learned_model_fits(const Mode& mode, const LearnedCodec& codec) {
 void LearnedModels::set(std::shared_ptr<const LearnedCodec> model) {
     if (model == nullptr) {
         by_mode_.fill(nullptr);
-        split_by_mode_.fill(nullptr);
+        single_by_mode_.fill(nullptr);
         return;
     }
     for (const Mode& mode : kModes) {
         if (!learned_model_fits(mode, *model)) continue;
-        const auto id = model->model_id();
-        const bool split = (mode.single_group_model_id && id == mode.single_group_model_id) ||
-                           (mode.finetuned_model_id && id == mode.finetuned_model_id);
-        auto& slots = split ? split_by_mode_ : by_mode_;
+        const bool single = mode.single_group_model_id && model->model_id() == mode.single_group_model_id;
+        auto& slots = single ? single_by_mode_ : by_mode_;
         slots[mode.id] = model;
     }
 }
 
-const LearnedCodec* LearnedModels::find(const Mode& mode, int picture_groups, bool finetuned) const {
+const LearnedCodec* LearnedModels::find(const Mode& mode, int picture_groups) const {
     if (mode.id < 0 || mode.id >= kModeIdCount) return nullptr;
-    if (finetuned || (mode.single_group_model_id && picture_groups == 1)) return split_by_mode_[mode.id].get();
+    if (mode.single_group_model_id && picture_groups == 1) return single_by_mode_[mode.id].get();
     return by_mode_[mode.id].get();
 }
 

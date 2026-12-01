@@ -86,9 +86,6 @@ int nbtv_mode_picture_samples(int mode_id, int hq_groups);
 
 /* ------------------------------------------------------------------ 模型 */
 
-/* 模式 11–14 的短波分頻微調模型 CRC32；其他模式為 0。 */
-uint32_t nbtv_mode_finetuned_model_id(int mode_id);
-
 #define NBTV_MODE8_SINGLE_MODEL_ID 0x45470107u  /* 261202-1，模式 8 單組分頻權重 */
 #define NBTV_MODE9_SINGLE_MODEL_ID 0x0CF4BF95u  /* 261202-2，模式 9 單組分頻權重 */
 #define NBTV_MODE10_SINGLE_MODEL_ID 0xE07E4DB5u /* 261202-3，模式 10 單組分頻權重 */
@@ -210,16 +207,12 @@ int nbtv_tx_set_mode8_groups(nbtv_tx *tx, int groups);
  * 預設為各模式原版的最多組數。單組需登錄該模式的單組權重。成功回傳 0，無效時回傳 -1。 */
 int nbtv_tx_set_picture_groups(nbtv_tx *tx, int mode_id, int groups);
 
-/* 模式 11–14 選原版（0，預設）或微調權重（1）。各模式獨立記憶，所選權重需另外登錄。
- * 成功回傳 0；空指標、不支援的模式或無效選項回傳 -1。 */
-int nbtv_tx_set_finetuned_model(nbtv_tx *tx, int mode_id, int enabled);
-
 /* 呼號會先經過 nbtv_callsign_normalize。 */
 void nbtv_tx_set_callsign(nbtv_tx *tx, const char *callsign);
 
 /*
  * 可登錄多份模型。HQ 各模式的單組與多組各自保留，encode 依 nbtv_tx_set_picture_groups 選擇。
- * 模式 11–14 的原版與微調權重分別保留。其他相容權重仍依實數個數、寬度與畫面大小取代同用途的模型。
+ * 其他相容權重仍依實數個數、寬度與畫面大小取代同用途的模型。
  * model 是 NULL 表示全部拿掉。某個模式沒有模型時，那個模式編不出幀。
  */
 void nbtv_tx_set_model(nbtv_tx *tx, const nbtv_model *model);
@@ -310,8 +303,7 @@ void nbtv_rx_reset(nbtv_rx *rx);
 int nbtv_rx_set_mode_family(nbtv_rx *rx, int family);
 
 /*
- * 和發射機一樣可設定多份模型。HQ 的單組與原版，以及模式 11–14 的微調與原版，由標頭選擇。
- * 11–14 登錄微調權重後，只交出標頭辨認成功的畫面。只登錄原版時保留無標頭解碼。
+ * 和發射機一樣可設定多份模型。HQ 的單組與原版由標頭選擇；其餘單幀模式保留無標頭解碼與跨幀合併。
  * model 是 NULL 表示全部拿掉。某個模式沒有模型、或對方用的是另一份權重時，
  * 那個模式的幀照樣會回報（呼號、訊雜比都有），但沒有畫面：decoded = 0、model_missing = 1。
  */

@@ -454,10 +454,4 @@
 "更新包的 Apple 簽章無效，或簽署團隊與官方版本不符。" = "La firma de Apple no es válida o el equipo firmante no coincide con el de la versión oficial.";
 "無法解開更新包。請重新下載。" = "No se pudo extraer la actualización. Vuelve a descargarla.";
 "無法建立可啟動的舊版備份，更新已停止。" = "No se pudo guardar una copia ejecutable de la app actual. Se ha detenido la actualización.";
-"影像模型" = "Modelo de imagen";
-"原版" = "Original";
-"微調版" = "Ajustado";
-"選擇此模式的發射模型。接收端依標頭自動辨認。" = "Seleccione el modelo de transmisión para este modo. El receptor lo identifica en la cabecera de la trama.";
-"可跨幀合併" = "Admite combinación de tramas";
-"逐幀解碼" = "Decodificación por trama";
 "無法準備影片的音軌" = "No se pudo preparar la pista de audio del vídeo";

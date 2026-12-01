@@ -206,38 +206,62 @@ final class RadioEngine {
     }
 
     /// 「同時送語音」開著時：同一段音訊也交給收合成訊號的那個接收機，語音那一路解出來排到喇叭。
-    private func processVoice(_ samples: [Float], layout: VoiceLayout) {
+    private func processVoice(_ samples: [Float], layout: VoiceLayout, plainDecoded: Bool) {
+        var duplexStatus = nbtv_rx_status()
+        var lastDuplexFrame: DecodedFrame?
         if !layout.isOverlay {
             duplexReceiver.push(samples)
-            let status = duplexReceiver.status()
-            if status.synced != 0 {
-                // 對方是和語音一起送的：同步、模式、進度看這個接收機的；輸入音量還是看整段音訊的
-                let level = pending.inputLevelDb
-                pending.take(status)
-                pending.offsetHz /= layout.slowFactor
-                pending.inputLevelDb = level
-            }
+            duplexStatus = duplexReceiver.status()
             while var frame = duplexReceiver.pollFrame() {
                 frame.airtimeFactor = layout.slowFactor
+                frame.offsetHz /= layout.slowFactor
+                lastDuplexFrame = frame
                 DebugTap.log("接收（和語音一起送的）：收到一幀，模式 \(frame.modeID)，\(frame.decoded ? "解碼成功" : "沒有畫面")，序號 \(frame.sequence)")
                 record(frame, withSpeech: true)
             }
         }
-        guard let voiceReceiver else { return }
-        // Physical input normally arrives every 20 ms. Use the same timing for queued
-        // input and fast WAV replays, including periods with no decoded speech.
-        let quantum = NBTV.sampleRate / 50
-        if samples.count <= quantum {
-            receiveSpeech(voiceReceiver, samples, end: inputSamples, layout: layout)
-        } else {
-            for i in stride(from: 0, to: samples.count, by: quantum) {
-                let end = min(i + quantum, samples.count)
-                receiveSpeech(voiceReceiver, Array(samples[i..<end]), end: inputSamples - samples.count + end, layout: layout)
+        var voiceSynced = false
+        var everVoiceSynced = voiceReceiver?.status.synced ?? false
+        if let voiceReceiver {
+            // Physical input normally arrives every 20 ms. Use the same timing for queued
+            // input and fast WAV replays, including periods with no decoded speech.
+            let quantum = NBTV.sampleRate / 50
+            if samples.count <= quantum {
+                receiveSpeech(voiceReceiver, samples, end: inputSamples, layout: layout)
+                everVoiceSynced = everVoiceSynced || voiceReceiver.status.synced
+            } else {
+                for i in stride(from: 0, to: samples.count, by: quantum) {
+                    let end = min(i + quantum, samples.count)
+                    receiveSpeech(voiceReceiver, Array(samples[i..<end]), end: inputSamples - samples.count + end, layout: layout)
+                    everVoiceSynced = everVoiceSynced || voiceReceiver.status.synced
+                }
+            }
+            let voice = voiceReceiver.status
+            voiceSynced = voice.synced
+            pending.voiceSynced = voice.synced
+            pending.voiceSnrDb = voice.snrDb
+        }
+        if !layout.isOverlay {
+            if !plainDecoded, everVoiceSynced || lastDuplexFrame?.decoded == true {
+                receiver.reset()
+            }
+            if duplexStatus.synced != 0 {
+                // 對方是和語音一起送的：同步、模式、進度看這個接收機的；輸入音量還是看整段音訊的
+                let level = pending.inputLevelDb
+                pending.take(duplexStatus)
+                pending.offsetHz /= layout.slowFactor
+                pending.inputLevelDb = level
+            } else if !plainDecoded, lastDuplexFrame != nil || everVoiceSynced || voiceSynced {
+                // 分頻剛交出畫面或語音通道已鎖定時，抑制原速接收機對複合波形的假同步與假頻偏。
+                pending.synced = false
+                pending.modeID = lastDuplexFrame?.modeID ?? -1
+                pending.snrValid = lastDuplexFrame != nil
+                pending.snrDb = lastDuplexFrame?.snrDb ?? 0
+                pending.offsetHz = lastDuplexFrame?.offsetHz ?? 0
+                pending.symbolsDone = 0
+                pending.symbolsTotal = 0
             }
         }
-        let voice = voiceReceiver.status
-        pending.voiceSynced = voice.synced
-        pending.voiceSnrDb = voice.snrDb
     }
 
     private func receiveSpeech(_ voiceReceiver: VoiceReceiver, _ block: [Float], end: Int, layout: VoiceLayout) {
@@ -275,11 +299,13 @@ final class RadioEngine {
         receiver.push(samples)
         spectrum.push(samples)
         pending.take(receiver.status())
+        var plainDecoded = false
         while let frame = receiver.pollFrame() {
+            plainDecoded = plainDecoded || frame.decoded
             DebugTap.log("接收：收到一幀，模式 \(frame.modeID)，\(frame.decoded ? "解碼成功" : (frame.modelMissing ? "模型不符，沒有畫面" : "沒解出來"))，標頭\(frame.headerOK ? "正確" : "錯誤")，序號 \(frame.sequence)")
             record(frame, withSpeech: voiceLayout?.isOverlay == true)
         }
-        if let voiceLayout { processVoice(samples, layout: voiceLayout) }
+        if let voiceLayout { processVoice(samples, layout: voiceLayout, plainDecoded: plainDecoded) }
         if pending.synced != tapSynced {
             tapSynced = pending.synced
             DebugTap.log(tapSynced ? String(format: "接收：同步到模式 %d，頻偏 %+.1f Hz，輸入 %.1f dB", pending.modeID, pending.offsetHz, pending.inputLevelDb)

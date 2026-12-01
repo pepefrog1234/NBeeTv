@@ -78,8 +78,7 @@ enum LearnedModel {
     /// 模式 5 和 15 共用第五份（同一個模型，只是模式 5 的幀沒有導頻）；接著兩份是模式 6、7 用的（23、36 個通道）。
     /// 模式 8–10 另有短波分頻單組用的權重。
     static let singleGroupNames = [8: "261202-1", 9: "261202-2", 10: "261202-3"]
-    static let finetunedNames = [11: "261202-4", 12: "261202-5", 13: "261202-6", 14: "261202-7"]
-    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261201-3", "261201-2", "261201-1"] + singleGroupNames.values.sorted() + finetunedNames.values.sorted()
+    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261201-3", "261201-2", "261201-1"] + singleGroupNames.values.sorted()
 
     /// 載入成功的模型與它的名稱。找不到或損壞的那一份不在裡面：對應的模式不會列在選單裡，收到那種幀也不會有畫面。
     static let loaded: [(name: String, handle: OpaquePointer)] = resourceNames.compactMap { name in
@@ -91,14 +90,13 @@ enum LearnedModel {
     static let handles: [OpaquePointer] = loaded.map(\.handle)
 
     static let namesByID = Dictionary(uniqueKeysWithValues: loaded.map { (nbtv_model_id($0.handle), $0.name) })
-    static let regularModels = loaded.filter { !finetunedNames.values.contains($0.name) }
 
-    static func find(modeID: Int, singleGroup: Bool = false, finetuned: Bool = false) -> (name: String, handle: OpaquePointer)? {
-        if singleGroup || finetuned {
-            let name = singleGroup ? singleGroupNames[modeID] : finetunedNames[modeID]
+    static func find(modeID: Int, singleGroup: Bool = false) -> (name: String, handle: OpaquePointer)? {
+        if singleGroup {
+            let name = singleGroupNames[modeID]
             return loaded.first { $0.name == name && nbtv_model_supports_mode($0.handle, Int32(modeID)) != 0 }
         }
-        return regularModels.first {
+        return loaded.first {
             $0.name != singleGroupNames[modeID] && nbtv_model_supports_mode($0.handle, Int32(modeID)) != 0
         }
     }
@@ -228,19 +226,18 @@ struct ModeInfo: Identifiable, Hashable {
     /// 「類神經網路」或「大型網路」；大畫面的模式是畫面的大小「192×144」
     var contentText: String { largePicture ? pictureSize.text : largeModel ? L("大型網路") : L("類神經網路") }
 
-    func transmitModelName(voice: VoiceLayout?, singleGroup: Bool, finetuned: Bool = false) -> String {
+    func transmitModelName(voice: VoiceLayout?, singleGroup: Bool) -> String {
         guard voice == .hfSplitV2 else { return modelName }
         if singleGroup, let name = LearnedModel.singleGroupNames[id] { return name }
-        if finetuned, let name = LearnedModel.finetunedNames[id] { return name }
         return modelName
     }
 
     /// 右側欄模式鈕下面的說明
     var summary: String { summary(groups: 11) }
-    func summary(groups: Int, voice: VoiceLayout? = nil, singleGroup: Bool = false, finetuned: Bool = false) -> String {
+    func summary(groups: Int, voice: VoiceLayout? = nil, singleGroup: Bool = false) -> String {
         let duration = secondsText(groups: groups, voice: voice, singleGroup: singleGroup)
-        if voice == .hfSplitV2, (progressive && singleGroup || LearnedModel.finetunedNames[id] != nil) {
-            let name = transmitModelName(voice: voice, singleGroup: singleGroup, finetuned: finetuned)
+        if voice == .hfSplitV2, progressive, singleGroup {
+            let name = transmitModelName(voice: voice, singleGroup: singleGroup)
             return L("每張 %@ · %@ · 模型 %@", duration, pictureSize.text, name)
         }
         let text = id == 9 ? L("每張固定 %@ · %@，分四組逐步接收", duration, pictureSize.text)
@@ -305,7 +302,7 @@ struct DecodedFrame {
     let callsign: String
     let sequence: Int
     let snrDb: Double
-    let offsetHz: Double
+    var offsetHz: Double
     var hqGroups = 0
     var hqReceived = 0
     var hqIdentity: HQIdentity? = nil
@@ -321,13 +318,12 @@ struct DecodedFrame {
 final class CoreReceiver {
     private let handle: OpaquePointer
     private let frame: UnsafeMutablePointer<nbtv_rx_frame>
-    private var receivesFinetunedModels = false
 
     init(sampleRate: Int = NBTV.sampleRate) {
         guard let h = nbtv_rx_create(Int32(sampleRate)), let f = nbtv_shim_frame_alloc() else { fatalError("無法建立接收機") }
         handle = h
         frame = f
-        for model in LearnedModel.regularModels { nbtv_rx_set_model(handle, model.handle) }
+        for model in LearnedModel.handles { nbtv_rx_set_model(handle, model) }
         for merge in MergeWeights.handles { nbtv_rx_set_merge(handle, merge) }
     }
 
@@ -343,16 +339,7 @@ final class CoreReceiver {
     /// nil 關掉。切換時接收機回到初始狀態。
     @discardableResult
     func setDuplex(_ layout: VoiceLayout?) -> Bool {
-        guard nbtv_rx_set_duplex(handle, layout?.code ?? NBTV_DUPLEX_OFF) == 0 else { return false }
-        let needsFinetuned = layout == .hfSplitV2
-        if receivesFinetunedModels != needsFinetuned {
-            // 保留一般接收只有一種權重時，標頭漏解仍能顯示畫面的行為。
-            nbtv_rx_set_model(handle, nil)
-            let models = needsFinetuned ? LearnedModel.loaded : LearnedModel.regularModels
-            for model in models { nbtv_rx_set_model(handle, model.handle) }
-            receivesFinetunedModels = needsFinetuned
-        }
-        return true
+        nbtv_rx_set_duplex(handle, layout?.code ?? NBTV_DUPLEX_OFF) == 0
     }
 
     /// 要不要把最近幾幀合起來解（預設不要）。只對有配合併用權重的模型有作用；重設不會改變這個設定。
@@ -426,11 +413,6 @@ final class CoreTransmitter {
 
     @discardableResult
     func setPictureGroups(modeID: Int, groups: Int) -> Bool { nbtv_tx_set_picture_groups(handle, Int32(modeID), Int32(groups)) == 0 }
-
-    @discardableResult
-    func setFinetunedModel(modeID: Int, enabled: Bool) -> Bool {
-        nbtv_tx_set_finetuned_model(handle, Int32(modeID), enabled ? 1 : 0) == 0
-    }
 
     func setCallsign(_ callsign: String) { nbtv_tx_set_callsign(handle, callsign) }
     /// 一幀最多有幾個取樣（語音＋畫面打開時，實際的個數可能少幾個）

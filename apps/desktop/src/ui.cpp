@@ -1068,7 +1068,8 @@ void UI::draw_side_panel(const Rect& rect) {
     // 先把會折行的兩段字準備好：它們有多高，決定預覽可以多大
     const ModeInfo* mode = busy ? app_.tx_mode() : modes::find(settings.tx_mode_id);
     const std::string mode_label = mode != nullptr ? mode->label() : L("沒有可以用的模式");
-    const bool hf_split = mode && mode->progressive() && app_.voice_on() && settings.voice_layout == VoiceLayout::hf_split_v2;
+    const bool hf_split = mode && !mode->fm() && app_.voice_on() && settings.voice_layout == VoiceLayout::hf_split_v2;
+    const bool hf_split_hq = hf_split && mode->progressive();
     const bool split_tx = hf_split && app_.voice_with_transmit();
     const double slow = split_tx ? voice::slow_factor(settings.voice_layout) : 1.0;
     const int groups = settings.picture_groups(settings.tx_mode_id, split_tx);
@@ -1106,9 +1107,9 @@ void UI::draw_side_panel(const Rect& rect) {
         } else if (app_.voice_rx_synced) {
             voice_note = app_.voice_rx_snr_db ? LF("收到語音 · 訊雜比 %@", {App::snr_text(*app_.voice_rx_snr_db)}) : L("收到語音");
         } else if (!voice::supports(chosen, settings.voice_layout)) {
-            if (settings.voice_layout == VoiceLayout::hf_split_v2) voice_note = L("短波分頻 V2 僅適用於模式 8–10，這次只送畫面");
-            else if (chosen && chosen->progressive()) voice_note = L("此模式請選短波分頻 V2 或疊加版面");
-            else voice_note = voice::is_overlay(settings.voice_layout) ? L("FM 請選標準或窄版面") : L("短波請選疊加 V1 或疊加 V2");
+            if (settings.voice_layout == VoiceLayout::hf_split_v2) voice_note = L("短波分頻 V2 僅適用於模式 8–14，這次只送畫面");
+            else if (chosen && !chosen->fm()) voice_note = L("此模式請選短波分頻 V2 或疊加版面");
+            else voice_note = L("FM 請選標準或窄版面");
         } else if (const auto problem = app_.video_voice_problem()) {
             voice_note = *problem;
         } else if (settings.voice_layout == VoiceLayout::hf_split_v2) {
@@ -1131,7 +1132,7 @@ void UI::draw_side_panel(const Rect& rect) {
     const float voice_h = voice_row ? S(10) + S(30) + voice_input_h + (voice_note.empty() ? 0 : S(4) + voice_note_h) : 0;
     // 底下那一塊（輸出音量、發射鈕、說明）與預覽以外的每一列加起來要多高
     const float bottom_block = S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
-    const bool adjustable_groups = (mode && mode->id == 10) || hf_split;
+    const bool adjustable_groups = (mode && mode->id == 10) || hf_split_hq;
     const float mode_h = S(24) + scope_extra + S(40) + (adjustable_groups ? S(32) : 0) + summary_h + voice_h + S(14);
     const float source_h = std::max(S(1), rect.h - bottom_block - mode_h);
     const float source_controls_h = S(18 + 24 + 40 + 40 + 8 + 26 + 38 + 42 + 14) + (is_video || is_images ? S(34) : 0);
@@ -1370,23 +1371,23 @@ void UI::draw_side_panel(const Rect& rect) {
             L("以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。"));
     y += S(40);
     if (adjustable_groups) {
-        const auto group_text = [hf_split](int n) { return hf_split ? (n == 1 ? L("單組（微調）") : LF("%d 組（原版）", {n})) : std::to_string(n); };
+        const auto group_text = [hf_split_hq](int n) { return hf_split_hq ? (n == 1 ? L("單組（微調）") : LF("%d 組（原版）", {n})) : std::to_string(n); };
         const int first_multi = mode->id == 8 ? 2 : 4;
         const int last_multi = mode->id == 10 ? 11 : first_multi;
-        const float selector_width = hf_split ? std::max(text_width(regular_, 12, group_text(1)), text_width(regular_, 12, group_text(last_multi))) + S(40) : S(66);
+        const float selector_width = hf_split_hq ? std::max(text_width(regular_, 12, group_text(1)), text_width(regular_, 12, group_text(last_multi))) + S(40) : S(66);
         const Rect selector{left + width - selector_width, y, selector_width, S(26)};
-        const int selected = settings.picture_groups(mode->id, hf_split);
+        const int selected = settings.picture_groups(mode->id, hf_split_hq);
         text(dl, regular_, 12, left, y + S(5), kSecondary, L("每張組數"));
         if (popup_button("##hqgroups", selector, group_text(selected), !busy))
             ImGui::OpenPopup("##hqgroupmenu");
-        if (hf_split) tooltip(L("選擇發射組數。接收時會自動辨認組數和模型。"));
+        if (hf_split_hq) tooltip(L("選擇發射組數。接收時會自動辨認組數和模型。"));
         ImGui::SetNextWindowPos(ImVec2(selector.x, selector.bottom() + S(2)));
         if (ImGui::BeginPopup("##hqgroupmenu")) {
             close_popup_on_escape();
-            for (int count = hf_split ? 1 : first_multi; count <= last_multi; ++count) {
+            for (int count = hf_split_hq ? 1 : first_multi; count <= last_multi; ++count) {
                 if (count > 1 && count < first_multi) continue;
                 if (ImGui::Selectable(group_text(count).c_str(), count == selected, 0, ImVec2(selector_width - S(12), 0))) {
-                    settings.set_picture_groups(mode->id, hf_split, count);
+                    settings.set_picture_groups(mode->id, hf_split_hq, count);
                     settings.save();
                 }
                 const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -1414,7 +1415,7 @@ void UI::draw_side_panel(const Rect& rect) {
         ImGui::EndDisabled();
         tooltip(L("發射時將所選語音來源與畫面一起送。接收時播放對方的語音。"));
         if (popup_button("##voicelayout", layout_rect, voice::layout_title(settings.voice_layout), !busy && settings.voice_enabled)) ImGui::OpenPopup("##voicelayoutmenu");
-        tooltip(L("模式 8–10 可選短波分頻 V2，語音與畫面分開傳送。短波疊加 V1、V2 以原速傳送畫面。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"));
+        tooltip(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送。短波疊加 V1、V2 以原速傳送畫面。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"));
         ImGui::SetNextWindowPos(ImVec2(layout_rect.x, layout_rect.bottom() + S(4)));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(6), S(6)));
         ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, S(8));
@@ -1587,7 +1588,7 @@ void UI::draw_mode_menu() {
                 if (selected) icon(dl, Icon::check, row.x + S(10), row.y + (row.h - S(14)) / 2, S(14), S(14), kRx, 2.0f);
                 const float ty = row.y + (row.h - S(16)) / 2;
                 text(dl, bold_, 13, col_name, ty, kText, mode.name());
-                const bool split = mode.progressive() && app_.voice_on() && app_.settings.voice_layout == VoiceLayout::hf_split_v2 && !app_.video_voice_problem();
+                const bool split = !mode.fm() && app_.voice_on() && app_.settings.voice_layout == VoiceLayout::hf_split_v2 && !app_.video_voice_problem();
                 const std::string seconds = mode.seconds_text(app_.settings.picture_groups(mode.id, split), split ? voice::slow_factor(VoiceLayout::hf_split_v2) : 1.0);
                 const std::string content = mode.content_text();
                 const float seconds_x = col_time - text_width(mono_, 13, seconds);

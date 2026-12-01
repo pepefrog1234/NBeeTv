@@ -50,6 +50,3 @@
 "正在下載並驗證更新…" = "Descargando y verificando la actualización…";
 "新版未能啟動，將繼續使用原本的版本。" = "No se pudo iniciar la actualización. Se volverá a abrir la versión anterior.";
 "需要系統工具 %@ 才能更新。安裝後請再檢查一次。" = "Se necesita la herramienta de sistema %@ para actualizar. Instálala y vuelve a comprobarlo.";
-"模式 8–10 可選短波分頻 V2，語音與畫面分開傳送。短波疊加 V1、V2 以原速傳送畫面。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。" = "En los modos 8–10, Separada HF V2 transmite voz e imagen en bandas distintas. Superpuesta V1 y V2 transmiten imágenes a la velocidad original. En FM, Estándar y Estrecha multiplican el tiempo por imagen por 1,5 y 1,8, respectivamente.";
-"短波分頻 V2 僅適用於模式 8–10，這次只送畫面" = "Separada HF V2 requiere el modo 8, 9 o 10. Solo se transmitirá la imagen.";
-"短波請選疊加 V1 或疊加 V2" = "En HF, elija Superpuesta V1 o Superpuesta V2.";

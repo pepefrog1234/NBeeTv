@@ -184,11 +184,6 @@ const char* nbtv_version_string(void) {
 
 /* ---- 模式 ---- */
 
-uint32_t nbtv_mode_finetuned_model_id(int mode_id) {
-    const Mode* mode = nbtv::find_mode(mode_id);
-    return mode ? mode->finetuned_model_id : 0;
-}
-
 int nbtv_mode_picture_samples(int mode_id, int hq_groups) {
     const Mode* mode = nbtv::find_mode(mode_id);
     if (mode == nullptr || (mode_id == nbtv::kHqMode.id && !mode->accepts_hq_groups(hq_groups))) return 0;
@@ -319,11 +314,6 @@ int nbtv_tx_set_picture_groups(nbtv_tx* tx, int mode_id, int groups) {
 
 void nbtv_tx_set_callsign(nbtv_tx* tx, const char* callsign) {
     if (tx != nullptr) tx->tx.set_callsign(nbtv::normalize_callsign(callsign != nullptr ? callsign : ""));
-}
-
-int nbtv_tx_set_finetuned_model(nbtv_tx* tx, int mode_id, int enabled) {
-    if (!tx || (enabled != 0 && enabled != 1)) return -1;
-    return tx->tx.set_finetuned_model(mode_id, enabled != 0) ? 0 : -1;
 }
 
 void nbtv_tx_set_model(nbtv_tx* tx, const nbtv_model* model) {

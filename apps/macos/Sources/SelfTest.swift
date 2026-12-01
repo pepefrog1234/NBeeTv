@@ -219,16 +219,8 @@ enum SelfTest {
                 singles.append(String(format: "模式 %d 單組：%@、%08X", mode, single.name, crc))
             }
         }
-        var tuned: [String] = []
-        for (id, crc) in [(11, UInt32(0x296FF90F)), (12, 0x16D88867), (13, 0xD2D84E86), (14, 0xD3EDEE74)] {
-            if let model = LearnedModel.find(modeID: id, finetuned: true), nbtv_model_id(model.handle) == crc,
-               !MergeWeights.covers(modelID: crc) {
-                used.insert(model.name)
-                tuned.append(String(format: "模式 %d 分頻微調：%@、%08X", id, model.name, crc))
-            }
-        }
-        report("各模式的模型", used == Set(LearnedModel.resourceNames) && singles.count == 3 && tuned.count == 4,
-               (models + singles + tuned).joined(separator: "；"))
+        report("各模式的模型", used == Set(LearnedModel.resourceNames) && singles.count == 3,
+               (models + singles).joined(separator: "；"))
         guard !Modes.all.isEmpty else {
             print("[selftest] 1 項失敗")
             return 1
@@ -278,11 +270,8 @@ enum SelfTest {
         run("voice") { testVoice(rocket) }
         run("voice-hf-v2") { testVoice(rocket, modeID: 10) }
         run("split-preferences") { testSplitPreferences() }
-        for modeID in 8...10 {
+        for modeID in 8...14 {
             run("voice-hf-split\(modeID)") { testVoice(rocket, modeID: modeID, split: true, simulateHF: arguments.contains("--hf-channel")) }
-        }
-        for modeID in 11...14 {
-            run("voice-hf-finetuned\(modeID)") { testVoice(rocket, modeID: modeID, split: true, simulateHF: arguments.contains("--hf-channel")) }
         }
         run("movie-audio") { testMovieAudio(rocket, layout: .overlayV2) }
         run("movie-audio-v1") { testMovieAudio(rocket, layout: .overlay) }
@@ -3402,14 +3391,12 @@ enum SelfTest {
         defer { store.removePersistentDomain(forName: suite) }
         store.set(1, forKey: "hfSplitGroups")
         let settings = AppSettings(store: store)
-        var ok = settings.hfSplitSingleModes == [8] && settings.hfSplitFinetunedModes.isEmpty
-        settings.hfSplitFinetunedModes = [11, 14]
+        var ok = settings.hfSplitSingleModes == [8]
         settings.hfSplitSingleModes.insert(9)
         settings.hfSplitSingleModes.remove(8)
         settings.hqGroups = 6
         let restored = AppSettings(store: store)
         ok = ok && restored.hfSplitSingleModes == [9] && restored.hqGroups == 6
-        ok = ok && restored.hfSplitFinetunedModes == [11, 14]
         for (id, original) in [(8, 2), (9, 4), (10, 6)] {
             guard let mode = Modes.find(id) else { return report(name, false, "缺少模式 \(id)") }
             for layout: VoiceLayout? in [nil, .overlayV2, .hfSplitV2] {
@@ -3421,14 +3408,12 @@ enum SelfTest {
             }
         }
         for id in 11...14 {
-            guard let mode = Modes.find(id), let tuned = LearnedModel.finetunedNames[id] else { return report(name, false, "缺少模式 \(id) 的模型") }
+            guard let mode = Modes.find(id) else { return report(name, false, "缺少模式 \(id) 的模型") }
             for layout: VoiceLayout? in [nil, .overlayV2, .hfSplitV2] {
-                let expected = layout == .hfSplitV2 ? tuned : mode.modelName
-                ok = ok && mode.transmitModelName(voice: layout, singleGroup: false, finetuned: true) == expected
-                    && mode.transmitModelName(voice: layout, singleGroup: false, finetuned: false) == mode.modelName
+                ok = ok && mode.transmitModelName(voice: layout, singleGroup: false) == mode.modelName
             }
         }
-        report(name, ok, "模式 8 舊設定、8–10 組數、11–14 原版與微調選擇及離開分頻後使用的模型")
+        report(name, ok, "模式 8 舊設定、8–10 組數選擇與 11–14 原版模型")
     }
 
     /// 同時送語音（app 裡有語音的編解碼器時）。用的是 app 真正的狀態物件，音訊輸出、麥克風、喇叭都換成模擬的：
@@ -3490,9 +3475,11 @@ enum SelfTest {
             _ = sent.take()
             _ = ptt.take()
             let speech = speechLike(seconds: split && modeID == 10 ? 58 : hfV2 ? 34 : 30)
+            let withVoice = model.voiceWithTransmit
             model.startTransmit()
-            let prefixCount = interruptVoice ? NBTV.sampleRate : 0
+            var prefixCount = 0
             if interruptVoice {
+                prefixCount = NBTV.sampleRate
                 if Demo.wait(timeout: 10, until: { model.voiceTxOn }) {
                     // 一秒夠兩種版面開始播，也放得進兩秒的輸出佇列。等播放端遇到缺音，再啟動麥克風計時器。
                     model.debugSpeak(Array(speech.prefix(prefixCount)))
@@ -3502,6 +3489,9 @@ enum SelfTest {
                 } else {
                     problems.append("\(label)：語音發射沒有啟動")
                 }
+            } else if withVoice, Demo.wait(timeout: 10, until: { model.voiceTxOn }) {
+                prefixCount = NBTV.sampleRate / 4
+                model.debugSpeak(Array(speech.prefix(prefixCount)))
             }
             var spoken = prefixCount
             let began = DispatchTime.now().uptimeNanoseconds
@@ -3609,122 +3599,113 @@ enum SelfTest {
             settings.loopImages = false
             guard model.openImages([folder]) == pictures.count, Demo.wait(timeout: 10, until: { model.canTransmit }),
                   model.voiceWithTransmit, layout.supports(mode) else { return report(name, false, "無法開始分頻發射") }
-
-            var captured: [(name: String, id: UInt32, signal: [Float])] = []
-            for tuned in [false, true] {
-                if tuned { settings.hfSplitFinetunedModes.insert(modeID) }
-                guard let weights = LearnedModel.find(modeID: modeID, finetuned: tuned) else {
-                    return report(name, false, "缺少模式 \(modeID) 原版或微調模型")
-                }
-                model.selectImage(0)
-                let previewTx = CoreTransmitter()
-                guard previewTx.setMode(modeID), previewTx.setFinetunedModel(modeID: modeID, enabled: tuned) else {
-                    return report(name, false, "無法選擇預覽的模型")
-                }
-                let expectedPreviews = pictures.compactMap { previewTx.encode(rgb: $0)?.preview }
-                var previews: [Data] = []
-                let subscription = model.$txPreview.compactMap { bytes(of: $0) }.sink { previews.append($0) }
-                let signal = transmit(weights.name, frames: pictures.count) + Demo.silence(seconds: 0.5)
-                subscription.cancel()
-                if previews != expectedPreviews || previews.count != pictures.count { problems.append("\(weights.name)：發射預覽與這份模型的參考畫面不符") }
-                if model.txFramesSent != pictures.count || Int((model.txFrameProgress * rate).rounded()) != pictureSamples {
-                    problems.append("\(weights.name)：每張取樣數或送圖數不符")
-                }
-                captured.append((weights.name, nbtv_model_id(weights.handle), signal))
+            guard let weights = LearnedModel.find(modeID: modeID) else {
+                return report(name, false, "缺少模式 \(modeID) 的模型")
+            }
+            let modelID = nbtv_model_id(weights.handle)
+            model.selectImage(0)
+            let previewTx = CoreTransmitter()
+            guard previewTx.setMode(modeID) else {
+                return report(name, false, "無法選擇預覽的模型")
+            }
+            let expectedPreviews = pictures.compactMap { previewTx.encode(rgb: $0)?.preview }
+            var previews: [Data] = []
+            let subscription = model.$txPreview.compactMap { bytes(of: $0) }.sink { previews.append($0) }
+            let signal = transmit(weights.name, frames: pictures.count) + Demo.silence(seconds: 0.5)
+            subscription.cancel()
+            if previews != expectedPreviews || previews.count != pictures.count { problems.append("\(weights.name)：發射預覽與這份模型的參考畫面不符") }
+            if model.txFramesSent != pictures.count || Int((model.txFrameProgress * rate).rounded()) != pictureSamples {
+                problems.append("\(weights.name)：每張取樣數或送圖數不符")
             }
             let speaker = SampleCollector()
             model.debugStartReceiving { speaker.append($0) }
-            for (i, test) in captured.enumerated() {
-                // 收原版時讓本站選微調發射，反之亦然；同一個接收機必須自己依標頭辨認。
-                if i == 1 { settings.hfSplitFinetunedModes.remove(modeID) }
-                let before = model.history.count
-                let synced = replay(test.signal)
-                let frames = Array(model.history.prefix(model.history.count - before).reversed())
-                let order = frames.compactMap { frame -> Int? in
-                    guard let rgb = bytes(of: frame.image) else { return nil }
-                    return pictures.indices.min { difference(rgb, pictures[$0]) < difference(rgb, pictures[$1]) }
+            let before = model.history.count
+            let synced = replay(signal)
+            let frames = Array(model.history.prefix(model.history.count - before).reversed())
+            let order = frames.compactMap { frame -> Int? in
+                guard let rgb = bytes(of: frame.image) else { return nil }
+                return pictures.indices.min { difference(rgb, pictures[$0]) < difference(rgb, pictures[$1]) }
+            }
+            if order != Array(pictures.indices) || !frames.allSatisfy({
+                $0.modeID == modeID && $0.callsign == settings.callsign && $0.decodedModelID == modelID
+                    && $0.modelName == weights.name && Int(($0.pictureSeconds * rate).rounded()) == pictureSamples
+            }) { problems.append("\(weights.name)：收到 \(frames.count) 張，順序 \(order)，實際模型 \(frames.map(\.modelName))") }
+            let heard = listen(signal, layout: layout)
+            let seconds = Double(heard?.heard.count ?? 0) / rate
+            if !synced || heard?.oversEnded != 1 || seconds < 1 || Demo.power(speaker.take()) <= 1e-7 {
+                problems.append("\(weights.name)：語音同步、喇叭或結束標記不符")
+            }
+            details.append(String(format: "%@ 收到 %d 張、每張 %.3f 秒、語音 %.2f 秒", weights.name, frames.count, pictureSeconds, seconds))
+            if modeID == 14, frames.count == 3 {
+                // 手選不相鄰的兩張，影片應只保留這兩張對應的語音。
+                let clips = [frames[0], frames[2]]
+                let url = folder.appendingPathComponent("received-voice.mp4")
+                var exported: Result<SequenceVideo.Summary, Error>?
+                model.exportSequence(clips, to: url, manualSelection: true) { exported = $0 }
+                guard Demo.wait(timeout: 45, until: { exported != nil }), case .success? = exported,
+                      let video = readVideo(url), let audio = readExportedAudio(url) else {
+                    return report(name, false, "收到語音的兩張圖無法匯出或讀回 MP4：\(String(describing: exported))")
                 }
-                if order != Array(pictures.indices) || !frames.allSatisfy({
-                    $0.modeID == modeID && $0.callsign == settings.callsign && $0.decodedModelID == test.id
-                        && $0.modelName == test.name && Int(($0.pictureSeconds * rate).rounded()) == pictureSamples
-                }) { problems.append("\(test.name)：收到 \(frames.count) 張，順序 \(order)，實際模型 \(frames.map(\.modelName))") }
-                let heard = listen(test.signal, layout: layout)
-                let seconds = Double(heard?.heard.count ?? 0) / rate
-                if !synced || heard?.oversEnded != 1 || seconds < 1 || Demo.power(speaker.take()) <= 1e-7 {
-                    problems.append("\(test.name)：語音同步、喇叭或結束標記不符")
+                // 逐段比對有損 AAC 解碼後的波形。兩段共用一個編碼器延遲，跳過接縫與起訖的填充。
+                let sampleRate = ReceivedSpeechWindow.sampleRate
+                let count = Int((pictureSeconds * Double(sampleRate)).rounded())
+                let secondStart = Int(((pictureSeconds * Double(SequenceVideo.frameRate)).rounded() * Double(sampleRate) / Double(SequenceVideo.frameRate)).rounded())
+                let sourcePCM = frames.compactMap { try? $0.receivedSpeech?.samples(in: 0..<count) }
+                guard sourcePCM.count == 3 else { return report(name, false, "收到的圖片缺少對應的 RADE 語音") }
+                func correlation(_ ref: [Int16], at start: Int) -> Double {
+                    var dot = 0.0, a2 = 0.0, b2 = 0.0
+                    for i in stride(from: sampleRate / 6, to: ref.count - sampleRate / 6, by: 8) {
+                        guard audio.pcm.indices.contains(start + i) else { return 0 }
+                        let a = Double(ref[i]), b = Double(audio.pcm[start + i])
+                        dot += a * b; a2 += a * a; b2 += b * b
+                    }
+                    return a2 * b2 > 0 ? dot / sqrt(a2 * b2) : 0
                 }
-                details.append(String(format: "%@ 收到 %d 張、每張 %.3f 秒、語音 %.2f 秒", test.name, frames.count, pictureSeconds, seconds))
-                if modeID == 14, i == 1, frames.count == 3 {
-                    // 手選不相鄰的兩張，影片應只保留這兩張對應的語音。
-                    let clips = [frames[0], frames[2]]
-                    let url = folder.appendingPathComponent("received-voice.mp4")
-                    var exported: Result<SequenceVideo.Summary, Error>?
-                    model.exportSequence(clips, to: url, manualSelection: true) { exported = $0 }
-                    guard Demo.wait(timeout: 45, until: { exported != nil }), case .success? = exported,
-                          let video = readVideo(url), let audio = readExportedAudio(url) else {
-                        return report(name, false, "收到語音的兩張圖無法匯出或讀回 MP4：\(String(describing: exported))")
-                    }
-                    // 逐段比對有損 AAC 解碼後的波形。兩段共用一個編碼器延遲，跳過接縫與起訖的填充。
-                    let sampleRate = ReceivedSpeechWindow.sampleRate
-                    let count = Int((pictureSeconds * Double(sampleRate)).rounded())
-                    let secondStart = Int(((pictureSeconds * Double(SequenceVideo.frameRate)).rounded() * Double(sampleRate) / Double(SequenceVideo.frameRate)).rounded())
-                    let sourcePCM = frames.compactMap { try? $0.receivedSpeech?.samples(in: 0..<count) }
-                    guard sourcePCM.count == 3 else { return report(name, false, "收到的圖片缺少對應的 RADE 語音") }
-                    func correlation(_ ref: [Int16], at start: Int) -> Double {
-                        var dot = 0.0, a2 = 0.0, b2 = 0.0
-                        for i in stride(from: sampleRate / 6, to: ref.count - sampleRate / 6, by: 8) {
-                            guard audio.pcm.indices.contains(start + i) else { return 0 }
-                            let a = Double(ref[i]), b = Double(audio.pcm[start + i])
-                            dot += a * b; a2 += a * a; b2 += b * b
-                        }
-                        return a2 * b2 > 0 ? dot / sqrt(a2 * b2) : 0
-                    }
-                    var bestLag = 0, best = -1.0
-                    for lag in -(sampleRate / 8)...(sampleRate / 8) {
-                        let r = correlation(sourcePCM[0], at: lag)
-                        if r > best { best = r; bestLag = lag }
-                    }
-                    let kept = correlation(sourcePCM[2], at: secondStart + bestLag)
-                    let skipped = correlation(sourcePCM[1], at: secondStart + bestLag)
-                    if best < 0.70 || kept < 0.70 || kept < skipped + 0.15 {
-                        problems.append(String(format: "匯出語音和第1、3張的波形相關為 %.3f、%.3f；與跳過的第2張為 %.3f（位移 %d 個取樣）",
-                                               best, kept, skipped, bestLag))
-                    }
-                    if let directory = ProcessInfo.processInfo.environment["NBTV_SELFTEST_EXPORT_DIR"] {
-                        do {
-                            let target = URL(fileURLWithPath: directory, isDirectory: true)
-                            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-                            let stem = "mode14-RX-\(UUID().uuidString)"
-                            try FileManager.default.copyItem(at: url, to: target.appendingPathComponent(stem + ".mp4"))
-                            print("[selftest] 收到語音的 MP4：\(target.appendingPathComponent(stem + ".mp4").path)")
-                        } catch { problems.append("保存 MP4 測試樣本失敗：\(error.localizedDescription)") }
-                    }
-                    if video.codec != "avc1" || audio.codec != kAudioFormatMPEG4AAC || audio.power < 1e-7
-                        || abs(video.seconds - 2 * pictureSeconds) > 0.12 || abs(audio.seconds - video.seconds) > 0.12 {
-                        problems.append(String(format: "MP4 讀回視訊 %@ %.3f 秒；音訊格式 %@、%.3f 秒、平均功率 %.6f",
-                                               video.codec, video.seconds, String(describing: audio.codec), audio.seconds, audio.power))
-                    } else {
-                        details.append(String(format: "手選第 1、3 張匯出 H.264／AAC，影像 %.3f 秒、語音 %.3f 秒，兩段與所收語音相關 %.3f／%.3f", video.seconds, audio.seconds, best, kept))
-                    }
+                var bestLag = 0, best = -1.0
+                for lag in -(sampleRate / 8)...(sampleRate / 8) {
+                    let r = correlation(sourcePCM[0], at: lag)
+                    if r > best { best = r; bestLag = lag }
+                }
+                let kept = correlation(sourcePCM[2], at: secondStart + bestLag)
+                let skipped = correlation(sourcePCM[1], at: secondStart + bestLag)
+                if best < 0.70 || kept < 0.70 || kept < skipped + 0.15 {
+                    problems.append(String(format: "匯出語音和第1、3張的波形相關為 %.3f、%.3f；與跳過的第2張為 %.3f（位移 %d 個取樣）",
+                                           best, kept, skipped, bestLag))
+                }
+                if let directory = ProcessInfo.processInfo.environment["NBTV_SELFTEST_EXPORT_DIR"] {
+                    do {
+                        let target = URL(fileURLWithPath: directory, isDirectory: true)
+                        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                        let stem = "mode14-RX-\(UUID().uuidString)"
+                        try FileManager.default.copyItem(at: url, to: target.appendingPathComponent(stem + ".mp4"))
+                        print("[selftest] 收到語音的 MP4：\(target.appendingPathComponent(stem + ".mp4").path)")
+                    } catch { problems.append("保存 MP4 測試樣本失敗：\(error.localizedDescription)") }
+                }
+                if video.codec != "avc1" || audio.codec != kAudioFormatMPEG4AAC || audio.power < 1e-7
+                    || abs(video.seconds - 2 * pictureSeconds) > 0.12 || abs(audio.seconds - video.seconds) > 0.12 {
+                    problems.append(String(format: "MP4 讀回視訊 %@ %.3f 秒；音訊格式 %@、%.3f 秒、平均功率 %.6f",
+                                           video.codec, video.seconds, String(describing: audio.codec), audio.seconds, audio.power))
+                } else {
+                    details.append(String(format: "手選第 1、3 張匯出 H.264／AAC，影像 %.3f 秒、語音 %.3f 秒，兩段與所收語音相關 %.3f／%.3f", video.seconds, audio.seconds, best, kept))
                 }
             }
             report(name, problems.isEmpty, (details + problems).joined(separator: "；"))
-            if simulateHF, let test = captured.last {
+            if simulateHF {
                 var spec = Demo.HfChannelSpec.mpp(snrDb: 16)
                 spec.offsetHz = -8
                 spec.passbandHighHz = 2700
                 spec.seed = 20261202
-                let active = test.signal.dropFirst(NBTV.sampleRate).prefix(2 * NBTV.sampleRate)
-                let faded = Demo.hfChannel(test.signal, signalPower: Demo.power(Array(active)), spec: spec)
+                let active = signal.dropFirst(NBTV.sampleRate).prefix(2 * NBTV.sampleRate)
+                let faded = Demo.hfChannel(signal, signalPower: Demo.power(Array(active)), spec: spec)
                 model.debugStartReceiving { speaker.append($0) }
                 let before = model.history.count
                 let synced = replay(faded)
                 let frames = model.history.prefix(model.history.count - before)
                 let valid = frames.filter { $0.callsign == settings.callsign }
-                let ok = !valid.isEmpty && valid.allSatisfy { $0.modeID == modeID && $0.decodedModelID == test.id }
+                let ok = !valid.isEmpty && valid.allSatisfy { $0.modeID == modeID && $0.decodedModelID == modelID }
                     && synced && Demo.power(speaker.take()) > 1e-7
-                report("模式 \(modeID) 分頻短波通道模擬（\(test.name)）", ok,
-                       "2 ms／1 Hz、16 dB、−8 Hz、300–2700 Hz，\(pictures.count) 張中收到 \(valid.count) 張有呼號的微調畫面")
+                report("模式 \(modeID) 分頻短波通道模擬（\(weights.name)）", ok,
+                       "2 ms／1 Hz、16 dB、−8 Hz、300–2700 Hz，\(pictures.count) 張中收到 \(valid.count) 張畫面")
             }
             return
         }
@@ -3752,7 +3733,18 @@ enum SelfTest {
             }
             let voice = listen(signal, layout: layout)
             let heard = Double(voice?.heard.count ?? 0) / rate
-            if voice?.everSynced != true || voice?.oversEnded != 1 || heard < expectedSeconds - 3 {
+            let markerOK: Bool
+            if split {
+                markerOK = voice?.oversEnded == 1
+            } else if let sender = VoiceSender(layout: layout, modeID: modeID) {
+                let gain = settings.outputGain
+                let marker = sender.finish().map { $0 * gain }
+                markerOK = (voice?.oversEnded ?? 0) >= 1
+                    && nbtv_selftest_has_one_v2_marker(signal, signal.count, marker, marker.count) != 0
+            } else {
+                markerOK = false
+            }
+            if voice?.everSynced != true || !markerOK || heard < expectedSeconds - 3 {
                 problems.append("V2 語音解出 \(heard) 秒，收到 \(voice?.oversEnded ?? 0) 次結束標記")
             }
             if split {

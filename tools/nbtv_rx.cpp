@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
             "                   （沒有給的話每個模式都用 models/ 裡的，找不到就不解那個模式的畫面）\n"
             "  --merge          解每一幀之前把前面幾幀收到的值合進來：畫面沒變的地方比較清楚，訊號弱時差別最大。\n"
             "                   用的是 models/ 裡各個模型配的權重；沒有配的模式照原來的方式解\n"
-            "  --hf-split-v2   讀取 nbtv-duplex demux --layout narrow 分出的畫面 WAV，搜尋短波 8–14，依標頭選原版或微調模型\n"
+            "  --hf-split-v2   讀取 nbtv-duplex demux --layout narrow 分出的畫面 WAV，搜尋短波 8–14（模式 8–10 依標頭選單組或原版）\n"
             "  --band-shift Hz  這段錄音在別處被整段往下移過這麼多 Hz（以 12 kHz 取樣為準；語音與畫面共用 FM 語音通道時\n"
             "                   由 nbtv-duplex 分出來的畫面訊號，它會印出該給多少）。短波分頻預設選用窄版面位移，其他預設為 0\n"
             "  --trace          印出同步與解碼的過程\n"
@@ -110,10 +110,7 @@ int main(int argc, char** argv) {
         else if (required || !bytes.empty()) std::fprintf(stderr, "%s：%s\n", path.c_str(), error.c_str());
         return loaded || !required;
     };
-    for (const Mode& m : kModes) {
-        load_model(default_model_path(m.id), false);
-        if (split && m.finetuned_model_id) load_model(hf_split_finetuned_model_path(m.id), false);
-    }
+    for (const Mode& m : kModes) load_model(default_model_path(m.id), false);
     for (int id : {8, 9, 10}) load_model(default_model_path(id, 1), false);
     if (args.has("model") && !load_model(args.str("model", ""), true)) return 1;
     if (args.has("merge")) {

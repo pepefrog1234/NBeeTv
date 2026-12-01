@@ -31,7 +31,6 @@ struct Mode {
     // 估通道與取樣時脈的漂移，每個符號的雜訊改聽頻帶上方沒用到的頻率（receiver.cpp 的 process_frame_free）。
     // 這種幀不能有頻偏（FM 解調出來的音訊沒有），也禁不起一幀之內就變的通道，所以不適合短波。
     bool scattered_pilots = true;
-    std::uint32_t finetuned_model_id = 0;     // 模式 11–14 的短波分頻微調權重，空中使用原有單幀格式
     int groups = 1;          // 一張畫面有幾組；每幀傳一組，通道順序與編碼器輸出相同
     int clean_channels = 0;  // 各組前面幾個通道優先使用頻帶兩端的資料格
 
@@ -94,17 +93,17 @@ struct Mode {
 // 編號只能是 0..15（S1 只有 16 條序列），11–15 用掉了，所以用前面空著的；這幾個編號草案裡原來的模式早就移除了。
 // 乘數取約 0.31·N、與 N 互質的數（模式 14 的 N = 935 = 5·11·17；模式 6 的 N = 5145 = 3·5·7³，模式 7 的 N = 7987 = 7²·163；
 // 模式 3 的 N = 1078 = 2·7²·11，模式 4 的 N = 1715 = 5·7³）。
-inline constexpr Mode kHqMode{10, 100, 1255, 85536, 32, 288, 216, true, 0, 11, 2, 0, kMode10SingleModelId, 8};
+inline constexpr Mode kHqMode{10, 100, 1255, 85536, 32, 288, 216, true, 11, 2, 0, kMode10SingleModelId, 8};
 // 十秒短波：4 × 2.48 秒的空中幀，最後再送 80 ms 靜音。標頭與每組前 2 個通道放在頻帶兩端。
-inline constexpr Mode kHq10sMode{9, 91, 1147, 27216, 32, 288, 216, true, 0, 4, 2, 960, kMode9SingleModelId, 1};
+inline constexpr Mode kHq10sMode{9, 91, 1147, 27216, 32, 288, 216, true, 4, 2, 960, kMode9SingleModelId, 1};
 // 五秒級短波高畫質：2 × 2.72 秒的空中幀（共 5.44 秒），192×144、每組 18 個通道；標頭與每組前 5 個通道放在頻帶兩端。
-inline constexpr Mode kHq5sMode{8, 100, 1255, 15552, 32, 192, 144, true, 0, 2, 5, 0, kMode8SingleModelId, 1};
+inline constexpr Mode kHq5sMode{8, 100, 1255, 15552, 32, 192, 144, true, 2, 5, 0, kMode8SingleModelId, 1};
 inline constexpr std::array<Mode, 13> kModes{{
-    // id  酬載符號  乘數  實數個數  模型寬度  畫面寬  畫面高  散佈導頻  分頻微調權重 CRC32
-    {11, 100, 1255, 7776, 32, 96, 72, true, 0x296FF90Fu},
-    {12, 37, 464, 2592, 32, 96, 72, true, 0x16D88867u},
-    {13, 100, 1255, 7776, 64, 96, 72, true, 0xD2D84E86u},
-    {14, 23, 291, 1512, 64, 96, 72, true, 0xD3EDEE74u},
+    // id  酬載符號  乘數  實數個數  模型寬度  畫面寬  畫面高
+    {11, 100, 1255, 7776, 32, 96, 72},
+    {12, 37, 464, 2592, 32, 96, 72},
+    {13, 100, 1255, 7776, 64, 96, 72},
+    {14, 23, 291, 1512, 64, 96, 72},
     {15, 100, 1255, 7776, 32, 192, 144},
     {5, 83, 1255, 7776, 32, 192, 144, false},
     {6, 105, 1594, 9936, 32, 192, 144, false},

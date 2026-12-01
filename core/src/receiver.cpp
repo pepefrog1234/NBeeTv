@@ -1932,24 +1932,9 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
     const int groups = l.header_ok ? hq_group_count(mode, l.header) :
                        (hq_.mode_id() == mode.id ? hq_.group_count(mode) : 0);
     const LearnedCodec* model = models_.find(mode, groups);
-    // 11–14 的兩份權重有相同的網路形狀，靠已通過 CRC 的標頭標記選模。
-    // 只登錄原版時沿用原有的無標頭解碼；允許兩種權重的接收端不猜模型，也不把未辨認的幀混入合併歷史。
-    if (mode.finetuned_model_id) {
-        if (const auto* tuned = models_.find(mode, 0, true)) {
-            if (!l.header_ok) {
-                earlier_.clear();
-                return;
-            }
-            if (learned_model_matches(l, *tuned)) {
-                // 自訂的原版權重可能與微調權重的 8-bit 標記相同。
-                model = model && learned_model_matches(l, *model) ? nullptr : tuned;
-            }
-        }
-    }
     const bool valid_group = mode.groups == 1 || !l.header_ok || groups > 0;
     const bool usable = valid_group && model != nullptr && learned_model_matches(l, *model);
     frame.model_missing = whole && !usable;
-    if (!usable && mode.finetuned_model_id) earlier_.clear();
     if (mode.groups > 1) {
         earlier_.clear();
         frame.hq_groups = l.header_ok ? groups : 0;

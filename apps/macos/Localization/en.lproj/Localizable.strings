@@ -454,10 +454,4 @@
 "更新包的 Apple 簽章無效，或簽署團隊與官方版本不符。" = "The Apple signature is invalid or the signer does not match the official release team.";
 "無法解開更新包。請重新下載。" = "Could not unpack the update. Download it again.";
 "無法建立可啟動的舊版備份，更新已停止。" = "Could not back up the current app for relaunch. The update has stopped.";
-"影像模型" = "Picture model";
-"原版" = "Original";
-"微調版" = "Fine-tuned";
-"選擇此模式的發射模型。接收端依標頭自動辨認。" = "Choose the transmit model for this mode. The receiver identifies it from the frame header.";
-"可跨幀合併" = "Frame merging available";
-"逐幀解碼" = "Single-frame decoding";
 "無法準備影片的音軌" = "Unable to prepare the video’s audio track";

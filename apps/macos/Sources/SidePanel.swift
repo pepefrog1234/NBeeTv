@@ -290,8 +290,7 @@ struct SidePanel: View {
             .accessibilityLabel(L("選擇收發模式：%@", label))
             .popover(isPresented: Binding(get: { model.showModeMenu }, set: { model.showModeMenu = $0 }), arrowEdge: .leading) {
                 ModeMenuView(selectedID: model.settings.txModeID, standalone: false, hqGroups: model.settings.hqGroups,
-                             voiceLayout: model.requestedTransmitVoiceLayout, hfSplitSingleModes: model.settings.hfSplitSingleModes,
-                             hfSplitFinetunedModes: model.settings.hfSplitFinetunedModes) { id in
+                             voiceLayout: model.requestedTransmitVoiceLayout, hfSplitSingleModes: model.settings.hfSplitSingleModes) { id in
                     model.settings.txModeID = id
                     model.showModeMenu = false
                 }
@@ -312,8 +311,7 @@ struct SidePanel: View {
                 Text(L("發射中不能更換模式；來源可以隨時切換，下一張生效"))
             } else if let mode = panelMode {
                 Text(mode.summary(groups: model.settings.hqGroups, voice: model.displayedTransmitVoiceLayout,
-                                  singleGroup: model.settings.hfSplitSingleModes.contains(mode.id),
-                                  finetuned: model.settings.hfSplitFinetunedModes.contains(mode.id)))
+                                  singleGroup: model.settings.hfSplitSingleModes.contains(mode.id)))
             }
             if let family = panelMode?.receiveFamily {
                 let benchmark = L("以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。")
@@ -383,24 +381,6 @@ struct SidePanel: View {
                         .accessibilityLabel(L("每張組數"))
                         .accessibilityValue(splitGroupsTitle(current))
                         .help(L("選擇發射組數。接收時會自動辨認組數和模型。"))
-                    }
-                } else if settings.voiceLayout == .hfSplitV2, LearnedModel.finetunedNames[settings.txModeID] != nil {
-                    let modeID = settings.txModeID
-                    let tuned = settings.hfSplitFinetunedModes.contains(modeID)
-                    HStack(spacing: 8) {
-                        Text(L("影像模型")).font(Theme.ui(12))
-                        Spacer(minLength: 0)
-                        Button {
-                            showPopupMenu([
-                                PopupItem(title: L("原版"), selected: !tuned) { settings.hfSplitFinetunedModes.remove(modeID) },
-                                PopupItem(title: L("微調版"), selected: tuned) { settings.hfSplitFinetunedModes.insert(modeID) }
-                            ])
-                        } label: { PopupButtonLabel(title: tuned ? L("微調版") : L("原版")).fixedSize() }
-                        .buttonStyle(.plain)
-                        .disabled(!idle)
-                        .accessibilityLabel(L("影像模型"))
-                        .accessibilityValue(tuned ? L("微調版") : L("原版"))
-                        .help(L("選擇此模式的發射模型。接收端依標頭自動辨認。"))
                     }
                 }
                 HStack(spacing: 8) {

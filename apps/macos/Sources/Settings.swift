@@ -30,9 +30,6 @@ final class AppSettings: ObservableObject {
     @Published var hfSplitSingleModes: Set<Int> {
         didSet { store?.set(hfSplitSingleModes.sorted(), forKey: "hfSplitSingleModes") }
     }
-    @Published var hfSplitFinetunedModes: Set<Int> {
-        didSet { store?.set(hfSplitFinetunedModes.sorted(), forKey: "hfSplitFinetunedModes") }
-    }
     @Published var sourceKind: SourceKind { didSet { store?.set(sourceKind.rawValue, forKey: "sourceKind") } }
     @Published var scaleMode: ScaleMode { didSet { store?.set(scaleMode.rawValue, forKey: "scaleMode") } }
     @Published var cameraID: String { didSet { store?.set(cameraID, forKey: "cameraID") } }
@@ -92,8 +89,6 @@ final class AppSettings: ObservableObject {
         } else {
             hfSplitSingleModes = store?.integer(forKey: "hfSplitGroups") == 1 ? [8] : []
         }
-        let finetuned = store?.array(forKey: "hfSplitFinetunedModes") as? [Int] ?? []
-        hfSplitFinetunedModes = Set(finetuned).intersection(LearnedModel.finetunedNames.keys)
         sourceKind = SourceKind(rawValue: store?.string(forKey: "sourceKind") ?? "") ?? .camera
         scaleMode = ScaleMode(rawValue: store?.string(forKey: "scaleMode") ?? "") ?? .fill
         cameraID = store?.string(forKey: "cameraID") ?? ""

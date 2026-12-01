@@ -115,7 +115,7 @@ std::string ModeInfo::model_name_for_groups(int groups) const {
 
 std::string ModeInfo::seconds_text(int groups, double slow) const {
     const double seconds = picture_seconds(groups) * slow;
-    if (progressive() && slow != 1.0) return LF("%.3f 秒", {seconds});
+    if (!fm() && slow != 1.0) return LF("%.3f 秒", {seconds});
     return LF("%.2f 秒", {seconds});
 }
 
@@ -125,11 +125,11 @@ std::string ModeInfo::summary(int groups, double slow) const {
     if (progressive() && groups == 1) return LF("每張 %@ · %@ · 模型 %@", {seconds_text(groups, slow), picture.text(), model_name_for_groups(groups)});
     const std::string text = id == 9 ? LF("每張固定 %@ · %@，分四組逐步接收", {seconds_text(groups, slow), picture.text()})
                              : progressive() ? LF("每張 %@ · %@，每收到一組就更新畫面", {seconds_text(groups, slow), picture.text()})
-                             : large_picture() && pilot_free() ? LF("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text(), picture.text()})
-                             : pilot_free()                  ? LF("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text()})
-                             : large_picture()               ? LF("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", {seconds_text(), picture.text()})
-                             : large_model                   ? LF("每張 %@ · 大型的類神經網路編碼，實驗中", {seconds_text()})
-                                                             : LF("每張 %@ · 類神經網路編碼，實驗中", {seconds_text()});
+                             : large_picture() && pilot_free() ? LF("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text(groups, slow), picture.text()})
+                             : pilot_free()                  ? LF("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text(groups, slow)})
+                             : large_picture()               ? LF("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", {seconds_text(groups, slow), picture.text()})
+                             : large_model                   ? LF("每張 %@ · 大型的類神經網路編碼，實驗中", {seconds_text(groups, slow)})
+                                                             : LF("每張 %@ · 類神經網路編碼，實驗中", {seconds_text(groups, slow)});
     const auto used_model = model_name_for_groups(groups);
     return used_model.empty() ? text : text + LF(" · 模型 %@", {used_model});
 }

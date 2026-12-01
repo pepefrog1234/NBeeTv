@@ -466,7 +466,7 @@ void test_loopback(Check& c) {
     c.expect((kernel == "avx2" || kernel == "neon4x4" || kernel == "generic") && nbtv_inference_threads() >= 1, "推論的設定讀不到");
     c.info(std::string("推論：") + kernel + "，最多 " + std::to_string(nbtv_inference_threads()) + " 條執行緒");
     for (const ModeInfo& mode : modes::menu_order()) {
-        c.expect(voice::supports(&mode, VoiceLayout::hf_split_v2) == mode.progressive(), "短波分頻 V2 適用模式 8–10");
+        c.expect(voice::supports(&mode, VoiceLayout::hf_split_v2) == !mode.fm(), "短波分頻 V2 適用短波模式 8–14");
         // 畫面的大小跟著模式：測試圖是 96×72，畫面比較大的模式每個像素重複放大
         const Picture coffee = picture_or_gray("coffee", mode.picture);
         CoreTransmitter tx;
@@ -3121,6 +3121,10 @@ void test_ui_render(Check& c, const std::string& work) {
                             c.expect(side.click("##hqgroups") && side.click("##hqgroups/" + std::to_string(multi)) && images->settings.picture_groups(id, true) == multi,
                                      where + "：可切回原版多組");
                         }
+                        images->choose_mode(14);
+                        side.frames(2);
+                        c.expect(images->voice_with_transmit() && !side.ui().rect_of("##hqgroups"),
+                                 where + "：模式 14 在短波分頻 V2 下直接發射且不顯示 HQ 組數");
                         images->settings.voice_enabled = original_voice;
                         images->settings.voice_layout = original_layout;
                         images->choose_mode(original_mode);
@@ -3784,15 +3788,25 @@ void test_voice(Check& c) {
     const auto transmit = [&](int frames, bool interrupt_voice = false, double stall = 0) {
         rig.sink->drain();
         rig.ptt->take();
+        const bool with_voice = rig.app->voice_with_transmit();
         rig.app->start_transmit();
         std::size_t prefix = 0;
         if (interrupt_voice) {
             const bool started = rig.wait(10, [&] { return rig.app->voice_tx_on; });
             c.expect(started, "模擬缺音：語音發射沒有啟動");
             if (started) {
+                voice_seen = true;
                 prefix = kSampleRate;
                 rig.app->debug_speak(std::vector<float>(speech.begin(), speech.begin() + kSampleRate));
                 c.expect(rig.wait(10, [&] { return rig.app->debug_voice_starved(); }), "模擬缺音：第一段語音送完後，輸出沒有播到缺音");
+            }
+        } else if (with_voice) {
+            const bool started = rig.wait(10, [&] { return rig.app->voice_tx_on; });
+            c.expect(started, "語音發射沒有啟動");
+            if (started) {
+                voice_seen = true;
+                prefix = kSampleRate / 4;
+                rig.app->debug_speak(std::vector<float>(speech.begin(), speech.begin() + static_cast<std::ptrdiff_t>(prefix)));
             }
         }
         std::atomic<bool> talking{true};
@@ -3938,7 +3952,7 @@ void test_voice(Check& c) {
             rig.wait(5, [&] { return rig.app->debug_receive_backlog() < 0.001; });
             demo::spin(rig.app.get(), 0.1);   // 狀態是攢一小段時間才交給介面的
             app_heard = app_heard || rig.app->voice_rx_synced;
-            if (rig.app->synced && rig.app->rx_mode_id >= 8 && rig.app->rx_mode_id <= 10 && rig.app->offset_hz) last_hq_offset = rig.app->offset_hz;
+            if (rig.app->synced && rig.app->rx_mode_id >= 8 && rig.app->rx_mode_id <= 14 && rig.app->offset_hz) last_hq_offset = rig.app->offset_hz;
         }
     };
     feed(together);
@@ -4118,10 +4132,10 @@ void test_voice(Check& c) {
     }
     // 9. 短波 V2 的兩種版面，走 App 的發射、接收與喇叭，檢查整張圖片在空中的時間。
     struct HqCase { int mode, groups; bool split; };
-    for (const auto [id, groups, split] : {HqCase{10, 4, false}, {8, 1, true}, {8, 2, true}, {9, 1, true}, {10, 1, true}}) {
+    for (const auto [id, groups, split] : {HqCase{10, 4, false}, {8, 1, true}, {8, 2, true}, {9, 1, true}, {10, 1, true}, {14, 1, true}}) {
         const auto layout = split ? VoiceLayout::hf_split_v2 : VoiceLayout::overlay_v2;
         const ModeInfo* hf = modes::find(id);
-        if (!hf) return c.expect(false, "欠缺短波 HQ 模型");
+        if (!hf) return c.expect(false, "欠缺短波模型");
         const auto label = hf->name() + " " + voice::layout_title(layout);
         rig.app->settings.voice_layout = layout;
         rig.app->choose_mode(hf->id);
@@ -4137,17 +4151,27 @@ void test_voice(Check& c) {
         const double expected_seconds = hf->picture_seconds(groups) * (split ? 1.8 : 1.0);
         c.expect(std::fabs(seconds - expected_seconds) < 0.1, label + " 每張圖片實際送出 " + number(seconds) + " 秒");
         const auto heard = listen(audio, layout);
-        c.expect(heard.ever_synced && heard.overs == 1 && demo::power(heard.speech) > 1e-7, label + " 應能同步、合成語音並解出一次結束標記");
+        bool marker_ok = heard.overs == 1;
+        if (!split) {
+            const auto reference = VoiceSender::create(layout, hf->id, VoiceSource::microphone);
+            std::vector<float> marker = reference ? reference->finish() : std::vector<float>{};
+            const float gain = rig.app->settings.output_gain();
+            for (float& s : marker) s *= gain;
+            marker_ok = heard.overs >= 1 && has_one_terminal_v2_marker(audio, marker);
+        }
+        c.expect(heard.ever_synced && marker_ok && demo::power(heard.speech) > 1e-7, label + " 應能同步、合成語音並解出一次結束標記");
         const std::size_t before_hq = rig.app->history.size();
-        if (split) rig.app->settings.set_picture_groups(id, true, groups == 1 ? rig.app->settings.picture_groups(id, false) : 1);  // RX 依空中標頭選模型
+        if (split && hf->progressive()) {
+            rig.app->settings.set_picture_groups(id, true, groups == 1 ? rig.app->settings.picture_groups(id, false) : 1);  // RX 依空中標頭選模型
+        }
         speaker->take();
         rig.app->debug_begin_receiving();
         app_heard = false;
-        if (split && id == 8) {
-            rig.app->choose_mode(11);
+        if (split && id == 8 && modes::find(15) != nullptr) {
+            rig.app->choose_mode(15);
             feed(audio);
-            c.expect(!app_heard && rig.app->history.size() == before_hq, "切到模式 11 應停止解短波分頻");
-            rig.app->choose_mode(9);  // 三個 HQ 模式共用分頻接收範圍
+            c.expect(!app_heard && rig.app->history.size() == before_hq, "切到 FM 模式 15 應停止解短波分頻");
+            rig.app->choose_mode(11);  // 短波 8–14 共用分頻接收範圍
         }
         last_hq_offset.reset();
         feed(split ? demo::radio_channel(audio, demo::power(audio), std::nullopt, 12.0) : audio);
@@ -4155,13 +4179,16 @@ void test_voice(Check& c) {
         feed(demo::silence(2));
         rig.app->debug_stop_receiving();
         c.expect(app_heard && demo::power(speaker->take()) > 1e-7, label + " 應收到語音並播出");
-        c.expect(rig.app->history.size() == before_hq + static_cast<std::size_t>(sent_hq), label + " 的漸進圖片應在接收紀錄中每張只留一筆");
+        c.expect(rig.app->history.size() == before_hq + static_cast<std::size_t>(sent_hq), label + " 的圖片應在接收紀錄中每張只留一筆");
         if (rig.app->history.size() > before_hq) {
             const auto& received = rig.app->history.front();
-            c.expect(received.mode_id == hf->id && received.hq_received == groups && received.callsign == "BX4ACP", label + " 應收齊各組並解出呼號");
-            c.expect(received.hq_groups == groups && App::frame_stamp(received).find(hf->model_name_for_groups(groups)) != std::string::npos,
-                     label + " 接收紀錄應顯示實際發送組數與模型");
-            c.expect(std::abs(App::video_timeline({received}).last_hold - expected_seconds) < 1e-6, label + " 匯出影片時長應符合空中時長");
+            const int expected_hq = hf->progressive() ? groups : 0;
+            c.expect(received.mode_id == hf->id && received.hq_received == expected_hq && received.callsign == "BX4ACP", label + " 應收齊畫面並解出呼號");
+            if (hf->progressive()) {
+                c.expect(received.hq_groups == groups && App::frame_stamp(received).find(hf->model_name_for_groups(groups)) != std::string::npos,
+                         label + " 接收紀錄應顯示實際發送組數與模型");
+            }
+            c.expect(std::abs(App::video_timeline({received}).last_hold - std::max(1.0, expected_seconds)) < 1e-6, label + " 匯出影片時長應符合空中時長");
         }
         c.info(label + "：每張 " + number(seconds) + " 秒，語音解出 " + number(heard.speech.size() / double(kSampleRate), 1) +
                " 秒、結束標記 " + std::to_string(heard.overs) + " 次");

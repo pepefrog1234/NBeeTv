@@ -249,18 +249,52 @@ struct App::Engine {
         rx_pending.snr_db = status.snr_db;
         rx_pending.offset_hz = status.freq_offset_hz;
         rx_pending.input_level_db = status.input_level_db;
-        bool decoded = false;
+        bool plain_decoded = false;
         while (std::optional<DecodedFrame> frame = receiver.poll_frame()) {
-            decoded = decoded || frame->decoded;
+            plain_decoded = plain_decoded || frame->decoded;
             rx_pending.frames.push_back(std::move(*frame));
         }
+        bool decoded = plain_decoded;
+        nbtv_rx_status other{};
+        std::optional<DecodedFrame> last_duplex_frame;
+        const double time_factor = split_picture && voice_layout ? voice::slow_factor(*voice_layout) : 1.0;
         if (split_picture) {
             // 同一段音訊也交給收合成訊號的那個接收機
             duplex_receiver.push(samples.data(), static_cast<int>(samples.size()));
-            const nbtv_rx_status other = duplex_receiver.status();
-            const bool hf_split = voice_layout == VoiceLayout::hf_split_v2;
-            const double time_factor = hf_split ? voice::slow_factor(*voice_layout) : 1.0;
-            if (other.synced != 0 && (!hf_split || (other.mode_id >= 8 && other.mode_id <= 10))) {
+            other = duplex_receiver.status();
+            while (std::optional<DecodedFrame> frame = duplex_receiver.poll_frame()) {
+                frame->air_time_factor = time_factor;
+                frame->offset_hz /= time_factor;
+                last_duplex_frame = *frame;
+                decoded = decoded || frame->decoded;
+                rx_pending.frames.push_back(std::move(*frame));
+            }
+        }
+        bool ever_voice_synced = false;
+        if (voice_layout) {
+            // 語音那一路解出來排到喇叭
+            if (voice_receiver) {
+                ever_voice_synced = voice_receiver->status().synced;
+                constexpr int kVoiceQuantum = kSampleRate / 50;
+                for (std::size_t at = 0; at < samples.size(); at += static_cast<std::size_t>(kVoiceQuantum)) {
+                    const int count = static_cast<int>(std::min<std::size_t>(kVoiceQuantum, samples.size() - at));
+                    const std::vector<float> speech = voice_receiver->process(samples.data() + at, count);
+                    ever_voice_synced = ever_voice_synced || voice_receiver->status().synced;
+                    // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚
+                    if (!speech.empty() && speaker_on.load() && speaker.queued_samples() < static_cast<std::int64_t>(voice::kSpeakerLimitSeconds * kSampleRate)) {
+                        speaker.enqueue(speech);
+                    }
+                }
+                const VoiceReceiver::Status voice = voice_receiver->status();
+                rx_pending.voice_synced = voice.synced;
+                rx_pending.voice_snr_db = voice.snr_db;
+            }
+        }
+        if (split_picture) {
+            if (!plain_decoded && (ever_voice_synced || (last_duplex_frame && last_duplex_frame->decoded))) {
+                receiver.reset();
+            }
+            if (other.synced != 0) {
                 // 對方是和語音一起送的：同步、模式、訊雜比看這個接收機的；輸入音量還是看整段音訊的
                 rx_synced.store(true);
                 rx_pending.synced = true;
@@ -268,26 +302,14 @@ struct App::Engine {
                 rx_pending.snr_valid = other.snr_valid != 0;
                 rx_pending.snr_db = other.snr_db;
                 rx_pending.offset_hz = other.freq_offset_hz / time_factor;
-            }
-            while (std::optional<DecodedFrame> frame = duplex_receiver.poll_frame()) {
-                if (hf_split && (frame->mode_id < 8 || frame->mode_id > 10)) continue;
-                frame->air_time_factor = time_factor;
-                frame->offset_hz /= time_factor;
-                decoded = decoded || frame->decoded;
-                rx_pending.frames.push_back(std::move(*frame));
-            }
-        }
-        if (voice_layout) {
-            // 語音那一路解出來排到喇叭
-            if (voice_receiver) {
-                const std::vector<float> speech = voice_receiver->process(samples.data(), static_cast<int>(samples.size()));
-                // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚
-                if (!speech.empty() && speaker_on.load() && speaker.queued_samples() < static_cast<std::int64_t>(voice::kSpeakerLimitSeconds * kSampleRate)) {
-                    speaker.enqueue(speech);
-                }
-                const VoiceReceiver::Status voice = voice_receiver->status();
-                rx_pending.voice_synced = voice.synced;
-                rx_pending.voice_snr_db = voice.snr_db;
+            } else if (!plain_decoded && (last_duplex_frame || ever_voice_synced)) {
+                // 分頻剛交出畫面或語音通道已鎖定時，抑制原速接收機對複合波形的假同步與假頻偏。
+                rx_synced.store(false);
+                rx_pending.synced = false;
+                rx_pending.mode_id = last_duplex_frame ? last_duplex_frame->mode_id : -1;
+                rx_pending.snr_valid = last_duplex_frame.has_value();
+                rx_pending.snr_db = last_duplex_frame ? last_duplex_frame->snr_db : 0.0;
+                rx_pending.offset_hz = last_duplex_frame ? last_duplex_frame->offset_hz : 0.0;
             }
         }
         if (decoded && test_hold.load()) {

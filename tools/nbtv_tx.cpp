@@ -60,8 +60,6 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "需要權重檔：%s 讀不到、不是權重檔，或不是給這個模式用的\n", model_path.c_str());
             return 1;
         }
-        const auto tuned = nbtv_mode_finetuned_model_id(mode.id);
-        if (tuned && nbtv_model_id(model) == tuned) nbtv_tx_set_finetuned_model(tx, mode.id, 1);
         nbtv_tx_set_model(tx, model);
         nbtv_model_destroy(model);  // 發射機自己留著一份
     }

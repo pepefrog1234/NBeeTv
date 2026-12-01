@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 
 driver = Path(sys.argv[1]).resolve()
@@ -139,4 +140,15 @@ with tempfile.TemporaryDirectory(prefix="nbtv updater ") as temp:
         assert not list(root.glob(".tmp-*"))
     finally:
         old.chmod(stat.S_IREAD | stat.S_IWRITE | stat.S_IEXEC)
+        if os.name == "nt":
+            # Windows keeps a detached child executable locked until ExitProcess completes.
+            for attempt in range(50):
+                try:
+                    if root.exists():
+                        shutil.rmtree(root)
+                    break
+                except OSError:
+                    if attempt == 49:
+                        raise
+                    time.sleep(0.1)
     print(f"PASS {target}: version, HTTPS origin, manifest, rollback, integrity, future weights, handoff and arguments")

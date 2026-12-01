@@ -36,21 +36,15 @@ public:
     bool set_mode8_groups(int groups) {
         return set_picture_groups(kHq5sMode.id, groups);
     }
-    bool set_finetuned_model(int mode_id, bool enabled) {
-        const Mode* mode = find_mode(mode_id);
-        if (!mode || !mode->finetuned_model_id) return false;
-        finetuned_by_mode_[mode_id] = enabled;
-        return true;
-    }
     int picture_groups(const Mode& mode) const {
         const int requested = groups_by_mode_[mode.id];
         return requested ? requested : mode.groups;
     }
 
-    // 各模式原版與分頻權重可獨立登錄，可以與接收機共用。空指標清除全部。
+    // 各模式原版與 HQ 單組分頻權重可獨立登錄，可以與接收機共用。空指標清除全部。
     void set_model(std::shared_ptr<const LearnedCodec> model) { models_.set(std::move(model)); }
     // 這個模式會用的模型；沒有的話是空指標。
-    const LearnedCodec* model_for(const Mode& mode) const { return models_.find(mode, picture_groups(mode), finetuned_by_mode_[mode.id]); }
+    const LearnedCodec* model_for(const Mode& mode) const { return models_.find(mode, picture_groups(mode)); }
 
     // rgb 是這個模式的一張畫面（mode.image_rgb_bytes() 個位元組），HQ 回傳該圖所選各組接在一起的音訊。
     // preview 不是空指標時，填入沒有雜訊時對方看到的畫面（同樣大小；要多跑一次解碼器）。
@@ -65,7 +59,6 @@ private:
     float papr_db_ = 0.0f;
     int sequence_ = 0;
     std::array<int, kModeIdCount> groups_by_mode_{};
-    std::array<bool, kModeIdCount> finetuned_by_mode_{};
     LearnedModels models_;
 };
 

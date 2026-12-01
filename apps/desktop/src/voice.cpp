@@ -47,7 +47,7 @@ std::string layout_title(VoiceLayout layout) {
 
 bool supports(const ModeInfo* mode, VoiceLayout layout) {
     if (!mode) return false;
-    if (layout == VoiceLayout::hf_split_v2) return mode->progressive();
+    if (layout == VoiceLayout::hf_split_v2) return !mode->fm();
     return mode->fm() != is_overlay(layout);
 }
 

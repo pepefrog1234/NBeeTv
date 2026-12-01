@@ -1484,7 +1484,6 @@ final class AppModel: ObservableObject {
         txVoiceActive = false
         txVoiceFinished = false
         let callsign = settings.callsign
-        let finetuned = duplex == .hfSplitV2 && settings.hfSplitFinetunedModes.contains(mode.id)
         let groups = mode.transmitGroups(hqGroups: settings.hqGroups, voice: duplex, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
         DebugTap.log("按下發射：模式 \(mode.id)、來源 \(settings.sourceKind.rawValue)\(duplex != nil ? "、和語音一起送" : "")")
         let encodeFirst = { [weak self] in
@@ -1507,8 +1506,7 @@ final class AppModel: ObservableObject {
                     self.transmitter.discardLast()
                     _ = self.transmitter.finish()
                     guard self.transmitter.setDuplex(duplex, modeID: mode.id), self.transmitter.setMode(mode.id),
-                          !mode.progressive || self.transmitter.setPictureGroups(modeID: mode.id, groups: groups),
-                          LearnedModel.finetunedNames[mode.id] == nil || self.transmitter.setFinetunedModel(modeID: mode.id, enabled: finetuned) else {
+                          !mode.progressive || self.transmitter.setPictureGroups(modeID: mode.id, groups: groups) else {
                         DispatchQueue.main.async { self.firstFrameReady(nil, session: session) }
                         return
                     }

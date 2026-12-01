@@ -224,33 +224,25 @@ void test_hq_picture() {
     nbtv_model_destroy(model);
 }
 
-// 同一段錄音裡原版、微調版、標頭損壞的原版、原版輪流傳送；接收方不需指定發射方的選擇。
-void test_split_finetuned(const nbtv::Mode& mode, const char* original_name, const char* tuned_name) {
-    auto* original = load_model(original_name);
-    auto* tuned = load_model(tuned_name);
-    CHECK(original && tuned);
-    if (!original || !tuned) {
-        nbtv_model_destroy(original);
-        nbtv_model_destroy(tuned);
+// 模式 11–14 在短波分頻 V2（窄版面）下沿用原版模型：保留無標頭解碼與跨幀合併。
+void test_hf_split_standard_merge(const nbtv::Mode& mode, const char* model_name, const char* merge_name) {
+    auto* model = load_model(model_name);
+    const auto merge_bytes = read_weights(merge_name);
+    auto* merge = merge_bytes.empty() ? nullptr : nbtv_merge_load(merge_bytes.data(), merge_bytes.size());
+    CHECK(model && merge);
+    if (!model || !merge) {
+        nbtv_merge_destroy(merge);
+        nbtv_model_destroy(model);
         return;
     }
-    const auto original_id = nbtv_model_id(original), tuned_id = nbtv_model_id(tuned);
-    CHECK_EQ(tuned_id, nbtv_mode_finetuned_model_id(mode.id));
-    CHECK((original_id & 255) != (tuned_id & 255));
+    const auto model_id = nbtv_model_id(model);
     auto* tx = nbtv_tx_create(12000);
-    CHECK_EQ(nbtv_tx_set_finetuned_model(nullptr, mode.id, 1), -1);
-    CHECK_EQ(nbtv_tx_set_finetuned_model(tx, mode.id, 2), -1);
-    CHECK_EQ(nbtv_tx_set_finetuned_model(tx, 8, 1), -1);
     CHECK_EQ(nbtv_tx_set_mode(tx, mode.id), 0);
     nbtv_tx_set_callsign(tx, "BV0TEST");
+    nbtv_tx_set_model(tx, model);
     const auto rgb = test_images::load("coffee", mode.image_width, mode.image_height);
-    std::vector<float> air(6000), buffer(mode.frame_samples()), latent(mode.learned_values);
-    nbtv_tx_set_model(tx, original);
-    CHECK_EQ(nbtv_tx_set_finetuned_model(tx, mode.id, 1), 0);
-    CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), buffer.data(), buffer.size(), nullptr, nullptr), -1);
-    nbtv_tx_set_model(tx, tuned);
+    std::vector<float> picture_12k(6000), buffer(mode.frame_samples()), latent(mode.learned_values);
     for (int seq = 0; seq < 4; ++seq) {
-        CHECK_EQ(nbtv_tx_set_finetuned_model(tx, mode.id, seq == 1), 0);
         nbtv_tx_frame_info info{};
         const int n = nbtv_tx_encode_image(tx, rgb.data(), buffer.data(), buffer.size(), nullptr, &info);
         CHECK_EQ(n, mode.frame_samples());
@@ -261,7 +253,7 @@ void test_split_finetuned(const nbtv::Mode& mode, const char* original_name, con
             h.format = nbtv::kLearnedFrameFormat;
             h.callsign = "BV0TEST";
             h.sequence = seq;
-            h.model_tag = original_id & 255;
+            h.model_tag = model_id & 255;
             auto cells = nbtv::learned_pack_group(mode, h, latent);
             const auto& order = nbtv::learned_cell_order(mode);
             std::mt19937 rng(256);
@@ -269,44 +261,47 @@ void test_split_finetuned(const nbtv::Mode& mode, const char* original_name, con
                 cells[order[k]] = nbtv::cf(rng() & 1 ? 0.7f : -0.7f, rng() & 1 ? 0.7f : -0.7f);
             buffer = nbtv::ofdm_modulate(mode, cells, nbtv::kDefaultPaprDb);
         }
-        air.insert(air.end(), buffer.begin(), buffer.end());
+        picture_12k.insert(picture_12k.end(), buffer.begin(), buffer.end());
     }
     nbtv_tx_destroy(tx);
-    air.resize(air.size() + 12000);
-    for (bool with_tuned : {false, true}) {
-        auto* rx = nbtv_rx_create(12000);
-        if (with_tuned) nbtv_rx_set_model(rx, tuned);
-        nbtv_rx_set_model(rx, original);
-        int count = 0;
-        auto drain = [&] {
-            nbtv_rx_frame f{};
-            while (nbtv_rx_poll_frame(rx, &f)) {
-                const int seq = count++;
-                CHECK_EQ(f.mode_id, mode.id);
-                CHECK_EQ(f.header_ok, seq != 2);
-                if (f.header_ok) CHECK_EQ(f.sequence, seq);
-                CHECK_EQ(f.picture_start_sample, f.start_sample);
-                CHECK(std::abs(f.start_sample - (6000 + seq * mode.frame_samples())) < nbtv::kSymbolSamples);
-                if ((seq == 1 && !with_tuned) || (seq == 2 && with_tuned)) {
-                    CHECK(!f.decoded && f.decoded_model_id == 0);
-                    CHECK_EQ(f.model_missing, seq == 1);
-                } else {
-                    CHECK(f.decoded && !f.model_missing);
-                    CHECK_EQ(f.decoded_model_id, seq == 1 ? tuned_id : original_id);
-                }
-            }
-        };
-        for (std::size_t i = 0; i < air.size(); i += 960) {
-            nbtv_rx_push(rx, air.data() + i, static_cast<int>(std::min<std::size_t>(960, air.size() - i)));
-            drain();
+    picture_12k.resize(picture_12k.size() + 12000);
+
+    auto* dtx = nbtv_duplex_tx_create(NBTV_DUPLEX_NARROW);
+    nbtv_duplex_tx_push_picture(dtx, picture_12k.data(), static_cast<int>(picture_12k.size()));
+    const int pending = nbtv_duplex_tx_pending_picture(dtx);
+    CHECK(pending > 0);
+    std::vector<float> air(static_cast<std::size_t>(pending + 24000), 0.0f);
+    nbtv_duplex_tx_read(dtx, air.data(), pending);
+    nbtv_duplex_tx_destroy(dtx);
+
+    auto* rx = nbtv_rx_create(NBTV_DUPLEX_RATE);
+    CHECK_EQ(nbtv_rx_set_mode_family(rx, NBTV_MODE_FAMILY_SHORTWAVE), 0);
+    CHECK_EQ(nbtv_rx_set_duplex(rx, NBTV_DUPLEX_NARROW), 0);
+    nbtv_rx_set_model(rx, model);
+    nbtv_rx_set_merge(rx, merge);
+    nbtv_rx_set_merging(rx, 1);
+    int count = 0;
+    auto drain = [&] {
+        nbtv_rx_frame f{};
+        while (nbtv_rx_poll_frame(rx, &f)) {
+            const int seq = count++;
+            CHECK_EQ(f.mode_id, mode.id);
+            CHECK_EQ(f.header_ok, seq != 2);
+            if (f.header_ok) CHECK_EQ(f.sequence, seq);
+            CHECK(f.decoded && !f.model_missing);
+            CHECK_EQ(f.decoded_model_id, model_id);
         }
-        nbtv_rx_finish(rx);
+    };
+    for (std::size_t i = 0; i < air.size(); i += 1920) {
+        nbtv_rx_push(rx, air.data() + i, static_cast<int>(std::min<std::size_t>(1920, air.size() - i)));
         drain();
-        CHECK_EQ(count, 4);
-        nbtv_rx_destroy(rx);
     }
-    nbtv_model_destroy(original);
-    nbtv_model_destroy(tuned);
+    nbtv_rx_finish(rx);
+    drain();
+    CHECK_EQ(count, 4);
+    nbtv_rx_destroy(rx);
+    nbtv_merge_destroy(merge);
+    nbtv_model_destroy(model);
 }
 
 // 同一接收機連續接收多組、連續單組，再切回多組。發射預覽和收圖都要選對權重。
@@ -1765,10 +1760,10 @@ void test_overlay(int layout, int mode_id, const char* weights, double min_psnr)
 
 int main() {
     test_helpers();
-    test_split_finetuned(*nbtv::find_mode(11), "261123-1", "261202-4");
-    test_split_finetuned(*nbtv::find_mode(12), "261122-3", "261202-5");
-    test_split_finetuned(*nbtv::find_mode(13), "261122-4", "261202-6");
-    test_split_finetuned(*nbtv::find_mode(14), "261123-4", "261202-7");
+    test_hf_split_standard_merge(*nbtv::find_mode(11), "261123-1", "261124-10");
+    test_hf_split_standard_merge(*nbtv::find_mode(12), "261122-3", "261124-8");
+    test_hf_split_standard_merge(*nbtv::find_mode(13), "261122-4", "261124-9");
+    test_hf_split_standard_merge(*nbtv::find_mode(14), "261123-4", "261124-7");
     test_model_supports_mode();
     test_hq_picture();
     test_hq_single_and_multi(nbtv::kHq5sMode, "261201-1", "261202-1");

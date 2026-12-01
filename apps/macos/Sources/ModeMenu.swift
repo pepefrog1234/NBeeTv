@@ -10,7 +10,6 @@ struct ModeMenuView: View {
     var hqGroups = 11
     var voiceLayout: VoiceLayout?
     var hfSplitSingleModes: Set<Int> = []
-    var hfSplitFinetunedModes: Set<Int> = []
     let onSelect: (Int) -> Void
 
     var body: some View {
@@ -105,7 +104,7 @@ struct ModeMenuView: View {
 
     private func row(_ mode: ModeInfo) -> some View {
         let selected = mode.id == selectedID
-        let showModel = mode.progressive || (voiceLayout == .hfSplitV2 && LearnedModel.finetunedNames[mode.id] != nil)
+        let showModel = mode.progressive
         return Button {
             onSelect(mode.id)
         } label: {
@@ -118,8 +117,7 @@ struct ModeMenuView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(mode.menuDetail)
                     if showModel {
-                        Text(mode.transmitModelName(voice: voiceLayout, singleGroup: hfSplitSingleModes.contains(mode.id),
-                                                    finetuned: hfSplitFinetunedModes.contains(mode.id))).font(Theme.mono(11))
+                        Text(mode.transmitModelName(voice: voiceLayout, singleGroup: hfSplitSingleModes.contains(mode.id))).font(Theme.mono(11))
                     }
                 }
                 .foregroundColor(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading)
