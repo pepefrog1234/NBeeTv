@@ -1,0 +1,222 @@
+# 把單一處理器（macos-arm64 或 macos-x86_64）建置好的 NBTV.app 用 Developer ID 憑證簽章、送 Apple 公證、釘上票據，
+# 再解開檢查簽章與票據（arm64 的那一份另外跑自我測試）。兩種處理器的工作都可以在 arm64 的機器上跑，不必等另一台 Mac。
+name: sign-macos
+description: 簽章並送 Apple 公證單一處理器架構的 NBTV.app
+
+inputs:
+  target:
+    description: 目標平台名稱（macos-arm64 或 macos-x86_64）
+    required: true
+  have_certificate:
+    description: release-signing 環境是否已設定 MACOS_CERTIFICATE_P12（'true' 或 'false'）
+    required: true
+  reuse_run:
+    description: 只試簽章時指定先前執行的編號（空字串代表用這一次執行剛做好的產物）
+    required: false
+    default: ""
+  github_token:
+    description: 下載先前執行產物（reuse_run）用的 GITHUB_TOKEN
+    required: true
+  certificate_p12:
+    description: Developer ID Application 憑證與私鑰（.p12 的 base64）
+    required: false
+    default: ""
+  certificate_password:
+    description: 匯出 .p12 時設的密碼
+    required: false
+    default: ""
+  notary_key_p8:
+    description: App Store Connect API 金鑰（.p8 內容或 base64）
+    required: false
+    default: ""
+  notary_key_id:
+    description: App Store Connect API 金鑰 ID
+    required: false
+    default: ""
+  notary_issuer:
+    description: App Store Connect API Issuer ID（個人金鑰不給）
+    required: false
+    default: ""
+  notary_apple_id:
+    description: 公證用的 Apple ID
+    required: false
+    default: ""
+  notary_team_id:
+    description: 公證用的 Team ID
+    required: false
+    default: ""
+  notary_password:
+    description: 公證用的 App 專用密碼
+    required: false
+    default: ""
+
+outputs:
+  signed:
+    description: NBTV.app 是否已完成 Developer ID 簽章與 Apple 公證
+    value: ${{ steps.sign.outputs.signed }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      if: ${{ inputs.reuse_run == '' }}
+      with:
+        path: packages
+        pattern: NBeeTv-*-${{ inputs.target }}
+        merge-multiple: true
+
+    # 只試簽章時：拿指定的那一次執行做好的
+    - uses: actions/download-artifact@v8
+      if: ${{ inputs.reuse_run != '' }}
+      with:
+        path: packages
+        pattern: NBeeTv-*-${{ inputs.target }}
+        merge-multiple: true
+        run-id: ${{ inputs.reuse_run }}
+        github-token: ${{ inputs.github_token }}
+
+    - name: 沒有設定憑證
+      if: ${{ inputs.have_certificate != 'true' }}
+      shell: bash
+      run: echo "::notice::release-signing 裡沒有 MACOS_CERTIFICATE_P12：NBTV.app 維持 ad-hoc 簽章，沒有公證。"
+
+    # 憑證放進一個只在這次執行存在的鑰匙圈。Apple 的中繼憑證也放進去（機器上不一定有，少了它 codesign 接不出完整的憑證鏈）：
+    # G1 是 2027-02-01 到期的舊中繼憑證，G2 是現在的。這兩個檔案不核對 SHA-256，和這份流程別處下載的東西不一樣——
+    # 它們只用來接憑證鏈，鏈要能一路驗到系統內建的 Apple 根憑證才算數，拿到別的檔案只會簽不出來。
+    - name: 匯入憑證
+      if: ${{ inputs.have_certificate == 'true' }}
+      shell: bash
+      env:
+        CERTIFICATE_P12: ${{ inputs.certificate_p12 }}
+        CERTIFICATE_PASSWORD: ${{ inputs.certificate_password }}
+      run: |
+        # 匯入一個檔案。「已經在鑰匙圈裡了」不算錯：匯出的 .p12 可能連中繼憑證一起帶著，下面再放一次就會遇到。
+        # security 平常印的內容（裡面有憑證的名稱）不留在紀錄裡，只有真的出錯時才印它的錯誤訊息。
+        import() {
+          local output
+          if ! output="$(security import "$@" 2>&1)"; then
+            case "$output" in
+              *"already exists"*) ;;
+              *) echo "$output" >&2; return 1 ;;
+            esac
+          fi
+        }
+        keychain="$RUNNER_TEMP/signing.keychain-db"
+        keychain_password="$(uuidgen)"
+        security create-keychain -p "$keychain_password" "$keychain"
+        security set-keychain-settings -lut 3600 "$keychain"
+        security unlock-keychain -p "$keychain_password" "$keychain"
+        echo "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+        import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+        rm -f "$RUNNER_TEMP/certificate.p12"
+        echo "憑證與私鑰：匯入了"
+        for file in DeveloperIDCA.cer DeveloperIDG2CA.cer; do
+          curl -fsSL --retry 3 "https://www.apple.com/certificateauthority/$file" -o "$RUNNER_TEMP/$file"
+          import "$RUNNER_TEMP/$file" -k "$keychain"
+          echo "中繼憑證 ${file}：在鑰匙圈裡了"
+        done
+        # 讓 codesign 不必經過詢問視窗就能用這把私鑰
+        security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
+        # 加進搜尋清單，原來的留著
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | sed -e 's/^ *"//' -e 's/"$//')
+        # 只印幾個、不印名稱：「identities found」是有幾組憑證＋私鑰，「valid identities found」是其中憑證鏈驗得過、沒過期的
+        security find-identity -p codesigning "$keychain" | grep -E "identities found$" | sed -e 's/^ *//' || true
+        identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')"
+        if [ -z "$identity" ]; then
+          echo "::error::MACOS_CERTIFICATE_P12 裡沒有可以用的 Developer ID Application 身分（憑證過期、少了私鑰，或密碼不對）"
+          exit 1
+        fi
+        echo "SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+        echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+    - name: 簽章、公證、釘上票據
+      id: sign
+      if: ${{ inputs.have_certificate == 'true' }}
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        NOTARY_KEY_P8: ${{ inputs.notary_key_p8 }}
+        NOTARY_KEY_ID: ${{ inputs.notary_key_id }}
+        NOTARY_ISSUER: ${{ inputs.notary_issuer }}
+        NOTARY_APPLE_ID: ${{ inputs.notary_apple_id }}
+        NOTARY_TEAM_ID: ${{ inputs.notary_team_id }}
+        NOTARY_PASSWORD: ${{ inputs.notary_password }}
+      run: |
+        export NBTV_SIGN_IDENTITY="$SIGN_IDENTITY" NBTV_SIGN_KEYCHAIN="$SIGN_KEYCHAIN"
+        if [ -n "$NOTARY_KEY_P8" ]; then
+          # API 金鑰：secret 裡放的是 .p8 的內容，或它的 base64
+          case "$NOTARY_KEY_P8" in
+            -----BEGIN*) printf '%s\n' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary-key.p8" ;;
+            *) echo "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary-key.p8" ;;
+          esac
+          export NBTV_NOTARY_KEY="$RUNNER_TEMP/notary-key.p8" NBTV_NOTARY_KEY_ID="$NOTARY_KEY_ID" NBTV_NOTARY_ISSUER="$NOTARY_ISSUER"
+        else
+          export NBTV_NOTARY_APPLE_ID="$NOTARY_APPLE_ID" NBTV_NOTARY_TEAM_ID="$NOTARY_TEAM_ID" NBTV_NOTARY_PASSWORD="$NOTARY_PASSWORD"
+          # 這三項設定的時候看不到自己打的字，最容易出錯。登入失敗時 Apple 只說「帳號或密碼不對」，
+          # 所以這裡先看一下樣子（不印內容）：哪一項看起來不對就提醒，方便知道該重設哪一個。
+          case "$NOTARY_APPLE_ID" in
+            *[[:space:]]*) echo "::warning::NOTARY_APPLE_ID 裡有空白字元" ;;
+            *@*.*) ;;
+            *) echo "::warning::NOTARY_APPLE_ID 看起來不像 Apple ID（應該是一個信箱）" ;;
+          esac
+          case "$NOTARY_PASSWORD" in
+            *[[:space:]]*) echo "::warning::NOTARY_PASSWORD 裡有空白或換行" ;;
+            [a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]) ;;
+            *) echo "::warning::NOTARY_PASSWORD 的樣子不像 App 專用密碼（應該是 xxxx-xxxx-xxxx-xxxx：四組、每組四個小寫字母）" ;;
+          esac
+          team="$(security find-certificate -c "Developer ID Application" -p "$SIGN_KEYCHAIN" | openssl x509 -noout -subject -nameopt multiline | awk -F'= ' '/organizationalUnitName/ { print $2 }')"
+          if [ "$team" != "$NOTARY_TEAM_ID" ]; then
+            echo "::warning::NOTARY_TEAM_ID 和憑證上的 Team ID 不一樣（或是裡面多了空白、換行）"
+          fi
+        fi
+        mkdir -p signed
+        count=0
+        for zip in packages/*-"$TARGET"-app.zip; do
+          [ -e "$zip" ] || continue
+          name="$(basename "$zip")"
+          work="$RUNNER_TEMP/unsigned/$name"
+          mkdir -p "$work"
+          ditto -x -k "$zip" "$work"
+          apps/macos/sign-and-notarize.sh "$work/NBTV.app" "signed/$name"
+          count=$((count + 1))
+        done
+        rm -f "$RUNNER_TEMP/notary-key.p8"
+        if [ "$count" -ne 1 ]; then
+          echo "::error::應該有一份 ${TARGET} 的 NBTV.app，找到 $count 份"
+          exit 1
+        fi
+        ls -l signed
+        echo "signed=true" >> "$GITHUB_OUTPUT"
+
+    # 對著「使用者會拿到的那個 zip」再檢查一次：解開、簽章有效、票據釘著。arm64 的那一份在這台機器上跑它的自我測試
+    # （和建置時跑的一樣，不碰音訊裝置與鏡頭），確認開了 Hardened Runtime、換了簽章之後照樣能用。
+    - name: 解開簽過的 NBTV.app 再檢查
+      if: ${{ steps.sign.outputs.signed == 'true' }}
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        for zip in signed/*-app.zip; do
+          work="$RUNNER_TEMP/signed trial/$(basename "$zip" .zip)"
+          mkdir -p "$work"
+          ditto -x -k "$zip" "$work"
+          codesign --verify --deep --strict --verbose=2 "$work/NBTV.app"
+          xcrun stapler validate "$work/NBTV.app"
+          if [ "$TARGET" = macos-arm64 ]; then
+            "$work/NBTV.app/Contents/MacOS/NBTV" --selftest --no-devices
+          fi
+        done
+
+    - uses: actions/upload-artifact@v7
+      if: ${{ steps.sign.outputs.signed == 'true' }}
+      with:
+        name: signed-${{ inputs.target }}
+        path: signed/*
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+
+    - name: 刪掉暫時的鑰匙圈
+      if: ${{ always() && inputs.have_certificate == 'true' }}
+      shell: bash
+      run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true

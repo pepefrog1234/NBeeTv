@@ -6,21 +6,28 @@
 #                                                 Windows 的包裡還有 ffmpeg.exe（影片檔來源與存影片用，不必另外安裝）
 #   NBeeTv-<版本>-macos-<處理器>-app.zip             macOS 的 NBTV.app
 #   NBeeTv-<版本>-windows-ffmpeg-source.tar         Windows 的包裡那個 ffmpeg.exe 的全部原始碼（它以 GPL 發佈）
-# 另外每次執行都留一份 screens-<平台>：桌面 app 在那個平台上不開視窗算出來的畫面（五種語言），用來看字型與版面對不對。
+# 另外每次執行都留一份 screens-<平台>：Windows 與 Linux 的桌面 app 在那個平台上不開視窗算出來的畫面（五種語言），用來看字型與版面對不對。
 #
 # 下載包裡的程式都把「同時送語音」的編解碼器（FreeDV RADE V1 與 V2，-DNBTV_VOICE=ON）編進去了。它要另外取得的三份檔案
 # 由 voice-sources 這個工作先抓好（見那裡的說明）。
 #
-# 什麼時候跑：推到 main、開 PR、手動執行時，下載包留在那一次執行的 Artifacts 裡（7 天）；
-# 推版本標籤（v 開頭，例如 v0.1.0）時，另外把全部的下載包放上 GitHub Releases。
+# 工作順序：macOS 與 Linux／Windows 分開平行跑——
+#   voice-sources ──┬─> macos-arm64 ──> sign-macos-arm64 ──┐
+#                   ├─> macos-x86_64 ─> sign-macos-x86_64 ─┼─> release
+#                   └─> build（Linux、Windows）────────────┘
+#   ffmpeg-windows ────┘
+# macOS 不必等 Windows 用的 ffmpeg，而且 arm64 與 x86_64 各自一編譯測試完就立刻送 Apple 公證，連另一台 Mac 也不必等。
 #
-# macOS 的 NBTV.app：建置出來的是 ad-hoc 簽章，下載之後 macOS 會擋。推版本標籤時，另外一個工作（sign-macos）把兩份 app
-# 用 Developer ID 憑證重新簽章、送 Apple 公證、釘上票據，發佈的是那一份（做法在 apps/macos/sign-and-notarize.sh）。
-# 憑證與公證的登入資料放在「release-signing」這個 Environment 的 secrets 裡（名稱見 sign-macos 的說明）；
-# 沒有設定的話（例如別人的 fork）那個工作什麼都不做，照舊發佈 ad-hoc 簽章的。
-# 手動執行時勾選 sign 可以只試簽章與公證、不發佈：簽好的那兩份在那一次執行的 Artifacts 裡（signed-macos-apps）。
+# 什麼時候跑：推到 main、開 PR、手動執行時，下載包留在那一次執行的 Artifacts 裡（7 天）；
+# 推版本標籤（v 開頭，例如 v0.1.0）時，等各條線都完成後一次把全部的下載包放上 GitHub Releases。
+#
+# macOS 的 NBTV.app：建置出來的是 ad-hoc 簽章，下載之後 macOS 會擋。推版本標籤時，sign-macos-arm64 與 sign-macos-x86_64
+# 各自用 Developer ID 憑證重新簽章、送 Apple 公證、釘上票據，發佈的是那兩份（做法在 apps/macos/sign-and-notarize.sh 與
+# .github/actions/sign-macos/action.yml）。憑證與公證的登入資料放在「release-signing」這個 Environment 的 secrets 裡；
+# 沒有設定的話（例如別人的 fork）那兩個工作什麼都不做，照舊發佈 ad-hoc 簽章的。
+# 手動執行時勾選 sign 可以只試簽章與公證、不發佈：簽好的兩份在那一次執行的 Artifacts 裡（signed-macos-arm64、signed-macos-x86_64）。
 # 再填上 reuse_run（先前某一次執行的編號），就不重新建置，直接拿那一次做好的 NBTV.app 來簽，幾分鐘就知道結果
-# （換了憑證、改了 sign-macos 之後用這個試）。
+# （換了憑證、改了簽章流程之後用這個試）。
 name: build
 
 on:
@@ -152,6 +159,112 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  # macOS 獨立工作順序：arm64 與 x86_64 只等 voice-sources，各自編譯測試完就立刻進對應的 sign-macos-* 送 Apple 公證，
+  # 不必等 Windows／Linux，也不必等另一台 Mac（建置步驟在 .github/actions/build-macos/action.yml）。
+  macos-arm64:
+    name: macos-arm64
+    needs: voice-sources
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/build-macos
+        with:
+          target: macos-arm64
+          file_says: arm64
+
+  macos-x86_64:
+    name: macos-x86_64
+    needs: voice-sources
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/build-macos
+        with:
+          target: macos-x86_64
+          file_says: x86_64
+
+  # macOS 的 NBTV.app 的簽章與公證（步驟在 .github/actions/sign-macos/action.yml）。
+  # 推版本標籤時跑；手動執行並勾選 sign 時也跑（用來試，不發佈）。
+  # 兩種處理器的簽章與公證都跑在 arm64 的機器上：簽章與公證和處理器無關，程式本身不重新編譯，也不必排 Intel 的機器。
+  #
+  # 用到的 secrets 都放在「release-signing」這個 Environment 裡（Settings → Environments；建議限制只有 v* 標籤與 main 能用）：
+  #   MACOS_CERTIFICATE_P12        Developer ID Application 憑證連同私鑰匯出的 .p12，轉成 base64（base64 -i 檔名.p12）
+  #   MACOS_CERTIFICATE_PASSWORD   匯出 .p12 時設的密碼
+  # 公證的登入方式二選一：
+  #   NOTARY_KEY_P8、NOTARY_KEY_ID、NOTARY_ISSUER    App Store Connect 的 API 金鑰（.p8 的內容或它的 base64；個人金鑰不給 NOTARY_ISSUER）
+  #   NOTARY_APPLE_ID、NOTARY_TEAM_ID、NOTARY_PASSWORD   Apple ID、Team ID 與 App 專用密碼（不是帳號的密碼）
+  # 沒有設定 MACOS_CERTIFICATE_P12 的話這兩個工作什麼都不做（別人的 fork 就是這樣），發佈的仍然是 ad-hoc 簽章的 app。
+  # 簽章身分的名稱不會印在紀錄裡（紀錄是公開的）。
+  # 平常各自等自己的建置成功就立刻開跑；手動執行填了 reuse_run 時建置被略過，改拿那一次執行的產物。
+  sign-macos-arm64:
+    name: sign-macos-arm64
+    if: >-
+      ${{ !cancelled()
+          && (needs.macos-arm64.result == 'success' || (needs.macos-arm64.result == 'skipped' && inputs.reuse_run))
+          && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.sign)) }}
+    needs: macos-arm64
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release-signing
+    permissions:
+      contents: read
+      actions: read   # 拿別次執行的產物（reuse_run）要這一項
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: sign
+        uses: ./.github/actions/sign-macos
+        with:
+          target: macos-arm64
+          have_certificate: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+          reuse_run: ${{ inputs.reuse_run }}
+          github_token: ${{ github.token }}
+          certificate_p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate_password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          notary_key_p8: ${{ secrets.NOTARY_KEY_P8 }}
+          notary_key_id: ${{ secrets.NOTARY_KEY_ID }}
+          notary_issuer: ${{ secrets.NOTARY_ISSUER }}
+          notary_apple_id: ${{ secrets.NOTARY_APPLE_ID }}
+          notary_team_id: ${{ secrets.NOTARY_TEAM_ID }}
+          notary_password: ${{ secrets.NOTARY_PASSWORD }}
+
+  sign-macos-x86_64:
+    name: sign-macos-x86_64
+    if: >-
+      ${{ !cancelled()
+          && (needs.macos-x86_64.result == 'success' || (needs.macos-x86_64.result == 'skipped' && inputs.reuse_run))
+          && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.sign)) }}
+    needs: macos-x86_64
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release-signing
+    permissions:
+      contents: read
+      actions: read   # 拿別次執行的產物（reuse_run）要這一項
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: sign
+        uses: ./.github/actions/sign-macos
+        with:
+          target: macos-x86_64
+          have_certificate: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+          reuse_run: ${{ inputs.reuse_run }}
+          github_token: ${{ github.token }}
+          certificate_p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate_password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          notary_key_p8: ${{ secrets.NOTARY_KEY_P8 }}
+          notary_key_id: ${{ secrets.NOTARY_KEY_ID }}
+          notary_issuer: ${{ secrets.NOTARY_ISSUER }}
+          notary_apple_id: ${{ secrets.NOTARY_APPLE_ID }}
+          notary_team_id: ${{ secrets.NOTARY_TEAM_ID }}
+          notary_password: ${{ secrets.NOTARY_PASSWORD }}
+
+  # Linux 與 Windows 的建置、測試、打包與桌面 app（nbtv-gui）檢查。
   build:
     name: ${{ matrix.target }}
     needs: [ffmpeg-windows, voice-sources]
@@ -171,12 +284,6 @@ jobs:
             runner: ubuntu-22.04-arm
             file_says: "aarch64.*static"
             gui_says: "aarch64.*dynamically"
-          - target: macos-x86_64
-            runner: macos-26-intel
-            file_says: "x86_64"
-          - target: macos-arm64
-            runner: macos-26
-            file_says: "arm64"
           - target: windows-x86_64
             runner: windows-2025
             vs_arch: x64
@@ -235,7 +342,6 @@ jobs:
           path: ${{ runner.temp }}/voice-sources
 
       # Linux：命令列工具整個靜態連結，不挑發行版與 glibc 的版本；桌面 app 只把 C++ 的執行階段連進去（見 apps/desktop/CMakeLists.txt）。
-      # macOS：命令列工具最低支援 macOS 11（NBTV.app 另外設定，見下面）。
       # Windows：C 執行階段靜態連結，使用者不必另外裝 Visual C++ 的可轉散發套件。
       # 桌面 app 用到的 SDL、Dear ImGui、stb 在這一步下載（版本固定，核對 SHA-256）。
       # 語音的編解碼器（rade_c 與 Opus）也在這一步解開，和專案一起編譯（voice/CMakeLists.txt）。
@@ -247,9 +353,6 @@ jobs:
               cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNBTV_INSTALL_FLAT=ON \
                 -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 \
                 -DNBTV_STATIC_TOOLS=ON -DNBTV_BUILD_DESKTOP_APP=ON "${voice[@]}" ;;
-            macOS)
-              cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNBTV_INSTALL_FLAT=ON \
-                -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 "${voice[@]}" ;;
             Windows)
               cmake -S . -B build -A "${{ matrix.vs_arch }}" -DNBTV_INSTALL_FLAT=ON \
                 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DNBTV_BUILD_DESKTOP_APP=ON \
@@ -258,20 +361,6 @@ jobs:
 
       - name: 建置
         run: cmake --build build --config Release --parallel
-
-      # macOS 的 app：另外一個建置目錄（Swift 要用 Ninja），最低支援 macOS 14。排在測試之前：編不過的話早一點知道。
-      # 簽章是 ad-hoc 的（沒有 Apple 的開發者憑證，也沒有公證），使用者第一次開啟要自己放行，README 有寫。
-      - name: 建置 NBTV.app
-        if: runner.os == 'macOS'
-        run: |
-          cmake -S . -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DNBTV_BUILD_MACOS_APP=ON \
-            -DNBTV_BUILD_TESTS=OFF -DNBTV_BUILD_TOOLS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
-            -DNBTV_VOICE=ON -DNBTV_VOICE_SOURCES="$RUNNER_TEMP/voice-sources"
-          cmake --build build-app
-          app=build-app/apps/macos/NBTV.app
-          codesign --verify --deep --strict --verbose=2 "$app"
-          file "$app/Contents/MacOS/NBTV"
-          file "$app/Contents/MacOS/NBTV" | grep -i -E -q "${{ matrix.file_says }}"
 
       - name: 測試
         run: ctest --test-dir build -C Release --output-on-failure --parallel 4 --timeout 2400
@@ -288,71 +377,12 @@ jobs:
             tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
           fi
           rm -rf "$PACKAGE"
-          if [ "$RUNNER_OS" = macOS ]; then
-            ditto -c -k --keepParent ../build-app/apps/macos/NBTV.app "$PACKAGE-app.zip"
-          fi
           ls -l
 
-      # 把壓縮檔解開到別的目錄，並且把專案自己的 models/ 藏起來：這時工具只找得到自己旁邊的權重檔。
-      # 下載包的名稱說是哪一種處理器，裡面的執行檔就要真的是那一種（Linux 另外要是靜態連結的）。
-      # 檔名刻意用中文，Windows 上也要開得了。
-      - name: 解開下載包，只靠它收發一次
-        run: |
-          work="$RUNNER_TEMP/試用 trial"
-          mkdir -p "$work"
-          cp core/tests/data/cat.ppm "$work/貓.ppm"
-          cp core/tests/data/coffee.ppm core/tests/data/rocket.ppm "$work/"
-          cp build/_deps/rade_c-src/input_sample.wav "$work/說話.wav"
-          archive="$PWD/dist/$PACKAGE"
-          mv models models.hidden
-          trap 'mv "$GITHUB_WORKSPACE/models.hidden" "$GITHUB_WORKSPACE/models"' EXIT
-          cd "$work"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cmake -E tar xf "$archive.zip"
-            exe=.exe
-          else
-            tar -xzf "$archive.tar.gz"
-            exe=
-          fi
-          tools="./$PACKAGE"
-          ls -l "$tools" "$tools/models"
-          file "$tools/nbtv-rx$exe"
-          file "$tools/nbtv-rx$exe" | grep -i -E -q "${{ matrix.file_says }}"
-          "$tools/nbtv-tx" --mode 14 --call N0CALL --out 發射.wav 貓.ppm coffee.ppm rocket.ppm
-          "$tools/nbtv-chan" --channel awgn --snr 12 --offset 37 --ppm 40 發射.wav 收到.wav
-          "$tools/nbtv-rx" --json --merge --out-dir . 收到.wav | tee rx.json
-          grep -q '"callsign":"N0CALL"' rx.json
-          grep -q '"end":true,"frames":3,"pictures":3' rx.json
-          test -s frame_2.ppm
-          "$tools/nbtv-sim" --mode 12 --channel poor --snr 10 --frames 8 --image 貓.ppm
-          "$tools/nbtv-learned" --mode 13 --snr 10 貓.ppm coffee.ppm
-          # 語音與畫面共用一個 FM 語音通道：一段語音（rade_c 附的）編成訊號、和三張畫面合成一個音檔，
-          # 再分成兩路各自解回來。語音的編解碼器連進了執行檔，它的授權條文要在包裡。
-          "$tools/nbtv-voice" info | tee voice-info.txt
-          grep -q "RADE" voice-info.txt
-          grep -q "rade_c" "$tools/THIRD-PARTY-LICENSES.txt"
-          "$tools/nbtv-voice" encode 說話.wav 語音.iq
-          "$tools/nbtv-tx" --mode 3 --call N0CALL --rate 12000 --out 畫面.wav 貓.ppm coffee.ppm rocket.ppm
-          "$tools/nbtv-duplex" mux --picture 畫面.wav --voice 語音.iq --out 合成.wav
-          "$tools/nbtv-duplex" demux --picture 收到的畫面.wav --voice 收到的語音.iq 合成.wav
-          mkdir 一起送
-          "$tools/nbtv-rx" --json --band-shift 1650.5 --out-dir 一起送 收到的畫面.wav | tee duplex.json
-          grep -q '"callsign":"N0CALL"' duplex.json
-          grep -q '"end":true,"frames":3,"pictures":3' duplex.json
-          "$tools/nbtv-voice" decode 收到的語音.iq 解出的語音.wav | tee voice.txt
-          grep -q "收到「結束」的標記 1 次" voice.txt
-          # 語音疊在畫面上（短波的 SSB 用）：同一段語音改用 RADE V1 編，原樣加在三張短波模式的畫面上，兩邊功率相同。
-          # 兩個訊號互相當成雜訊：合成的音檔直接交給平常的接收機，三張畫面都要解得出來；語音那一路要一路同步到「結束」的標記。
-          "$tools/nbtv-voice" encode --codec v1 說話.wav 語音v1.iq
-          "$tools/nbtv-tx" --mode 13 --call N0CALL --rate 12000 --out 短波畫面.wav 貓.ppm coffee.ppm rocket.ppm
-          "$tools/nbtv-duplex" mux --layout overlay --picture 短波畫面.wav --voice 語音v1.iq --out 疊加.wav
-          mkdir 疊加
-          "$tools/nbtv-rx" --json --out-dir 疊加 疊加.wav | tee overlay.json
-          grep -q '"callsign":"N0CALL"' overlay.json
-          grep -q '"end":true,"frames":3,"pictures":3' overlay.json
-          "$tools/nbtv-duplex" demux --layout overlay --voice 疊加的語音.iq 疊加.wav
-          "$tools/nbtv-voice" decode --codec v1 疊加的語音.iq 疊加解出的語音.wav | tee voice-v1.txt
-          grep -q "收到「結束」的標記 1 次" voice-v1.txt
+      - uses: ./.github/actions/check-tools-package
+        with:
+          package: ${{ env.PACKAGE }}
+          file_says: ${{ matrix.file_says }}
 
       # 桌面 app（Windows、Linux）也一樣對著解開的那一份做，都不碰真的音訊裝置與鏡頭：
       #   1. 自我測試：收發的流程、PTT、檔案來源、定時發射、介面的每個按鈕……音訊走 SDL 的「假」驅動（走的是和真的裝置一樣的程式）；
@@ -366,7 +396,6 @@ jobs:
       # 「同時送語音」那一項也不准略過：編解碼器要真的編進去了，發射、接收、開關都走一遍。
       # 視窗程式在 Windows 上沒有主控台可以印字，所以結果一律另外寫進檔案（--report）再印出來。
       - name: 解開下載包，跑桌面 app 的檢查
-        if: runner.os != 'macOS'
         run: |
           work="$RUNNER_TEMP/桌面 gui"
           mkdir -p "$work" "$GITHUB_WORKSPACE/screens"
@@ -434,27 +463,12 @@ jobs:
           test -s "$work/settings.txt"
 
       - uses: actions/upload-artifact@v7
-        if: runner.os != 'macOS' && !cancelled()
+        if: ${{ !cancelled() }}
         with:
           name: screens-${{ matrix.target }}
           path: screens
           if-no-files-found: warn
           retention-days: 7
-
-      # NBTV.app 也一樣：把壓縮檔解開到別的目錄，確認簽章還在，再跑 app 自己的檢查——模型、核心收發、存檔、
-      # 影片來源、定時發射、翻譯……都不碰音訊裝置與鏡頭。「同時送語音」那一項要是「通過」（沒有把編解碼器編進去的話
-      # 會是「略過」），它用到的兩份程式的授權條文要在 app 裡。
-      - name: 解開 NBTV.app，跑它的自我測試
-        if: runner.os == 'macOS'
-        run: |
-          work="$RUNNER_TEMP/app trial"
-          mkdir -p "$work"
-          ditto -x -k "dist/$PACKAGE-app.zip" "$work"
-          codesign --verify --deep --strict --verbose=2 "$work/NBTV.app"
-          "$work/NBTV.app/Contents/MacOS/NBTV" --selftest --no-devices 2>&1 | tee "$work/selftest.txt"
-          grep -q "同時送語音：發射、接收、開關：通過" "$work/selftest.txt"
-          test -s "$work/NBTV.app/Contents/Resources/rade_c-LICENSE.txt"
-          test -s "$work/NBTV.app/Contents/Resources/opus-COPYING.txt"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -464,204 +478,19 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  # macOS 的 NBTV.app 的簽章與公證。推版本標籤時跑；手動執行並勾選 sign 時也跑（用來試，不發佈）。
-  # 兩份 app（x86_64 與 arm64）都在這一台 arm64 的機器上處理：簽章與公證和處理器無關，程式本身不重新編譯。
-  #
-  # 用到的 secrets 都放在「release-signing」這個 Environment 裡（Settings → Environments；建議限制只有 v* 標籤與 main 能用）：
-  #   MACOS_CERTIFICATE_P12        Developer ID Application 憑證連同私鑰匯出的 .p12，轉成 base64（base64 -i 檔名.p12）
-  #   MACOS_CERTIFICATE_PASSWORD   匯出 .p12 時設的密碼
-  # 公證的登入方式二選一：
-  #   NOTARY_KEY_P8、NOTARY_KEY_ID、NOTARY_ISSUER    App Store Connect 的 API 金鑰（.p8 的內容或它的 base64；個人金鑰不給 NOTARY_ISSUER）
-  #   NOTARY_APPLE_ID、NOTARY_TEAM_ID、NOTARY_PASSWORD   Apple ID、Team ID 與 App 專用密碼（不是帳號的密碼）
-  # 沒有設定 MACOS_CERTIFICATE_P12 的話這個工作什麼都不做（別人的 fork 就是這樣），發佈的仍然是 ad-hoc 簽章的 app。
-  # 簽章身分的名稱不會印在紀錄裡（紀錄是公開的）。
-  # 平常要等 build 成功；手動執行填了 reuse_run 時 build 被略過，改拿那一次執行的產物。
-  sign-macos:
-    name: sign-macos
-    if: >-
-      ${{ !cancelled()
-          && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.reuse_run))
-          && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.sign)) }}
-    needs: build
-    runs-on: macos-26
-    timeout-minutes: 60
-    environment: release-signing
-    permissions:
-      contents: read
-      actions: read   # 拿別次執行的產物（reuse_run）要這一項
-    outputs:
-      signed: ${{ steps.sign.outputs.signed }}
-    env:
-      HAVE_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        if: ${{ !inputs.reuse_run }}
-        with:
-          path: packages
-          pattern: NBeeTv-*-macos-*
-          merge-multiple: true
-
-      # 只試簽章時：拿指定的那一次執行做好的
-      - uses: actions/download-artifact@v8
-        if: ${{ inputs.reuse_run }}
-        with:
-          path: packages
-          pattern: NBeeTv-*-macos-*
-          merge-multiple: true
-          run-id: ${{ inputs.reuse_run }}
-          github-token: ${{ github.token }}
-
-      - name: 沒有設定憑證
-        if: env.HAVE_CERTIFICATE != 'true'
-        run: echo "::notice::release-signing 裡沒有 MACOS_CERTIFICATE_P12：NBTV.app 維持 ad-hoc 簽章，沒有公證。"
-
-      # 憑證放進一個只在這次執行存在的鑰匙圈。Apple 的中繼憑證也放進去（機器上不一定有，少了它 codesign 接不出完整的憑證鏈）：
-      # G1 是 2027-02-01 到期的舊中繼憑證，G2 是現在的。這兩個檔案不核對 SHA-256，和這份流程別處下載的東西不一樣——
-      # 它們只用來接憑證鏈，鏈要能一路驗到系統內建的 Apple 根憑證才算數，拿到別的檔案只會簽不出來。
-      - name: 匯入憑證
-        if: env.HAVE_CERTIFICATE == 'true'
-        env:
-          CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          # 匯入一個檔案。「已經在鑰匙圈裡了」不算錯：匯出的 .p12 可能連中繼憑證一起帶著，下面再放一次就會遇到。
-          # security 平常印的內容（裡面有憑證的名稱）不留在紀錄裡，只有真的出錯時才印它的錯誤訊息。
-          import() {
-            local output
-            if ! output="$(security import "$@" 2>&1)"; then
-              case "$output" in
-                *"already exists"*) ;;
-                *) echo "$output" >&2; return 1 ;;
-              esac
-            fi
-          }
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          keychain_password="$(uuidgen)"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 3600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          echo "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/certificate.p12"
-          echo "憑證與私鑰：匯入了"
-          for file in DeveloperIDCA.cer DeveloperIDG2CA.cer; do
-            curl -fsSL --retry 3 "https://www.apple.com/certificateauthority/$file" -o "$RUNNER_TEMP/$file"
-            import "$RUNNER_TEMP/$file" -k "$keychain"
-            echo "中繼憑證 ${file}：在鑰匙圈裡了"
-          done
-          # 讓 codesign 不必經過詢問視窗就能用這把私鑰
-          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
-          # 加進搜尋清單，原來的留著
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | sed -e 's/^ *"//' -e 's/"$//')
-          # 只印幾個、不印名稱：「identities found」是有幾組憑證＋私鑰，「valid identities found」是其中憑證鏈驗得過、沒過期的
-          security find-identity -p codesigning "$keychain" | grep -E "identities found$" | sed -e 's/^ *//' || true
-          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')"
-          if [ -z "$identity" ]; then
-            echo "::error::MACOS_CERTIFICATE_P12 裡沒有可以用的 Developer ID Application 身分（憑證過期、少了私鑰，或密碼不對）"
-            exit 1
-          fi
-          echo "SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-
-      - name: 簽章、公證、釘上票據
-        id: sign
-        if: env.HAVE_CERTIFICATE == 'true'
-        env:
-          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
-          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
-          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
-          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
-          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
-        run: |
-          export NBTV_SIGN_IDENTITY="$SIGN_IDENTITY" NBTV_SIGN_KEYCHAIN="$SIGN_KEYCHAIN"
-          if [ -n "$NOTARY_KEY_P8" ]; then
-            # API 金鑰：secret 裡放的是 .p8 的內容，或它的 base64
-            case "$NOTARY_KEY_P8" in
-              -----BEGIN*) printf '%s\n' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary-key.p8" ;;
-              *) echo "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary-key.p8" ;;
-            esac
-            export NBTV_NOTARY_KEY="$RUNNER_TEMP/notary-key.p8" NBTV_NOTARY_KEY_ID="$NOTARY_KEY_ID" NBTV_NOTARY_ISSUER="$NOTARY_ISSUER"
-          else
-            export NBTV_NOTARY_APPLE_ID="$NOTARY_APPLE_ID" NBTV_NOTARY_TEAM_ID="$NOTARY_TEAM_ID" NBTV_NOTARY_PASSWORD="$NOTARY_PASSWORD"
-            # 這三項設定的時候看不到自己打的字，最容易出錯。登入失敗時 Apple 只說「帳號或密碼不對」，
-            # 所以這裡先看一下樣子（不印內容）：哪一項看起來不對就提醒，方便知道該重設哪一個。
-            case "$NOTARY_APPLE_ID" in
-              *[[:space:]]*) echo "::warning::NOTARY_APPLE_ID 裡有空白字元" ;;
-              *@*.*) ;;
-              *) echo "::warning::NOTARY_APPLE_ID 看起來不像 Apple ID（應該是一個信箱）" ;;
-            esac
-            case "$NOTARY_PASSWORD" in
-              *[[:space:]]*) echo "::warning::NOTARY_PASSWORD 裡有空白或換行" ;;
-              [a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]-[a-z][a-z][a-z][a-z]) ;;
-              *) echo "::warning::NOTARY_PASSWORD 的樣子不像 App 專用密碼（應該是 xxxx-xxxx-xxxx-xxxx：四組、每組四個小寫字母）" ;;
-            esac
-            team="$(security find-certificate -c "Developer ID Application" -p "$SIGN_KEYCHAIN" | openssl x509 -noout -subject -nameopt multiline | awk -F'= ' '/organizationalUnitName/ { print $2 }')"
-            if [ "$team" != "$NOTARY_TEAM_ID" ]; then
-              echo "::warning::NOTARY_TEAM_ID 和憑證上的 Team ID 不一樣（或是裡面多了空白、換行）"
-            fi
-          fi
-          mkdir -p signed
-          count=0
-          for zip in packages/*-app.zip; do
-            name="$(basename "$zip")"
-            work="$RUNNER_TEMP/unsigned/$name"
-            mkdir -p "$work"
-            ditto -x -k "$zip" "$work"
-            apps/macos/sign-and-notarize.sh "$work/NBTV.app" "signed/$name"
-            count=$((count + 1))
-          done
-          rm -f "$RUNNER_TEMP/notary-key.p8"
-          if [ "$count" -ne 2 ]; then
-            echo "::error::應該有兩份 NBTV.app（x86_64 與 arm64），找到 $count 份"
-            exit 1
-          fi
-          ls -l signed
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-
-      # 對著「使用者會拿到的那個 zip」再檢查一次：解開、簽章有效、票據釘著。arm64 的那一份在這台機器上跑它的自我測試
-      # （和建置時跑的一樣，不碰音訊裝置與鏡頭），確認開了 Hardened Runtime、換了簽章之後照樣能用。
-      - name: 解開簽過的 NBTV.app 再檢查
-        if: steps.sign.outputs.signed == 'true'
-        run: |
-          for zip in signed/*-app.zip; do
-            work="$RUNNER_TEMP/signed trial/$(basename "$zip" .zip)"
-            mkdir -p "$work"
-            ditto -x -k "$zip" "$work"
-            codesign --verify --deep --strict --verbose=2 "$work/NBTV.app"
-            xcrun stapler validate "$work/NBTV.app"
-            case "$zip" in
-              *-arm64-app.zip) "$work/NBTV.app/Contents/MacOS/NBTV" --selftest --no-devices ;;
-            esac
-          done
-
-      - uses: actions/upload-artifact@v7
-        if: steps.sign.outputs.signed == 'true'
-        with:
-          name: signed-macos-apps
-          path: signed/*
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-
-      - name: 刪掉暫時的鑰匙圈
-        if: always() && env.HAVE_CERTIFICATE == 'true'
-        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
-
-  # 推版本標籤時：把六個平台的下載包、Windows 的包裡那個 ffmpeg.exe 的原始碼，與一份 SHA-256 清單放上 GitHub Releases。
-  # macOS 的 NBTV.app 用 sign-macos 簽過、公證過的那兩份；那個工作失敗的話不發佈。
+  # 推版本標籤時：等 Linux／Windows 與兩條 macOS 簽章公證線都完成，一次把六個平台的下載包、
+  # Windows 的包裡那個 ffmpeg.exe 的原始碼，與一份 SHA-256 清單放上 GitHub Releases。
+  # macOS 的 NBTV.app 用 sign-macos-arm64 與 sign-macos-x86_64 簽過、公證過的那兩份；任一工作失敗就不發佈。
   release:
     name: release
     if: github.ref_type == 'tag'
-    needs: [build, sign-macos]
+    needs: [build, macos-arm64, macos-x86_64, sign-macos-arm64, sign-macos-x86_64]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -669,20 +498,34 @@ jobs:
           pattern: NBeeTv-*
           merge-multiple: true
 
-      # 簽過、公證過的 NBTV.app 取代建置時 ad-hoc 簽章的那兩份（檔名相同）。沒有設定憑證時沒有這一份，照舊發佈 ad-hoc 的。
+      - name: 檢查兩份 NBTV.app 的簽章狀態一致
+        if: needs.sign-macos-arm64.outputs.signed != needs.sign-macos-x86_64.outputs.signed
+        run: |
+          echo "::error::兩份 NBTV.app 的簽章狀態不一致（arm64=${{ needs.sign-macos-arm64.outputs.signed }}，x86_64=${{ needs.sign-macos-x86_64.outputs.signed }}）"
+          exit 1
+
+      # 簽過、公證過的 NBTV.app 取代建置時 ad-hoc 簽章的那兩份（檔名相同）。沒有設定憑證時沒有這兩份，照舊發佈 ad-hoc 的。
       - uses: actions/download-artifact@v8
-        if: needs.sign-macos.outputs.signed == 'true'
+        if: needs.sign-macos-arm64.outputs.signed == 'true' && needs.sign-macos-x86_64.outputs.signed == 'true'
         with:
-          name: signed-macos-apps
           path: signed
+          pattern: signed-macos-*
+          merge-multiple: true
 
       - name: 換成簽過的 NBTV.app
-        if: needs.sign-macos.outputs.signed == 'true'
+        if: needs.sign-macos-arm64.outputs.signed == 'true' && needs.sign-macos-x86_64.outputs.signed == 'true'
         run: |
+          count=0
           for zip in signed/*-app.zip; do
+            [ -e "$zip" ] || continue
             test -f "dist/$(basename "$zip")"
             cp -fv "$zip" dist/
+            count=$((count + 1))
           done
+          if [ "$count" -ne 2 ]; then
+            echo "::error::應該有兩份簽過的 NBTV.app（x86_64 與 arm64），找到 $count 份"
+            exit 1
+          fi
 
       - name: SHA-256 清單
         run: |

@@ -1,0 +1,107 @@
+# 在單一 macOS 處理器（arm64 或 x86_64）上建置、測試、打包命令列工具與 NBTV.app，
+# 並分別檢查解開之後的下載包與 NBTV.app。
+name: build-macos
+description: 建置、測試並打包單一處理器架構的 macOS 命令列工具與 NBTV.app
+
+inputs:
+  target:
+    description: 目標平台名稱（macos-arm64 或 macos-x86_64）
+    required: true
+  file_says:
+    description: file 指令對執行檔輸出應符合的正規表示式
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: 下載包的名稱
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        if [ "$GITHUB_REF_TYPE" = tag ]; then
+          version="${GITHUB_REF_NAME#v}"
+        else
+          version="$(git rev-parse --short=7 HEAD)"
+        fi
+        echo "PACKAGE=NBeeTv-$version-$TARGET" >> "$GITHUB_ENV"
+
+    # 語音的編解碼器要的三份檔案（voice-sources 抓好、核對過的）；設定時用 NBTV_VOICE_SOURCES 指過去
+    - name: 拿語音編解碼器的原始碼
+      uses: actions/download-artifact@v8
+      with:
+        name: voice-sources
+        path: ${{ runner.temp }}/voice-sources
+
+    # 命令列工具最低支援 macOS 11（NBTV.app 另外設定，見下面）。
+    # 語音的編解碼器（rade_c 與 Opus）也在這一步解開，和專案一起編譯（voice/CMakeLists.txt）。
+    - name: 設定
+      shell: bash
+      run: |
+        cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNBTV_INSTALL_FLAT=ON \
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+          -DNBTV_VOICE=ON -DNBTV_VOICE_SOURCES="$RUNNER_TEMP/voice-sources"
+
+    - name: 建置
+      shell: bash
+      run: cmake --build build --config Release --parallel
+
+    # macOS 的 app：另外一個建置目錄（Swift 要用 Ninja），最低支援 macOS 14。排在測試之前：編不過的話早一點知道。
+    # 簽章是 ad-hoc 的（沒有 Apple 的開發者憑證，也沒有公證），推版本標籤或勾選 sign 時會馬上進對應的 sign-macos-* 工作換成正式簽章與公證。
+    - name: 建置 NBTV.app
+      shell: bash
+      env:
+        FILE_SAYS: ${{ inputs.file_says }}
+      run: |
+        cmake -S . -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DNBTV_BUILD_MACOS_APP=ON \
+          -DNBTV_BUILD_TESTS=OFF -DNBTV_BUILD_TOOLS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+          -DNBTV_VOICE=ON -DNBTV_VOICE_SOURCES="$RUNNER_TEMP/voice-sources"
+        cmake --build build-app
+        app=build-app/apps/macos/NBTV.app
+        codesign --verify --deep --strict --verbose=2 "$app"
+        file "$app/Contents/MacOS/NBTV"
+        file "$app/Contents/MacOS/NBTV" | grep -i -E -q "$FILE_SAYS"
+
+    - name: 測試
+      shell: bash
+      run: ctest --test-dir build -C Release --output-on-failure --parallel 4 --timeout 2400
+
+    # 做出下載包：先裝到一個目錄，再壓縮。接下來的檢查都對著「壓縮檔解開之後」的那一份做，
+    # 也就是使用者真正會拿到的東西。
+    - name: 打包
+      shell: bash
+      run: |
+        cmake --install build --config Release --prefix "dist/$PACKAGE"
+        cd dist
+        tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
+        rm -rf "$PACKAGE"
+        ditto -c -k --keepParent ../build-app/apps/macos/NBTV.app "$PACKAGE-app.zip"
+        ls -l
+
+    - uses: ./.github/actions/check-tools-package
+      with:
+        package: ${{ env.PACKAGE }}
+        file_says: ${{ inputs.file_says }}
+
+    # NBTV.app 也一樣：把壓縮檔解開到別的目錄，確認簽章還在，再跑 app 自己的檢查——模型、核心收發、存檔、
+    # 影片來源、定時發射、翻譯……都不碰音訊裝置與鏡頭。「同時送語音」那一項要是「通過」（沒有把編解碼器編進去的話
+    # 會是「略過」），它用到的兩份程式的授權條文要在 app 裡。
+    - name: 解開 NBTV.app，跑它的自我測試
+      shell: bash
+      run: |
+        work="$RUNNER_TEMP/app trial"
+        mkdir -p "$work"
+        ditto -x -k "dist/$PACKAGE-app.zip" "$work"
+        codesign --verify --deep --strict --verbose=2 "$work/NBTV.app"
+        "$work/NBTV.app/Contents/MacOS/NBTV" --selftest --no-devices 2>&1 | tee "$work/selftest.txt"
+        grep -q "同時送語音：發射、接收、開關：通過" "$work/selftest.txt"
+        test -s "$work/NBTV.app/Contents/Resources/rade_c-LICENSE.txt"
+        test -s "$work/NBTV.app/Contents/Resources/opus-COPYING.txt"
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: ${{ env.PACKAGE }}
+        path: dist/*
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0

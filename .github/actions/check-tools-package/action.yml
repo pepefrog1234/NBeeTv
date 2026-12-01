@@ -1,0 +1,79 @@
+# 把剛做好的命令列工具下載包解開到別的目錄，並且把專案自己的 models/ 藏起來：
+# 這時工具只找得到自己旁邊的權重檔。Linux、macOS、Windows 的建置都跑這一套檢查。
+name: check-tools-package
+description: 解開下載包，只靠它收發一次（含短波、FM 語音共用通道與短波語音疊加）
+
+inputs:
+  package:
+    description: 下載包的基本名稱（例如 NBeeTv-0.5.2-macos-arm64）
+    required: true
+  file_says:
+    description: file 指令對 nbtv-rx 輸出應符合的正規表示式
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # 下載包的名稱說是哪一種處理器，裡面的執行檔就要真的是那一種（Linux 另外要是靜態連結的）。
+    # 檔名刻意用中文，Windows 上也要開得了。
+    - name: 解開下載包，只靠它收發一次
+      shell: bash
+      env:
+        CHECK_PACKAGE: ${{ inputs.package }}
+        CHECK_FILE_SAYS: ${{ inputs.file_says }}
+      run: |
+        work="$RUNNER_TEMP/試用 trial"
+        mkdir -p "$work"
+        cp core/tests/data/cat.ppm "$work/貓.ppm"
+        cp core/tests/data/coffee.ppm core/tests/data/rocket.ppm "$work/"
+        cp build/_deps/rade_c-src/input_sample.wav "$work/說話.wav"
+        archive="$PWD/dist/$CHECK_PACKAGE"
+        mv models models.hidden
+        trap 'mv "$GITHUB_WORKSPACE/models.hidden" "$GITHUB_WORKSPACE/models"' EXIT
+        cd "$work"
+        if [ "$RUNNER_OS" = Windows ]; then
+          cmake -E tar xf "$archive.zip"
+          exe=.exe
+        else
+          tar -xzf "$archive.tar.gz"
+          exe=
+        fi
+        tools="./$CHECK_PACKAGE"
+        ls -l "$tools" "$tools/models"
+        file "$tools/nbtv-rx$exe"
+        file "$tools/nbtv-rx$exe" | grep -i -E -q "$CHECK_FILE_SAYS"
+        "$tools/nbtv-tx" --mode 14 --call N0CALL --out 發射.wav 貓.ppm coffee.ppm rocket.ppm
+        "$tools/nbtv-chan" --channel awgn --snr 12 --offset 37 --ppm 40 發射.wav 收到.wav
+        "$tools/nbtv-rx" --json --merge --out-dir . 收到.wav | tee rx.json
+        grep -q '"callsign":"N0CALL"' rx.json
+        grep -q '"end":true,"frames":3,"pictures":3' rx.json
+        test -s frame_2.ppm
+        "$tools/nbtv-sim" --mode 12 --channel poor --snr 10 --frames 8 --image 貓.ppm
+        "$tools/nbtv-learned" --mode 13 --snr 10 貓.ppm coffee.ppm
+        # 語音與畫面共用一個 FM 語音通道：一段語音（rade_c 附的）編成訊號、和三張畫面合成一個音檔，
+        # 再分成兩路各自解回來。語音的編解碼器連進了執行檔，它的授權條文要在包裡。
+        "$tools/nbtv-voice" info | tee voice-info.txt
+        grep -q "RADE" voice-info.txt
+        grep -q "rade_c" "$tools/THIRD-PARTY-LICENSES.txt"
+        "$tools/nbtv-voice" encode 說話.wav 語音.iq
+        "$tools/nbtv-tx" --mode 3 --call N0CALL --rate 12000 --out 畫面.wav 貓.ppm coffee.ppm rocket.ppm
+        "$tools/nbtv-duplex" mux --picture 畫面.wav --voice 語音.iq --out 合成.wav
+        "$tools/nbtv-duplex" demux --picture 收到的畫面.wav --voice 收到的語音.iq 合成.wav
+        mkdir 一起送
+        "$tools/nbtv-rx" --json --band-shift 1650.5 --out-dir 一起送 收到的畫面.wav | tee duplex.json
+        grep -q '"callsign":"N0CALL"' duplex.json
+        grep -q '"end":true,"frames":3,"pictures":3' duplex.json
+        "$tools/nbtv-voice" decode 收到的語音.iq 解出的語音.wav | tee voice.txt
+        grep -q "收到「結束」的標記 1 次" voice.txt
+        # 語音疊在畫面上（短波的 SSB 用）：同一段語音改用 RADE V1 編，原樣加在三張短波模式的畫面上，兩邊功率相同。
+        # 兩個訊號互相當成雜訊：合成的音檔直接交給平常的接收機，三張畫面都要解得出來；語音那一路要一路同步到「結束」的標記。
+        "$tools/nbtv-voice" encode --codec v1 說話.wav 語音v1.iq
+        "$tools/nbtv-tx" --mode 13 --call N0CALL --rate 12000 --out 短波畫面.wav 貓.ppm coffee.ppm rocket.ppm
+        "$tools/nbtv-duplex" mux --layout overlay --picture 短波畫面.wav --voice 語音v1.iq --out 疊加.wav
+        mkdir 疊加
+        "$tools/nbtv-rx" --json --out-dir 疊加 疊加.wav | tee overlay.json
+        grep -q '"callsign":"N0CALL"' overlay.json
+        grep -q '"end":true,"frames":3,"pictures":3' overlay.json
+        "$tools/nbtv-duplex" demux --layout overlay --voice 疊加的語音.iq 疊加.wav
+        "$tools/nbtv-voice" decode --codec v1 疊加的語音.iq 疊加解出的語音.wav | tee voice-v1.txt
+        grep -q "收到「結束」的標記 1 次" voice-v1.txt
