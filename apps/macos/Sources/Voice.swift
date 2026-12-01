@@ -306,8 +306,7 @@ final class VoiceTransmitPath {
             guard active, let sender else { return }
             active = false
             movie = nil
-            let tail = sender.finish()
-            if !tail.isEmpty { output?.enqueueVoice(tail) }
+            output?.finishVoice(sender.finish())
         }
     }
 

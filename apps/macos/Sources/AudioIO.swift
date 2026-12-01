@@ -22,6 +22,7 @@ final class FloatRing {
     private var readIndex = 0
     private var stored = 0
     private var totalRead: Int64 = 0
+    private var isFinished = false
     private let lock: UnsafeMutablePointer<os_unfair_lock>
 
     init(capacity: Int) {
@@ -37,12 +38,14 @@ final class FloatRing {
         lock.deallocate()
     }
 
-    /// 寫入最多 count 個取樣，回傳實際寫入的個數（滿了就丟掉後面的）。
+    /// 寫入最多 count 個取樣，回傳實際寫入的個數（滿了或已標記收尾就丟掉後面的）。
     @discardableResult
-    func write(_ source: UnsafePointer<Float>, count: Int) -> Int {
+    func write(_ source: UnsafePointer<Float>, count: Int, limit: Int? = nil) -> Int {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
-        let n = min(count, capacity - stored)
+        guard !isFinished else { return 0 }
+        let cap = min(limit ?? capacity, capacity)
+        let n = min(count, max(0, cap - stored))
         var writeIndex = (readIndex + stored) % capacity
         var done = 0
         while done < n {
@@ -53,6 +56,34 @@ final class FloatRing {
         }
         stored += n
         return n
+    }
+
+    /// 語音收尾：標記不再接收新取樣，並把結束標記與保護靜音一次寫進保留空間。
+    func finish(_ tail: [Float], padZeros: Int) {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        guard !isFinished else { return }
+        isFinished = true
+        let all = tail + [Float](repeating: 0, count: max(0, padZeros))
+        all.withUnsafeBufferPointer { src in
+            guard let base = src.baseAddress else { return }
+            let n = min(src.count, capacity - stored)
+            var writeIndex = (readIndex + stored) % capacity
+            var done = 0
+            while done < n {
+                let chunk = min(n - done, capacity - writeIndex)
+                (storage + writeIndex).update(from: base + done, count: chunk)
+                writeIndex = (writeIndex + chunk) % capacity
+                done += chunk
+            }
+            stored += n
+        }
+    }
+
+    var state: (available: Int, finished: Bool) {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        return (stored, isFinished)
     }
 
     /// 讀出最多 count 個取樣，回傳實際讀到的個數。
@@ -101,6 +132,7 @@ final class FloatRing {
         readIndex = 0
         stored = 0
         totalRead = 0
+        isFinished = false
         os_unfair_lock_unlock(lock)
     }
 }
@@ -321,7 +353,7 @@ final class AudioOutput {
 
     // 語音＋畫面：語音那一半另外排一條佇列，播放時一個取樣一個取樣加到主佇列的那一半上。
     // 畫面可以提早好幾秒排好，語音到要送的那一刻才編得出來，所以兩者不能排在同一條佇列裡。
-    private let voiceRing = FloatRing(capacity: NBTV.sampleRate * 2)
+    private let voiceRing = FloatRing(capacity: NBTV.sampleRate * 3)
     private let voiceScratchCapacity = 16384
     private let voiceScratch: UnsafeMutablePointer<Float>
     /// 語音的佇列墊到這麼多個取樣才開始加（語音是一段一段編出來的）；中途空掉之後也一樣。要在 start 之前設定。
@@ -457,9 +489,14 @@ final class AudioOutput {
         return written == samples.count
     }
 
-    /// 把語音那一半排進它自己的佇列；放不下的部分丟掉（語音晚了就不送，不能愈積愈多）。
+    /// 把語音那一半排進它自己的佇列（最多積兩秒）；放不下的部分丟掉（語音晚了就不送，不能愈積愈多）。
     func enqueueVoice(_ samples: [Float]) {
-        _ = samples.withUnsafeBufferPointer { voiceRing.write($0.baseAddress!, count: $0.count) }
+        _ = samples.withUnsafeBufferPointer { voiceRing.write($0.baseAddress!, count: $0.count, limit: NBTV.sampleRate * 2) }
+    }
+
+    /// 語音收尾：把剩下的語音、結束標記與保護靜音排進保留空間，且不必再等湊滿 voiceStartLevel 就直接播出。
+    func finishVoice(_ tail: [Float]) {
+        voiceRing.finish(tail, padZeros: NBTV.sampleRate / 50)
     }
 
     /// 語音的佇列裡還有幾個取樣沒有播。
@@ -509,8 +546,8 @@ final class AudioOutput {
     private func mixVoice(_ dest: UnsafeMutablePointer<Float>, _ count: Int) {
         var start = 0   // 這一批從第幾個取樣開始加語音
         if !voiceFlowing {
-            let ready = voiceRing.available
-            guard ready >= max(voiceStartLevel, 1) || (ready > 0 && voiceWaited >= waitLimit) else {
+            let (ready, finished) = voiceRing.state
+            guard ready > 0 && (finished || ready >= max(voiceStartLevel, 1) || voiceWaited >= waitLimit) else {
                 // 還沒墊夠：先不加
                 if ready > 0 { voiceWaited += count }
                 if voiceBegun { voiceGap += count }
