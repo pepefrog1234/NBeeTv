@@ -82,7 +82,9 @@ struct Mode {
 inline constexpr Mode kHqMode{10, 100, 1255, 85536, 32, 288, 216, true, 11, 2};
 // 十秒短波：4 × 2.48 秒的空中幀，最後再送 80 ms 靜音。標頭與每組前 2 個通道放在頻帶兩端。
 inline constexpr Mode kHq10sMode{9, 91, 1147, 27216, 32, 288, 216, true, 4, 2, 960};
-inline constexpr std::array<Mode, 12> kModes{{
+// 五秒級短波高畫質：2 × 2.72 秒的空中幀（共 5.44 秒），192×144、每組 18 個通道；標頭與每組前 5 個通道放在頻帶兩端。
+inline constexpr Mode kHq5sMode{8, 100, 1255, 15552, 32, 192, 144, true, 2, 5};
+inline constexpr std::array<Mode, 13> kModes{{
     // id  酬載符號  乘數  實數個數  模型寬度  畫面寬  畫面高  散佈導頻
     {11, 100, 1255, 7776, 32, 96, 72},
     {12, 37, 464, 2592, 32, 96, 72},
@@ -96,6 +98,7 @@ inline constexpr std::array<Mode, 12> kModes{{
     {4, 35, 531, 3024, 64, 192, 144, false},
     kHqMode,  // 短波高畫質：每幀 8 個通道，共 11 幀
     kHq10sMode,
+    kHq5sMode,
 }};
 
 constexpr const Mode* find_mode(int id) {

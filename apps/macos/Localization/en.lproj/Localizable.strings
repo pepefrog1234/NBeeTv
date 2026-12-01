@@ -393,7 +393,7 @@
 "每張組數" = "Groups per picture";
 "已收 %d/%d 組" = "%d/%d groups received";
 "收發模式" = "Transmit and receive mode";
-"接收範圍：短波 9–14" = "Receive scope: HF modes 9–14";
+"接收範圍：短波 8–14" = "Receive scope: HF modes 8–14";
 "接收範圍：FM 3–7、15" = "Receive scope: FM modes 3–7 and 15";
 "發射使用所選模式。接收只搜尋同類模式，以減少運算量。" = "You transmit in the selected mode. To reduce CPU use, the receiver searches only modes in the same group.";
 "同類別內換模式會保留接收同步。切換短波與 FM 時，接收器會重新搜尋。" = "Switching modes within a group keeps receiver sync. Switching between HF and FM restarts the search.";

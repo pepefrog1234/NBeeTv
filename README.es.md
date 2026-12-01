@@ -4,7 +4,7 @@
 
 NBeeTV permite enviar y recibir imágenes en color por la conexión de audio de un equipo de radioaficionado. También puedes transmitir voz junto con las imágenes. En onda corta (HF) con SSB puedes enviar una imagen pequeña cada 0,67 segundos o una foto de 288×216 que aparece por etapas a lo largo de 10 segundos. En FM de VHF o UHF puedes enviar una imagen de 192×144 aproximadamente cada segundo. La fuente puede ser una cámara, un vídeo o una secuencia de imágenes.
 
-[Descargar la aplicación y las herramientas de línea de comandos](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.5.2](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.2)
+[Descargar la aplicación y las herramientas de línea de comandos](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.5.3](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.3)
 
 ![NBeeTV en recepción en macOS. Se ven la imagen recibida, la cascada y el historial de imágenes.](docs/images/app-receiving.es.png)
 
@@ -34,13 +34,14 @@ Para guardar varias imágenes, pulsa «Seleccionar» en «Recibidas», marca las
 
 ## Elegir el modo de transmisión y recepción
 
-Esta opción determina el modo de emisión y la familia de modos que busca el receptor. **Al seleccionar HF, el receptor busca solo los modos 9–14. Al seleccionar FM, busca solo los modos 3–7 y 15.** Puedes cambiar de modo dentro de una familia sin perder la sincronización. Al pasar de HF a FM o viceversa, el receptor inicia una nueva búsqueda. La tabla indica el tamaño y la duración de cada imagen cuando se transmite sin voz.
+Esta opción determina el modo de emisión y la familia de modos que busca el receptor. **Al seleccionar HF, el receptor busca solo los modos 8–14. Al seleccionar FM, busca solo los modos 3–7 y 15.** Puedes cambiar de modo dentro de una familia sin perder la sincronización. Al pasar de HF a FM o viceversa, el receptor inicia una nueva búsqueda. La tabla indica el tamaño y la duración de cada imagen cuando se transmite sin voz.
 
 | Canal | Modo | Imagen | Tiempo por imagen | Uso o diferencia principal |
 | --- | --- | --- | --- | --- |
 | HF | 14 | 96×72 | 0,67 s | Actualización rápida de una cámara o una secuencia de imágenes. |
 | HF | 12 | 96×72 | 1,04 s | Aproximadamente una imagen por segundo, con más detalle que en el modo 14. |
 | HF | 11 y 13 | 96×72 | 2,72 s | Tardan lo mismo. La red neuronal del modo 13 es mayor y requiere más cálculo al decodificar. |
+| HF | **8** | **192×144** | **5,44 s** | Dos grupos por imagen (2,72 s por grupo). La primera vista previa aparece al recibir el primer grupo. |
 | HF | **9** | **288×216** | **10,00 s** | Cuatro grupos por imagen. La primera vista previa aparece al recibir el primer grupo. |
 | HF | **10** | **288×216** | **10,88–29,92 s** | De 4 a 11 grupos por imagen, a 2,72 s por grupo. Cada grupo posterior añade detalle a la misma imagen. |
 | FM | 3 | 96×72 | 0,67 s | Envío rápido de imágenes pequeñas. |
@@ -48,7 +49,7 @@ Esta opción determina el modo de emisión y la familia de modos que busca el re
 | FM | 5, 6 y 7 | 192×144 | 2,29, 2,88 y 4,43 s, respectivamente | Tres velocidades. Los modos más lentos pueden conservar más detalle. |
 | FM | 15 | 192×144 | 2,72 s | Incluye pilotos. Más abajo se describe una recepción real con un IC-705. |
 
-Ambas estaciones necesitan modelos de imagen compatibles. En los modos 9 y 10, el receptor puede reconstruir la imagen con los grupos que haya recibido. Si se pierden grupos, la calidad disminuye.
+Ambas estaciones necesitan modelos de imagen compatibles. En los modos 8, 9 y 10, el receptor puede reconstruir la imagen con los grupos que haya recibido. Si se pierden grupos, la calidad disminuye.
 
 ## Enviar voz o el diálogo de un vídeo
 
@@ -75,7 +76,7 @@ La primera columna muestra el original. Las demás corresponden a 20, 10, 5 y 0 
 Abre un terminal en macOS o Linux y ejecuta este ejemplo en el directorio donde descomprimiste las herramientas. Descarga la imagen de prueba de 96×72 del proyecto, la transmite tres veces en modo 14 y simula un canal de HF con desvanecimiento por multitrayecto. La semilla fija permite repetir la prueba. Las imágenes decodificadas se guardan en formato PPM en `received/`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.2/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.3/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

@@ -31,4 +31,21 @@ static inline int nbtv_selftest_has_one_v2_marker(const float *air, size_t air_e
     return 1;
 }
 
+/* RADE V1 的 EOO 長度至少 144 ms（48 kHz 下 6912 個取樣），開頭 5 ms 仍混有前一語音幀的尾音。
+ * 同頻的畫面或結尾前剛恢復的靜音都可能影響 V1 解碼器同步而漏報 EOO，直接核對送出的波形尾端。 */
+static inline int nbtv_selftest_ends_with_v1_marker(const float *air, size_t air_end,
+                                                    const float *reference, size_t ref_end) {
+    const size_t min_length = (size_t)NBTV_DUPLEX_RATE * 144 / 1000;
+    const size_t skip = (size_t)NBTV_DUPLEX_RATE * 5 / 1000;
+    const float epsilon = 1e-4f;
+    while (air_end && fabsf(air[air_end - 1]) <= epsilon) --air_end;
+    while (ref_end && fabsf(reference[ref_end - 1]) <= epsilon) --ref_end;
+    if (ref_end < min_length || air_end < ref_end) return 0;
+    const size_t start = air_end - ref_end;
+    for (size_t j = skip; j < ref_end; ++j) {
+        if (!(fabsf(air[start + j] - reference[j]) < epsilon)) return 0;
+    }
+    return 1;
+}
+
 #endif

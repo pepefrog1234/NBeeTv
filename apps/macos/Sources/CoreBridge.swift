@@ -76,8 +76,8 @@ enum LearnedModel {
     /// 哪一份給哪個模式用由核心依模式與權重判斷。
     /// 依序是模式 11、12、13、14、15 用的；第三、四份是加寬的大型網路（各 46 MB），第五份起的三份畫面是 192×144。
     /// 模式 5 和 15 共用第五份（同一個模型，只是模式 5 的幀沒有導頻）；接著兩份是模式 6、7 用的（23、36 個通道）。
-    /// 模式 3、4 是加寬模型（各 46 MB），最後兩份是短波 HQ 模式 10、9 的 288×216 模型。
-    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261128-1", "261129-1"]
+    /// 模式 3、4 是加寬模型（各 46 MB），最後三份是短波 HQ 模式 10、9、8 的模型。
+    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261201-3", "261201-2", "261201-1"]
 
     /// 載入成功的模型與它的名稱。找不到或損壞的那一份不在裡面：對應的模式不會列在選單裡，收到那種幀也不會有畫面。
     static let loaded: [(name: String, handle: OpaquePointer)] = resourceNames.compactMap { name in
@@ -141,7 +141,7 @@ enum ReceiveFamily {
     case fm
 
     var code: Int32 { self == .fm ? NBTV_MODE_FAMILY_FM : NBTV_MODE_FAMILY_SHORTWAVE }
-    var description: String { self == .fm ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 9–14") }
+    var description: String { self == .fm ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 8–14") }
 }
 
 /// 一個傳輸模式，資料取自 nbtv_mode_at()。
@@ -152,13 +152,13 @@ struct ModeInfo: Identifiable, Hashable {
     let payloadSymbols: Int
     let learnedValues: Int  // 一張畫面變成幾個實數
     let learnedWidth: Int   // 模型第一層的通道數
-    var pictureSize = PictureSize.standard   // 畫面的大小：96×72；模式 4–7 與 15 是 192×144
+    var pictureSize = PictureSize.standard   // 畫面的大小：96×72、192×144 或 288×216
     var scatteredPilots = true               // 酬載裡有沒有散佈導頻；沒有的是給 FM 用的幀（模式 3–7），同樣的時間多送 2 成的資料
     var modelName = ""      // 用的模型的名稱（訓練完成的年月日-當天第幾個），例如「261123-1」
     var largeModel = false  // 用的是加寬的大型網路（運算量約四倍）
 
     var adjustableGroups: Bool { id == 10 }
-    var progressive: Bool { id == 9 || adjustableGroups }
+    var progressive: Bool { id == 8 || id == 9 || adjustableGroups }
     var fm: Bool { !progressive && (pilotFree || largePicture) }
     var receiveFamily: ReceiveFamily { fm ? .fm : .shortwave }
     func pictureSeconds(groups: Int) -> Double {

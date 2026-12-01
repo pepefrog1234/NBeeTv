@@ -15,7 +15,7 @@
  * 推進來的取樣（nbtv_rx_push、nbtv_spectrum_push）裡如果有非有限值（NaN、無限大），會被當成 0；
  * 絕對值超過 100 的會被限制在 ±100。交出來的讀數（音量、訊雜比、頻率偏移、頻譜）因此一定是有限值。
  * 畫面：8 位元 RGB，由左上角開始逐列排列，共「寬 × 高 × 3」個位元組。大小由模式決定（nbtv_mode_info 的
- * image_width、image_height）：模式 3 與 11–14 是 96×72，模式 4–7 與 15 是 192×144，模式 9、10 是 288×216。
+ * image_width、image_height）：模式 3 與 11–14 是 96×72，模式 4–8 與 15 是 192×144，模式 9、10 是 288×216。
  */
 #ifndef NBTV_H
 #define NBTV_H
@@ -29,7 +29,7 @@ extern "C" {
 
 #define NBTV_VERSION_MAJOR 0
 #define NBTV_VERSION_MINOR 5
-#define NBTV_VERSION_PATCH 2
+#define NBTV_VERSION_PATCH 3
 
 /* 標準的畫面大小（像素）：模式 11–14 的畫面。 */
 #define NBTV_IMAGE_WIDTH 96
@@ -51,10 +51,10 @@ const char *nbtv_version_string(void);
 
 /*
  * 一個傳輸模式的幀結構。時間與取樣數以數據機取樣率 12 kHz 計。
- * 類神經網路把畫面變成 learned_values 個實數。模式 9、10 以多個空中幀逐組傳送一張畫面。
+ * 類神經網路把畫面變成 learned_values 個實數。模式 8、9、10 以多個空中幀逐組傳送一張畫面。
  */
 typedef struct nbtv_mode_info {
-    int id;                /* 空中的模式編號：3–7 與 9–15 */
+    int id;                /* 空中的模式編號：3–7 與 8–15 */
     int payload_symbols;   /* 每幀的酬載符號數 */
     int frame_symbols;     /* 含開頭的 S0、S1；沒有散佈導頻的幀再加結尾的一個參考符號 */
     int frame_samples;     /* 每幀的取樣數 */
@@ -192,7 +192,7 @@ void nbtv_tx_destroy(nbtv_tx *tx);
 int nbtv_tx_set_mode(nbtv_tx *tx, int mode_id);
 int nbtv_tx_mode(const nbtv_tx *tx);
 
-/* 設定模式 10 每張圖發送的組數（4–11，預設 11）。可在選模式前設定。模式 9 固定四組。成功回傳 0，無效時回傳 -1。 */
+/* 設定模式 10 每張圖發送的組數（4–11，預設 11）。可在選模式前設定。模式 8 固定二組，模式 9 固定四組。成功回傳 0，無效時回傳 -1。 */
 int nbtv_tx_set_hq_groups(nbtv_tx *tx, int groups);
 
 /* 呼號會先經過 nbtv_callsign_normalize。 */
@@ -207,17 +207,17 @@ void nbtv_tx_set_model(nbtv_tx *tx, const nbtv_model *model);
 /* 包絡峰均比的目標（dB）：削波門檻比平均包絡功率高這麼多。0 表示用預設值（7 dB），負值表示不削波。 */
 void nbtv_tx_set_papr_db(nbtv_tx *tx, float papr_db);
 
-/* 編一張圖所需的輸出容量，以 tx 的取樣率計。模式 9 含四幀與 80 ms 靜音；模式 10 含所選的全部空中幀。 */
+/* 編一張圖所需的輸出容量，以 tx 的取樣率計。模式 8 含二幀；模式 9 含四幀與 80 ms 靜音；模式 10 含所選的全部空中幀。 */
 int nbtv_tx_frame_samples(const nbtv_tx *tx);
 
 typedef struct nbtv_tx_frame_info {
     int mode_id;
-    int sequence;      /* 第一個空中幀的序號 0..255。模式 9、10 高四位為圖號，低四位為組號。 */
+    int sequence;      /* 第一個空中幀的序號 0..255。模式 8、9、10 高四位為圖號，低四位為組號。 */
 } nbtv_tx_frame_info;
 
 /*
  * 把一張畫面編成連續音訊。rgb 是目前這個模式的一張畫面：image_width × image_height × 3 個位元組
- * （模式 3 與 11–14 是 96×72，模式 4–7 與 15 是 192×144，模式 9、10 是 288×216）。
+ * （模式 3 與 11–14 是 96×72，模式 4–8 與 15 是 192×144，模式 9、10 是 288×216）。
  * samples 的容量至少要 nbtv_tx_frame_samples()；回傳寫入的取樣數，失敗回傳 -1
  * （沒有設定目前這個模式用的模型、容量不足）。幀與幀可以直接相接連續播放。
  * 輸出的峰值不超過 ±1.0；音量由外殼自己調整。
@@ -281,7 +281,7 @@ void nbtv_rx_destroy(nbtv_rx *rx);
 /* 清掉所有狀態，回到搜尋同步訊號（例如發射結束、重新開始接收時）。設定過的模型會留著。 */
 void nbtv_rx_reset(nbtv_rx *rx);
 
-/* 搜尋同步時要比對的模式類別。短波為 9–14；FM 為 3–7 和 15。預設搜尋全部。
+/* 搜尋同步時要比對的模式類別。短波為 8–14；FM 為 3–7 和 15。預設搜尋全部。
  * 切換時清除舊的鎖定、未完成的畫面、已排隊的接收幀，保留模型與接收設定。重設同一類別時繼續收訊。
  * 成功回傳 0，類別無效或 rx 為 NULL 時回傳 -1。 */
 #define NBTV_MODE_FAMILY_ALL 0
@@ -377,8 +377,8 @@ typedef struct nbtv_rx_frame {
     uint8_t rgb[NBTV_IMAGE_MAX_RGB_BYTES];
     int model_missing;   /* 收到了一幀，但沒有設定這個模式的模型、或權重和對方不同，所以沒有畫面 */
     int skipped;         /* 收到了一幀，但當時關掉了解畫面（nbtv_rx_set_decode_pictures），所以沒有畫面 */
-    int hq_groups;       /* 模式 9、10 這張圖宣告的發送組數，未知或其他模式為 0 */
-    int hq_received;     /* 模式 9、10 這張圖已收集到的不同組數，其他模式為 0 */
+    int hq_groups;       /* 模式 8、9、10 這張圖宣告的發送組數，未知或其他模式為 0 */
+    int hq_received;     /* 模式 8、9、10 這張圖已收集到的不同組數，其他模式為 0 */
 } nbtv_rx_frame;
 
 /*

@@ -68,13 +68,13 @@ void test_model_supports_mode() {
     CHECK_EQ(nbtv_model_supports_mode(shared, -1), 0);
     nbtv_model_destroy(shared);
 
-    for (int mode : {9, 10}) {
-        auto file = read_weights(mode == 9 ? "261129-1" : "261128-1");
+    for (int mode : {8, 9, 10}) {
+        auto file = read_weights(mode == 8 ? "261201-1" : mode == 9 ? "261201-2" : "261201-3");
         CHECK(file.size() > 6);
         if (file.size() <= 6) continue;
         nbtv_model* released = nbtv_model_load(file.data(), file.size());
         CHECK_EQ(nbtv_model_supports_mode(released, mode), 1);
-        CHECK_EQ(nbtv_model_supports_mode(released, mode == 9 ? 10 : 9), 0);
+        CHECK_EQ(nbtv_model_supports_mode(released, mode == 10 ? 9 : 10), 0);
 
         // 改最後一個 FP16 權重的最低位元並更新檔尾 CRC，產生同尺寸、可載入的另一份模型。
         file[file.size() - 6] ^= 1;
@@ -87,6 +87,7 @@ void test_model_supports_mode() {
         CHECK_EQ(nbtv_model_width(alternate), nbtv_model_width(released));
         CHECK_EQ(nbtv_model_image_width(alternate), nbtv_model_image_width(released));
         CHECK_EQ(nbtv_model_image_height(alternate), nbtv_model_image_height(released));
+        CHECK_EQ(nbtv_model_supports_mode(alternate, 8), 0);
         CHECK_EQ(nbtv_model_supports_mode(alternate, 9), 0);
         CHECK_EQ(nbtv_model_supports_mode(alternate, 10), 0);
 
@@ -95,7 +96,7 @@ void test_model_supports_mode() {
         CHECK_EQ(nbtv_tx_set_hq_groups(tx, 4), 0);
         const int samples = nbtv_tx_frame_samples(tx);
         std::vector<float> original(samples), after_registration(samples);
-        const auto rgb = test_images::load("coffee", 288, 216);
+        const auto rgb = test_images::load("coffee", nbtv_model_image_width(released), nbtv_model_image_height(released));
         nbtv_tx_set_model(tx, alternate);
         CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), original.data(), samples, nullptr, nullptr), -1);
         nbtv_tx_set_model(tx, released);
@@ -113,10 +114,10 @@ void test_model_supports_mode() {
 void test_hq_picture() {
     nbtv_mode_info mode{};
     CHECK_EQ(nbtv_mode_by_id(10, &mode), 0);
-    nbtv_model* model = load_model("261128-1");
+    nbtv_model* model = load_model("261201-3");
     CHECK(model != nullptr);
     if (!model) return;
-    CHECK_EQ(nbtv_model_id(model), 0x20fb1582u);
+    CHECK_EQ(nbtv_model_id(model), 0x7e69d57fu);
     nbtv_tx* tx = nbtv_tx_create(48000);
     nbtv_tx_set_model(tx, model);
     CHECK_EQ(nbtv_tx_set_mode(tx, 10), 0);
@@ -153,7 +154,7 @@ void test_hq_picture() {
 
 // 兩種取樣率下的十秒固定時槽，以及從模式 10 切入／切回後的組數、預覽與權重。
 void test_short_hq_packet() {
-    nbtv_model* model = load_model("261129-1");
+    nbtv_model* model = load_model("261201-2");
     CHECK(model != nullptr);
     if (!model) return;
     const auto rgb = test_images::load("coffee", 288, 216);
@@ -210,7 +211,7 @@ void loopback(int rate, int mode_id, const char* weights, const char* image_name
     nbtv_tx* tx = nbtv_tx_create(rate);
     CHECK(tx != nullptr);
     CHECK_EQ(nbtv_tx_mode(tx), 11);  // 預設是模式表的第一個
-    for (int gone : {0, 1, 2, 8, 16}) CHECK_EQ(nbtv_tx_set_mode(tx, gone), -1);  // 沒有定義，或已經移除的編號
+    for (int gone : {0, 1, 2, 16}) CHECK_EQ(nbtv_tx_set_mode(tx, gone), -1);  // 沒有定義，或已經移除的編號
     CHECK_EQ(nbtv_tx_mode(tx), 11);
     CHECK_EQ(nbtv_tx_set_mode(tx, mode_id), 0);
     CHECK_EQ(nbtv_tx_mode(tx), mode_id);

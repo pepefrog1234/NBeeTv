@@ -180,7 +180,8 @@ void test_loader(const ModelCase& model, const std::vector<std::uint8_t>& file) 
     }
     // 換成另一個合理的大小：讀得進來（網路只有卷積），但實數個數變了，就不是給這個模式用的；識別碼也不一樣
     {
-        const bool big = mode.image_width != kImageWidth;
+        const int scale = mode.image_width / kImageWidth;
+        const bool big = scale > 1;
         const std::uint32_t size = big ? 0u : (std::uint32_t{192} << 16 | 144u);
         std::vector<std::uint8_t> other = file;
         for (int i = 0; i < 4; ++i) other[28 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(size >> (8 * i));
@@ -190,7 +191,7 @@ void test_loader(const ModelCase& model, const std::vector<std::uint8_t>& file) 
         if (resized != nullptr) {
             CHECK_EQ(resized->image_width(), big ? kImageWidth : 192);
             CHECK_EQ(resized->image_height(), big ? kImageHeight : 144);
-            CHECK_EQ(resized->value_count() * (big ? 4 : 1), codec->value_count() * (big ? 1 : 4));
+            CHECK_EQ(resized->value_count() * (big ? scale * scale : 1), codec->value_count() * (big ? 1 : 4));
             CHECK(resized->model_id() != codec->model_id());
             for (const Mode& any : kModes) CHECK(!learned_model_fits(any, *resized));
         }
@@ -370,10 +371,11 @@ void test_round_trip(const ModelCase& model, const LearnedCodec& codec) {
 void test_frame(const ModelCase& model, const LearnedCodec& codec) {
     const Mode& mode = *find_mode(model.mode_id);
     CHECK(learned_model_fits(mode, codec));
-    // 只合「實數個數、寬度與畫面大小」都相同的模式：自己，以及和它共用模型的那一個（模式 5 與 15）
+    // 只合「組數、實數個數、寬度與畫面大小」都相同的模式：自己，以及和它共用模型的那一個（模式 5 與 15）
     auto shares_model = [&](const Mode& other) {
-        return other.learned_values == mode.learned_values && other.learned_width == mode.learned_width &&
-               other.image_width == mode.image_width && other.image_height == mode.image_height;
+        return other.groups == mode.groups && other.learned_values == mode.learned_values &&
+               other.learned_width == mode.learned_width && other.image_width == mode.image_width &&
+               other.image_height == mode.image_height;
     };
     for (const Mode& other : kModes) {
         CHECK_EQ(learned_model_fits(other, codec), shares_model(other));
@@ -1035,8 +1037,9 @@ void test_hq_codec(const Mode& mode, const char* model_name, std::uint32_t crc, 
 }  // namespace
 
 int main() {
-    test_hq_codec(kHqMode, "261128-1", 0x20FB1582u, 3);
-    test_hq_codec(kHq10sMode, "261129-1", 0x7DE331E2u, 1);
+    test_hq_codec(kHqMode, "261201-3", 0x7E69D57Fu, 3);
+    test_hq_codec(kHq10sMode, "261201-2", 0xB5481D19u, 1);
+    test_hq_codec(kHq5sMode, "261201-1", 0xBC85E816u, 1);
     std::vector<std::shared_ptr<const LearnedCodec>> models;
     std::vector<std::vector<std::uint8_t>> files;
     for (const ModelCase& model : kCases) {

@@ -388,20 +388,20 @@ void test_models(Check& c) {
     c.expect(missing.empty() && static_cast<int>(modes::all().size()) == nbtv_mode_count(),
              "核心的模式表有 " + std::to_string(nbtv_mode_count()) + " 個模式，這裡有模型的是 " + joined(ids_of(modes::all())) + "；沒有模型的：" + joined(missing) +
                  "（權重檔要在 models/ 裡，哪個模式用哪一份寫在 tools/model_file.hpp）");
-    for (const int id : {11, 12, 13, 14, 9, 10, 15, 3, 4, 5, 6, 7}) c.expect(modes::find(id) != nullptr, "少了模式 " + std::to_string(id));
+    for (const int id : {11, 12, 13, 14, 8, 9, 10, 15, 3, 4, 5, 6, 7}) c.expect(modes::find(id) != nullptr, "少了模式 " + std::to_string(id));
     c.expect(modes::default_id() == 11, "預設是模式 11");
-    // 選單的順序與分組：只看現在這十個模式之間的先後與各自在哪一組。之後模式表多了別的模式，夾在裡面不影響這幾條
+    // 選單的順序與分組：只看現在這十三個模式之間的先後與各自在哪一組。之後模式表多了別的模式，夾在裡面不影響這幾條
     const auto known = [&ids_of](const std::vector<ModeInfo>& list) {
         std::vector<int> ids;
         for (const int id : ids_of(list)) {
-            for (const int wanted : {11, 12, 13, 14, 9, 10, 15, 3, 4, 5, 6, 7}) {
+            for (const int wanted : {11, 12, 13, 14, 8, 9, 10, 15, 3, 4, 5, 6, 7}) {
                 if (id == wanted) ids.push_back(id);
             }
         }
         return ids;
     };
     const std::vector<int> order = known(modes::menu_order());
-    c.expect(order == std::vector<int>({14, 12, 11, 13, 9, 10, 3, 15, 4, 5, 6, 7}), "選單的順序應該是 14 12 11 13 9 10 3 15 4 5 6 7，得到 " + joined(order));
+    c.expect(order == std::vector<int>({14, 12, 11, 13, 8, 9, 10, 3, 15, 4, 5, 6, 7}), "選單的順序應該是 14 12 11 13 8 9 10 3 15 4 5 6 7，得到 " + joined(order));
     // 選單的四組：每個模式剛好在其中一組，接起來就是選單的順序；分組只看畫面的大小與有沒有導頻
     const modes::MenuGroups groups = modes::menu_groups();
     std::vector<int> grouped = ids_of(groups.standard);
@@ -413,9 +413,9 @@ void test_models(Check& c) {
     for (const ModeInfo& mode : groups.quick) c.expect(!mode.large_picture() && mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「FM 快速」那一組");
     for (const ModeInfo& mode : groups.large) c.expect(mode.large_picture() && !mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「FM 大畫面」那一組");
     for (const ModeInfo& mode : groups.pilot_free) c.expect(mode.large_picture() && mode.pilot_free(), "模式 " + std::to_string(mode.id) + " 不該在「沒有導頻」那一組");
-    c.expect(known(groups.standard) == std::vector<int>({14, 12, 11, 13, 9, 10}) && known(groups.quick) == std::vector<int>({3}) && known(groups.large) == std::vector<int>({15}) &&
+    c.expect(known(groups.standard) == std::vector<int>({14, 12, 11, 13, 8, 9, 10}) && known(groups.quick) == std::vector<int>({3}) && known(groups.large) == std::vector<int>({15}) &&
                  known(groups.pilot_free) == std::vector<int>({4, 5, 6, 7}),
-             "四組應該是 14 12 11 13 9 10｜3｜15｜4 5 6 7，得到 " + joined(ids_of(groups.standard)) + "｜" + joined(ids_of(groups.quick)) + "｜" + joined(ids_of(groups.large)) + "｜" +
+             "四組應該是 14 12 11 13 8 9 10｜3｜15｜4 5 6 7，得到 " + joined(ids_of(groups.standard)) + "｜" + joined(ids_of(groups.quick)) + "｜" + joined(ids_of(groups.large)) + "｜" +
                  joined(ids_of(groups.pilot_free)));
     std::vector<std::string> used;
     for (const ModeInfo& mode : modes::all()) {
@@ -431,7 +431,7 @@ void test_models(Check& c) {
         // 沒有配的不能有。現在是模式 11–14 各配一份，192×144 的大畫面沒有
         const bool expects_merge = !nbtv::tools::default_merge_path(mode.id).empty();
         if (mode.id >= 11 && mode.id <= 14) c.expect(expects_merge, "模式 " + std::to_string(mode.id) + " 應該配有合併用的權重");
-        if (mode.id == 15 || (mode.id >= 5 && mode.id <= 7)) c.expect(!expects_merge, "模式 " + std::to_string(mode.id) + " 不應該配有合併用的權重");
+        if (mode.id == 15 || (mode.id >= 5 && mode.id <= 7) || mode.progressive()) c.expect(!expects_merge, "模式 " + std::to_string(mode.id) + " 不應該配有合併用的權重");
         if (model != nullptr) {
             c.expect(Models::shared().merge_covers(nbtv_model_id(model->handle)) == expects_merge,
                      "模式 " + std::to_string(mode.id) + (expects_merge ? " 的模型沒有配到合併用的權重" : " 的模型不應該配到合併用的權重"));
@@ -457,15 +457,17 @@ void test_loopback(Check& c) {
         const Picture coffee = picture_or_gray("coffee", mode.picture);
         CoreTransmitter tx;
         c.expect(tx.set_mode(mode.id) && tx.picture_size() == mode.picture, "模式 " + std::to_string(mode.id) + " 設定不了");
-        const int groups = mode.progressive() ? 4 : 1;
+        const int groups = mode.id == 8 ? 2 : mode.progressive() ? 4 : 1;
         std::unique_ptr<App> history;
         if (mode.progressive()) {
             history = std::make_unique<App>(Settings{}, false);
-            c.expect(mode.picture == PictureSize{288, 216} && mode.model_name == (mode.id == 9 ? "261129-1" : "261128-1") &&
+            const PictureSize expected_pic = mode.id == 8 ? PictureSize{192, 144} : PictureSize{288, 216};
+            const char* expected_model = mode.id == 8 ? "261201-1" : (mode.id == 9 ? "261201-2" : "261201-3");
+            c.expect(mode.picture == expected_pic && mode.model_name == expected_model &&
                          voice::supports(&mode, VoiceLayout::overlay) && voice::supports(&mode, VoiceLayout::overlay_v2) && !voice::supports(&mode, VoiceLayout::standard),
                      "短波 HQ 的模型、解析度或語音版面不對");
             if (mode.id == 9) c.expect(mode.picture_seconds(11) == 10.0 && tx.frame_samples() == 10 * kSampleRate, "模式 9 固定十秒");
-            c.expect(tx.set_hq_groups(groups) && !tx.set_hq_groups(3) && !tx.set_hq_groups(12), "HQ 的組數應在 4–11 之間");
+            c.expect(tx.set_hq_groups(mode.id == 10 ? groups : 4) && !tx.set_hq_groups(3) && !tx.set_hq_groups(12), "HQ 的組數應在 4–11 之間");
         }
         tx.set_callsign("BX4ACP");
         const double encode_began = uptime_seconds();
@@ -1469,7 +1471,7 @@ void test_video_stamp(Check& c, const std::string& work) {
     }
     std::vector<std::string> labels;
     for (const App::VideoPicture& picture : App::video_timeline(frames, true).pictures) labels.push_back(picture.label);
-    c.expect(labels == std::vector<std::string>({"SNR 12.3 dB · 261128-1", "SNR −4.7 dB · 261129-1", "SNR 28.0 dB · 261122-3"}), "要印的字是 " + (labels.size() == 3 ? labels[0] + "、" + labels[1] + "、" + labels[2] : std::string("（張數不對）")));
+    c.expect(labels == std::vector<std::string>({"SNR 12.3 dB · 261201-3", "SNR −4.7 dB · 261201-2", "SNR 28.0 dB · 261122-3"}), "要印的字是 " + (labels.size() == 3 ? labels[0] + "、" + labels[1] + "、" + labels[2] : std::string("（張數不對）")));
     auto nonconsecutive = frames;
     nonconsecutive[2].time += 86400.0;
     const auto selected_timeline = App::video_timeline(nonconsecutive, true, true);
@@ -2525,7 +2527,7 @@ void test_pilot_free(Check& c) {
         details += (details.empty() ? "" : "；") + mode->label() + "：" + mode->seconds_text() + "、" + mode->menu_detail() + "、模型 " + mode->model_name;
     }
     // 有導頻的模式都不能被當成這一類
-    for (const int id : {11, 12, 13, 14, 15}) {
+    for (const int id : {8, 9, 10, 11, 12, 13, 14, 15}) {
         if (const ModeInfo* mode = modes::find(id)) c.expect(!mode->pilot_free(), "模式 " + std::to_string(id) + " 被當成沒有導頻的");
     }
     const ModeInfo* five = modes::find(5);
@@ -3467,16 +3469,7 @@ std::vector<float> speech_like(double seconds) {
 // V1 收尾時畫面已進入靜音；Rig 輸出為 0 dB。利用最後的非靜音取樣對齊，
 // 比對六個 OFDM 符號，略過開頭 5 ms（重取樣濾波器裡還有前一個語音幀）。
 bool ends_with_v1_marker(const std::vector<float>& air, const std::vector<float>& marker) {
-    const auto signal_end = [](const std::vector<float>& pcm) {
-        return std::find_if(pcm.rbegin(), pcm.rend(), [](float v) { return std::fabs(v) > 1e-4f; }).base();
-    };
-    const auto air_end = signal_end(air);
-    const auto marker_end = signal_end(marker);
-    const auto length = marker_end - marker.begin();
-    if (length < kSampleRate * 144 / 1000 || air_end - air.begin() < length) return false;
-    constexpr int skip = kSampleRate * 5 / 1000;
-    return std::equal(marker.begin() + skip, marker_end, air_end - length + skip,
-                      [](float expected, float actual) { return std::fabs(expected - actual) < 1e-4f; });
+    return nbtv_selftest_ends_with_v1_marker(air.data(), air.size(), marker.data(), marker.size()) != 0;
 }
 
 bool has_one_terminal_v2_marker(const std::vector<float>& air, const std::vector<float>& marker) {
@@ -3667,7 +3660,7 @@ void test_video_voice(Check& c, const std::string& work) {
         }
         // FARGAN 合成後仍應聽得出測試音軌的一秒有聲、一秒靜音。同步時間不是固定值，從前四秒（或已解出的完整兩秒週期）找起點。
         double contrast = 0;
-        const int analyze = static_cast<int>(std::min<std::size_t>(heard.size(), 4 * static_cast<std::size_t>(kSampleRate)));
+        const int analyze = (static_cast<int>(std::min<std::size_t>(heard.size(), 4 * static_cast<std::size_t>(kSampleRate))) / (2 * kSampleRate)) * (2 * kSampleRate);
         if (analyze >= 2 * kSampleRate) {
             std::array<double, 20> envelope{};
             for (int i = 0; i < analyze; ++i)

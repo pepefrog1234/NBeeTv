@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
     if (args.has("help")) {
         std::printf(
             "用法：nbtv-sim [選項]\n"
-            "  --mode N          模式編號 9–15 或 3–7（預設 11）。3–7 的幀沒有導頻，是給 FM 用的：\n"
+            "  --mode N          模式編號 8–15 或 3–7（預設 11）。3–7 的幀沒有導頻，是給 FM 用的：\n"
             "                    這裡的衰落通道與頻偏都不適用，只有 awgn 有意義\n"
             "  --channel 名稱    awgn、poor、moderate、slow（預設 awgn）\n"
             "  --snr 清單        訊雜比，可用逗號列出多個，例如 3,4,5（3 kHz 雜訊頻寬）\n"

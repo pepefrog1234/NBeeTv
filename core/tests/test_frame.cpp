@@ -268,7 +268,7 @@ std::vector<cf> synthetic_cells(const Mode& m, Rng& rng) {
     FrameHeader h;
     h.format = m.groups > 1 ? kHqFrameFormat : kLearnedFrameFormat;
     h.sequence = m.id;
-    if (m.groups > 1) h.version = m.groups - kMinHqGroups;
+    if (m.groups > 1) h.version = m.id == kHqMode.id ? m.groups - kMinHqGroups : 0;
     h.callsign = "N0CALL";
     header_encode(h, std::span<cf>(plain.data(), static_cast<std::size_t>(kHeaderCells)));
     for (int k = 0; k < m.group_values() / 2; ++k) plain[static_cast<std::size_t>(kHeaderCells + k)] = cf(rng.cgauss());
@@ -373,9 +373,9 @@ void test_hq_allocation(const Mode& mode, std::uint32_t cells_crc, std::uint32_t
 
     FrameHeader header;
     header.format = kHqFrameFormat;
-    header.version = mode.groups - kMinHqGroups;
+    header.version = mode.id == kHqMode.id ? mode.groups - kMinHqGroups : 0;
     header.sequence = 0xF0 + mode.groups - 1;
-    header.model_tag = mode.id == 10 ? 0x82 : 0xe2;
+    header.model_tag = mode.id == 10 ? 0x7f : mode.id == 9 ? 0x19 : 0x16;
     std::vector<float> values(mode.group_values()), noise(pos.size());
     std::iota(values.begin(), values.end(), 1.0f);
     std::iota(noise.begin(), noise.end(), 1.0f);
@@ -399,7 +399,7 @@ void test_hq_allocation(const Mode& mode, std::uint32_t cells_crc, std::uint32_t
         }
     }
     CHECK_EQ(header_edge, 176);
-    CHECK_EQ(clean_edge, 972);
+    CHECK_EQ(clean_edge, clean_values / 2);
     CHECK_EQ(spill_edge, spill);
     CHECK_EQ(unused_edge, empty);
     const auto parsed = learned_unpack(mode, cells, noise);

@@ -393,7 +393,7 @@
 "每張組數" = "Grupos por imagen";
 "已收 %d/%d 組" = "%d/%d grupos recibidos";
 "收發模式" = "Modo de transmisión y recepción";
-"接收範圍：短波 9–14" = "Recepción: modos de HF 9–14";
+"接收範圍：短波 8–14" = "Recepción: modos de HF 8–14";
 "接收範圍：FM 3–7、15" = "Recepción: modos de FM 3–7 y 15";
 "發射使用所選模式。接收只搜尋同類模式，以減少運算量。" = "Se transmite en el modo elegido. Para reducir el uso de CPU, el receptor solo busca los modos del mismo grupo.";
 "同類別內換模式會保留接收同步。切換短波與 FM 時，接收器會重新搜尋。" = "Al cambiar de modo dentro de un grupo se conserva la sincronización. Al pasar de HF a FM o viceversa, el receptor reinicia la búsqueda.";

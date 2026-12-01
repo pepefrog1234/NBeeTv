@@ -105,7 +105,8 @@ std::string ModeInfo::seconds_text(int groups) const { return LF("%.2f 秒", {pi
 std::string ModeInfo::content_text() const { return large_picture() ? picture.text() : large_model ? L("大型網路") : L("類神經網路"); }
 
 std::string ModeInfo::summary(int groups) const {
-    const std::string text = progressive() ? LF("每張 %@ · %@，每收到一組就更新畫面", {seconds_text(groups), picture.text()})
+    const std::string text = id == 9 ? LF("每張固定 %@ · %@，分四組逐步接收", {seconds_text(groups), picture.text()})
+                             : progressive() ? LF("每張 %@ · %@，每收到一組就更新畫面", {seconds_text(groups), picture.text()})
                              : large_picture() && pilot_free() ? LF("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text(), picture.text()})
                              : pilot_free()                  ? LF("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text()})
                              : large_picture()               ? LF("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", {seconds_text(), picture.text()})

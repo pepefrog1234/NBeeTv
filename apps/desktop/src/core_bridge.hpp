@@ -117,7 +117,7 @@ struct ModeInfo {
     std::string model_name;   // 用的模型的名稱，例如「261123-1」
     bool large_model = false; // 用的是加寬的大型網路（運算量約四倍）
 
-    bool progressive() const { return id == 9 || id == 10; }
+    bool progressive() const { return id == 8 || id == 9 || id == 10; }
     bool fm() const { return !progressive() && (pilot_free() || large_picture()); }
     double picture_seconds(int groups) const { return nbtv_mode_picture_samples(id, groups) / 12000.0; }
     bool large_picture() const { return picture != kStandardPicture; }

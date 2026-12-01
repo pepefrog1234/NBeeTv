@@ -1070,7 +1070,7 @@ void UI::draw_side_panel(const Rect& rect) {
     const std::string mode_label = mode != nullptr ? mode->label() : L("沒有可以用的模式");
     const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(settings.hq_groups) : L("app 裡找不到模型的權重檔");
     const std::string mode_heading = L("收發模式");
-    const std::string scope = !mode ? "" : mode->fm() ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 9–14");
+    const std::string scope = !mode ? "" : mode->fm() ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 8–14");
     const float scope_w = text_width(regular_, 12, scope);
     const bool scope_below = !scope.empty() && text_width(bold_, 12, mode_heading) + S(12) + scope_w > width;
     const float scope_extra = scope_below ? paragraph_height(regular_, 12, scope, width) + S(3) : 0;

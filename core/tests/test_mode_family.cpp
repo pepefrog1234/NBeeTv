@@ -31,7 +31,7 @@ std::vector<float> two_frames(const Mode& mode) {
 
 void test_search_families() {
     CHECK_EQ(std::popcount(mode_search_mask(ModeFamily::All)), 16);
-    CHECK_EQ(std::popcount(mode_search_mask(ModeFamily::Shortwave)), 6);
+    CHECK_EQ(std::popcount(mode_search_mask(ModeFamily::Shortwave)), 7);
     CHECK_EQ(std::popcount(mode_search_mask(ModeFamily::FM)), 6);
     CHECK_EQ(mode_search_mask(ModeFamily::Shortwave) & mode_search_mask(ModeFamily::FM), 0);
     for (const Mode& mode : kModes) {
@@ -39,7 +39,7 @@ void test_search_families() {
         for (ModeFamily family : {ModeFamily::Shortwave, ModeFamily::FM}) {
             Receiver rx;
             CHECK(rx.set_mode_family(family));
-            const bool included = (mode.id >= 9 && mode.id <= 14) == (family == ModeFamily::Shortwave);
+            const bool included = (mode.id >= 8 && mode.id <= 14) == (family == ModeFamily::Shortwave);
             bool synchronized = false;
             for (std::size_t i = 0; i < audio.size(); i += 240) {
                 rx.push(std::span(audio).subspan(i, std::min<std::size_t>(240, audio.size() - i)));

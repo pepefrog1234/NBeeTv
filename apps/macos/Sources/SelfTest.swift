@@ -234,6 +234,7 @@ enum SelfTest {
         run("channel") { testHfChannel(coffee, rocket) }
         run("hq10") { testHQ(coffee, rocket, modeID: 10) }
         run("hq9") { testHQ(coffee, rocket, modeID: 9) }
+        run("hq8") { testHQ(coffee, rocket, modeID: 8) }
         run("rx-family") { testReceiveFamily(coffee) }
         run("mode-menu") { testModeMenu(snapshots: option("--menu-snapshots", in: arguments)) }
         run("window-resize") { testWindowResize(coffee) }
@@ -300,31 +301,34 @@ enum SelfTest {
 
     private static func testHQ(_ firstImage: Data, _ secondImage: Data, modeID: Int) {
         let name = "短波 HQ 模式 \(modeID)"
-        guard let mode = Modes.find(modeID), mode.pictureSize == PictureSize(width: 288, height: 216),
+        let expectedSize = modeID == 8 ? PictureSize(width: 192, height: 144) : PictureSize(width: 288, height: 216)
+        guard let mode = Modes.find(modeID), mode.pictureSize == expectedSize,
               let firstRGB = Demo.enlarge(firstImage, to: mode.pictureSize),
               let secondRGB = Demo.enlarge(secondImage, to: mode.pictureSize) else {
-            report(name, false, "欠缺 288×216 的模式或測試圖")
+            report(name, false, "欠缺 \(expectedSize.text) 的模式或測試圖")
             return
         }
-        let fixed = modeID == 9
+        let fixed = modeID != 10
+        let groups = modeID == 8 ? 2 : 4
         let tx = CoreTransmitter()
         tx.setCallsign("N0CALL")
         guard tx.setMode(mode.id), tx.setHQGroups(fixed ? 11 : 4), !tx.setHQGroups(3), !tx.setHQGroups(12),
               let first = tx.encode(rgb: firstRGB), let second = tx.encode(rgb: secondRGB) else {
-            report(name, false, "四組的兩張圖片無法編碼")
+            report(name, false, "\(groups) 組的兩張圖片無法編碼")
             return
         }
-        let expectedSeconds = fixed ? 10.0 : 10.88
+        let expectedSeconds = modeID == 8 ? 5.44 : modeID == 9 ? 10.0 : 10.88
+        let expectedModel = modeID == 8 ? "261201-1" : modeID == 9 ? "261201-2" : "261201-3"
         let samples = Int((expectedSeconds * Double(NBTV.sampleRate)).rounded())
         let tail = tx.finish()
         let audio = Demo.silence(seconds: 0.3) + first.samples + second.samples + tail + Demo.silence(seconds: 0.5)
         let frames = Demo.receive(audio).flatMap(\.frames)
         let model = AppModel(settings: AppSettings(store: nil), live: false)
         let start = Date()
-        var ok = frames.count == 8 && mode.progressive && mode.adjustableGroups == !fixed && mode.receiveFamily == .shortwave
-            && mode.modelName == (fixed ? "261129-1" : "261128-1") && VoiceLayout.overlay.supports(mode) && !VoiceLayout.standard.supports(mode)
+        var ok = frames.count == 2 * groups && mode.progressive && mode.adjustableGroups == !fixed && mode.receiveFamily == .shortwave
+            && mode.modelName == expectedModel && VoiceLayout.overlay.supports(mode) && !VoiceLayout.standard.supports(mode)
             && first.samples.count == samples && second.samples.count == samples && abs(mode.pictureSeconds(groups: 4) - expectedSeconds) < 0.00001
-        if fixed {
+        if modeID == 9 {
             let overlay = CoreTransmitter()
             guard overlay.setMode(mode.id), overlay.setDuplex(.overlay, modeID: mode.id), let overlaid = overlay.encode(rgb: firstRGB) else {
                 report(name, false, "無法產生疊加語音版面的畫面音訊")
@@ -336,19 +340,24 @@ enum SelfTest {
             report("模式 9 的 48 kHz 音訊與收尾", exact,
                    "單送 \(first.samples.count) + \(tail.count) 個取樣，疊加 \(overlaid.samples.count) + \(overlayTail.count) 個取樣")
             let id = LearnedModel.id(modeID: mode.id)
-            ok = ok && id == 0x7DE331E2 && mode.pictureSeconds(groups: 11) == 10 && mode.secondsText(groups: 11) == mode.secondsText(groups: 4)
+            ok = ok && id == 0xB5481D19 && mode.pictureSeconds(groups: 11) == 10 && mode.secondsText(groups: 11) == mode.secondsText(groups: 4)
                 && mode.summary.contains("分四組") && mode.frameSeconds == 2.48 && Modes.menuOrder.contains(where: { $0.id == modeID })
+        } else if modeID == 8 {
+            let id = LearnedModel.id(modeID: mode.id)
+            ok = ok && id == 0xBC85E816 && abs(mode.pictureSeconds(groups: 11) - 5.44) < 0.00001 && mode.secondsText(groups: 11) == mode.secondsText(groups: 4)
+                && mode.frameSeconds == 2.72 && Modes.menuOrder.contains(where: { $0.id == modeID })
         } else {
-            ok = ok && abs(mode.pictureSeconds(groups: 11) - 29.92) < 0.00001
+            let id = LearnedModel.id(modeID: mode.id)
+            ok = ok && id == 0x7E69D57F && abs(mode.pictureSeconds(groups: 11) - 29.92) < 0.00001
         }
         for (i, frame) in frames.enumerated() {
-            model.add(frame, time: start.addingTimeInterval(Double(i / 4) * expectedSeconds + Double(i % 4) * mode.frameSeconds))
+            model.add(frame, time: start.addingTimeInterval(Double(i / groups) * expectedSeconds + Double(i % groups) * mode.frameSeconds))
             ok = ok && frame.modeID == modeID && frame.decoded && frame.headerOK && frame.callsign == "N0CALL"
-                && frame.hqGroups == 4 && frame.hqReceived == i % 4 + 1 && frame.sequence == (i / 4) * 16 + i % 4
-                && model.history.count == i / 4 + 1 && model.displayedFrame?.hqReceived == frame.hqReceived
-            if i % 4 == 3 { ok = ok && difference(frame.rgb ?? Data(), i < 4 ? first.preview : second.preview) < 3 }
+                && frame.hqGroups == groups && frame.hqReceived == i % groups + 1 && frame.sequence == (i / groups) * 16 + i % groups
+                && model.history.count == i / groups + 1 && model.displayedFrame?.hqReceived == frame.hqReceived
+            if i % groups == groups - 1 { ok = ok && difference(frame.rgb ?? Data(), i < groups ? first.preview : second.preview) < 3 }
         }
-        report(name, ok, "每張 \(first.samples.count) 個取樣，收到 \(frames.count)/8 組，歷史共有 \(model.history.count)/2 張")
+        report(name, ok, "每張 \(first.samples.count) 個取樣，收到 \(frames.count)/\(2 * groups) 組，歷史共有 \(model.history.count)/2 張")
     }
 
     private static func testWindowResize(_ rgb: Data) {
@@ -1919,7 +1928,7 @@ enum SelfTest {
         }
         var problems: [String] = []
         let labels = AppModel.videoTimeline(for: frames, stampSNR: true).pictures.map { $0.label ?? "（沒有）" }
-        if labels != ["SNR 12.3 dB · 261129-1", "SNR −4.7 dB · 261128-1", "SNR 28.0 dB · 261122-3"] { problems.append("要印的字是 \(labels.joined(separator: "、"))") }
+        if labels != ["SNR 12.3 dB · 261201-2", "SNR −4.7 dB · 261201-3", "SNR 28.0 dB · 261122-3"] { problems.append("要印的字是 \(labels.joined(separator: "、"))") }
         if AppModel.videoTimeline(for: frames).pictures.contains(where: { $0.label != nil }) { problems.append("沒有要印的時候時間軸裡卻有字") }
 
         // 那一塊字佔的位置：在左上角、不大（蓋住的畫面不到 4%）
@@ -1962,15 +1971,20 @@ enum SelfTest {
             let rect = rects[index]
             let match = difference(stamped.corners[at], own, width: cornerWidth, in: rect)
             let unstamped = difference(stamped.corners[at], bare, width: cornerWidth, in: rect)
-            // 印上別張的訊雜比會是什麼樣子：兩塊字佔的範圍合起來比
+            // 印上別張的訊雜比或別的模型名會是什麼樣子：在能區分兩份字樣的像素上核對實際 MP4
             var confused = 255.0
             for other in 0..<3 where other != index {
                 guard let wrong = expected(labels[other]) else { continue }
-                let both = rect.union(rects[other])
-                confused = min(confused, difference(stamped.corners[at], wrong, width: cornerWidth, in: both)
-                                   - difference(stamped.corners[at], own, width: cornerWidth, in: both))
+                var delta = 0, count = 0
+                for j in 0..<min(own.count, wrong.count, stamped.corners[at].count) {
+                    let o = Int(own[j]), w = Int(wrong[j]), s = Int(stamped.corners[at][j])
+                    if abs(o - w) < 32 { continue }
+                    delta += abs(s - w) - abs(s - o)
+                    count += 1
+                }
+                confused = min(confused, count > 0 ? Double(delta) / Double(count) : 0.0)
             }
-            if match > 12 || unstamped < 20 || confused < 5 {
+            if match > 12 || unstamped < 20 || confused < 20 {
                 problems.append(String(format: "第 %d 張左上角不是「%@」（和預期的平均差 %.1f、和沒印字的差 %.1f、印成別張的話多差 %.1f）", index + 1, labels[index],
                                        match, unstamped, confused))
             }
@@ -3210,13 +3224,13 @@ enum SelfTest {
             synced = synced || rx.status.synced
         }
         let pictures = Demo.receive(captured).flatMap(\.frames).filter { $0.decoded && $0.modeID == settings.txModeID }
+        guard let sender = VoiceSender(layout: layout, modeID: settings.txModeID) else { return report(name, false, "無法產生參考結束標記") }
+        let marker = sender.finish()
         let sentEnd: Bool
         if layout == .overlayV2 {
-            guard let sender = VoiceSender(layout: layout, modeID: settings.txModeID) else { return report(name, false, "無法產生 V2 結束標記") }
-            let marker = sender.finish()
             sentEnd = nbtv_selftest_has_one_v2_marker(captured, captured.count, marker, marker.count) != 0
         } else {
-            sentEnd = rx.status.oversEnded == 1
+            sentEnd = nbtv_selftest_ends_with_v1_marker(captured, captured.count, marker, marker.count) != 0 && rx.status.oversEnded <= 1
         }
         guard played, loudBeforeLoop, quietBeforeLoop, paused, stayed, resumed, synced, !pictures.isEmpty, meterPeakDb <= -27,
               decoded.count > NBTV.sampleRate, Demo.power(decoded) > 1e-6, sentEnd else {
@@ -3640,13 +3654,20 @@ enum SelfTest {
             // 每一張在空中的時間和平常一樣（沒有放慢）
             let each = (Double(overlaid.count) / rate - 0.5 - AppModel.pttLeadSeconds - overlay.endSeconds) / Double(max(sentFrames, 1))
             if abs(each - hf.frameSeconds) > 0.1 { problems.append(String(format: "疊加：每張 %.2f 秒，應該是 %.2f 秒", each, hf.frameSeconds)) }
-            // 語音那一路：RADE V1 的解碼器解得出語音，結尾有「結束」的標記；RADE V2 的那一種對它沒有反應
+            // 同頻的畫面會影響 V1 解碼器的同步狀態，即使尾端完整也可能漏報 EOO；直接核對送出的波形。
             let voiceOut = listen(overlaid, layout: overlay)
             let heardOverlay = Double(voiceOut?.heard.count ?? 0) / rate
             if !(voiceOut?.everSynced ?? false) || heardOverlay < 1.5 {
                 problems.append(String(format: "疊加：語音那一路只解出 %.1f 秒的語音", heardOverlay))
             }
-            if (voiceOut?.oversEnded ?? 0) != 1 { problems.append("疊加：語音的結尾收到 \(voiceOut?.oversEnded ?? 0) 次「結束」的標記，應該是 1 次") }
+            if let reference = VoiceSender(layout: overlay, modeID: hf.id) {
+                let gain = Float(pow(10.0, settings.outputLevelDb / 20.0))
+                let marker = reference.finish().map { $0 * gain }
+                if nbtv_selftest_ends_with_v1_marker(overlaid, overlaid.count, marker, marker.count) == 0 {
+                    problems.append("疊加：發射輸出尾端缺少完整的 RADE V1 結束標記")
+                }
+            }
+            if (voiceOut?.oversEnded ?? 0) > 1 { problems.append("疊加：語音的結束標記回報次數異常：\(voiceOut?.oversEnded ?? 0)") }
             if listen(overlaid)?.everSynced ?? false { problems.append("疊加的訊號，分頻版面（RADE V2）的語音接收端卻同步了") }
             // 兩個訊號在同一個頻帶裡
             let band = share(overlaid, 340, 2660)
