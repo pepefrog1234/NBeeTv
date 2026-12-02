@@ -2,82 +2,104 @@
 
 [繁體中文](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **Español** · [English](README.en.md)
 
-NBeeTV permite enviar y recibir imágenes en color por la conexión de audio de un equipo de radioaficionado. También puedes transmitir voz junto con las imágenes. En onda corta (HF) con SSB puedes enviar una imagen pequeña cada 0,67 segundos o una foto de 288×216 que aparece por etapas a lo largo de 10 segundos. En FM de VHF o UHF puedes enviar una imagen de 192×144 aproximadamente cada segundo. La fuente puede ser una cámara, un vídeo o una secuencia de imágenes.
+NBeeTV es un programa de televisión de banda estrecha (NBTV) para radioaficionados: envía y recibe imágenes en color a través del audio de tu equipo, y además puedes hablar al mismo tiempo. En SSB de onda corta (HF) puede llegar una imagen cada 0,67 segundos como máximo, y en FM de VHF o UHF, una imagen de 192×144 aproximadamente cada segundo. Si quieres una foto nítida, también puede completar una imagen de 288×216 por etapas en 10 segundos. Tiene interfaz gráfica para macOS, Windows y Linux.
 
-[Descargar la aplicación y las herramientas de línea de comandos](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.6.0](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.6.0)
+[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.6.0](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.6.0)
 
-![NBeeTV en recepción en macOS. Se ven la imagen recibida, la cascada y el historial de imágenes.](docs/images/app-receiving.es.png)
+![NBeeTV recibiendo en macOS: la imagen recibida, los datos de la señal, las imágenes recibidas y la cascada de audio](docs/images/app-receiving.es.png)
 
-Una red neuronal convierte cada imagen en una serie de valores que se transmiten en las portadoras OFDM. El receptor usa el modelo correspondiente para reconstruir la imagen. La relación señal/ruido y el estado de sincronización que aparecen en pantalla permiten comparar su calidad con las condiciones de recepción.
+## Puntos destacados
+
+- **Cuando la señal se debilita, la imagen se vuelve borrosa, pero no desaparece.** Una red neuronal codifica la imagen directamente como valores sobre las portadoras OFDM, sin cuantificación y sin un código de corrección de errores que descarte la imagen entera cuando no se puede decodificar. Cuanto menor es la relación señal/ruido, menos detalle hay, pero normalmente se sigue reconociendo el contenido. Cuando la escena no se mueve, el receptor combina las últimas tramas, lo que da una imagen más clara con señales débiles.
+- **Probado con radios reales.** Ocho grabaciones en HF de 7 y 14 MHz, recibidas con SDR web públicos (KiwiSDR) y de 13 minutos en total, dieron 734 imágenes. Dos horas de grabaciones en FM entre un par de equipos, con la estación receptora en movimiento, dieron más de 1200.
+- **Rapidez o nitidez, tú eliges.** En HF puede llegar una imagen de 96×72 cada 0,67 segundos, ideal para cámaras y vídeo. Los modos 8, 9 y 10 envían una foto de 192×144 o 288×216 por grupos: el primer grupo ya da una vista previa, cada grupo siguiente añade detalle y, si se pierden algunos, la imagen se reconstruye con los que llegan.
+- **Voz e imagen a la vez.** Con «Enviar voz a la vez» activado, la voz digital RADE V2 de FreeDV y la imagen comparten un mismo canal de voz, cada una en su parte de la banda. El diálogo de un vídeo también puede ser la fuente de voz.
+- **Decodifica grabaciones directamente (v0.6.0).** Arrastra a la ventana un archivo de audio grabado en la tarjeta SD de tu equipo o con un SDR web y la decodificación empieza. No hace falta elegir el modo ni convertir antes la frecuencia de muestreo.
+- **Todo lo necesario para salir al aire está en la app.** Puedes transmitir desde una cámara, un vídeo o una secuencia de imágenes. «Lienzo» pone tu indicativo en la imagen y «TX programada» fija las horas de emisión. El PTT funciona con el VOX del equipo, las líneas RTS/DTR del puerto serie, órdenes CAT enviadas con Hamlib o un `rigctld` que ya esté en marcha. Con CAT, si la app se cierra inesperadamente, un proceso vigilante libera el PTT por ti.
+- **Tres plataformas, cinco idiomas.** La app para macOS está notarizada por Apple. Windows (x64, Arm64) y Linux (x86_64, arm64) tienen una app de escritorio con la misma disposición, además de las herramientas de línea de comandos. La interfaz está disponible en cinco idiomas: 繁體中文, 简体中文, 日本語, Español, English. La app avisa de las versiones nuevas y, si aceptas, las descarga y comprueba su SHA-256.
+- **Totalmente abierto.** El código es GPL-3.0, y los pesos de los modelos de imagen y el código de entrenamiento están en el repositorio.
 
 ## Descarga e instalación
 
-La versión oficial incluye los modelos de imagen y el códec de voz RADE. Elige el archivo adecuado para tu sistema y procesador. Para los Mac con chip de Apple y los equipos Windows con procesador Arm, elige `arm64`. Para Intel o AMD, elige `x86_64`.
+En la [página de versiones](https://github.com/pepefrog1234/NBeeTv/releases/latest), elige el archivo según tu sistema operativo y tu procesador: `arm64` para los Mac con chip de Apple y los equipos Windows con procesador Arm, y `x86_64` para Intel o AMD. Los paquetes incluyen los modelos de imagen y el códec de voz RADE.
 
 | Plataforma | Terminación del nombre del archivo | Cómo empezar |
 | --- | --- | --- |
-| macOS 14 o posterior | `-macos-arm64-app.zip` o `-macos-x86_64-app.zip` | Descomprime el archivo y arrastra `NBTV.app` a Aplicaciones. La aplicación está notarizada por Apple. |
-| Windows 10/11 x64 o Windows 11 Arm64 | `-windows-x86_64.zip` o `-windows-arm64.zip` | Extrae primero todo el ZIP y abre el `nbtv-gui.exe` extraído (no lo abras desde dentro del archivo ZIP). Deja `models/` junto al ejecutable. Se incluyen las herramientas de línea de comandos y FFmpeg. |
-| Linux x86_64 o arm64 | `-linux-x86_64.tar.gz` o `-linux-arm64.tar.gz` | Descomprime el archivo y ejecuta `./nbtv-gui`. Deja `models/` junto al ejecutable. La interfaz gráfica requiere glibc 2.35 o posterior. Para leer o escribir vídeos, instala FFmpeg. |
+| macOS 14 o posterior | `-macos-arm64-app.zip` o `-macos-x86_64-app.zip` | Descomprime el archivo y arrastra `NBTV.app`, notarizada por Apple, a Aplicaciones. |
+| Windows 10/11 x64 o Windows 11 Arm64 | `-windows-x86_64.zip` o `-windows-arm64.zip` | Extrae primero todo el ZIP y abre el `nbtv-gui.exe` extraído (no lo abras desde dentro del ZIP). Deja la carpeta `models/` junto al ejecutable. Se incluyen las herramientas de línea de comandos y FFmpeg. |
+| Linux x86_64 o arm64 | `-linux-x86_64.tar.gz` o `-linux-arm64.tar.gz` | Descomprime el archivo y ejecuta `./nbtv-gui`. Deja la carpeta `models/` junto al ejecutable. La interfaz gráfica requiere glibc 2.35 o posterior. Para transmitir desde un vídeo, guardar vídeos o decodificar grabaciones que no sean WAV, instala FFmpeg. |
 | macOS 11 o posterior, solo línea de comandos | `-macos-arm64.tar.gz` o `-macos-x86_64.tar.gz` | Descomprime el archivo y ejecuta las herramientas desde Terminal. |
 
-Para actualizar desde v0.3.1, descarga el paquete manualmente una vez. A partir de v0.4.0, la aplicación avisa cuando hay una nueva versión oficial. Si aceptas, la descarga, comprueba su SHA-256 y espera a que termine la recepción o transmisión en curso antes de reiniciarse.
-
-Si el menú de modos de la aplicación de escritorio para Windows o Linux no se abre y muestra «No hay modos disponibles», falta la carpeta `models/` junto al programa. Extrae por completo el archivo descargado y abre la aplicación desde la carpeta extraída.
+- A partir de v0.4.0, la app avisa cuando hay una versión nueva. Si aceptas, la descarga, comprueba su SHA-256 y espera a que no haya ninguna recepción ni transmisión en curso para reiniciarse. Desde versiones anteriores, descarga la nueva manualmente una vez.
+- Si el menú de modos de la app para Windows o Linux no se abre y muestra «No hay modos disponibles», la app no encuentra la carpeta `models/` a su lado. Extrae por completo el archivo descargado y abre la app desde la carpeta extraída.
 
 ## Primera recepción y transmisión
 
-1. **Conecta el audio del equipo.** Introduce tu indicativo en los ajustes. En «Audio», elige como entrada el dispositivo que recibe el sonido de la radio y como salida el que lo envía al equipo. En macOS, concede permiso de acceso al micrófono la primera vez que recibas. En HF, usa banda lateral superior (USB) o el modo de datos correspondiente. Ajusta el filtro para que deje pasar de 352 a 2648 Hz, desactiva la compresión de voz y la reducción de ruido y ajusta el nivel de transmisión para que no actúe el ALC.
-2. **Recibe una imagen.** En la ventana principal, elige un modo de HF o FM en «Modo de transmisión y recepción». El receptor identifica automáticamente el modo de la otra estación dentro de esa familia. Las imágenes aparecen en la vista principal y en «Recibidas».
-3. **Configura el PTT.** Si usas el VOX del equipo, selecciona «Sin control (VOX)». También puedes usar las líneas RTS/DTR del puerto serie, enviar órdenes CAT con Hamlib o conectarte a un servicio `rigctld` que ya esté en marcha. Con CAT, pulsa «Probar PTT por CAT» y comprueba que el equipo pase brevemente a transmisión y vuelva a recepción.
-4. **Transmite una imagen.** A la derecha, elige «Cámara», «Video» o «Imágenes». Comprueba la vista previa y pulsa «Transmitir». Al enviar una secuencia, la aplicación prepara la imagen siguiente para mantener la continuidad de la señal. «Lienzo» permite añadir texto que se ajusta al ancho de la imagen y «TX programada» permite programar la hora de emisión.
+1. **Conecta el audio del equipo.** Introduce tu indicativo en «Ajustes». En «Audio», el dispositivo de entrada recibe el sonido de la radio y el de salida lo envía al equipo. En macOS, concede acceso al micrófono la primera vez que recibas. En HF, usa banda lateral superior (USB) o el modo de datos correspondiente, ajusta el filtro para que deje pasar de 352 a 2648 Hz y desactiva la compresión de voz y la reducción de ruido. Ajusta el nivel de transmisión para que no actúe el ALC del equipo.
+2. **Recibe primero.** En la ventana principal, elige un modo de HF o FM en «Modo de transmisión y recepción». La app reconoce automáticamente el modo de la otra estación dentro de esa familia, y las imágenes recibidas aparecen en la vista principal y en «Recibidas».
+3. **Configura el PTT.** Si usas el VOX del equipo, elige «Sin control (VOX)». También puedes usar las líneas RTS/DTR del puerto serie, enviar órdenes CAT con Hamlib o conectarte a un `rigctld` que ya esté en marcha. Con CAT, pulsa «Probar PTT por CAT»: el equipo transmite un momento y vuelve a recepción, lo que confirma que la conexión funciona.
+4. **Transmite una imagen.** A la derecha, elige una cámara, un vídeo o una secuencia de imágenes, comprueba la vista previa y pulsa «Transmitir». Con una secuencia, la app prepara la imagen siguiente por adelantado para que la señal no se corte al cambiar de imagen. «Lienzo» añade texto a la imagen (el texto largo se ajusta solo) y «TX programada» fija la hora de emisión.
 
-Para guardar varias imágenes, pulsa «Seleccionar» en «Recibidas», marca las que quieras y guárdalas como MP4. Se ordenan por hora de recepción. Puedes elegir por separado si quieres mostrar en pantalla e incluir en el vídeo la relación señal/ruido (SNR) y el nombre del modelo de cada imagen. Ambos datos aparecen en la esquina superior izquierda.
+Puedes guardar una imagen recibida como PNG, o pulsar «Seleccionar» en «Recibidas», marcar varias y guardarlas como MP4 en el orden de recepción. Para la vista principal y para el vídeo puedes elegir por separado si se muestran en la esquina superior izquierda la relación señal/ruido y el nombre del modelo de recepción de cada imagen.
 
-También puedes decodificar grabaciones dentro de la app. Arrastra a la ventana principal un archivo de audio grabado en la tarjeta SD de tu equipo o con un SDR web (WAV, FLAC, MP3, etc.), o pulsa «Decodificar grabación…» sobre el espectro. La app busca en todos los modos de HF y FM y añade las imágenes decodificadas a «Recibidas» con la hora de la grabación. Con «Enviar voz a la vez» activado y la disposición correcta, también decodifica la voz, que puedes guardar como WAV. Sirve cualquier frecuencia de muestreo, incluidas 8 y 12 kHz, sin convertir antes.
+## Modos de transmisión y recepción
 
-## Elegir el modo de transmisión y recepción
+«Modo de transmisión y recepción» determina el modo de emisión y también qué modos busca el receptor: **con HF busca solo los modos 8–14; con FM, solo los modos 3–7 y 15.** Cambiar de modo dentro de una misma familia no interrumpe la sincronización; al pasar de HF a FM o viceversa, el receptor inicia una nueva búsqueda. La tabla indica el tamaño y la duración de cada imagen cuando se transmite sin voz.
 
-Esta opción determina el modo de emisión y la familia de modos que busca el receptor. **Al seleccionar HF, el receptor busca solo los modos 8–14. Al seleccionar FM, busca solo los modos 3–7 y 15.** Puedes cambiar de modo dentro de una familia sin perder la sincronización. Al pasar de HF a FM o viceversa, el receptor inicia una nueva búsqueda. La tabla indica el tamaño y la duración de cada imagen cuando se transmite sin voz.
-
-| Canal | Modo | Imagen | Tiempo por imagen | Uso o diferencia principal |
+| Canal | Modo | Imagen | Tiempo por imagen | Uso o diferencia |
 | --- | --- | --- | --- | --- |
-| HF | 14 | 96×72 | 0,67 s | Actualización rápida de una cámara o una secuencia de imágenes. |
-| HF | 12 | 96×72 | 1,04 s | Aproximadamente una imagen por segundo, con más detalle que en el modo 14. |
-| HF | 11 y 13 | 96×72 | 2,72 s | Tardan lo mismo. La red neuronal del modo 13 es mayor y requiere más cálculo al decodificar. |
-| HF | **8** | **192×144** | **5,44 s** | Dos grupos por imagen (2,72 s por grupo). La primera vista previa aparece al recibir el primer grupo. |
-| HF | **9** | **288×216** | **10,00 s** | Cuatro grupos por imagen. La primera vista previa aparece al recibir el primer grupo. |
-| HF | **10** | **288×216** | **10,88–29,92 s** | De 4 a 11 grupos por imagen, a 2,72 s por grupo. Cada grupo posterior añade detalle a la misma imagen. |
+| HF | 14 | 96×72 | 0,67 s | El más rápido; ideal para una cámara o una secuencia de imágenes. |
+| HF | 12 | 96×72 | 1,04 s | Aproximadamente una imagen por segundo, con más detalle que el modo 14. |
+| HF | 11 y 13 | 96×72 | 2,72 s | Tardan lo mismo; la red del modo 13 es mayor y requiere más cálculo al decodificar. |
+| HF | **8** | **192×144** | **5,44 s** | Se envía en dos grupos (2,72 s cada uno); con el primero ya hay vista previa. |
+| HF | **9** | **288×216** | **10,00 s** | Se envía en cuatro grupos; con el primero ya hay vista previa. |
+| HF | **10** | **288×216** | **10,88–29,92 s** | De 4 a 11 grupos por imagen (2,72 s cada uno); los grupos posteriores añaden detalle a la misma imagen. |
 | FM | 3 | 96×72 | 0,67 s | Envío rápido de imágenes pequeñas. |
-| FM | 4 | 192×144 | 1,01 s | Una imagen grande aproximadamente cada segundo. Requiere más capacidad de cálculo. |
-| FM | 5, 6 y 7 | 192×144 | 2,29, 2,88 y 4,43 s, respectivamente | Tres velocidades. Los modos más lentos pueden conservar más detalle. |
-| FM | 15 | 192×144 | 2,72 s | Incluye pilotos. Más abajo se describe una recepción real con un IC-705. |
+| FM | 4 | 192×144 | 1,01 s | Una imagen grande aproximadamente cada segundo; requiere más capacidad de cálculo. |
+| FM | 5, 6 y 7 | 192×144 | 2,29, 2,88 y 4,43 s | Tres velocidades; cuanto más lento, más detalle. |
+| FM | 15 | 192×144 | 2,72 s | La versión con pilotos; hay un registro de recepción real con un IC-705 (más abajo). |
 
-Ambas estaciones necesitan modelos de imagen compatibles. En los modos 8, 9 y 10, el receptor puede reconstruir la imagen con los grupos que haya recibido. Si se pierden grupos, la calidad disminuye.
+Ambas estaciones necesitan los mismos modelos de imagen (todos los paquetes los incluyen). En los modos 8, 9 y 10, si se pierden algunos grupos, la imagen se reconstruye igualmente con los recibidos; cuantos más grupos lleguen, más nítida será.
 
-## Enviar voz o el diálogo de un vídeo
+## Voz e imagen a la vez
 
-Activa «Enviar voz a la vez» en ambas estaciones y selecciona la misma disposición de voz. Para enviar el diálogo de un vídeo, elige «Video» como fuente de transmisión y cambia «Fuente de voz» de «Micrófono» a «Audio del vídeo». Al cambiar la fuente de transmisión a «Cámara» o «Imágenes», «Fuente de voz» vuelve sola a «Micrófono».
+Activa «Enviar voz a la vez» en ambas estaciones y elige la misma disposición. Si la fuente de transmisión es un vídeo, puedes cambiar «Fuente de voz» de «Micrófono» a «Audio del vídeo» para enviar también su diálogo. Al cambiar la fuente de transmisión a una cámara o a una secuencia de imágenes, «Fuente de voz» vuelve sola a «Micrófono».
 
-| Canal y disposición | Fuentes de voz disponibles | Efecto en la imagen |
+| Canal | Disposición | Reparto de frecuencias | Tiempo por imagen |
+| --- | --- | --- | --- |
+| Modos de HF 8–14 | «Separada HF V2» | Voz en 360–1220 Hz, imagen en 1335–2611 Hz | Modos 11–14: 4,896, 1,872, 4,896 y 1,200 s, respectivamente; modos 8, 9 y 10: un solo grupo (4,896, 4,608 y 4,896 s) o los grupos múltiples originales |
+| FM | «Estándar» o «Estrecha» | La voz y la imagen ocupan cada una su propia banda | 1,5 veces (Estándar) o 1,8 veces (Estrecha) los tiempos de la tabla anterior |
+
+- La voz es RADE V2 de FreeDV. El receptor reconstruye voz a 16 kHz, adecuada para diálogos. La forma de onda de RADE V2 todavía es experimental, así que usa versiones compatibles en ambas estaciones.
+- Cuando la app para macOS guarda como vídeo las imágenes recibidas, añade la voz decodificada durante ese mismo intervalo (AAC).
+- v0.6.0 eliminó «Superpuesta V1» y «Superpuesta V2» para HF, que dieron malos resultados en pruebas reales. Los ajustes que las usaban pasan automáticamente a «Separada HF V2». Si la otra estación todavía transmite con la opción superpuesta de una versión anterior, recibirás la imagen, pero no la voz.
+
+## Decodificar grabaciones
+
+Puedes decodificar señales grabadas dentro de la app: arrastra a la ventana principal un archivo de audio grabado en la tarjeta SD de tu equipo o con un SDR web, o pulsa «Decodificar grabación…» sobre el espectro. Puedes elegir varios archivos a la vez. En macOS también puedes elegir una carpeta entera; en la app para Windows y Linux, arrastra la carpeta a la ventana.
+
+- Se buscan todos los modos de HF y FM. Las frecuencias de muestreo como 8 kHz o 12 kHz no necesitan conversión, y la decodificación tarda mucho menos que la propia grabación.
+- Las imágenes decodificadas se añaden a «Recibidas» con la hora de la grabación: la del nombre del archivo, si este indica la hora de inicio (por ejemplo, `20261127_113349.wav` de un IC-705 o `…_2026-11-25T12_48_26Z_…` de KiwiSDR), o, si no, una calculada hacia atrás desde la fecha de modificación del archivo.
+- Con «Enviar voz a la vez» activado y la disposición correcta, también se decodifica la voz. Al terminar, pulsa «Guardar voz…» para guardarla como WAV.
+- Formatos: en macOS, cualquier archivo de audio que admita el sistema (WAV, AIFF, M4A, MP3, FLAC…). La app para Windows y Linux lee WAV por sí misma y deja los demás formatos a FFmpeg. El FFmpeg incluido en el paquete de Windows no lee FLAC, MP3 ni AIFF, así que conviértelos antes a WAV.
+
+## Resultados de recepción
+
+![Calidad de una misma imagen en tres modos a distintas relaciones señal/ruido en un canal de HF simulado](docs/images/reception.png)
+
+La primera columna muestra el original y las cuatro siguientes, una simulación de desvanecimiento con dos trayectos a 20, 10, 5 y 0 dB; de arriba abajo aparecen los modos 14, 12 y 11. Cada celda muestra la imagen de calidad mediana entre las recibidas. Al debilitarse la señal, los detalles se vuelven borrosos poco a poco; solo con una señal aún más débil el receptor pierde la sincronización y se pierden imágenes.
+
+Registros de recepción reales por el aire (métodos y detalles en los [datos técnicos](docs/TECHNICAL.md)):
+
+| Canal | Grabación | Resultado |
 | --- | --- | --- |
-| Modos de HF 8, 9 y 10 «Separada HF V2» | Micrófono o audio del vídeo | La voz RADE V2 ocupa 360–1220 Hz y la imagen 1335–2611 Hz. Selecciona el mismo modo y la misma disposición en ambas estaciones. Con el modelo ajustado de un grupo, cada imagen tarda 4,896, 4,608 y 4,896 s, respectivamente. Los modelos originales permiten 2 grupos en el modo 8, 4 en el modo 9 y de 4 a 11 en el modo 10; el receptor identifica el modelo por la cabecera de la trama. |
-| Modos de HF 11–14 «Separada HF V2» | Micrófono o audio del vídeo | Utiliza los modelos originales de 96×72 con combinación entre tramas; cada imagen tarda 4,896, 1,872, 4,896 y 1,200 s, respectivamente. En macOS, al exportar un vídeo recibido, la voz decodificada se incluye como pista AAC. |
-| FM «Estándar» o «Estrecha» | Micrófono o audio del vídeo | La voz RADE V2 y la imagen ocupan bandas distintas. El tiempo por imagen se multiplica por 1,5 o por 1,8, respectivamente, respecto a la tabla anterior. |
+| HF de 7 y 14 MHz (SSB) | Del 22 al 27 de noviembre de 2026, recibida con tres KiwiSDR públicos, ocho tramos con 13 minutos en total, modos 12, 13 y 14 | 734 imágenes recuperadas; incluso 31 en un tramo con una relación señal/ruido mediana de −3,3 dB |
+| FM (un par de equipos, con la estación receptora en movimiento) | 27 de noviembre de 2026, cuatro recorridos con dos horas en total, modos 5 y 6 | Más de 1200 imágenes |
+| FM en 430,300 MHz (grabación de un IC-705) | Del 28 al 29 de noviembre de 2026, 35 min 30 s, modo 15 | 285 imágenes decodificadas, 262 con cabecera válida; con señal fuerte, PSNR mediana de 34,3 dB frente al vídeo original |
 
-Se ha comprobado la transmisión y la recepción con pistas de audio de 8 kHz y 16 kHz. La aplicación atenúa toda la pista de audio del vídeo en 5 dB después del limitador. El indicador muestra el pico a la entrada del codificador, con un máximo de −27 dBFS. En recepción, FARGAN reconstruye la voz a 16 kHz. Este modo resulta adecuado para transmitir diálogos. RADE V2 utiliza una forma de onda experimental, por lo que ambas estaciones deben usar versiones compatibles. La aplicación ya no incluye «Superpuesta V1» ni «Superpuesta V2» para HF, porque dieron malos resultados en pruebas reales. Si tenías seleccionada una opción superpuesta, se cambia automáticamente a «Separada HF V2». Si la otra estación todavía transmite con la opción superpuesta de una versión anterior, recibirás la imagen, pero no la voz.
+## Probar desde la línea de comandos, sin radio
 
-## Resultados de simulación
-
-![Calidad de una misma imagen en tres modos a distintas relaciones señal/ruido en un canal de HF simulado.](docs/images/reception.png)
-
-La primera columna muestra el original. Las demás corresponden a 20, 10, 5 y 0 dB en una simulación de desvanecimiento con dos trayectos. De arriba abajo aparecen los modos 14, 12 y 11. Cada celda muestra la imagen de calidad mediana entre las recibidas. Al debilitarse la señal, los detalles se vuelven borrosos y también pueden perderse imágenes si el receptor pierde la sincronización.
-
-**Grabaciones de radio.** Hay dos conjuntos de datos para comparar con la simulación. Los modos 12, 13 y 14 cuentan con grabaciones KiwiSDR en las bandas de 7 y 14 MHz. En el modo 15, un IC-705 grabó 35 min 30 s en 430,300 MHz (FM-D). Se decodificaron 285 imágenes, de las cuales 262 pasaron la verificación de cabecera. Se desconoce cuántas imágenes se transmitieron en total. [Datos técnicos y comparación con el vídeo original](docs/TECHNICAL.md)
-
-## Recibir una imagen desde la línea de comandos, sin radio
-
-Abre un terminal en macOS o Linux y ejecuta este ejemplo en el directorio donde descomprimiste las herramientas. Descarga la imagen de prueba de 96×72 del proyecto, la transmite tres veces en modo 14 y simula un canal de HF con desvanecimiento por multitrayecto. La semilla fija permite repetir la prueba. Las imágenes decodificadas se guardan en formato PPM en `received/`.
+Ejecuta estas órdenes en la carpeta donde descomprimiste las herramientas de línea de comandos (aquí, en un terminal de macOS o Linux). Descargan la imagen de prueba de 96×72 del proyecto, la transmiten tres veces en el modo 14, añaden un desvanecimiento por multitrayecto de HF reproducible y guardan las imágenes decodificadas en formato PPM en `received/`.
 
 ```sh
 curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.6.0/core/tests/data/coffee.ppm -o coffee.ppm
@@ -87,13 +109,11 @@ mkdir -p received
 ./nbtv-rx --out-dir received rx.wav
 ```
 
-Deberías recibir tres imágenes con el indicativo N0CALL. También puedes usar `nbtv-rx` con grabaciones de tu equipo en formato WAV de 12 o 48 kHz. Con `nbtv-sim` puedes medir en pruebas por lotes la tasa de recepción y la calidad de imagen. `nbtv-learned` permite probar el modelo de imagen por separado. Con `nbtv-voice` y `nbtv-duplex` puedes probar el códec de voz y la mezcla de señales a partir de archivos. `nbtv-duplex` conserva las opciones superpuestas de HF para experimentar; puedes ajustar la potencia de la voz con la opción `--voice-gain` de `nbtv-duplex mux` ([pruebas de superposición en HF y comparación de potencias](docs/TECHNICAL.md#hf-voice-overlay)).
-
-Si tu equipo graba archivos WAV a 8 kHz, como el IC-705, convierte la grabación a 12 kHz con `ffmpeg -i radio-8k.wav -ar 12000 -ac 1 -c:a pcm_s16le radio-12k.wav` y pasa `radio-12k.wav` a `nbtv-rx`.
+Deberías recibir tres imágenes, todas con el indicativo N0CALL. `nbtv-rx` también decodifica las grabaciones de tu equipo (WAV de 12 o 48 kHz; convierte antes las de 8 kHz con `ffmpeg -i radio-8k.wav -ar 12000 -ac 1 -c:a pcm_s16le radio-12k.wav`). Otras herramientas: `nbtv-sim` mide por lotes la tasa de recepción y la calidad de imagen, `nbtv-learned` prueba los modelos de imagen por separado, y `nbtv-voice` y `nbtv-duplex` prueban, a partir de archivos, la voz sola y la voz junto con la imagen.
 
 ## Desarrollo y documentación
 
-El núcleo está escrito en C++20. Se necesita CMake 3.20 o posterior. Para compilar las herramientas de línea de comandos y ejecutar las pruebas, ejecuta lo siguiente desde la raíz del repositorio.
+El núcleo está escrito en C++20 y requiere CMake 3.20 o posterior. Desde la raíz del código fuente, estas órdenes compilan las herramientas de línea de comandos y ejecutan las pruebas:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -101,10 +121,12 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Para compilar la aplicación de escritorio, activa `NBTV_BUILD_MACOS_APP` en macOS o `NBTV_BUILD_DESKTOP_APP` en Windows o Linux. Para incluir la voz, añade `-DNBTV_VOICE=ON` al configurar CMake.
+Para compilar tú mismo la interfaz gráfica, añade `-DNBTV_BUILD_MACOS_APP=ON` en macOS (requiere Ninja; consulta la guía de la app para macOS más abajo) o `-DNBTV_BUILD_DESKTOP_APP=ON` en Windows y Linux. Para incluir la voz, añade también `-DNBTV_VOICE=ON`.
 
-- [Uso y compilación en macOS](apps/macos/README.md) · [Uso y compilación en Windows y Linux](apps/desktop/README.md)
-- [OFDM, simulación de canales y datos de recepción](docs/TECHNICAL.md) · [Modelos, entrenamiento y pesos](tools/learned/README.md)
-- [Tarjeta de recepción de BX4ACP](https://nbeetv.yakumo.tw). Puedes subir una grabación de radio para solicitar una tarjeta de recepción con firma digital. [Cómo alojar tu propio sitio de tarjetas](apps/web/README.md)
+- [Uso y compilación de la app para macOS](apps/macos/README.md) · [Uso y compilación de la app para Windows y Linux](apps/desktop/README.md)
+- [Datos técnicos: OFDM, simulación de canales y datos de recepción](docs/TECHNICAL.md) · [Modelos de imagen, entrenamiento y pesos](tools/learned/README.md)
+- [Tarjeta de recepción de BX4ACP](https://nbeetv.yakumo.tw): sube una grabación de radio para solicitar una tarjeta de recepción con firma digital ([cómo alojar tu propio sitio de tarjetas](apps/web/README.md)).
 
-El código se distribuye bajo la [GNU GPL versión 3](LICENSE). Los modelos de imagen se entrenaron con fotografías de COCO. La licencia de cada fotografía depende de su autor. El módulo de voz emplea rade_c y Opus, con sus respectivas [licencias de terceros](voice/LICENSES/README.md).
+## Licencia
+
+El código se distribuye bajo la [GNU GPL versión 3](LICENSE). Los modelos de imagen se entrenaron con fotografías de COCO, cuya licencia depende de cada autor. Las bibliotecas rade_c y Opus que usa el módulo de voz tienen sus propias [licencias de terceros](voice/LICENSES/README.md).
