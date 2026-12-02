@@ -4,7 +4,7 @@
 
 NBeeTV permite enviar y recibir imágenes en color por la conexión de audio de un equipo de radioaficionado. También puedes transmitir voz junto con las imágenes. En onda corta (HF) con SSB puedes enviar una imagen pequeña cada 0,67 segundos o una foto de 288×216 que aparece por etapas a lo largo de 10 segundos. En FM de VHF o UHF puedes enviar una imagen de 192×144 aproximadamente cada segundo. La fuente puede ser una cámara, un vídeo o una secuencia de imágenes.
 
-[Descargar la aplicación y las herramientas de línea de comandos](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.5.3](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.3)
+[Descargar la aplicación y las herramientas de línea de comandos](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.5.4](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.4)
 
 ![NBeeTV en recepción en macOS. Se ven la imagen recibida, la cascada y el historial de imágenes.](docs/images/app-receiving.es.png)
 
@@ -80,7 +80,7 @@ La primera columna muestra el original. Las demás corresponden a 20, 10, 5 y 0 
 Abre un terminal en macOS o Linux y ejecuta este ejemplo en el directorio donde descomprimiste las herramientas. Descarga la imagen de prueba de 96×72 del proyecto, la transmite tres veces en modo 14 y simula un canal de HF con desvanecimiento por multitrayecto. La semilla fija permite repetir la prueba. Las imágenes decodificadas se guardan en formato PPM en `received/`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.3/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.4/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

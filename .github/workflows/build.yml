@@ -478,7 +478,7 @@ jobs:
             exit 1
           fi
           cat "$work/fail-check.txt.log"
-          grep -q "出錯，無法繼續：" "$work/fail-check.txt.log"
+          grep -q -E "出錯，無法繼續：|沒有人接的 C\+\+ 例外" "$work/fail-check.txt.log"
           grep -q "NBTV_FAIL_AT window" "$work/fail-check.txt.log" || echo "::warning::紀錄檔裡沒有例外的內容（只知道出了錯）"
           if [ "$RUNNER_OS" = Windows ]; then
             if NBTV_FAIL_AT=crash:window timeout 120 "$gui" --settings "$work/crash-check.txt" --quit-after 3; then

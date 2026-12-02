@@ -4,7 +4,7 @@
 
 NBeeTV sends and receives color pictures through the audio connection of an amateur radio transceiver. You can send voice alongside the pictures. On HF SSB, you can update a small picture every 0.67 seconds or send a 288×216 photo that builds up over 10 seconds. On VHF or UHF FM, you can send a 192×144 picture about once a second. Use a camera, video file or image sequence as the source.
 
-[Download the desktop app and command-line tools](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.5.3](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.3)
+[Download the desktop app and command-line tools](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.5.4](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.4)
 
 ![NBeeTV on macOS showing a received picture, the waterfall and recent pictures](docs/images/app-receiving.en.png)
 
@@ -80,7 +80,7 @@ The left column shows the source photo. The four columns to its right show simul
 Open a terminal on macOS or Linux and run this example from the extracted command-line tools directory. It downloads the project’s 96×72 test picture, sends it three times in mode 14, applies reproducible HF multipath fading and writes the decoded PPM pictures to `received/`. You can run the whole example without a radio.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.3/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.4/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

@@ -169,7 +169,7 @@ void test_undefined_ids() {
 }
 
 void test_c_api() {
-    CHECK(std::strcmp(nbtv_version_string(), "0.5.3") == 0);
+    CHECK(std::strcmp(nbtv_version_string(), "0.5.4") == 0);
     CHECK_EQ(nbtv_mode_count(), 13);
     CHECK_EQ(NBTV_IMAGE_MAX_RGB_BYTES, kMaxImageRgbBytes);
     for (int i = 0; i < nbtv_mode_count(); ++i) {
