@@ -183,6 +183,8 @@ struct DecodedFrame {
     int hq_groups = 0, hq_received = 0;
     nbtv_hq_picture_id hq_id{};
     double air_time_factor = 1.0;
+    /// 這一幀（HQ 是那張圖的第 0 組）從哪裡開始：從接收機上次重設起算的 12 kHz 取樣（和語音一起送的放慢之前）
+    std::int64_t picture_start_sample = 0;
 };
 
 class CoreReceiver {
@@ -203,6 +205,8 @@ public:
     /// 電腦來不及的時候先關掉、消化完積著的音訊再打開，只少幾張畫面，同步不會斷。重設不會改變這個設定。
     void set_decode_pictures(bool on);
     void push(const float* samples, int count);
+    /// 音訊到此為止（讀完一個錄音檔）：接收機留著、等下一幀的位置確定才交的那一幀，之後可以用 poll_frame 取出來。
+    void finish();
     nbtv_rx_status status() const;
     std::optional<DecodedFrame> poll_frame();
 

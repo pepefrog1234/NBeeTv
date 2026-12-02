@@ -285,18 +285,24 @@ std::string normalized_path(const std::string& path) {
     return std::string(clean.begin(), clean.end());
 }
 
-/// 資料夾裡的一項：是圖片檔就加進清單（userdata 是那個清單）。
-SDL_EnumerationResult SDLCALL collect_image(void* userdata, const char* dirname, const char* name) {
-    auto* found = static_cast<std::vector<std::string>*>(userdata);
+/// 列資料夾時帶著的東西：要的是哪一種檔案、找到的放哪裡。
+struct Collecting {
+    bool (*accept)(const std::string& path);
+    std::vector<std::string>* found;
+};
+
+/// 資料夾裡的一項：是要的那一種檔案就加進清單（userdata 是 Collecting）。
+SDL_EnumerationResult SDLCALL collect_file(void* userdata, const char* dirname, const char* name) {
+    const auto* collecting = static_cast<const Collecting*>(userdata);
     if (name == nullptr || name[0] == '\0' || name[0] == '.') return SDL_ENUM_CONTINUE;   // 名稱以點開頭的是隱藏的檔案
     std::string path = dirname != nullptr ? dirname : "";
     if (!path.empty() && path.back() != '/' && path.back() != '\\') path += '/';
     path += name;
-    if (!ImageSequence::is_image(path)) return SDL_ENUM_CONTINUE;
+    if (!collecting->accept(path)) return SDL_ENUM_CONTINUE;
     SDL_PathInfo info{};
-    if (!SDL_GetPathInfo(path.c_str(), &info) || info.type != SDL_PATHTYPE_FILE) return SDL_ENUM_CONTINUE;   // 名字像圖片的資料夾不算
+    if (!SDL_GetPathInfo(path.c_str(), &info) || info.type != SDL_PATHTYPE_FILE) return SDL_ENUM_CONTINUE;   // 名字像那種檔案的資料夾不算
     if (has_hidden_attribute(path)) return SDL_ENUM_CONTINUE;   // Windows 的「隱藏」是檔案的屬性，不看檔名
-    found->push_back(std::move(path));
+    collecting->found->push_back(std::move(path));
     return SDL_ENUM_CONTINUE;
 }
 
@@ -346,23 +352,26 @@ bool ImageSequence::natural_less(const std::string& a, const std::string& b) {
     return a < b;   // 只差在大小寫或數字前面的 0：照原樣比，每次排出來的順序才一樣
 }
 
-std::vector<std::string> ImageSequence::files(const std::vector<std::string>& selection) {
+std::vector<std::string> collect_files(const std::vector<std::string>& selection, bool (*accept)(const std::string& path)) {
     std::vector<std::string> found;
+    const Collecting collecting{accept, &found};
     for (const std::string& path : selection) {
         SDL_PathInfo info{};
         if (path.empty() || !SDL_GetPathInfo(path.c_str(), &info)) continue;   // 不存在的略過
         if (info.type == SDL_PATHTYPE_DIRECTORY) {
-            SDL_EnumerateDirectory(path.c_str(), collect_image, &found);
-        } else if (info.type == SDL_PATHTYPE_FILE && is_image(path)) {
+            SDL_EnumerateDirectory(path.c_str(), collect_file, const_cast<Collecting*>(&collecting));
+        } else if (info.type == SDL_PATHTYPE_FILE && accept(path)) {
             found.push_back(path);
         }
     }
     for (std::string& path : found) path = normalized_path(path);
     // 順序照整個路徑（同一個資料夾裡就是照檔名）；排好之後同一個檔案會排在一起，只留一個
-    std::sort(found.begin(), found.end(), natural_less);
+    std::sort(found.begin(), found.end(), ImageSequence::natural_less);
     found.erase(std::unique(found.begin(), found.end()), found.end());
     return found;
 }
+
+std::vector<std::string> ImageSequence::files(const std::vector<std::string>& selection) { return collect_files(selection, is_image); }
 
 SourceFramePtr ImageSequence::load(const std::string& path) {
     const SourceFramePtr full = load_image_file(path);
@@ -588,6 +597,8 @@ std::shared_ptr<SourceFrame> read_ppm(SDL_IOStream* stream) {
 }
 
 }  // namespace
+
+double media_duration(const std::string& path) { return probe_video(path).duration; }
 
 FileSource::FileSource() = default;
 

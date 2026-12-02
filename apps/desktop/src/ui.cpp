@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "i18n.hpp"
+#include "recording.hpp"
 #include "voice.hpp"
 #include "imgui.h"
 
@@ -622,6 +623,7 @@ void UI::draw(float width, float height) {
     draw_signal_panel(signal_panel);
     draw_recent_panel(recent_panel);
     draw_spectrum(spectrum);
+    draw_recording_banner(spectrum);
     draw_side_panel(aside);
     draw_top_bar(top_bar);
     draw_bottom_bar(bottom_bar);
@@ -689,6 +691,9 @@ void UI::draw_top_bar(const Rect& rect) {
         ink = kTx;
         fill = rgb(0x2B2118);
         ring = rgb(0x6E4A2C);
+    } else if (app_.decoding_recording()) {
+        state = L("解碼錄音檔");
+        detail = std::to_string(static_cast<int>(std::floor(app_.recording_decode->progress * 100))) + "%";
     } else {
         state = L("接收中");
         detail = !app_.synced ? L("等待訊號") : app_.sync_callsign.empty() ? L("已同步") : LF("已同步 %@", {app_.sync_callsign});
@@ -788,6 +793,105 @@ void UI::draw_ptt_warning(const Rect& rect) {
     text(dl, bold_, 12.5f, button_rect.x + (ok_w - text_width(bold_, 12.5f, ok)) / 2, button_rect.y + S(7), kTx, ok);
     ImGui::SetCursorScreenPos(ImVec2(button_rect.x, button_rect.y));
     if (ImGui::InvisibleButton("##pttwarning", ImVec2(button_rect.w, button_rect.h))) app_.ptt_warning.reset();
+}
+
+/// 解錄音檔的進度與結果：疊在瀑布圖的下半，不擋住正在進來的畫面，也不擋住右側欄。解的時候可以停止；
+/// 解完說明解出了什麼，可以存語音、關掉這一條（對應 macOS 版的 RecordingBanner）。
+void UI::draw_recording_banner(const Rect& spectrum) {
+    if (!app_.recording_decode) return;
+    const App::RecordingDecode& decode = *app_.recording_decode;
+    const bool running = decode.running();
+    std::string title;
+    std::vector<std::string> lines;
+    if (running) {
+        title = decode.total > 1 ? LF("正在解碼錄音檔（第 %d 個，共 %d 個）", {decode.number, decode.total}) : L("正在解碼錄音檔");
+        std::string line = LF("「%@」%d%%", {decode.current.value_or(""), static_cast<int>(std::floor(decode.progress * 100))});
+        const int pictures = app_.recording_pictures();
+        if (pictures > 0) line += " · " + LF("已解出 %d 張畫面", {pictures});
+        lines.push_back(line);
+    } else {
+        title = decode.stopped ? L("錄音檔沒有解完") : L("錄音檔解完了");
+        int readable = 0;
+        for (const App::RecordingResult& result : decode.results) readable += result.error ? 0 : 1;
+        std::string summary = decode.results.size() == 1 ? LF("「%@」：%d 張畫面", {decode.results.front().name, decode.pictures()})
+                                                         : LF("%d 個錄音檔：%d 張畫面", {static_cast<int>(decode.results.size()), decode.pictures()});
+        if (decode.voice_seconds() > 0) summary += LF("，語音 %@", {App::clock_text(decode.voice_seconds())});
+        if (readable > 0 || decode.results.size() > 1) lines.push_back(summary);
+        if (decode.stopped) lines.push_back(LF("停下來的原因：%@；已經解出來的留著", {*decode.stopped}));
+        for (const App::RecordingResult& result : decode.results) {
+            if (result.error) lines.push_back(LF("「%@」讀不了：%@", {result.name, *result.error}));
+        }
+        if (readable > 0 && decode.pictures() == 0 && decode.voice_seconds() == 0) {
+            lines.push_back(!decode.listened_for_voice && voice::available() ? L("沒有解出畫面。對方如果是和語音一起送的，請先打開「同時送語音」、選對版面，再解一次。")
+                                                                             : L("沒有解出畫面：錄音裡可能沒有這個 app 的訊號，或訊號太弱。"));
+        } else if (!decode.listened_for_voice && voice::available() && decode.pictures() > 0) {
+            lines.push_back(L("沒有打開「同時送語音」，所以沒有解語音。"));
+        }
+        if (decode.voices() > 0) lines.push_back(L("語音存成 WAV 時，時間和錄音檔對得上。"));
+    }
+    struct Choice {
+        const char* id;
+        std::string label;
+    };
+    std::vector<Choice> choices;
+    if (running) {
+        choices.push_back({"##recordingstop", L("停止")});
+    } else {
+        if (decode.voices() > 0) choices.push_back({"##recordingvoice", L("儲存語音…")});
+        choices.push_back({"##recordingclose", L("關閉")});
+    }
+    float buttons_w = 0;
+    for (const Choice& choice : choices) buttons_w += text_width(regular_, 12.5f, choice.label) + S(28) + S(8);
+    const float pad = S(16), mark = S(22);
+    const float w = std::min(spectrum.w, S(760));
+    const float x = spectrum.x + (spectrum.w - w) / 2;
+    const float text_x = x + pad + mark + S(12);
+    const float wrap = std::max(S(120), x + w - pad - buttons_w - S(8) - text_x);
+    float body = S(20);
+    for (const std::string& line : lines) body += S(4) + paragraph_height(regular_, 12, line, wrap);
+    if (running) body += S(12);
+    const float h = std::max(S(56), S(12) + body + S(12));
+    const float y = spectrum.bottom() - S(22) - S(8) - h;   // 頻率刻度的上面
+    note_hit("##recordingbanner", Rect{x, y, w, h});
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), kPanel, S(10));
+    dl->AddRect(ImVec2(x + 0.5f, y + 0.5f), ImVec2(x + w - 0.5f, y + h - 0.5f), kRxPillRing, S(10));
+    // 左邊的記號：解的時候是幾條聲波，解完是打勾（什麼都沒解出來是驚嘆號）
+    const float mx = x + pad, my = y + h / 2;
+    if (running) {
+        const float heights[] = {0.35f, 0.7f, 1.0f, 0.6f, 0.3f};
+        for (int i = 0; i < 5; ++i) {
+            const float bx = mx + S(2) + static_cast<float>(i) * S(4.5f), half = heights[i] * mark / 2;
+            dl->AddLine(ImVec2(bx, my - half), ImVec2(bx, my + half), kRx, S(2));
+        }
+    } else if (decode.pictures() > 0 || decode.voice_seconds() > 0) {
+        dl->AddCircleFilled(ImVec2(mx + mark / 2, my), mark / 2, kRx);
+        icon(dl, Icon::check, mx + S(4), my - mark / 2 + S(4), mark - S(8), mark - S(8), kPanel);
+    } else {
+        dl->AddCircle(ImVec2(mx + mark / 2, my), mark / 2 - S(1), kRx, 0, S(2));
+        dl->AddLine(ImVec2(mx + mark / 2, my - S(5)), ImVec2(mx + mark / 2, my + S(2)), kRx, S(2));
+        dl->AddCircleFilled(ImVec2(mx + mark / 2, my + S(5.5f)), S(1.3f), kRx);
+    }
+    float ty = y + S(12);
+    text(dl, bold_, 13.5f, text_x, ty, kText, title);
+    ty += S(20);
+    for (const std::string& line : lines) {
+        ty += S(4);
+        ty += paragraph(dl, regular_, 12, text_x, ty, wrap, kSecondary, line);
+    }
+    if (running) level_bar(dl, Rect{text_x, ty + S(6), std::min(wrap, S(360)), S(5)}, decode.progress, kRx);
+    // 右邊的按鈕
+    float bx = x + w - pad;
+    for (auto it = choices.rbegin(); it != choices.rend(); ++it) {
+        const float bw = text_width(regular_, 12.5f, it->label) + S(28);
+        bx -= bw;
+        if (button(it->id, Rect{bx, my - S(15), bw, S(30)}, it->label)) {
+            if (std::strcmp(it->id, "##recordingstop") == 0) app_.stop_recording_decode();
+            else if (std::strcmp(it->id, "##recordingvoice") == 0) save_recording_voice();
+            else app_.dismiss_recording_decode();
+        }
+        bx -= S(8);
+    }
 }
 
 /// 一個模式的權重檔都找不到（模式鈕是灰的、按不開，收發都不能用）：主視窗上方疊一條橘色的說明，一直留著。
@@ -1013,9 +1117,11 @@ void UI::draw_recent_panel(const Rect& rect) {
     const Rect list{rect.x + S(12), rect.y + grid_y, rect.w - S(24), rect.h - grid_y - S(6)};
     if (app_.history.empty()) {
         dl->AddRect(ImVec2(list.x + 0.5f, list.y + 0.5f), ImVec2(list.right() - 0.5f, list.bottom() - 0.5f), kSeparator, S(7));
-        const std::string hint = L("收到的畫面會依時間排在這裡");
-        const float h = paragraph_height(regular_, 12, hint, list.w - S(24));
-        paragraph(dl, regular_, 12, list.x + S(12), list.y + (list.h - h) / 2, list.w - S(24), kTertiary, hint, true);
+        const std::string hint = L("收到的畫面會依時間排在這裡"), drop = L("錄下來的訊號可以拖進視窗解碼");
+        const float h = paragraph_height(regular_, 12, hint, list.w - S(24)), drop_h = paragraph_height(regular_, 12, drop, list.w - S(24));
+        const float top = list.y + (list.h - h - S(6) - drop_h) / 2;
+        paragraph(dl, regular_, 12, list.x + S(12), top, list.w - S(24), kTertiary, hint, true);
+        paragraph(dl, regular_, 12, list.x + S(12), top + h + S(6), list.w - S(24), kTertiary, drop, true);
         return;
     }
     ImGui::SetCursorScreenPos(ImVec2(list.x, list.y));
@@ -1078,15 +1184,28 @@ void UI::draw_spectrum(const Rect& rect) {
     const bool on_air = app_.is_on_air();
     // 標題列
     const std::string title = L("音訊頻譜 0–3 kHz"), hint = on_air ? L("發射中顯示送出的訊號") : L("白線之間是訊號頻帶 352–2648 Hz");
-    text(dl, bold_, 12, rect.x, rect.y, kText, title);
-    text(dl, regular_, 12, rect.x + text_width(bold_, 12, title) + S(12), rect.y, kTertiary, hint);
     const std::string meter_label = on_air ? L("輸出音量") : L("輸入音量");
     const std::string meter_value = App::db_text(on_air ? app_.settings.output_level_db : std::max(app_.input_level_db, -99.0));
     const float value_w = text_width(mono_, 12, "−99 dB");
     const Rect bar{rect.right() - value_w - S(10) - S(120), rect.y + S(5), S(120), S(5)};
+    const float label_x = bar.x - S(10) - text_width(regular_, 12, meter_label);
     text(dl, mono_, 12, rect.right() - text_width(mono_, 12, meter_value), rect.y, kText, meter_value);
     level_bar(dl, bar, on_air ? App::level_fraction(app_.settings.output_level_db, -40) : App::level_fraction(app_.input_level_db), on_air ? kTx : kRx);
-    text(dl, regular_, 12, bar.x - S(10) - text_width(regular_, 12, meter_label), rect.y, kSecondary, meter_label);
+    text(dl, regular_, 12, label_x, rect.y, kSecondary, meter_label);
+    // 錄下來的訊號也可以拿來解（拖進視窗也可以）：解的時候這裡顯示的就是錄音檔裡的訊號
+    float hint_right = label_x - S(14);
+    if (!on_air) {
+        const std::string decode = L("解碼錄音檔…");
+        const float w = text_width(regular_, 12.5f, decode) + S(20);
+        const Rect decode_rect{label_x - S(14) - w, rect.y - S(5), w, S(25)};
+        if (button("##decoderecording", decode_rect, decode, !app_.decoding_recording())) choose_recordings();
+        tooltip(L("把錄下來的訊號（電台 SD 卡、網路 SDR 錄的 WAV 等）當成收到的音訊解碼。錄音檔也可以直接拖進視窗。"));
+        hint_right = decode_rect.x - S(14);
+    }
+    // 視窗窄、字長的語言放不下時，只縮後面那句說明（標題、按鈕與音量的字都不縮）
+    text(dl, bold_, 12, rect.x, rect.y, kText, title);
+    const float hint_x = rect.x + text_width(bold_, 12, title) + S(12);
+    if (hint_right - hint_x > S(30)) text(dl, regular_, 12, hint_x, rect.y, kTertiary, fitted(regular_, 12, hint, hint_right - hint_x));
 
     // 瀑布圖：最新的在上面；顯示的高度相當於圖上的幾列，就取那幾列
     const float axis = S(22);
@@ -1141,6 +1260,7 @@ void UI::draw_side_panel(const Rect& rect) {
     else if (busy) hint = L("送完目前這張後放開 PTT，自動回到接收");
     else if (modes::all().empty()) hint = L("找不到模型的權重檔");
     else if (settings.callsign.empty()) hint = L("還沒設定呼號，請先到設定裡填寫");
+    else if (app_.decoding_recording()) hint = L("正在解碼錄音檔，解完或按停止之後才能發射");
     else if (!app_.can_transmit()) hint = L("等來源有畫面後才能發射");
     else if (app_.video_plays_once()) hint = LF("以 %@ 發射，影片播完自動停止", {settings.callsign});
     else if (app_.images_play_once()) hint = LF("以 %@ 發射，圖片送完自動停止", {settings.callsign});
@@ -1520,7 +1640,7 @@ void UI::draw_side_panel(const Rect& rect) {
     by -= S(10) + S(44);
     const Rect tx_button{left, by, width, S(44)};
     note_hit("##transmit", tx_button);
-    const bool can_start = app_.can_transmit() && !settings.callsign.empty();
+    const bool can_start = app_.can_transmit() && !settings.callsign.empty() && !app_.decoding_recording();
     const bool enabled = busy || can_start;
     ImGui::SetCursorScreenPos(ImVec2(tx_button.x, tx_button.y));
     ImGui::BeginDisabled(!enabled);
@@ -2127,6 +2247,44 @@ void UI::choose_image_folder() {
     if (window_ == nullptr) return;
     auto* request = new DialogRequest{{}, [this](const std::vector<std::string>& paths) { app_.open_images(paths, true); }};
     SDL_ShowOpenFolderDialog(dialog_callback, request, window_, nullptr, false);
+}
+
+/// 解錄音檔：選錄下來的訊號，可以一次選好幾個（照檔名的順序一個一個解，見 App::decode_recordings）。
+void UI::choose_recordings() {
+    if (window_ == nullptr) return;
+    // 篩選的清單在對話框開著的這段時間要一直都在：只做一次，之後不再動它
+    static const std::string pattern = [] {
+        std::string joined;
+        for (const std::string& extension : RecordingReader::extensions()) joined += (joined.empty() ? "" : ";") + extension;
+        return joined;
+    }();
+    static const SDL_DialogFileFilter filters[] = {{"Audio", pattern.c_str()}, {"All files", "*"}};
+    auto* request = new DialogRequest{{}, [this](const std::vector<std::string>& paths) { app_.decode_recordings(paths); }};
+    SDL_ShowOpenFileDialog(dialog_callback, request, window_, filters, 2, nullptr, true);
+}
+
+void UI::save_recording_voice() {
+    if (window_ == nullptr || !app_.recording_decode || app_.recording_decode->running()) return;
+    const App::RecordingDecode& decode = *app_.recording_decode;
+    if (decode.voices() == 1) {
+        static const SDL_DialogFileFilter filters[] = {{"WAV", "wav"}};
+        static std::string suggested;
+        for (const App::RecordingResult& result : decode.results) {
+            if (result.voice) suggested = App::recording_voice_file_name(result.name);
+        }
+        auto* request = new DialogRequest{[this](const std::string& chosen) {
+            std::string path = chosen;
+            std::string tail = path.size() >= 4 ? path.substr(path.size() - 4) : std::string();
+            for (char& c : tail) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+            if (tail != ".wav") path += ".wav";
+            app_.save_recording_voice(path);
+        }, {}};
+        SDL_ShowSaveFileDialog(dialog_callback, request, window_, filters, 1, suggested.c_str());
+    } else if (decode.voices() > 1) {
+        // 好幾個錄音檔有語音：選一個資料夾，每個錄音檔存成一個 WAV（檔名是錄音檔的名字加上 -voice）
+        auto* request = new DialogRequest{[this](const std::string& folder) { app_.save_recording_voice(folder); }, {}};
+        SDL_ShowOpenFolderDialog(dialog_callback, request, window_, nullptr, false);
+    }
 }
 
 void UI::save_image() {

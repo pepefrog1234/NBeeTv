@@ -349,6 +349,12 @@ final class CoreReceiver {
         samples.withUnsafeBufferPointer { nbtv_rx_push(handle, $0.baseAddress, Int32($0.count)) }
     }
 
+    /// 音訊到此為止（讀完一個錄音檔）：接收機留著、等下一幀的位置確定才交的那一幀，之後可以用 pollFrame 取出來。
+    func finish() { nbtv_rx_finish(handle) }
+
+    /// 搜尋全部的模式（短波與 FM 都收）：解錄音檔時用，使用者不必先選對類別。
+    func searchAllFamilies() { _ = nbtv_rx_set_mode_family(handle, NBTV_MODE_FAMILY_ALL) }
+
     func status() -> nbtv_rx_status {
         var s = nbtv_rx_status()
         nbtv_rx_get_status(handle, &s)

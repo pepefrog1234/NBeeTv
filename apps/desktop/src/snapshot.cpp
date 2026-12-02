@@ -16,6 +16,7 @@
 #include "log.hpp"
 #include "offscreen.hpp"
 #include "png.hpp"
+#include "recording.hpp"
 
 namespace nbtvgui::snapshot {
 
@@ -417,6 +418,9 @@ int run(const std::string& directory, const std::vector<std::string>& languages)
     //                               （extra-fm-mode-menu.png）、發射中（extra-fm-transmitting.png）。值是某個大畫面模式的編號時，
     //                               我們這邊選的發射模式用它（不然是沒有導頻的那一組裡最快的）。同時設了 NBTV_SNAPSHOT_EXTRA_SIZE 的話，
     //                               接收中與選單那兩張再各多算一張那個視窗大小的
+    //   NBTV_SNAPSHOT_RECORDING=1    多算兩張「解錄音檔」：解到一半（extra-recording-decoding.png）與解完、有語音可以存的樣子
+    //                               （extra-recording-done.png）；同時設了 NBTV_SNAPSHOT_EXTRA_SIZE 的話，解完的那張再多算一張那個視窗大小的
+    const bool extra_recording = std::getenv("NBTV_SNAPSHOT_RECORDING") != nullptr;
     const bool extra_images = std::getenv("NBTV_SNAPSHOT_IMAGES") != nullptr, extra_save_video = std::getenv("NBTV_SNAPSHOT_SAVE_VIDEO") != nullptr;
     const std::unique_ptr<App> images = extra_images ? make_images_app(directory) : nullptr;
     std::unique_ptr<App> fm, fm_transmitting;
@@ -491,6 +495,40 @@ int run(const std::string& directory, const std::vector<std::string>& languages)
             }
         }
         if (fm_transmitting) render(*fm_transmitting, "extra-fm-transmitting.png", nullptr);
+        if (extra_recording) {
+            // 不真的解：直接放一個進度與結果進去（字照這一輪的語言）
+            App::RecordingDecode decode;
+            decode.current = "20261127_113349.wav";
+            decode.number = 2;
+            decode.total = 3;
+            decode.progress = 0.37;
+            decode.listened_for_voice = true;
+            App::RecordingResult first;
+            first.name = "20261127_101500.wav";
+            first.seconds = 1834;
+            first.pictures = 6;
+            decode.results.push_back(first);
+            receiving->recording_decode = decode;
+            render(*receiving, "extra-recording-decoding.png", nullptr);
+            decode.current.reset();
+            App::RecordingResult second;
+            second.name = "20261127_113349.wav";
+            second.seconds = 2889;
+            second.pictures = 6;
+            second.voice = std::make_shared<SpeechTrack>();
+            second.voice->append(std::vector<float>(3 * 16000 * 83, 0.1f), 3 * 16000 * 140, 0);
+            decode.results.push_back(second);
+            App::RecordingResult broken;
+            broken.name = "notes.wav";
+            broken.error = L("讀不懂這個檔案裡的聲音");
+            decode.results.push_back(broken);
+            receiving->recording_decode = decode;
+            render(*receiving, "extra-recording-done.png", nullptr);
+            if (extra_width > 0 && extra_height > 0) {
+                render(*receiving, "extra-recording-done-" + std::to_string(extra_width) + "x" + std::to_string(extra_height) + ".png", nullptr, extra_width, extra_height);
+            }
+            receiving->recording_decode.reset();
+        }
     }
     i18n::use(original_language);
     say(failures == 0 ? "完成：" + directory : "有 " + std::to_string(failures) + " 張沒有算出來");

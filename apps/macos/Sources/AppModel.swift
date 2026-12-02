@@ -235,6 +235,12 @@ final class AppModel: ObservableObject {
     // 每改一次，整個視窗就要重排一次，一秒重排幾十次很浪費。
     private var queuedUpdates: [RxUpdate] = []
     private var queuedMonitorRows: [[Float]] = []
+    /// 解錄音檔的進度與結果（見「解錄音檔」）。沒有在解、也沒有結果要顯示時是 nil
+    @Published private(set) var recordingDecode: RecordingDecode?
+    private let recordingQueue = DispatchQueue(label: "nbtv.recording", qos: .userInitiated)
+    private var recordingStop: RecordingStopFlag?
+    /// 正在解的那一個錄音檔：這一次接收的編號（RadioEngine.beginRecording）與收到的畫面帶的 rxSession
+    private var recordingSession: (generation: Int, session: UUID)?
     private var pendingPreview: (image: CGImage?, size: CGSize)?
     private struct TransmitDisplay {
         let number: Int
@@ -386,7 +392,8 @@ final class AppModel: ObservableObject {
         settings.$txModeID.sink { [weak self] value in
             guard let self, self.txPhase == .idle else { return }
             self.txModeID = value
-            if let mode = Modes.find(value), engine.setReceiveFamily(mode.receiveFamily) {
+            // 正在解錄音檔：那裡搜尋的是全部的模式，不動它；解完重新開始接收時才照新的模式選類別（startReceiving）
+            if !self.decodingRecording, let mode = Modes.find(value), engine.setReceiveFamily(mode.receiveFamily) {
                 self.clearSyncState()
                 self.clearVoiceState()
             }
@@ -425,6 +432,7 @@ final class AppModel: ObservableObject {
             pttQueue.sync { try? driver.key(false) }
             pttDriver = nil
         }
+        recordingStop?.set()   // 正在解錄音檔：讀檔的那條佇列不再交（接收機下面就停了）
         engine?.stopReceiving()
         camera.stop()
         video.close()
@@ -520,8 +528,8 @@ final class AppModel: ObservableObject {
         speakerName = AudioDevices.resolve(uid: settings.speakerUID, input: false)?.name ?? L("沒有輸出裝置")
 
         // 該用的輸入裝置和正在用的不一樣了（改了設定、裝置被拔掉或插回來、系統預設換了、取樣率改了，
-        // 或是先前沒開成功）：改從現在該用的那一個接收。
-        guard receiveWanted, txPhase == .idle else { return }
+        // 或是先前沒開成功）：改從現在該用的那一個接收。正在解錄音檔時不動（解完會重新開始接收）。
+        guard receiveWanted, txPhase == .idle, !decodingRecording else { return }
         let rate = input.map { AudioDevices.sampleRate($0.id) } ?? 0
         if input?.id != activeInputID || (activeInputID != nil && rate != activeInputRate) {
             AppModel.trace?("輸入裝置改變，重新開始接收")
@@ -553,9 +561,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 從設定的輸入裝置開始接收（接收機會清成初始狀態）。發射中或還沒有麥克風權限時不做事。
+    /// 從設定的輸入裝置開始接收（接收機會清成初始狀態）。發射中、正在解錄音檔或還沒有麥克風權限時不做事。
     private func startReceiving() {
-        guard let engine, receiveWanted, txPhase == .idle else { return }
+        guard let engine, receiveWanted, txPhase == .idle, !decodingRecording else { return }
         activeInputID = nil
         clearSyncState()
         clearVoiceState()
@@ -627,7 +635,8 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.refreshDevices()
-            guard self.receiveWanted, self.txPhase == .idle else { return }
+            // 正在解錄音檔：這一個照原來的設定解完，下一個與之後的接收用新的設定
+            guard self.receiveWanted, self.txPhase == .idle, !self.decodingRecording else { return }
             self.engine?.stopReceiving()
             self.startReceiving()
         }
@@ -709,15 +718,21 @@ final class AppModel: ObservableObject {
     }
 
     func apply(_ update: RxUpdate) {
+        if update.recording, txPhase != .idle, live {
+            // 解錄音檔最後的那幾張在定時發射開始之後才到：只收進「最近收到」，接收的狀態不動（主畫面正在顯示送出的畫面）
+            for frame in update.frames { add(frame, time: recordingTime(of: frame)) }
+            return
+        }
         guard txPhase == .idle || !live else { return }
-        if update.synced || !update.frames.isEmpty { lastSignalTime = clock() }
+        // 錄音檔裡的訊號不算「頻率上有人在送」（定時發射看的是這個）
+        if !update.recording, update.synced || !update.frames.isEmpty { lastSignalTime = clock() }
         inputLevelDb = update.inputLevelDb
         // 語音那一路的狀態和畫面的同步無關（對方可以只講話）
         let voice = update.voiceSynced ?? false
         if voice != voiceRxSynced { voiceRxSynced = voice }
         let voiceSnr = voice ? update.voiceSnrDb.rounded() : nil
         if voiceSnr != voiceRxSnrDb { voiceRxSnrDb = voiceSnr }
-        for frame in update.frames { add(frame, time: Date()) }
+        for frame in update.frames { add(frame, time: update.recording ? recordingTime(of: frame) : Date()) }
         if update.synced {
             synced = true
             rxModeID = update.modeID
@@ -821,6 +836,240 @@ final class AppModel: ObservableObject {
                 try file.data.write(to: url)
             } catch {
                 self?.notice = L("存檔失敗：%@", error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - 解錄音檔
+
+    /// 解錄音檔：把錄下來的空中訊號（電台 SD 卡裡的錄音、網路 SDR 錄的 WAV…）當成收到的音訊，盡快解完。
+    /// 接收照平常的方式，只是搜尋全部的模式（不必先選對短波或 FM）：畫面進「最近收到」，時間照錄音的時間；
+    /// 開著「同時送語音」的話也解語音，整段留著，解完可以存成 WAV（saveRecordingVoice）。
+    /// 解的時候輸入裝置暫停、不能發射（定時發射到了時間會先停下來）；解完回到接收。
+    /// 可以給資料夾（解裡面的聲音檔）；正在解的時候再給的排在後面。
+    func decodeRecordings(_ selection: [URL]) {
+        guard live, engine != nil else { return }
+        let files = RecordingReader.files(from: selection)
+        guard !files.isEmpty else {
+            notice = L("沒有可以解碼的錄音檔（WAV、AIFF、M4A、MP3、FLAC 等聲音檔）")
+            return
+        }
+        if var decode = recordingDecode, decode.running {
+            decode.pending += files
+            decode.total += files.count
+            recordingDecode = decode
+            return
+        }
+        guard txPhase == .idle else {
+            notice = L("發射中不能解碼錄音檔")
+            return
+        }
+        guard !pttTesting else {
+            notice = L("正在測試 CAT PTT…")
+            return
+        }
+        recordingDecode = RecordingDecode(pending: files, total: files.count, listenedForVoice: voiceOn)
+        startNextRecording()
+    }
+
+    /// 開檔的對話框：選錄音檔（可以多選，也可以選資料夾）。
+    func chooseRecordings() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.audio]
+        panel.prompt = L("解碼")
+        panel.message = L("選擇錄下來的訊號（WAV、AIFF、M4A、MP3、FLAC 等聲音檔），或放著錄音檔的資料夾")
+        panel.begin { [weak self] response in
+            guard response == .OK else { return }
+            self?.decodeRecordings(panel.urls)
+        }
+    }
+
+    /// 正在解錄音檔（還沒解完、也還沒停下來）
+    var decodingRecording: Bool { recordingDecode?.running == true }
+
+    /// 解錄音檔到現在為止進了「最近收到」的張數（包含正在解的這一個）
+    var recordingPictures: Int {
+        guard let decode = recordingDecode else { return 0 }
+        let current = recordingSession.map { session in history.filter { $0.rxSession == session.session }.count } ?? 0
+        return decode.pictures + current
+    }
+
+    /// 「停止」：目前這個檔案解到哪裡就到哪裡（已經解出來的留著），後面排著的不解了。
+    func stopRecordingDecode(_ reason: String = L("按了停止")) {
+        guard var decode = recordingDecode, decode.running, decode.stopped == nil else { return }
+        decode.stopped = reason
+        recordingDecode = decode
+        recordingStop?.set()
+        AppModel.trace?("解錄音檔：停止（\(reason)）")
+    }
+
+    /// 示範圖用：直接換成這樣的進度與結果（不真的解）。
+    func debugSetRecordingDecode(_ decode: RecordingDecode?) { recordingDecode = decode }
+
+    /// 結果看過了：拿掉那一條。解出來的語音沒有存的話就沒了。
+    func dismissRecordingDecode() {
+        guard !decodingRecording else { return }
+        recordingDecode = nil
+    }
+
+    private func startNextRecording() {
+        guard var decode = recordingDecode, let engine else { return }
+        guard decode.stopped == nil, !decode.pending.isEmpty else { return finishRecordingDecode() }
+        let url = decode.pending.removeFirst()
+        decode.number += 1
+        decode.current = url.lastPathComponent
+        decode.progress = 0
+        let reader: RecordingReader
+        do {
+            reader = try RecordingReader(url: url)
+        } catch {
+            decode.results.append(.init(name: url.lastPathComponent, error: error.localizedDescription))
+            recordingDecode = decode
+            DebugTap.log("解錄音檔「\(url.lastPathComponent)」：讀不了（\(error.localizedDescription)）")
+            return startNextRecording()
+        }
+        recordingDecode = decode
+        // 收到的畫面的時間照錄音的時間。錄音的開頭：檔名裡記著時刻的（電台 SD 卡、KiwiSDR）用它；
+        // 沒有的話用檔案最後修改的時刻（錄完的時候）往前推錄音的長度
+        let modified = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date ?? Date()
+        let epoch = RecordingReader.startTime(fromName: url.lastPathComponent) ?? modified.addingTimeInterval(-reader.duration)
+        applyQueuedUpdates()   // 先前收到的先套完：下面開始新的一次之後，舊的那一次晚到的更新會被丟掉
+        clearSyncState()
+        clearVoiceState()
+        let started = engine.beginRecording(voice: voiceOn ? settings.voiceLayout : nil, epoch: epoch)
+        activeInputID = nil   // 輸入裝置關掉了：解完之後重新打開
+        recordingSession = (started.generation, started.session)
+        let stop = RecordingStopFlag()
+        recordingStop = stop
+        let name = url.lastPathComponent, seconds = reader.duration
+        DebugTap.log("解錄音檔「\(name)」：\(Int(reader.sampleRate)) Hz、\(reader.channels) 聲道、\(String(format: "%.1f", seconds)) 秒")
+        AppModel.trace?("解錄音檔「\(name)」")
+        recordingQueue.async { [weak self] in
+            var failure: String?
+            var reported = DispatchTime.now().uptimeNanoseconds
+            do {
+                while !stop.isSet, let samples = try reader.next() {
+                    // 被取代了（定時發射開始、app 要結束）：不再交
+                    guard engine.pushRecording(samples, generation: started.generation) else { break }
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    if now - reported >= 100_000_000 {
+                        reported = now
+                        let progress = reader.progress
+                        DispatchQueue.main.async { self?.recordingProgressed(progress, generation: started.generation) }
+                    }
+                }
+            } catch {
+                failure = error.localizedDescription
+            }
+            engine.finishRecording(generation: started.generation)
+            DispatchQueue.main.async {
+                self?.recordingFinished(name: name, seconds: seconds, voice: started.voice, failure: failure, generation: started.generation)
+            }
+        }
+    }
+
+    private func recordingProgressed(_ progress: Double, generation: Int) {
+        guard recordingSession?.generation == generation, var decode = recordingDecode, decode.running else { return }
+        decode.progress = progress
+        recordingDecode = decode
+    }
+
+    private func recordingFinished(name: String, seconds: Double, voice: ReceivedSpeechArchive?, failure: String?, generation: Int) {
+        guard let session = recordingSession, session.generation == generation, var decode = recordingDecode else { return }
+        applyQueuedUpdates()   // 這個檔案最後的那幾張先進「最近收到」，才數得到
+        recordingSession = nil
+        recordingStop = nil
+        var result = RecordingDecode.Result(name: name, seconds: seconds)
+        result.pictures = history.filter { $0.rxSession == session.session }.count
+        if let voice, voice.spokenSamples > 0 { result.voice = voice }
+        result.error = failure
+        decode.results.append(result)
+        decode.progress = 1
+        recordingDecode = decode
+        DebugTap.log("解錄音檔「\(name)」：\(result.pictures) 張畫面、語音 \(String(format: "%.1f", result.voiceSeconds)) 秒"
+                     + (failure.map { "；出錯：\($0)" } ?? ""))
+        AppModel.trace?("解錄音檔「\(name)」：\(result.pictures) 張畫面")
+        startNextRecording()
+    }
+
+    private func finishRecordingDecode() {
+        guard var decode = recordingDecode else { return }
+        decode.current = nil
+        recordingDecode = decode
+        clearSyncState()
+        clearVoiceState()
+        startReceiving()   // 回到接收（定時發射已經開始的話，發射結束時自己會回到接收）
+    }
+
+    /// 錄音檔裡的一張畫面「收到的時刻」：照錄音的時間，是它送完的那一刻。
+    private func recordingTime(of frame: DecodedFrame) -> Date {
+        guard let start = frame.airStart, let mode = Modes.find(frame.modeID) else { return Date() }
+        return start.addingTimeInterval(mode.pictureSeconds(groups: frame.hqGroups) * frame.airtimeFactor)
+    }
+
+    /// 存語音檔的預設檔名：錄音檔的名字加上「-voice」。
+    static func recordingVoiceFileName(_ recording: String) -> String {
+        (recording as NSString).deletingPathExtension + "-voice.wav"
+    }
+
+    /// 把解出來的語音存成 WAV（16 kHz、單聲道、16 位元；時間和錄音檔對得上）。
+    /// 只有一個錄音檔有語音就問要存成什麼檔名；好幾個就問要存到哪個資料夾（每個錄音檔一個 WAV，同名的不蓋掉）。
+    func saveRecordingVoice() {
+        guard let decode = recordingDecode, !decode.running else { return }
+        let voices = decode.voices.compactMap { result in result.voice.map { (result.name, $0) } }
+        guard !voices.isEmpty else { return }
+        if voices.count == 1 {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = AppModel.recordingVoiceFileName(voices[0].0)
+            panel.allowedContentTypes = [.wav]
+            panel.begin { [weak self] response in
+                guard response == .OK, let url = panel.url else { return }
+                self?.writeRecordingVoice([(voices[0].1, url)])
+            }
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = L("儲存")
+        panel.message = L("選擇要存放語音的資料夾：每個錄音檔存成一個 WAV")
+        panel.begin { [weak self] response in
+            guard response == .OK, let folder = panel.url else { return }
+            let manager = FileManager.default
+            var taken = Set<String>()
+            let items = voices.map { name, voice -> (ReceivedSpeechArchive, URL) in
+                let file = AppModel.recordingVoiceFileName(name)
+                var url = folder.appendingPathComponent(file)
+                var n = 2
+                while manager.fileExists(atPath: url.path) || taken.contains(url.path) {
+                    url = folder.appendingPathComponent((file as NSString).deletingPathExtension + "-\(n).wav")
+                    n += 1
+                }
+                taken.insert(url.path)
+                return (voice, url)
+            }
+            self?.writeRecordingVoice(items)
+        }
+    }
+
+    /// 把語音寫成檔案（saveRecordingVoice 選好位置之後；測試直接呼叫）。completion 在主執行緒上呼叫（出錯時帶著原因）。
+    func writeRecordingVoice(_ items: [(ReceivedSpeechArchive, URL)], completion: ((String?) -> Void)? = nil) {
+        exportQueue.async { [weak self] in
+            var failure: String?
+            for (voice, url) in items {
+                do { try voice.writeWAV(to: url) } catch { failure = error.localizedDescription }
+            }
+            DispatchQueue.main.async {
+                if let failure {
+                    self?.notice = L("存檔失敗：%@", failure)
+                } else {
+                    self?.notice = items.count == 1 ? L("語音已存成「%@」", items[0].1.lastPathComponent) : L("已存了 %d 個語音檔", items.count)
+                }
+                completion?(failure)
             }
         }
     }
@@ -962,6 +1211,9 @@ final class AppModel: ObservableObject {
         if settings.sourceKind == .images { invalidateImageLookahead(selectionChanged: true) }
         scheduleRestoreSource = nil   // 定時發射中使用者自己換了來源：結束後就不再換回去
         settings.sourceKind = kind
+        // 鏡頭與圖片序列沒有影片音軌：語音來源還選著「影片音軌」的話換成麥克風，按下發射才會有語音。
+        // 換回影片檔時不會自動換回影片音軌。定時發射暫時換成影片檔、送完換回來的那兩次不經過這裡，語音來源不受影響
+        if kind != .video, settings.voiceSource == .video { settings.voiceSource = .microphone }
         restartSource()
     }
 
@@ -1312,13 +1564,17 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    /// 每 0.1 秒一次：把這段時間累積的結果一起反映到畫面上。
-    private func uiTick() {
-        // 接收：照順序套用；重新開始接收之前留下來的不算
+    /// 接收的更新：照順序套用；重新開始接收之前留下來的不算。
+    private func applyQueuedUpdates() {
         if let engine {
             for update in queuedUpdates where update.generation == engine.generation { apply(update) }
         }
         queuedUpdates.removeAll()
+    }
+
+    /// 每 0.1 秒一次：把這段時間累積的結果一起反映到畫面上。
+    private func uiTick() {
+        applyQueuedUpdates()
         scheduleTick()   // 定時發射：到時間了嗎（排在接收的更新後面，「正在收別人的畫面」才是最新的）
         // 發射：送出去的訊號的頻譜，以及目前這張的進度
         if !queuedMonitorRows.isEmpty {
@@ -1454,6 +1710,14 @@ final class AppModel: ObservableObject {
         guard !settings.callsign.isEmpty else {
             notice = L("還沒設定呼號，不能發射")
             return
+        }
+        if decodingRecording {
+            // 解錄音檔的時候不能發射；定時發射到了時間就先停下來（已經解出來的留著）
+            guard scheduledRun else {
+                notice = L("正在解碼錄音檔，解完或按停止之後才能發射")
+                return
+            }
+            stopRecordingDecode(L("定時發射開始"))
         }
         notice = nil
         showModeMenu = false
@@ -2166,11 +2430,12 @@ final class AppModel: ObservableObject {
 
     var radioBusyForUpdate: Bool { txPhase != .idle || scheduledRun || pttTesting || pttWarning != nil || receivingSomeone || voiceRxSynced }
     // 接收音訊裝置平時也會一直開著；有收到訊號時才延後。排程只在記憶體中，保留到使用者關閉。
-    var busyForUpdate: Bool { radioBusyForUpdate || scheduleArmed || exportingVideo }
+    var busyForUpdate: Bool { radioBusyForUpdate || scheduleArmed || exportingVideo || decodingRecording }
 
     /// 頻率上有人正在送這個 app 的訊號：接收機現在同步著，或 3 秒內還同步著
     /// （連續送的時候，兩張之間同步會斷一下；只看這一瞬間的話，剛好落在空檔就會蓋到對方）。
     private var receivingSomeone: Bool {
+        if decodingRecording { return false }   // 同步著的是錄音檔裡的訊號，不是頻率上有人
         let since = clock().timeIntervalSince(lastSignalTime)
         return synced || (since >= 0 && since < 3)
     }

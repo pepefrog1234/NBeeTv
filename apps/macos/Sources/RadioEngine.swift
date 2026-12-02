@@ -21,6 +21,8 @@ struct RxUpdate {
     /// 「同時送語音」開著時：語音那一路目前有沒有同步、訊雜比的估計。沒開著時是 nil
     var voiceSynced: Bool?
     var voiceSnrDb = 0.0
+    /// 這一份來自錄音檔（RadioEngine.beginRecording），不是輸入裝置
+    var recording = false
 
     /// 把核心的狀態抄進來。
     mutating func take(_ status: nbtv_rx_status) {
@@ -82,6 +84,7 @@ final class RadioEngine {
     private var voiceLayout: VoiceLayout?
     private var rxTap: DebugTap.Stream?       // 除錯用：交給接收機的取樣原樣記到檔案（見 DebugTap）
     private var tapSynced = false             // 上一次記到紀錄檔的同步狀態
+    private var recordingMode = false         // 現在交進來的是錄音檔（見 beginRecording）：解出來的語音不排到喇叭
     /// 音訊每 20 毫秒進來一段，但介面不需要更新得那麼勤（整個視窗重排一次並不便宜）：
     /// 攢到這麼久才交一次；解出新的一幀時立刻交。
     private static let deliveryInterval: UInt64 = 80_000_000
@@ -125,12 +128,13 @@ final class RadioEngine {
     }
 
     // 在 coreQueue 上操作。分頻接收機先還原畫面的頻帶與速度，再搜尋對應類別的導頻。
-    private func configureVoice(_ layout: VoiceLayout?) {
+    // keepAllSpeech：解出來的語音整段留著（解錄音檔），不是只留最近幾頁
+    private func configureVoice(_ layout: VoiceLayout?, keepAllSpeech: Bool = false) {
         voiceLayout = layout
         inputSamples = 0
         inputEpoch = Date()
         inputSession = UUID()
-        speechArchive = layout == nil ? nil : ReceivedSpeechArchive()
+        speechArchive = layout == nil ? nil : ReceivedSpeechArchive(keepAll: keepAllSpeech)
         guard let layout else { return }
         if !layout.isOverlay {
             duplexReceiver.setReceiveFamily(layout.receiveFamily)
@@ -154,11 +158,13 @@ final class RadioEngine {
         let layout = compatibleVoiceLayout
         coreQueue.sync {
             receiver.reset()
+            receiver.setReceiveFamily(receiveFamily)   // 解錄音檔時改成搜尋全部的模式，這裡改回來
             configureVoice(layout)
             spectrum.reset()
             pending = RxUpdate()
             activeGeneration = current
             receiving = true
+            recordingMode = false
             rxTap?.close()
             rxTap = DebugTap.Stream(kind: "rx")
             tapSynced = false
@@ -185,9 +191,71 @@ final class RadioEngine {
         speaker.stop()
         coreQueue.sync {
             receiving = false
+            recordingMode = false
             speechArchive = nil
             rxTap?.close()
             rxTap = nil
+        }
+    }
+
+    // MARK: 解錄音檔
+
+    /// 開始解一個錄音檔：關掉輸入裝置與喇叭，接收機清成初始狀態、搜尋全部的模式（使用者不必先選對短波或 FM）。
+    /// voice：「同時送語音」的版面，也收和語音一起送的那一種、解出語音（整段留著，見 finishRecording）；沒開是 nil。
+    /// epoch：錄音檔開頭的時刻，收到的畫面的時間從這裡算。音訊由 pushRecording 一段一段交進來。
+    /// 回傳這一次的編號（交給 pushRecording、finishRecording）、收到的畫面會帶的 rxSession，以及語音會解到哪裡
+    /// （沒有收語音時是 nil；這一次結束、不再有人寫入之後才可以讀）。
+    func beginRecording(voice: VoiceLayout?, epoch: Date) -> (generation: Int, session: UUID, voice: ReceivedSpeechArchive?) {
+        input.stop()
+        speaker.stop()
+        generation += 1
+        let current = generation
+        return coreQueue.sync {
+            receiver.reset()
+            receiver.searchAllFamilies()
+            configureVoice(voice, keepAllSpeech: true)
+            inputEpoch = epoch
+            spectrum.reset()
+            pending = RxUpdate()
+            activeGeneration = current
+            receiving = true
+            recordingMode = true
+            rxTap?.close()
+            rxTap = nil
+            tapSynced = false
+            return (current, inputSession, speechArchive)
+        }
+    }
+
+    /// 交一段錄音檔的音訊（48 kHz 單聲道），處理完才回來。不可以在主執行緒上呼叫（會等解碼）。
+    /// 這一次已經被別的事取代（開始發射、重新開始接收）時回傳 false。
+    func pushRecording(_ samples: [Float], generation: Int) -> Bool {
+        coreQueue.sync {
+            guard receiving, recordingMode, activeGeneration == generation else { return false }
+            process(samples)
+            return true
+        }
+    }
+
+    /// 錄音檔讀完了（或停了）：接收機留著的那一幀交出來，最後的更新立刻交給介面，這一次就結束了（之後要再開始接收）。
+    /// 這一次已經被取代時什麼都不做。
+    func finishRecording(generation: Int) {
+        coreQueue.sync {
+            guard receiving, recordingMode, activeGeneration == generation else { return }
+            receiver.finish()
+            while let frame = receiver.pollFrame() { record(frame, withSpeech: voiceLayout?.isOverlay == true) }
+            if let layout = voiceLayout, !layout.isOverlay {
+                duplexReceiver.finish()
+                while var frame = duplexReceiver.pollFrame() {
+                    frame.airtimeFactor = layout.slowFactor
+                    frame.offsetHz /= layout.slowFactor
+                    record(frame, withSpeech: true)
+                }
+            }
+            deliver(force: true)
+            receiving = false
+            recordingMode = false
+            speechArchive = nil
         }
     }
 
@@ -270,8 +338,9 @@ final class RadioEngine {
         let delay = NBTV.sampleRate * (layout.codec == NBTV_VOICE_RADE_V1 ? 120 : 80) / 1000
         speechArchive?.append(speech, endingAt: end - delay)
         if !voiceReceiver.status.synced { speechArchive?.endOfSpeech() }
-        // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚
-        if !speech.isEmpty, speaker.isRunning, speaker.queuedSamples < Int(Voice.speakerLimitSeconds * Double(NBTV.sampleRate)) {
+        // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚。
+        // 錄音檔解得比實際的時間快得多，不排到喇叭（整段留在 speechArchive 裡，解完可以存成檔案）
+        if !recordingMode, !speech.isEmpty, speaker.isRunning, speaker.queuedSamples < Int(Voice.speakerLimitSeconds * Double(NBTV.sampleRate)) {
             speaker.enqueue(speech)
         }
     }
@@ -312,11 +381,17 @@ final class RadioEngine {
                                    : String(format: "接收：失去同步，輸入 %.1f dB", pending.inputLevelDb))
         }
         while let row = spectrum.poll() { pending.spectrumRows.append(row) }
+        deliver(force: false)
+    }
+
+    /// 攢著的更新交給介面：有新的幀、或距離上一次夠久了才交（force 一律交）。在 coreQueue 上呼叫。
+    private func deliver(force: Bool) {
         let now = DispatchTime.now().uptimeNanoseconds
-        guard !pending.frames.isEmpty || now - lastDelivery >= RadioEngine.deliveryInterval else { return }
+        guard force || !pending.frames.isEmpty || now - lastDelivery >= RadioEngine.deliveryInterval else { return }
         lastDelivery = now
         var update = pending
         update.generation = activeGeneration
+        update.recording = recordingMode
         pending = RxUpdate()
         DispatchQueue.main.async { self.onRxUpdate?(update) }
     }

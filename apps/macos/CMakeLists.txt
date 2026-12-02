@@ -19,6 +19,7 @@ set(NBTV_APP_SOURCES
   Sources/Canvas.swift
   Sources/SequenceVideo.swift
   Sources/ReceivedSpeech.swift
+  Sources/RecordingDecoder.swift
   Sources/Settings.swift
   Sources/Localization.swift
   Sources/Waterfall.swift

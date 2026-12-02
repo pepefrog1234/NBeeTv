@@ -72,6 +72,13 @@ int jpeg_orientation(const std::uint8_t* bytes, std::size_t size);
 /// 照記載的方向把畫面轉正（orientation 是 EXIF 的 1–8；5–8 轉了 90 度，寬高會對調）。
 std::shared_ptr<SourceFrame> oriented(std::shared_ptr<SourceFrame> frame, int orientation);
 
+/// 使用者選的（或拖進來的）東西 → 符合 accept 的檔案：資料夾換成它裡面那一層符合的檔案（隱藏的不算，不往子資料夾找），
+/// 照檔名排（數字照大小排，見 ImageSequence::natural_less），同一個檔案只算一次。
+std::vector<std::string> collect_files(const std::vector<std::string>& selection, bool (*accept)(const std::string& path));
+
+/// 影片或聲音檔多長（秒；靠 ffprobe 或 ffmpeg，問不出來是 0）。會花一點時間，不要在主執行緒上呼叫。
+double media_duration(const std::string& path);
+
 /// 發射來源「圖片序列」：使用者選的一批圖片檔，照檔名排好，發射時一張一張送出去。
 /// 這裡只管檔案：哪些是圖片、怎麼排、把一張圖讀進來（照記載的方向轉正、縮到夠用的大小）。
 /// 送到第幾張、什麼時候換下一張由 App 決定（見 app.cpp「發射來源：圖片序列」那一段）。對應 macOS 版的 ImageSequence.swift。

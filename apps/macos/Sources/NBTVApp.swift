@@ -83,6 +83,10 @@ struct NBTVApp: App {
                 Button(L("檢查更新…")) { updater.check(userInitiated: true) }
             }
             CommandGroup(replacing: .appSettings) { OpenSettingsCommand() }
+            CommandGroup(replacing: .newItem) {
+                Button(L("解碼錄音檔…")) { model.chooseRecordings() }
+                    .keyboardShortcut("o", modifiers: .command)
+            }
         }
 
         Window(AppIdentity.settingsTitle, id: "settings") {

@@ -1,10 +1,13 @@
 // 主視窗：頂列、左側主區（畫面、訊號、最近收到、頻譜）、右側欄、底列。
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MainWindowView: View {
     @EnvironmentObject var model: AppModel
     /// 算示範圖時沒有真的視窗控制鈕，照版面稿畫三個灰點
     var placeholderControls = false
+    /// 有檔案正拖在視窗上
+    @State private var dropTargeted = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -12,6 +15,14 @@ struct MainWindowView: View {
             Rectangle().fill(Theme.barBorder).frame(height: 1)
             HStack(spacing: 0) {
                 MainColumn()
+                    .overlay(alignment: .bottom) {
+                        // 解錄音檔的進度與結果：疊在頻譜那一塊上，不擋住正在進來的畫面，也不擋住右側欄
+                        if let decode = model.recordingDecode {
+                            RecordingBanner(decode: decode)
+                                .padding(.horizontal, 20)
+                                .padding(.bottom, 44)
+                        }
+                    }
                 Rectangle().fill(Theme.barBorder).frame(width: 1)
                 SidePanel().frame(width: 319)
             }
@@ -30,6 +41,126 @@ struct MainWindowView: View {
         .foregroundColor(Theme.text)
         .background(Theme.background)
         .environment(\.colorScheme, .dark)
+        // 錄音檔（或放著錄音檔的資料夾）拖進視窗：解碼（見 AppModel.decodeRecordings）
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            MainWindowView.loadURLs(providers) { model.decodeRecordings($0) }
+            return true
+        }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(Theme.rx, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Theme.background.opacity(0.72)))
+                    .overlay(Text(L("放開就開始解碼錄音檔")).font(Theme.ui(18, .semibold)).foregroundColor(Theme.rx))
+                    .padding(10)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    /// 拖進來的項目 → 檔案的 URL（全部取到之後在主執行緒上交給 done）。
+    static func loadURLs(_ providers: [NSItemProvider], done: @escaping ([URL]) -> Void) {
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var urls: [URL] = []
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            group.enter()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url {
+                    lock.lock()
+                    urls.append(url)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { done(urls) }
+    }
+}
+
+/// 解錄音檔的進度與結果：疊在主畫面上方的一條。解的時候可以停止；解完說明解出了什麼，可以存語音、關掉這一條。
+struct RecordingBanner: View {
+    @EnvironmentObject var model: AppModel
+    let decode: RecordingDecode
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: decode.running ? "waveform" : (decode.pictures > 0 || decode.voiceSeconds > 0 ? "checkmark.circle.fill" : "exclamationmark.circle"))
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundColor(Theme.rx)
+                .frame(width: 24)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(Theme.ui(14, .bold)).foregroundColor(Theme.text)
+                ForEach(Array(details.enumerated()), id: \.offset) { _, line in
+                    Text(line).font(Theme.ui(12.5)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if decode.running {
+                    LevelBar(fraction: decode.progress, color: Theme.rx).frame(maxWidth: 360)
+                }
+            }
+            Spacer(minLength: 8)
+            if decode.running {
+                bannerButton(L("停止")) { model.stopRecordingDecode() }
+            } else {
+                if !decode.voices.isEmpty { bannerButton(L("儲存語音…"), filled: true) { model.saveRecordingVoice() } }
+                bannerButton(L("關閉")) { model.dismissRecordingDecode() }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 760)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panel))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.rxPillRing, lineWidth: 1))
+        .shadow(color: .black.opacity(0.5), radius: 12, y: 4)
+    }
+
+    private var title: String {
+        if decode.running {
+            return decode.total > 1 ? L("正在解碼錄音檔（第 %d 個，共 %d 個）", decode.number, decode.total) : L("正在解碼錄音檔")
+        }
+        return decode.stopped != nil ? L("錄音檔沒有解完") : L("錄音檔解完了")
+    }
+
+    private var details: [String] {
+        if decode.running {
+            var line = L("「%@」%d%%", decode.current ?? "", Int((decode.progress * 100).rounded(.down)))
+            let pictures = model.recordingPictures
+            if pictures > 0 { line += " · " + L("已解出 %d 張畫面", pictures) }
+            return [line]
+        }
+        var lines: [String] = []
+        let decoded = decode.results.filter { $0.error == nil }
+        var summary = decode.results.count == 1 ? L("「%@」：%d 張畫面", decode.results[0].name, decode.pictures)
+                                                : L("%d 個錄音檔：%d 張畫面", decode.results.count, decode.pictures)
+        if decode.voiceSeconds > 0 { summary += L("，語音 %@", AppModel.clock(decode.voiceSeconds)) }
+        if !decoded.isEmpty || decode.results.count > 1 { lines.append(summary) }
+        if let reason = decode.stopped { lines.append(L("停下來的原因：%@；已經解出來的留著", reason)) }
+        for failed in decode.results where failed.error != nil {
+            lines.append(L("「%@」讀不了：%@", failed.name, failed.error ?? ""))
+        }
+        if !decoded.isEmpty, decode.pictures == 0, decode.voiceSeconds == 0 {
+            lines.append(!decode.listenedForVoice && Voice.available
+                         ? L("沒有解出畫面。對方如果是和語音一起送的，請先打開「同時送語音」、選對版面，再解一次。")
+                         : L("沒有解出畫面：錄音裡可能沒有這個 app 的訊號，或訊號太弱。"))
+        } else if decode.listenedForVoice == false, Voice.available, decode.pictures > 0 {
+            lines.append(L("沒有打開「同時送語音」，所以沒有解語音。"))
+        }
+        if !decode.voices.isEmpty { lines.append(L("語音存成 WAV 時，時間和錄音檔對得上。")) }
+        return lines
+    }
+
+    private func bannerButton(_ title: String, filled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(Theme.ui(13, .semibold))
+                .foregroundColor(filled ? Theme.background : Theme.text)
+                .padding(.horizontal, 14)
+                .frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 6).fill(filled ? Theme.rx : Theme.button))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -140,7 +271,7 @@ struct StatusPill: View {
         } else {
             HStack(spacing: 8) {
                 Circle().fill(Theme.rx).frame(width: 8, height: 8)
-                Text(L("接收中")).font(Theme.ui(13, .semibold)).foregroundColor(Theme.rx)
+                Text(model.decodingRecording ? L("解碼錄音檔") : L("接收中")).font(Theme.ui(13, .semibold)).foregroundColor(Theme.rx)
                 Text(detail).foregroundColor(Theme.secondary)
             }
             .padding(.horizontal, 14)
@@ -152,6 +283,7 @@ struct StatusPill: View {
     }
 
     private var detail: String {
+        if model.decodingRecording, let decode = model.recordingDecode { return "\(Int((decode.progress * 100).rounded(.down)))%" }
         guard model.synced else { return L("等待訊號") }
         return model.syncCallsign.isEmpty ? L("已同步") : L("已同步 %@", model.syncCallsign)
     }

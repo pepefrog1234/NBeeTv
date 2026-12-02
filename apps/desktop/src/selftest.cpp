@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -35,6 +37,7 @@
 #include "png.hpp"
 #include "process.hpp"
 #include "ptt.hpp"
+#include "recording.hpp"
 #include "serial.hpp"
 #include "settings.hpp"
 #include "snapshot.hpp"
@@ -4323,6 +4326,461 @@ void test_voice(Check& c) {
     }
 }
 
+/// 切到鏡頭或圖片序列時，語音來源換成麥克風（這兩種來源沒有影片音軌）；換回影片檔時不自動換回去。
+void test_voice_source_switch(Check& c) {
+    Settings settings = Settings::load("");
+    settings.source_kind = SourceKind::video;
+    settings.voice_source = VoiceSource::video;
+    App app(std::move(settings), false);
+    app.set_source_kind(SourceKind::camera);
+    c.expect(app.settings.voice_source == VoiceSource::microphone, "切到鏡頭之後，語音來源還是影片音軌");
+    app.set_source_kind(SourceKind::video);
+    c.expect(app.settings.voice_source == VoiceSource::microphone, "切回影片檔時不應該自動換回影片音軌");
+    app.settings.voice_source = VoiceSource::video;
+    app.set_source_kind(SourceKind::images);
+    c.expect(app.settings.voice_source == VoiceSource::microphone, "切到圖片序列之後，語音來源還是影片音軌");
+    app.set_source_kind(SourceKind::video);
+    app.settings.voice_source = VoiceSource::microphone;
+    app.set_source_kind(SourceKind::camera);
+    c.expect(app.settings.voice_source == VoiceSource::microphone, "原本就是麥克風：切到鏡頭之後應該還是麥克風");
+    // 來源沒有改變（已經是鏡頭又按一次鏡頭）：語音來源不動
+    app.settings.voice_source = VoiceSource::video;
+    app.set_source_kind(SourceKind::camera);
+    c.expect(app.settings.voice_source == VoiceSource::video, "來源沒有改變時，不應該動語音來源");
+}
+
+/// 測試用：48 kHz 的音訊照指定的格式寫成 WAV（取樣率、聲道數、位元數；32 位元寫成浮點）。每個聲道內容相同。
+bool write_test_wav(const std::vector<float>& audio, const std::string& path, int rate, int channels, int bits) {
+    std::vector<float> pcm = audio;
+    if (rate != kSampleRate) {
+        const SDL_AudioSpec from{SDL_AUDIO_F32, 1, kSampleRate}, to{SDL_AUDIO_F32, 1, rate};
+        SDL_AudioStream* stream = SDL_CreateAudioStream(&from, &to);
+        if (stream == nullptr) return false;
+        SDL_PutAudioStreamData(stream, audio.data(), static_cast<int>(audio.size() * sizeof(float)));
+        SDL_FlushAudioStream(stream);
+        pcm.resize(static_cast<std::size_t>(std::max(0, SDL_GetAudioStreamAvailable(stream))) / sizeof(float));
+        const int got = SDL_GetAudioStreamData(stream, pcm.data(), static_cast<int>(pcm.size() * sizeof(float)));
+        pcm.resize(got > 0 ? static_cast<std::size_t>(got) / sizeof(float) : 0);
+        SDL_DestroyAudioStream(stream);
+    }
+    const int bytes = bits / 8;
+    const std::size_t size = pcm.size() * static_cast<std::size_t>(channels * bytes);
+    std::vector<std::uint8_t> data;
+    data.reserve(44 + size);
+    const auto put32 = [&data](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) data.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+    };
+    const auto put16 = [&data](std::uint16_t v) {
+        data.push_back(static_cast<std::uint8_t>(v));
+        data.push_back(static_cast<std::uint8_t>(v >> 8));
+    };
+    const auto tag = [&data](const char* text) { data.insert(data.end(), text, text + 4); };
+    tag("RIFF");
+    put32(static_cast<std::uint32_t>(36 + size));
+    tag("WAVE");
+    tag("fmt ");
+    put32(16);
+    put16(bits == 32 ? 3 : 1);
+    put16(static_cast<std::uint16_t>(channels));
+    put32(static_cast<std::uint32_t>(rate));
+    put32(static_cast<std::uint32_t>(rate * channels * bytes));
+    put16(static_cast<std::uint16_t>(channels * bytes));
+    put16(static_cast<std::uint16_t>(bits));
+    tag("data");
+    put32(static_cast<std::uint32_t>(size));
+    for (const float x : pcm) {
+        const float v = std::clamp(x, -1.0f, 1.0f);
+        for (int ch = 0; ch < channels; ++ch) {
+            if (bits == 16) {
+                put16(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(v * 32767.0f))));
+            } else if (bits == 24) {
+                const std::int32_t i = static_cast<std::int32_t>(std::lround(v * 8388607.0f));
+                for (int k = 0; k < 3; ++k) data.push_back(static_cast<std::uint8_t>(i >> (8 * k)));
+            } else {
+                std::uint32_t u;
+                std::memcpy(&u, &v, 4);
+                put32(u);
+            }
+        }
+    }
+    SDL_IOStream* out = SDL_IOFromFile(path.c_str(), "wb");
+    if (out == nullptr) return false;
+    const bool ok = SDL_WriteIO(out, data.data(), data.size()) == data.size();
+    return SDL_CloseIO(out) && ok;
+}
+
+/// 解錄音檔：錄下來的空中訊號（各種格式的聲音檔、整個資料夾）交給 app，直接解出畫面與語音。
+///   * 不同取樣率、聲道數、位元數的 WAV（有 ffmpeg 的話再加一個 FLAC）：每一張都解得出來，進「最近收到」，時間照錄音的時間
+///   * 選的發射模式是短波的，FM 的錄音照樣解得出來（解錄音檔時搜尋全部的模式）；資料夾裡不是聲音檔的略過、讀不了的說明原因
+///   * 和語音一起送的錄音：開著「同時送語音」時畫面與語音都解得出來（和同一段訊號直接解的一樣多），語音存成 WAV、時間和錄音對得上
+///   * 解的時候不能發射；按停止之後排著的不再解；只有錄音檔的資料夾拖進視窗是解碼
+void test_recordings(Check& c, const std::string& work) {
+    const std::string folder = work + "/錄音 recordings";
+    SDL_CreateDirectory(folder.c_str());
+    const double lead = 1.3;
+    std::uint32_t seed = 12345;
+    /// 一段錄音：前面 lead 秒、後面一秒只有雜訊（約 −50 dBFS），中間是 count 張（模式 mode_id）。duplex 有值時畫面放慢、搬到上面，
+    /// 另外加上 RADE 的語音（和平常發射時一樣兩者相加）。回傳那一段與每張在空中多久。
+    const auto recording = [&](int mode_id, int count, std::optional<VoiceLayout> duplex) -> std::pair<std::vector<float>, double> {
+        const ModeInfo* mode = modes::find(mode_id);
+        if (mode == nullptr) return {};
+        CoreTransmitter tx;
+        if (!tx.set_mode(mode_id)) return {};
+        tx.set_callsign("N0CALL");
+        if (duplex && !tx.set_duplex(duplex)) return {};
+        const Picture pictures[2] = {picture_or_gray("coffee", mode->picture), picture_or_gray("rocket", mode->picture)};
+        std::vector<float> signal;
+        for (int i = 0; i < count; ++i) {
+            const std::optional<EncodedFrame> frame = tx.encode(pictures[i % 2]);
+            if (!frame) return {};
+            signal.insert(signal.end(), frame->samples.begin(), frame->samples.end());
+        }
+        const std::vector<float> tail = tx.finish();
+        signal.insert(signal.end(), tail.begin(), tail.end());
+        if (duplex) {
+            const std::unique_ptr<VoiceSender> sender = VoiceSender::create(*duplex, mode_id, VoiceSource::microphone);
+            if (!sender) return {};
+            const std::vector<float> speech = speech_like(static_cast<double>(signal.size()) / kSampleRate - 0.6);
+            double level = 0;
+            std::vector<float> voice = sender->process(speech.data(), static_cast<int>(speech.size()), level);
+            const std::vector<float> end = sender->finish();
+            voice.insert(voice.end(), end.begin(), end.end());
+            if (signal.size() < voice.size()) signal.resize(voice.size(), 0.0f);
+            for (std::size_t i = 0; i < voice.size(); ++i) signal[i] += voice[i];
+        }
+        std::vector<float> audio = demo::silence(lead);
+        audio.insert(audio.end(), signal.begin(), signal.end());
+        const std::vector<float> trail = demo::silence(1.0);
+        audio.insert(audio.end(), trail.begin(), trail.end());
+        for (float& x : audio) {
+            seed = seed * 1664525u + 1013904223u;
+            x += (static_cast<float>(seed >> 8) / static_cast<float>(1 << 24) - 0.5f) * 0.01f;
+        }
+        return {audio, mode->picture_seconds(0) * (duplex ? voice::slow_factor(*duplex) : 1.0)};
+    };
+    const auto hf = recording(11, 3, std::nullopt), fm = recording(5, 2, std::nullopt), longer = recording(11, 6, std::nullopt);
+    if (hf.first.empty() || fm.first.empty() || longer.first.empty()) return c.expect(false, "做不出測試用的錄音");
+    const auto path_of = [&folder](const std::string& name) { return folder + "/" + name; };
+    // 「20261201_101500.wav」：檔名裡記著開始的時刻（電台 SD 卡的寫法），畫面的時間照檔名，不照修改的時刻
+    bool written = write_test_wav(hf.first, path_of("01 hf 8k.wav"), 8000, 1, 16) && write_test_wav(hf.first, path_of("02 hf 44k stereo 24bit.wav"), 44100, 2, 24) &&
+                   write_test_wav(hf.first, path_of("03 hf float.wav"), 48000, 1, 32) && write_test_wav(fm.first, path_of("10 fm 12k.wav"), 12000, 1, 16) &&
+                   write_test_wav(hf.first, path_of("20261201_101500.wav"), 8000, 1, 16);
+    for (const auto& [name, content] : {std::pair<const char*, const char*>{"broken.wav", "RIFF....WAVEjunk"}, {"notes.txt", "not audio"}}) {
+        SDL_IOStream* out = SDL_IOFromFile(path_of(name).c_str(), "wb");
+        written = written && out != nullptr && SDL_WriteIO(out, content, std::strlen(content)) == std::strlen(content);
+        if (out != nullptr) SDL_CloseIO(out);
+    }
+    if (!written) return c.expect(false, "寫不出測試用的錄音：" + std::string(SDL_GetError()));
+    // 有 ffmpeg、而且它做得出 FLAC 的話再加一個 FLAC：WAV 以外的聲音檔交給 ffmpeg 讀。
+    // Windows 下載包附的 ffmpeg 只有影片用的格式（沒有 FLAC），那裡只測 WAV
+    bool flac = false;
+    if (FileSource::ffmpeg_available()) {
+        run_and_capture({FileSource::ffmpeg_path(), "-y", "-nostdin", "-v", "error", "-i", path_of("03 hf float.wav"), "-c:a", "flac", path_of("05 hf.flac")}, 30);
+        flac = file_size(path_of("05 hf.flac"), nullptr);
+        if (!flac) c.info("這台電腦的 ffmpeg 做不出 FLAC（Windows 下載包附的那一個只有影片用的格式）：只測 WAV");
+    } else {
+        c.info("這台電腦沒有 ffmpeg：只測 WAV（FLAC 這類要靠 ffmpeg）");
+    }
+
+    Rig rig(11);   // 選的是短波的模式：FM 的錄音照樣要解得出來
+    App& app = *rig.app;
+    // 1. 整個資料夾：照檔名的順序一個一個解；不是聲音檔的不算，讀不了的說明原因
+    app.decode_recordings({folder});
+    const int expected_files = flac ? 7 : 6;
+    c.expect(app.recording_decode && app.recording_decode->total == expected_files, "資料夾裡應該有 " + std::to_string(expected_files) + " 個聲音檔要解（文字檔不算）");
+    if (!rig.wait(180, [&] { return !app.decoding_recording(); })) {
+        app.stop_recording_decode();
+        rig.wait(30, [&] { return !app.decoding_recording(); });
+        return c.expect(false, "資料夾裡的錄音檔三分鐘還沒解完");
+    }
+    std::vector<std::string> order = {"01 hf 8k.wav", "02 hf 44k stereo 24bit.wav", "03 hf float.wav"};
+    if (flac) order.push_back("05 hf.flac");
+    order.push_back("10 fm 12k.wav");
+    order.push_back("20261201_101500.wav");
+    order.push_back("broken.wav");
+    std::vector<std::string> names;
+    const std::vector<App::RecordingResult> results = app.recording_decode ? app.recording_decode->results : std::vector<App::RecordingResult>();
+    for (const App::RecordingResult& result : results) {
+        names.push_back(result.name);
+        if (result.name == "broken.wav") {
+            c.expect(result.error.has_value(), "壞掉的 broken.wav 應該說明讀不了");
+            continue;
+        }
+        c.expect(!result.error, "「" + result.name + "」讀不了：" + result.error.value_or(""));
+        const int wanted = result.name.rfind("10", 0) == 0 ? 2 : 3;
+        c.expect(result.pictures == wanted, "「" + result.name + "」解出 " + std::to_string(result.pictures) + " 張，應該是 " + std::to_string(wanted) + " 張");
+    }
+    c.expect(names == order, "解的順序不對");
+    const int hf_files = flac ? 5 : 4;
+    int from_folder = 0, fm_frames = 0;
+    double worst = 0;
+    std::set<int> sequences;
+    for (const App::ReceivedFrame& frame : app.history) {
+        if (frame.callsign != "N0CALL" || frame.recording == 0) continue;
+        ++from_folder;
+        if (frame.mode_id == 5) ++fm_frames;
+        if (frame.mode_id != 11) continue;
+        sequences.insert(frame.sequence);
+    }
+    c.expect(from_folder == hf_files * 3 + 2, "「最近收到」多了 " + std::to_string(from_folder) + " 張，應該是 " + std::to_string(hf_files * 3 + 2) + " 張");
+    c.expect(fm_frames == 2, "FM（模式 5）的錄音應該解出 2 張");
+    c.expect(sequences == std::set<int>({0, 1, 2}), "幀序號應該是 0、1、2");
+    // 收到的時間照錄音的時間：錄音的開頭 = 檔名裡記著的時刻，沒有的話是檔案最後修改的時刻往前推錄音的長度；每張是送完的那一刻
+    for (const std::string& name : {std::string("01 hf 8k.wav"), std::string("03 hf float.wav"), std::string("20261201_101500.wav")}) {
+        SDL_PathInfo info{};
+        RecordingReader reader;
+        std::string error;
+        if (!SDL_GetPathInfo(path_of(name).c_str(), &info) || !reader.open(path_of(name), &error)) {
+            c.expect(false, "讀不回「" + name + "」");
+            continue;
+        }
+        const std::optional<double> named = RecordingReader::start_time_from_name(name);
+        const double first_end = (named ? *named : static_cast<double>(info.modify_time) / 1e9 - reader.duration()) + lead + hf.second;
+        const int tag = static_cast<int>(std::find(names.begin(), names.end(), name) - names.begin()) + 1;   // 第幾個解的
+        bool found = false;
+        for (const App::ReceivedFrame& frame : app.history) {
+            if (frame.recording == 0 || frame.mode_id != 11) continue;
+            // 這個檔案的畫面：每個檔案一個編號，照解的順序（第一個資料夾的那一批從 1 開始）
+            if (frame.recording != tag) continue;
+            found = true;
+            worst = std::max(worst, std::fabs(frame.time - (first_end + std::max(0, frame.sequence) * hf.second)));
+        }
+        c.expect(found, "找不到「" + name + "」的畫面");
+    }
+    c.expect(worst < 0.8, "收到的時間沒有照錄音的時間（最多差 " + number(worst) + " 秒）");
+    // 檔名裡的時刻：電台 SD 卡的（當地時間，換回年月日時分秒要一樣）、KiwiSDR 的（UTC）；不像日期的不算
+    if (const std::optional<double> card = RecordingReader::start_time_from_name("20261127_113349.wav")) {
+        const std::time_t seconds = static_cast<std::time_t>(*card);
+        const std::tm* local = std::localtime(&seconds);
+        c.expect(local != nullptr && local->tm_year == 126 && local->tm_mon == 10 && local->tm_mday == 27 && local->tm_hour == 11 && local->tm_min == 33 && local->tm_sec == 49,
+                 "「20261127_113349.wav」應該是當地時間 2026-11-27 11:33:49");
+    } else {
+        c.expect(false, "「20261127_113349.wav」裡的時刻沒有認出來");
+    }
+    c.expect(RecordingReader::start_time_from_name("SND.21083.proxy2.kiwisdr.com_2026-11-25T12_48_26Z_7060.00_usb.wav") == std::optional<double>(1795610906.0),
+             "KiwiSDR 的檔名應該是 UTC 2026-11-25 12:48:26");
+    for (const char* wrong : {"notes 2026.wav", "20261340_101010.wav", "20260230_101010.wav", "120261127_113349.wav", "20261127_1133490.wav"}) {
+        c.expect(!RecordingReader::start_time_from_name(wrong), std::string("「") + wrong + "」裡沒有合理的時刻，不應該當成錄音的開頭");
+    }
+    c.expect(!app.decoding_recording() && app.tx_phase == App::TxPhase::idle, "解完之後應該回到待機");
+    c.info("資料夾 " + std::to_string(results.size()) + " 個檔案（8 kHz、44.1 kHz 立體聲 24 位元、浮點" + std::string(flac ? "、FLAC（ffmpeg）" : "") + "、FM 12 kHz、檔名裡記著時刻的、壞掉的一個）：" +
+           std::to_string(from_folder) + " 張進了「最近收到」，時間照錄音的時間（最多差 " + number(worst) + " 秒）");
+    app.dismiss_recording_decode();
+
+    // 2. 不是錄音檔：說明，不開始
+    app.notice.reset();
+    app.decode_recordings({path_of("notes.txt")});
+    c.expect(!app.recording_decode && app.notice == L("沒有可以解碼的錄音檔（WAV、AIFF、M4A、MP3、FLAC 等聲音檔）"), "只給文字檔時應該說明沒有錄音檔，而且不開始解");
+
+    // 3. 解的時候不能發射；按了停止，排在後面的不解
+    const std::string longer_path = work + "/long.wav", second_path = work + "/second.wav";
+    c.expect(write_test_wav(longer.first, longer_path, 48000, 1, 16) && write_test_wav(hf.first, second_path, 48000, 1, 16), "寫不出測試用的長錄音");
+    app.notice.reset();
+    app.decode_recordings({longer_path, second_path});
+    c.expect(app.decoding_recording(), "給了兩個錄音檔，沒有開始解");
+    app.start_transmit();
+    c.expect(app.tx_phase == App::TxPhase::idle && app.notice == L("正在解碼錄音檔，解完或按停止之後才能發射"), "解錄音檔的時候按下發射，應該說明不能發射");
+    app.stop_recording_decode();
+    c.expect(rig.wait(60, [&] { return !app.decoding_recording(); }), "按了停止之後一直沒有停下來");
+    if (app.recording_decode) {
+        bool second = false;
+        for (const App::RecordingResult& result : app.recording_decode->results) second = second || result.name == "second.wav";
+        c.expect(!second && app.recording_decode->stopped == L("按了停止"), "按了停止：排在後面的不應該解，而且要說明是按了停止");
+    } else {
+        c.expect(false, "按了停止之後沒有結果");
+    }
+    app.dismiss_recording_decode();
+
+    // 4. 拖進視窗：只有錄音檔的資料夾是解碼（不是當成發射來源）
+    const SourceKind before_source = app.settings.source_kind;
+    app.open_dropped({folder});
+    c.expect(app.decoding_recording() && app.settings.source_kind == before_source, "把放著錄音檔的資料夾拖進視窗，應該開始解碼、發射來源不動");
+    app.stop_recording_decode();
+    rig.wait(60, [&] { return !app.decoding_recording(); });
+    app.dismiss_recording_decode();
+
+    // 5. 和語音一起送的錄音（FM 標準版面、模式 3，存成 16 kHz）
+    if (!voice::available()) {
+        c.info("這份程式沒有語音的編解碼器，略過語音的部分");
+        return;
+    }
+    const auto combined = recording(3, 4, VoiceLayout::standard);
+    const std::string voice_path = work + "/voice.wav";
+    if (combined.first.empty() || !write_test_wav(combined.first, voice_path, 16000, 1, 16)) return c.expect(false, "做不出和語音一起送的錄音");
+    app.settings.voice_enabled = false;
+    app.decode_recordings({voice_path});
+    rig.wait(60, [&] { return !app.decoding_recording(); });
+    c.expect(app.recording_decode && !app.recording_decode->listened_for_voice && app.recording_decode->voice_seconds() == 0, "沒開「同時送語音」時不應該解語音");
+    app.dismiss_recording_decode();
+    app.settings.voice_enabled = true;
+    app.settings.voice_layout = VoiceLayout::standard;
+    app.decode_recordings({voice_path});
+    rig.wait(60, [&] { return !app.decoding_recording(); });
+    const int pictures = app.recording_decode && !app.recording_decode->results.empty() ? app.recording_decode->results.front().pictures : 0;
+    const double voice_seconds = app.recording_decode ? app.recording_decode->voice_seconds() : 0;
+    // 對照：同一段訊號（還沒存成檔案的 48 kHz 原樣）直接交給語音的接收端，解得出多少語音
+    double direct = 0;
+    if (const std::unique_ptr<VoiceReceiver> receiver = VoiceReceiver::create(VoiceLayout::standard)) {
+        std::size_t heard = 0;
+        for (std::size_t at = 0; at < combined.first.size(); at += 960) {
+            heard += receiver->process(combined.first.data() + at, static_cast<int>(std::min<std::size_t>(960, combined.first.size() - at))).size();
+        }
+        direct = static_cast<double>(heard) / kSampleRate;
+    }
+    c.expect(pictures == 4, "和語音一起送的錄音：應該解出 4 張，實際 " + std::to_string(pictures) + " 張");
+    c.expect(voice_seconds >= 2 && std::fabs(voice_seconds - direct) <= 0.4, "和語音一起送的錄音：解出 " + number(voice_seconds, 1) + " 秒的語音，同一段訊號直接解是 " + number(direct, 1) + " 秒");
+    if (!app.recording_decode || app.recording_decode->voices() != 1) return c.expect(false, "和語音一起送的錄音：結果裡沒有可以存的語音");
+    const std::string saved = work + "/saved-voice.wav";
+    std::optional<std::optional<std::string>> finished;
+    app.save_recording_voice(saved, [&finished](std::optional<std::string> failure) { finished = failure; });
+    rig.wait(30, [&] { return finished.has_value(); });
+    c.expect(finished.has_value() && !finished->has_value(), "語音存不起來：" + (finished && *finished ? **finished : std::string()));
+    std::vector<std::uint8_t> bytes;
+    if (SDL_IOStream* in = SDL_IOFromFile(saved.c_str(), "rb")) {
+        bytes.resize(static_cast<std::size_t>(std::max<Sint64>(0, SDL_GetIOSize(in))));
+        bytes.resize(SDL_ReadIO(in, bytes.data(), bytes.size()));
+        SDL_CloseIO(in);
+    }
+    const auto le = [&bytes](std::size_t at, int n) {
+        std::uint32_t v = 0;
+        for (int i = 0; i < n; ++i) v |= static_cast<std::uint32_t>(bytes[at + static_cast<std::size_t>(i)]) << (8 * i);
+        return v;
+    };
+    if (bytes.size() <= 44 || std::memcmp(bytes.data(), "RIFF", 4) != 0 || le(24, 4) != 16000 || le(22, 2) != 1 || le(34, 2) != 16) {
+        return c.expect(false, "存下來的語音不是 16 kHz 單聲道 16 位元的 WAV");
+    }
+    // 語音從錄音的第 1.3 秒開始講（加上編解碼器的延遲）：存下來的檔案裡，前面一秒應該是靜音，之後才有聲音
+    std::size_t first_loud = (bytes.size() - 44) / 2;
+    for (std::size_t i = 0; i + 1 < bytes.size() - 44; i += 2) {
+        if (std::abs(static_cast<int>(static_cast<std::int16_t>(le(44 + i, 2)))) > 300) {
+            first_loud = i / 2;
+            break;
+        }
+    }
+    const double start = static_cast<double>(first_loud) / 16000;
+    c.expect(start >= lead - 0.05 && start <= lead + 1.2, "存下來的語音在第 " + number(start) + " 秒才開始，和錄音（第 " + number(lead, 1) + " 秒開始講）對不上");
+    c.info("和語音一起送（FM 標準版面、模式 3，存成 16 kHz）：" + std::to_string(pictures) + " 張、語音 " + number(voice_seconds, 1) + " 秒（同一段訊號直接解 " + number(direct, 1) +
+           " 秒），存成 WAV 從第 " + number(start) + " 秒開始有聲音（錄音裡第 " + number(lead, 1) + " 秒開始講）");
+    app.dismiss_recording_decode();
+}
+
+/// 開發用：設了 NBTV_SELFTEST_RECORDINGS=<檔案或資料夾；好幾個用「;」或換行隔開> 時，把那些真的錄音經過 app 解一次（解錄音檔），
+/// 和同一個檔案直接交給一個接收機解出來的張數比，要一樣多。直接解的那一份不用這個程式自己的 WAV 讀法（用 SDL 讀 WAV、
+/// 用 SDL 轉成 48 kHz），所以兩邊一樣也表示讀檔的那一段沒有出錯。沒有給就略過。
+void test_real_recordings(Check& c) {
+    const char* given = std::getenv("NBTV_SELFTEST_RECORDINGS");
+    if (given == nullptr || given[0] == '\0') return c.skip("沒有給 NBTV_SELFTEST_RECORDINGS", "recordings");
+    std::vector<std::string> selection;
+    std::string part;
+    for (const char* p = given;; ++p) {
+        if (*p == ';' || *p == '\n' || *p == '\0') {
+            if (!part.empty()) selection.push_back(part);
+            part.clear();
+            if (*p == '\0') break;
+        } else {
+            part += *p;
+        }
+    }
+    const std::vector<std::string> files = RecordingReader::files(selection);
+    if (files.empty()) return c.expect(false, "給的路徑裡沒有錄音檔");
+    Rig rig(11);
+    App& app = *rig.app;
+    const double began = uptime_seconds();
+    app.decode_recordings(files);
+    if (!rig.wait(7200, [&] { return !app.decoding_recording(); })) return c.expect(false, "兩小時還沒解完");
+    const double app_seconds = uptime_seconds() - began;
+    const std::vector<App::RecordingResult> results = app.recording_decode ? app.recording_decode->results : std::vector<App::RecordingResult>();
+    c.expect(results.size() == files.size(), "給了 " + std::to_string(files.size()) + " 個錄音檔，結果有 " + std::to_string(results.size()) + " 個");
+    int total = 0;
+    double audio = 0;
+    std::string details;
+    for (std::size_t i = 0; i < std::min(results.size(), files.size()); ++i) {
+        const App::RecordingResult& result = results[i];
+        int direct = -1;
+        SDL_AudioSpec spec{};
+        Uint8* buffer = nullptr;
+        Uint32 length = 0;
+        if (SDL_LoadWAV(files[i].c_str(), &spec, &buffer, &length)) {
+            const SDL_AudioSpec mono{SDL_AUDIO_F32, 1, kSampleRate};
+            std::vector<float> samples;
+            if (SDL_AudioStream* stream = SDL_CreateAudioStream(&spec, &mono)) {
+                // 好幾個聲道：SDL 轉成單聲道時是平均（和這個程式的讀法一樣）
+                SDL_PutAudioStreamData(stream, buffer, static_cast<int>(length));
+                SDL_FlushAudioStream(stream);
+                samples.resize(static_cast<std::size_t>(std::max(0, SDL_GetAudioStreamAvailable(stream))) / sizeof(float));
+                const int got = SDL_GetAudioStreamData(stream, samples.data(), static_cast<int>(samples.size() * sizeof(float)));
+                samples.resize(got > 0 ? static_cast<std::size_t>(got) / sizeof(float) : 0);
+                SDL_DestroyAudioStream(stream);
+            }
+            SDL_free(buffer);
+            CoreReceiver receiver;
+            receiver.set_merging(true);
+            receiver.set_mode_family(NBTV_MODE_FAMILY_ALL);
+            std::set<std::uint64_t> pictures;
+            direct = 0;
+            const auto poll = [&] {
+                while (std::optional<DecodedFrame> frame = receiver.poll_frame()) {
+                    if (!frame->decoded) continue;
+                    if (frame->hq_id.reception_id != 0) direct += pictures.insert(frame->hq_id.reception_id).second ? 1 : 0;
+                    else ++direct;
+                }
+            };
+            for (std::size_t at = 0; at < samples.size(); at += kSampleRate / 4) {
+                receiver.push(samples.data() + at, static_cast<int>(std::min<std::size_t>(kSampleRate / 4, samples.size() - at)));
+                poll();
+            }
+            receiver.finish();
+            poll();
+        }
+        total += result.pictures;
+        audio += result.seconds;
+        details += (details.empty() ? "" : "，") + result.name + " " + std::to_string(result.pictures) + "/" + (direct < 0 ? std::string("—") : std::to_string(direct));
+        c.expect(!result.error, "「" + result.name + "」讀不了：" + result.error.value_or(""));
+        if (direct >= 0) c.expect(result.pictures == direct, "「" + result.name + "」經過 app 解出 " + std::to_string(result.pictures) + " 張，直接解出 " + std::to_string(direct) + " 張");
+    }
+    c.info(std::to_string(files.size()) + " 個錄音檔、共 " + number(audio / 60, 0) + " 分鐘，經過 app 解出 " + std::to_string(total) + " 張（" + number(app_seconds, 0) +
+           " 秒解完）；每個檔案「經過 app／直接解（SDL 讀 WAV）」：" + details);
+}
+
+/// 介面：頻譜那一列的「解碼錄音檔…」，解的時候那一條的「停止」，解完的「儲存語音…」與「關閉」；解的時候發射鈕按不下去。
+void test_ui_recording(Check& c) {
+    Rig rig(11);
+    App& app = *rig.app;
+    rig.set_still(picture_or_gray("rocket"));
+    OffscreenUI screen(app, 1280, 840, 1.0f);
+    if (!screen.ok()) return c.expect(false, "離屏繪圖起不來：" + screen.error());
+    screen.frames(2);
+    c.expect(screen.ui().rect_of("##decoderecording").has_value(), "頻譜那一列應該有「解碼錄音檔…」");
+    c.expect(!screen.ui().rect_of("##recordingbanner").has_value(), "沒有在解的時候不應該有那一條");
+    // 解到一半（不真的解：直接放一個進度進去）
+    App::RecordingDecode decode;
+    decode.current = "20261127_113349.wav";
+    decode.number = 1;
+    decode.total = 2;
+    decode.progress = 0.37;
+    app.recording_decode = decode;
+    screen.frames(2);
+    c.expect(screen.ui().rect_of("##recordingbanner").has_value() && screen.ui().rect_of("##recordingstop").has_value(), "解的時候應該有那一條與「停止」");
+    if (const auto banner = screen.ui().rect_of("##recordingbanner")) {
+        const auto picture = screen.ui().rect_of("##saveimage");
+        c.expect(!picture || banner->y >= picture->y + picture->h, "那一條應該疊在瀑布圖上，不擋住畫面");
+    }
+    c.expect(!screen.click("##transmit") || app.tx_phase == App::TxPhase::idle, "解的時候發射鈕應該按不下去");
+    c.expect(screen.click("##recordingstop") && app.recording_decode && app.recording_decode->stopped == L("按了停止"), "按「停止」");
+    // 解完、有語音可以存
+    decode.current.reset();
+    App::RecordingResult result;
+    result.name = "20261127_113349.wav";
+    result.pictures = 6;
+    result.voice = std::make_shared<SpeechTrack>();
+    result.voice->append(std::vector<float>(3 * 16000, 0.1f), 3 * 48000, 0);
+    decode.results.push_back(result);
+    app.recording_decode = decode;
+    screen.frames(2);
+    c.expect(screen.ui().rect_of("##recordingvoice").has_value(), "解完、有語音時應該有「儲存語音…」");
+    c.expect(screen.click("##recordingclose") && !app.recording_decode, "按「關閉」拿掉那一條");
+}
+
 void test_receive_threads(Check& c) {
     const ModeInfo* mode = modes::find(14);  // 每張 0.67 秒，最容易來不及的模式
     if (mode == nullptr) return c.expect(false, "app 裡沒有模式 14");
@@ -4618,6 +5076,10 @@ int run(const Options& options) {
         {"voice", "同時送語音：發射、接收、開關", test_voice},
         {"video-voice", "影片 AAC 音軌經 RADE V1、V2 發射與接收", [&work](Check& c) { test_video_voice(c, work); }},
         {"overlay-voice-gain", "短波疊加 V2 的語音與畫面功率比", test_overlay_voice_gain},
+        {"voice-source", "切到鏡頭或圖片序列時，語音來源換成麥克風", test_voice_source_switch},
+        {"recordings", "解錄音檔：各種格式、畫面與語音、停止、解的時候不能發射", [&work](Check& c) { test_recordings(c, work); }},
+        {"recordings-real", "真的錄音：經過 app 解與直接解，張數一樣（要給 NBTV_SELFTEST_RECORDINGS）", test_real_recordings},
+        {"ui-recording", "介面：解碼錄音檔的按鈕與進度那一條", test_ui_recording},
         {"rx-threads", "接收：解畫面不擋瀑布圖、來不及時略過不堆積、停止不必等", test_receive_threads},
         {"sdl-audio", "SDL 的音訊裝置（假的驅動）", test_sdl_audio},
     };

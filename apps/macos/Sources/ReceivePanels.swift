@@ -366,7 +366,10 @@ struct RecentPanel: View {
             }
             .controlSize(.small)
             if model.history.isEmpty {
-                Text(L("收到的畫面會依時間排在這裡"))
+                VStack(spacing: 6) {
+                    Text(L("收到的畫面會依時間排在這裡"))
+                    Text(L("錄下來的訊號可以拖進視窗解碼"))
+                }
                     .font(Theme.ui(12))
                     .foregroundColor(Theme.tertiary)
                     .multilineTextAlignment(.center)
@@ -451,15 +454,24 @@ struct SpectrumSection: View {
         VStack(spacing: 8) {
             HStack(spacing: 16) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    SectionTitle(L("音訊頻譜 0–3 kHz"))
+                    // 視窗窄、字長的語言放不下時，只縮後面那句說明（標題、按鈕與音量的字都不縮、不折行）
+                    SectionTitle(L("音訊頻譜 0–3 kHz")).fixedSize()
                     Text(onAir ? L("發射中顯示送出的訊號") : L("白線之間是訊號頻帶 352–2648 Hz"))
                         .font(Theme.ui(12))
                         .foregroundColor(Theme.tertiary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if !onAir {
+                    // 錄下來的訊號也可以拿來解（拖進視窗也可以）：解的時候這裡顯示的就是錄音檔裡的訊號
+                    Button(L("解碼錄音檔…")) { model.chooseRecordings() }
+                        .controlSize(.small)
+                        .fixedSize()
+                        .disabled(model.decodingRecording)
+                        .help(L("把錄下來的訊號（電台 SD 卡、網路 SDR 錄的 WAV 等）當成收到的音訊解碼。錄音檔也可以直接拖進視窗。"))
+                }
                 HStack(spacing: 8) {
-                    Text(onAir ? L("輸出音量") : L("輸入音量"))
+                    Text(onAir ? L("輸出音量") : L("輸入音量")).fixedSize()
                     if onAir {
                         LevelBar(fraction: AppModel.levelFraction(model.settings.outputLevelDb, floor: -40), color: Theme.tx).frame(width: 120)
                         Text(AppModel.dbText(model.settings.outputLevelDb)).font(Theme.mono(12)).foregroundColor(Theme.text)

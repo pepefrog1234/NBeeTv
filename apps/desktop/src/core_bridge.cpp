@@ -239,6 +239,8 @@ void CoreReceiver::set_decode_pictures(bool on) { nbtv_rx_set_decode_pictures(ha
 
 void CoreReceiver::push(const float* samples, int count) { nbtv_rx_push(handle_, samples, count); }
 
+void CoreReceiver::finish() { nbtv_rx_finish(handle_); }
+
 nbtv_rx_status CoreReceiver::status() const {
     nbtv_rx_status status{};
     nbtv_rx_get_status(handle_, &status);
@@ -263,6 +265,7 @@ std::optional<DecodedFrame> CoreReceiver::poll_frame() {
     frame.hq_received = frame_->hq_received;
     frame.snr_db = frame_->snr_db;
     frame.offset_hz = frame_->freq_offset_hz;
+    frame.picture_start_sample = frame_->picture_start_sample;
     if (frame.decoded) {
         auto picture = std::make_shared<Picture>(size);
         std::memcpy(picture->rgb.data(), frame_->rgb, picture->rgb.size());

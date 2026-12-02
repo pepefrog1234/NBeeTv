@@ -109,6 +109,8 @@ private:
     void draw_settings();
     void draw_update_offer(float width, float height);
     void draw_ptt_warning(const Rect& rect);
+    /// 解錄音檔的進度與結果：疊在瀑布圖上（不擋住正在進來的畫面，也不擋住右側欄）
+    void draw_recording_banner(const Rect& spectrum);
     float draw_models_missing(const Rect& rect);
     void draw_snr_badge(ImDrawList* dl, float x, float y, const App::ReceivedFrame& frame, float size, bool compact) const;
 
@@ -116,6 +118,10 @@ private:
     void choose_video_file();
     void choose_images();
     void choose_image_folder();
+    /// 解錄音檔：選錄下來的訊號（可以一次選好幾個；資料夾可以直接拖進視窗）
+    void choose_recordings();
+    /// 解出來的語音存成 WAV：一個錄音檔有語音就問檔名，好幾個就問資料夾
+    void save_recording_voice();
     void save_image();
     void save_video();
 

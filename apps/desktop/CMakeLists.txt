@@ -111,6 +111,7 @@ set(NBTV_DESKTOP_SOURCES
   src/waterfall.cpp
   src/fonts.cpp
   src/sources.cpp
+  src/recording.cpp
   src/canvas.cpp
   src/settings.cpp
   src/png.cpp
@@ -136,6 +137,7 @@ set(NBTV_DESKTOP_HEADERS
   src/waterfall.hpp
   src/fonts.hpp
   src/sources.hpp
+  src/recording.hpp
   src/canvas.hpp
   src/settings.hpp
   src/png.hpp

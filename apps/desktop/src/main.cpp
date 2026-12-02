@@ -467,7 +467,7 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
         if (options.quit_after && now - loop.started > *options.quit_after) loop.running = false;
         loop.step();
         const bool idle = !app.synced && app.tx_phase == App::TxPhase::idle && !app.ptt_testing && !app.ptt_warning &&
-                          !app.schedule_armed && !app.scheduled_run && !app.exporting_video;
+                          !app.schedule_armed && !app.scheduled_run && !app.exporting_video && !app.decoding_recording();
         if (loop.ui->want_update_check) {
             loop.ui->want_update_check = false;
             app.notice = L("正在檢查最新正式版本…");

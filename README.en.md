@@ -34,6 +34,8 @@ If the mode menu in the Windows or Linux desktop app will not open and reads “
 
 To save selected pictures as an MP4, click **Select** under **Recent**, choose the pictures you want and export. The video follows reception order. The display and video export have separate settings for stamping each picture’s SNR and receive model name in the top-left corner.
 
+You can also decode recordings inside the app. Drag an audio file recorded on your radio’s SD card or by a web SDR (WAV, FLAC, MP3 and so on) into the main window, or click **Decode Recording…** above the spectrum. The app searches all HF and FM modes and adds the decoded pictures to **Recent** with the times from the recording. With **Send voice too** on and the matching layout selected, it also decodes the voice, which you can save as a WAV file. Any sample rate works, including 8 and 12 kHz, without converting first.
+
 ## Choose a mode
 
 **Transmit and receive mode** sets the transmit mode and the set of modes the receiver searches. **Choose HF to search modes 8–14, or FM to search modes 3–7 and 15.** Changing modes within a group preserves receiver sync. Switching between HF and FM starts a new search. The times below are for pictures sent without voice.
@@ -55,7 +57,7 @@ Both stations need matching image models. In modes 8, 9 and 10 the receiver can 
 
 ## Send voice or video dialogue alongside pictures
 
-Turn on **Send voice too** and select the same voice layout at both stations. To transmit dialogue, choose **Video file** as the picture source, then change **Voice source** from **Microphone** to **Video soundtrack**.
+Turn on **Send voice too** and select the same voice layout at both stations. To transmit dialogue, choose **Video file** as the picture source, then change **Voice source** from **Microphone** to **Video soundtrack**. When you switch the picture source to **Camera** or **Images**, **Voice source** goes back to **Microphone** automatically.
 
 | Channel and layout | Voice source | Effect on pictures |
 | --- | --- | --- |

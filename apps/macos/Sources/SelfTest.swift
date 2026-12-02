@@ -278,6 +278,9 @@ enum SelfTest {
         run("movie-audio-boundary") { testMovieAudioBoundary() }
         run("movie-level") { testMovieVoiceLevel() }
         run("overlay-v2-gain") { testOverlayV2Gain() }
+        run("voice-source") { testVoiceSourceSwitch() }
+        run("recordings") { testRecordings(coffee, rocket) }
+        run("recordings-real") { testRealRecordings() }
         run("l10n") { testLocalization() }
         if only != nil {
             run("serial") { testSerialErrors() }
@@ -3382,6 +3385,410 @@ enum SelfTest {
             for harmonic in 1...12 { v += sin(2 * .pi * Double(harmonic) * phase) / Double(harmonic) }
             return Float(0.25 * v * (0.55 + 0.45 * sin(2 * .pi * 2.3 * t)))
         }
+    }
+
+    // MARK: 解錄音檔、語音來源跟著發射來源
+
+    /// 切到鏡頭或圖片序列時，語音來源換成麥克風（這兩種來源沒有影片音軌）；換回影片檔時不自動換回去。
+    private static func testVoiceSourceSwitch() {
+        let name = "切到鏡頭或圖片序列時，語音來源換成麥克風"
+        let settings = AppSettings(store: nil)
+        settings.sourceKind = .video
+        settings.voiceSource = .video
+        let model = AppModel(settings: settings, live: false)
+        defer { model.shutdown() }
+        var problems: [String] = []
+        model.setSourceKind(.camera)
+        if settings.voiceSource != .microphone { problems.append("切到鏡頭之後，語音來源還是影片音軌") }
+        model.setSourceKind(.video)
+        if settings.voiceSource != .microphone { problems.append("切回影片檔時不應該自動換回影片音軌") }
+        settings.voiceSource = .video
+        model.setSourceKind(.images)
+        if settings.voiceSource != .microphone { problems.append("切到圖片序列之後，語音來源還是影片音軌") }
+        model.setSourceKind(.video)
+        settings.voiceSource = .microphone
+        model.setSourceKind(.camera)
+        if settings.voiceSource != .microphone { problems.append("原本就是麥克風：切到鏡頭之後應該還是麥克風") }
+        // 來源沒有改變（已經是鏡頭又按一次鏡頭）：語音來源不動
+        settings.voiceSource = .video
+        model.setSourceKind(.camera)
+        if settings.voiceSource != .video { problems.append("來源沒有改變時，不應該動語音來源") }
+        report(name, problems.isEmpty, problems.isEmpty ? "鏡頭、圖片序列 → 麥克風；回到影片檔維持麥克風" : problems.joined(separator: "；"))
+    }
+
+    /// 測試用：把 48 kHz 的音訊照指定的格式寫成 WAV（取樣率、聲道數、位元數；32 位元寫成浮點）。每個聲道內容相同。
+    private static func writeTestWAV(_ audio: [Float], to url: URL, rate: Int, channels: Int, bits: Int) throws {
+        var pcm = audio
+        if rate != NBTV.sampleRate {
+            guard let resampler = StreamResampler(from: Double(NBTV.sampleRate), to: Double(rate)) else {
+                throw NSError(domain: "selftest", code: 1, userInfo: [NSLocalizedDescriptionKey: "無法轉換取樣率"])
+            }
+            pcm = resampler.process(audio + Demo.silence(seconds: 0.1))
+        }
+        let bytes = bits / 8, size = pcm.count * channels * bytes
+        var data = Data()
+        data.reserveCapacity(44 + size)
+        func put32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        func put16(_ value: UInt16) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        data.append(contentsOf: Array("RIFF".utf8)); put32(UInt32(36 + size))
+        data.append(contentsOf: Array("WAVEfmt ".utf8)); put32(16)
+        put16(bits == 32 ? 3 : 1); put16(UInt16(channels)); put32(UInt32(rate)); put32(UInt32(rate * channels * bytes))
+        put16(UInt16(channels * bytes)); put16(UInt16(bits))
+        data.append(contentsOf: Array("data".utf8)); put32(UInt32(size))
+        for x in pcm {
+            let v = max(-1, min(1, x))
+            for _ in 0..<channels {
+                switch bits {
+                case 16: put16(UInt16(bitPattern: Int16((v * 32767).rounded())))
+                case 24:
+                    let i = Int32((v * 8_388_607).rounded())
+                    data.append(UInt8(truncatingIfNeeded: i)); data.append(UInt8(truncatingIfNeeded: i >> 8)); data.append(UInt8(truncatingIfNeeded: i >> 16))
+                default: put32(v.bitPattern)
+                }
+            }
+        }
+        try data.write(to: url)
+    }
+
+    /// 測試用：用系統的寫檔方式寫 AIFF、FLAC 這類（照副檔名決定格式）。
+    private static func writeTestAudioFile(_ audio: [Float], to url: URL, rate: Int, settings extra: [String: Any]) throws {
+        var pcm = audio
+        if rate != NBTV.sampleRate, let resampler = StreamResampler(from: Double(NBTV.sampleRate), to: Double(rate)) {
+            pcm = resampler.process(audio + Demo.silence(seconds: 0.1))
+        }
+        var settings: [String: Any] = [AVSampleRateKey: Double(rate), AVNumberOfChannelsKey: 1]
+        settings.merge(extra) { $1 }
+        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(pcm.count)) else {
+            throw NSError(domain: "selftest", code: 2, userInfo: [NSLocalizedDescriptionKey: "無法配置緩衝區"])
+        }
+        buffer.frameLength = AVAudioFrameCount(pcm.count)
+        pcm.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: pcm.count) }
+        try file.write(from: buffer)
+    }
+
+    /// 解錄音檔：錄下來的空中訊號（各種格式的聲音檔、整個資料夾）交給 app，直接解出畫面與語音。
+    ///   * 不同取樣率、聲道數、位元數的 WAV，以及 AIFF、FLAC：每一張都解得出來，進「最近收到」，時間照錄音的時間
+    ///   * 選的發射模式是短波的，FM 的錄音照樣解得出來（解錄音檔時搜尋全部的模式）；資料夾裡不是聲音檔的略過、讀不了的說明原因
+    ///   * 和語音一起送的錄音：開著「同時送語音」時畫面與語音都解得出來，語音存成 WAV、時間和錄音對得上；沒開時說明
+    ///   * 解的時候不能發射；按停止之後排著的不再解
+    private static func testRecordings(_ coffee: Data, _ rocket: Data) {
+        let name = "解錄音檔：各種格式、畫面進「最近收到」、語音存成 WAV、停止、解的時候不能發射"
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent("nbtv-selftest-recordings-\(getpid())", isDirectory: true)
+        try? manager.removeItem(at: folder)
+        try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: folder) }
+        var problems: [String] = []
+        var details: [String] = []
+        let rate = Double(NBTV.sampleRate)
+        var seed: UInt32 = 12345
+        /// 錄音裡一直有的一點點雜訊（約 −50 dBFS），不是完全的數位靜音
+        func noise(_ count: Int) -> [Float] {
+            (0..<count).map { _ in
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                return (Float(seed >> 8) / Float(1 << 24) - 0.5) * 0.01
+            }
+        }
+        /// 一段錄音：前面 lead 秒、後面一秒只有雜訊，中間是 count 張（模式 modeID）。duplex 不是 nil 時畫面放慢、搬到上面，
+        /// 另外加上 RADE 的語音（和平常發射時一樣兩者相加）。
+        let lead = 1.3
+        func recording(modeID: Int, count: Int, duplex: VoiceLayout? = nil) -> (audio: [Float], frameSeconds: Double)? {
+            guard let mode = Modes.find(modeID) else { return nil }
+            let tx = CoreTransmitter()
+            guard tx.setMode(modeID) else { return nil }
+            tx.setCallsign("N0CALL")
+            if let duplex, !tx.setDuplex(duplex, modeID: modeID) { return nil }
+            let images = [coffee, rocket].compactMap { Demo.enlarge($0, to: mode.pictureSize) }
+            guard images.count == 2 else { return nil }
+            var signal: [Float] = []
+            for index in 0..<count {
+                guard let frame = tx.encode(rgb: images[index % 2]) else { return nil }
+                signal += frame.samples
+            }
+            signal += tx.finish()
+            if let duplex {
+                guard let voice = VoiceSender(layout: duplex, modeID: modeID) else { return nil }
+                let speech = speechLike(seconds: Double(signal.count) / rate - 0.6)
+                var spoken = voice.process(speech, source: .microphone) + voice.finish()
+                if spoken.count < signal.count { spoken += [Float](repeating: 0, count: signal.count - spoken.count) }
+                if signal.count < spoken.count { signal += [Float](repeating: 0, count: spoken.count - signal.count) }
+                for i in 0..<signal.count { signal[i] += spoken[i] }
+            }
+            let audio = Demo.silence(seconds: lead) + signal + Demo.silence(seconds: 1)
+            let hiss = noise(audio.count)
+            return (zip(audio, hiss).map { $0 + $1 }, mode.pictureSeconds(groups: 0) * (duplex?.slowFactor ?? 1))
+        }
+        guard let hf = recording(modeID: 11, count: 3), let fm = recording(modeID: 5, count: 2), let long = recording(modeID: 11, count: 6) else {
+            return report(name, false, "做不出測試用的錄音")
+        }
+        // 檔案最後修改的時刻當成錄完的時候：收到的畫面的時間從這裡往前推
+        let recorded = Date(timeIntervalSince1970: 1_796_174_029)   // 2026-12-02 01:13:49 UTC
+        do {
+            try writeTestWAV(hf.audio, to: folder.appendingPathComponent("01 hf 8k.wav"), rate: 8000, channels: 1, bits: 16)
+            try writeTestWAV(hf.audio, to: folder.appendingPathComponent("02 hf 44k stereo 24bit.wav"), rate: 44100, channels: 2, bits: 24)
+            try writeTestWAV(hf.audio, to: folder.appendingPathComponent("03 hf float.wav"), rate: 48000, channels: 1, bits: 32)
+            try writeTestAudioFile(hf.audio, to: folder.appendingPathComponent("04 hf.aiff"), rate: 22050,
+                                   settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16,
+                                              AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: true])
+            try writeTestWAV(fm.audio, to: folder.appendingPathComponent("10 fm 12k.wav"), rate: 12000, channels: 1, bits: 16)
+            // 檔名裡記著開始的時刻（電台 SD 卡的寫法）：畫面的時間照檔名，不照修改的時刻
+            try writeTestWAV(hf.audio, to: folder.appendingPathComponent("20261201_101500.wav"), rate: 8000, channels: 1, bits: 16)
+            try Data("RIFF....WAVEjunk".utf8).write(to: folder.appendingPathComponent("broken.wav"))
+            try Data("not audio".utf8).write(to: folder.appendingPathComponent("notes.txt"))
+        } catch {
+            return report(name, false, "寫不出測試用的錄音：\(error.localizedDescription)")
+        }
+        var flac = true
+        do {
+            try writeTestAudioFile(hf.audio, to: folder.appendingPathComponent("05 hf.flac"), rate: 48000, settings: [AVFormatIDKey: kAudioFormatFLAC])
+        } catch {
+            flac = false
+            details.append("這台電腦寫不出 FLAC，略過那一個（\(error.localizedDescription)）")
+        }
+        for file in ["01 hf 8k.wav", "02 hf 44k stereo 24bit.wav", "03 hf float.wav", "04 hf.aiff"] + (flac ? ["05 hf.flac"] : []) + ["10 fm 12k.wav", "20261201_101500.wav", "broken.wav"] {
+            try? manager.setAttributes([.modificationDate: recorded], ofItemAtPath: folder.appendingPathComponent(file).path)
+        }
+
+        setenv("NBTV_NO_DEVICES", "1", 1)   // 不開輸入裝置與鏡頭
+        let settings = AppSettings(store: nil)
+        settings.callsign = "N0CALL"
+        settings.txModeID = 11   // 選的是短波的模式：FM 的錄音照樣要解得出來
+        let model = AppModel(settings: settings, live: true)
+        model.debugUseSimulatedOutput { _ in }
+        model.start()
+        defer { model.shutdown() }
+
+        // 1. 整個資料夾：照檔名的順序一個一個解；不是聲音檔的不算，讀不了的說明原因
+        model.decodeRecordings([folder])
+        let total = model.recordingDecode?.total ?? 0
+        let expectedFiles = flac ? 8 : 7
+        if total != expectedFiles { problems.append("資料夾裡應該有 \(expectedFiles) 個聲音檔要解（文字檔不算），實際是 \(total) 個") }
+        if !Demo.wait(timeout: 180, until: { !model.decodingRecording }) {
+            model.stopRecordingDecode()
+            _ = Demo.wait(timeout: 30, until: { !model.decodingRecording })
+            return report(name, false, "資料夾裡的錄音檔三分鐘還沒解完")
+        }
+        let results = model.recordingDecode?.results ?? []
+        let names = results.map(\.name)
+        let order = ["01 hf 8k.wav", "02 hf 44k stereo 24bit.wav", "03 hf float.wav", "04 hf.aiff"] + (flac ? ["05 hf.flac"] : []) + ["10 fm 12k.wav", "20261201_101500.wav", "broken.wav"]
+        if names != order { problems.append("解的順序不對：\(names.joined(separator: "、"))") }
+        for result in results {
+            if result.name == "broken.wav" {
+                if result.error == nil { problems.append("壞掉的 broken.wav 應該說明讀不了") }
+                continue
+            }
+            if let error = result.error { problems.append("「\(result.name)」讀不了：\(error)") }
+            let wanted = result.name.hasPrefix("10") ? 2 : 3
+            if result.pictures != wanted { problems.append("「\(result.name)」解出 \(result.pictures) 張，應該是 \(wanted) 張") }
+        }
+        // 「最近收到」：呼號、幀序號、時間照錄音的時間（錄音的開頭 = 修改時刻往前推錄音的長度；每張送完的那一刻）
+        let fromFolder = model.history.filter { $0.callsign == "N0CALL" }
+        if fromFolder.count != (flac ? 6 : 5) * 3 + 2 { problems.append("「最近收到」多了 \(fromFolder.count) 張，應該是 \((flac ? 6 : 5) * 3 + 2) 張") }
+        let hfSeconds = Double(hf.audio.count) / rate
+        let firstEnd = recorded.addingTimeInterval(-hfSeconds + lead + hf.frameSeconds)
+        let named = RecordingReader.startTime(fromName: "20261201_101500.wav")
+        let hfFrames = model.history.filter { $0.modeID == 11 }
+        var worst = 0.0, byName = 0
+        for frame in hfFrames {
+            let index = Double(max(0, frame.sequence) % 3)
+            var difference = abs(frame.time.timeIntervalSince(firstEnd.addingTimeInterval(index * hf.frameSeconds)))
+            if let named {
+                let fromName = abs(frame.time.timeIntervalSince(named.addingTimeInterval(lead + hf.frameSeconds + index * hf.frameSeconds)))
+                if fromName < difference {
+                    difference = fromName
+                    byName += 1
+                }
+            }
+            worst = max(worst, difference)
+        }
+        if hfFrames.isEmpty || worst > 0.8 { problems.append(String(format: "收到的時間沒有照錄音的時間（最多差 %.2f 秒）", worst)) }
+        if byName != 3 { problems.append("檔名裡記著時刻的那一個（20261201_101500.wav），畫面的時間應該照檔名（照到的有 \(byName) 張，應該是 3 張）") }
+        // 檔名裡的時刻：電台 SD 卡的（當地時間）、KiwiSDR 的（UTC）；不像日期的不算
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = .current
+        let card = RecordingReader.startTime(fromName: "20261127_113349.wav")
+        if card != local.date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 11, minute: 33, second: 49)) {
+            problems.append("「20261127_113349.wav」應該是當地時間 2026-11-27 11:33:49")
+        }
+        if RecordingReader.startTime(fromName: "SND.21083.proxy2.kiwisdr.com_2026-11-25T12_48_26Z_7060.00_usb.wav")?.timeIntervalSince1970 != 1_795_610_906 {
+            problems.append("KiwiSDR 的檔名應該是 UTC 2026-11-25 12:48:26")
+        }
+        for wrong in ["notes 2026.wav", "20261340_101010.wav", "20260230_101010.wav", "120261127_113349.wav", "20261127_1133490.wav"]
+            where RecordingReader.startTime(fromName: wrong) != nil {
+            problems.append("「\(wrong)」裡沒有合理的時刻，不應該當成錄音的開頭")
+        }
+        let sequences = Set(hfFrames.map(\.sequence))
+        if sequences != [0, 1, 2] { problems.append("幀序號應該是 0、1、2，實際是 \(sequences.sorted())") }
+        if model.history.filter({ $0.modeID == 5 }).count != 2 { problems.append("FM（模式 5）的錄音應該解出 2 張") }
+        if model.decodingRecording || model.txPhase != .idle { problems.append("解完之後應該回到待機") }
+        details.append("資料夾 \(results.count) 個檔案（8 kHz、44.1 kHz 立體聲 24 位元、浮點、AIFF\(flac ? "、FLAC" : "")、FM 12 kHz、檔名裡記著時刻的、壞掉的一個）："
+                       + "\(fromFolder.count) 張進了「最近收到」，時間照錄音的時間（最多差 \(String(format: "%.2f", worst)) 秒）")
+        model.dismissRecordingDecode()
+
+        // 2. 不是錄音檔：說明，不開始
+        model.decodeRecordings([folder.appendingPathComponent("notes.txt")])
+        if model.recordingDecode != nil || model.notice != L("沒有可以解碼的錄音檔（WAV、AIFF、M4A、MP3、FLAC 等聲音檔）") {
+            problems.append("只給文字檔時應該說明沒有錄音檔，而且不開始解")
+        }
+
+        // 3. 解的時候不能發射；按了停止，排在後面的不解
+        let longURL = folder.appendingPathComponent("long.wav")
+        let secondURL = folder.appendingPathComponent("second.wav")
+        do {
+            try writeTestWAV(long.audio, to: longURL, rate: 48000, channels: 1, bits: 16)
+            try writeTestWAV(hf.audio, to: secondURL, rate: 48000, channels: 1, bits: 16)
+        } catch { problems.append("寫不出測試用的長錄音") }
+        model.notice = nil
+        model.decodeRecordings([longURL, secondURL])
+        if !model.decodingRecording { problems.append("給了兩個錄音檔，沒有開始解") }
+        model.startTransmit()
+        if model.txPhase != .idle || model.notice != L("正在解碼錄音檔，解完或按停止之後才能發射") {
+            problems.append("解錄音檔的時候按下發射，應該說明不能發射（實際：\(model.notice ?? "沒有說明")）")
+        }
+        model.stopRecordingDecode()
+        if !Demo.wait(timeout: 60, until: { !model.decodingRecording }) { problems.append("按了停止之後一直沒有停下來") }
+        if let decode = model.recordingDecode {
+            if decode.results.count != 1 || decode.stopped != L("按了停止") {
+                problems.append("按了停止：應該只解了第一個（實際 \(decode.results.count) 個）、說明是按了停止")
+            }
+        } else {
+            problems.append("按了停止之後沒有結果")
+        }
+        model.dismissRecordingDecode()
+
+        // 4. 和語音一起送的錄音（FM 標準版面、模式 3）：開著「同時送語音」時畫面與語音都解得出來，語音存成 WAV
+        if Voice.available, let combined = recording(modeID: 3, count: 4, duplex: .standard) {
+            let voiceURL = folder.appendingPathComponent("voice.wav")
+            do { try writeTestWAV(combined.audio, to: voiceURL, rate: 16000, channels: 1, bits: 16) } catch { problems.append("寫不出和語音一起送的錄音") }
+            settings.voiceEnabled = false
+            model.decodeRecordings([voiceURL])
+            _ = Demo.wait(timeout: 60, until: { !model.decodingRecording })
+            let off = model.recordingDecode
+            if off?.listenedForVoice != false || off?.voiceSeconds != 0 {
+                problems.append("沒開「同時送語音」時不應該解語音")
+            }
+            model.dismissRecordingDecode()
+            settings.voiceEnabled = true
+            settings.voiceLayout = .standard
+            Demo.spin(0.2)
+            let before = model.history.count
+            model.decodeRecordings([voiceURL])
+            _ = Demo.wait(timeout: 60, until: { !model.decodingRecording })
+            let on = model.recordingDecode
+            let pictures = on?.results.first?.pictures ?? 0
+            let voiceSeconds = on?.voiceSeconds ?? 0
+            // 對照：同一段訊號（還沒存成檔案的 48 kHz 原樣）直接交給語音的接收端，解得出多少語音
+            var direct = 0.0
+            if let receiver = VoiceReceiver(layout: .standard) {
+                var heard = 0
+                for at in stride(from: 0, to: combined.audio.count, by: 960) {
+                    heard += receiver.process(Array(combined.audio[at..<min(at + 960, combined.audio.count)])).count
+                }
+                direct = Double(heard) / rate
+            }
+            if pictures != 4 { problems.append("和語音一起送的錄音：應該解出 4 張，實際 \(pictures) 張") }
+            if voiceSeconds < 2 || abs(voiceSeconds - direct) > 0.4 {
+                problems.append(String(format: "和語音一起送的錄音：解出 %.1f 秒的語音，同一段訊號直接解是 %.1f 秒", voiceSeconds, direct))
+            }
+            let withSpeech = model.history.prefix(max(0, model.history.count - before)).filter { $0.receivedSpeech != nil }.count
+            if withSpeech != pictures { problems.append("和語音一起送的畫面要帶著那一段語音（存成影片時用），只有 \(withSpeech) 張有") }
+            if let voice = on?.voices.first?.voice {
+                let saved = folder.appendingPathComponent("saved-voice.wav")
+                var finished: String??
+                model.writeRecordingVoice([(voice, saved)]) { finished = .some($0) }
+                _ = Demo.wait(timeout: 30, until: { finished != nil })
+                if let failure = finished ?? nil { problems.append("語音存不起來：\(failure)") }
+                if let data = try? Data(contentsOf: saved), data.count > 44 {
+                    let header = data.prefix(44)
+                    let rateField = header.subdata(in: 24..<28).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian
+                    let channelsField = header.subdata(in: 22..<24).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }.littleEndian
+                    let samples: [Int16] = stride(from: 44, to: data.count - 1, by: 2).map {
+                        Int16(bitPattern: UInt16(data[data.startIndex + $0]) | UInt16(data[data.startIndex + $0 + 1]) << 8)
+                    }
+                    // 語音從錄音的第 1.3 秒開始（加上編解碼器的延遲）：存下來的檔案裡，前面一秒應該是靜音，之後才有聲音
+                    let firstLoud = samples.firstIndex { abs(Int($0)) > 300 } ?? samples.count
+                    let start = Double(firstLoud) / 16000
+                    if header.prefix(4) != Data("RIFF".utf8) || rateField != 16000 || channelsField != 1 {
+                        problems.append("存下來的語音不是 16 kHz 單聲道的 WAV")
+                    } else if start < lead - 0.05 || start > lead + 1.2 {
+                        problems.append(String(format: "存下來的語音在第 %.2f 秒才開始，和錄音（第 %.1f 秒開始講）對不上", start, lead))
+                    } else {
+                        details.append(String(format: "和語音一起送（FM 標準版面、模式 3，存成 16 kHz）：%d 張、語音 %.1f 秒（同一段訊號直接解 %.1f 秒），存成 WAV 從第 %.2f 秒開始有聲音（錄音裡第 %.1f 秒開始講）",
+                                              pictures, voiceSeconds, direct, start, lead))
+                    }
+                } else {
+                    problems.append("存下來的語音檔讀不回來")
+                }
+            } else {
+                problems.append("和語音一起送的錄音：結果裡沒有可以存的語音")
+            }
+            model.dismissRecordingDecode()
+        } else if !Voice.available {
+            details.append("這份 app 沒有語音的編解碼器，略過語音的部分")
+        } else {
+            problems.append("做不出和語音一起送的錄音")
+        }
+        report(name, problems.isEmpty, (problems.isEmpty ? details : problems).joined(separator: "；"))
+    }
+
+    /// 開發用：設了 NBTV_SELFTEST_RECORDINGS=<檔案或資料夾；好幾個用「;」或換行隔開> 時，把那些真的錄音經過 app 解一次（解錄音檔），
+    /// 和同一個檔案直接交給一個接收機（不經過 app：同樣搜尋全部的模式、合併最近幾幀）解出來的張數比，要一樣多。沒有給就略過。
+    private static func testRealRecordings() {
+        let name = "真的錄音：經過 app 解與直接解，張數一樣"
+        guard let given = ProcessInfo.processInfo.environment["NBTV_SELFTEST_RECORDINGS"], !given.isEmpty else {
+            return report(name, nil, "沒有給 NBTV_SELFTEST_RECORDINGS")
+        }
+        let urls = RecordingReader.files(from: given.split(whereSeparator: { $0 == ";" || $0 == "\n" }).map { URL(fileURLWithPath: String($0)) })
+        guard !urls.isEmpty else { return report(name, false, "給的路徑裡沒有錄音檔") }
+        setenv("NBTV_NO_DEVICES", "1", 1)
+        let settings = AppSettings(store: nil)
+        settings.callsign = "N0CALL"
+        settings.txModeID = 11
+        let model = AppModel(settings: settings, live: true)
+        model.debugUseSimulatedOutput { _ in }
+        model.start()
+        defer { model.shutdown() }
+        let began = Date()
+        model.decodeRecordings(urls)
+        guard Demo.wait(timeout: 7200, until: { !model.decodingRecording }) else { return report(name, false, "兩小時還沒解完") }
+        let appSeconds = Date().timeIntervalSince(began)
+        let results = model.recordingDecode?.results ?? []
+        var problems: [String] = [], details: [String] = []
+        var total = 0, audio = 0.0
+        for (url, result) in zip(urls, results) {
+            var direct = 0
+            var seen = Set<UInt64>()
+            if let reader = try? RecordingReader(url: url) {
+                let receiver = RadioEngine.makeReceiver()
+                receiver.searchAllFamilies()
+                func poll() {
+                    while let frame = receiver.pollFrame() {
+                        guard frame.decoded else { continue }
+                        if let id = frame.hqIdentity?.receptionID {
+                            if seen.insert(id).inserted { direct += 1 }
+                        } else {
+                            direct += 1
+                        }
+                    }
+                }
+                while let samples = try? reader.next() {
+                    receiver.push(samples)
+                    poll()
+                }
+                receiver.finish()
+                poll()
+            }
+            total += result.pictures
+            audio += result.seconds
+            details.append("\(result.name) \(result.pictures)/\(direct)")
+            if result.pictures != direct || result.error != nil {
+                problems.append("「\(result.name)」經過 app 解出 \(result.pictures) 張，直接解出 \(direct) 張\(result.error.map { "（\($0)）" } ?? "")")
+            }
+        }
+        if results.count != urls.count { problems.append("給了 \(urls.count) 個錄音檔，結果只有 \(results.count) 個") }
+        let summary = String(format: "%d 個錄音檔、共 %.0f 分鐘，經過 app 解出 %d 張（%.0f 秒解完）；每個檔案「經過 app／直接解」：", urls.count, audio / 60, total, appSeconds)
+        report(name, problems.isEmpty, problems.isEmpty ? summary + details.joined(separator: "，") : problems.joined(separator: "；"))
     }
 
     private static func testSplitPreferences() {

@@ -34,6 +34,8 @@ Si el menú de modos de la aplicación de escritorio para Windows o Linux no se 
 
 Para guardar varias imágenes, pulsa «Seleccionar» en «Recibidas», marca las que quieras y guárdalas como MP4. Se ordenan por hora de recepción. Puedes elegir por separado si quieres mostrar en pantalla e incluir en el vídeo la relación señal/ruido (SNR) y el nombre del modelo de cada imagen. Ambos datos aparecen en la esquina superior izquierda.
 
+También puedes decodificar grabaciones dentro de la app. Arrastra a la ventana principal un archivo de audio grabado en la tarjeta SD de tu equipo o con un SDR web (WAV, FLAC, MP3, etc.), o pulsa «Decodificar grabación…» sobre el espectro. La app busca en todos los modos de HF y FM y añade las imágenes decodificadas a «Recibidas» con la hora de la grabación. Con «Enviar voz a la vez» activado y la disposición correcta, también decodifica la voz, que puedes guardar como WAV. Sirve cualquier frecuencia de muestreo, incluidas 8 y 12 kHz, sin convertir antes.
+
 ## Elegir el modo de transmisión y recepción
 
 Esta opción determina el modo de emisión y la familia de modos que busca el receptor. **Al seleccionar HF, el receptor busca solo los modos 8–14. Al seleccionar FM, busca solo los modos 3–7 y 15.** Puedes cambiar de modo dentro de una familia sin perder la sincronización. Al pasar de HF a FM o viceversa, el receptor inicia una nueva búsqueda. La tabla indica el tamaño y la duración de cada imagen cuando se transmite sin voz.
@@ -55,7 +57,7 @@ Ambas estaciones necesitan modelos de imagen compatibles. En los modos 8, 9 y 10
 
 ## Enviar voz o el diálogo de un vídeo
 
-Activa «Enviar voz a la vez» en ambas estaciones y selecciona la misma disposición de voz. Para enviar el diálogo de un vídeo, elige «Video» como fuente de transmisión y cambia «Fuente de voz» de «Micrófono» a «Audio del vídeo».
+Activa «Enviar voz a la vez» en ambas estaciones y selecciona la misma disposición de voz. Para enviar el diálogo de un vídeo, elige «Video» como fuente de transmisión y cambia «Fuente de voz» de «Micrófono» a «Audio del vídeo». Al cambiar la fuente de transmisión a «Cámara» o «Imágenes», «Fuente de voz» vuelve sola a «Micrófono».
 
 | Canal y disposición | Fuentes de voz disponibles | Efecto en la imagen |
 | --- | --- | --- |

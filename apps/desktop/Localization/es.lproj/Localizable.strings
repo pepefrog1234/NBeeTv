@@ -58,3 +58,6 @@
 "缺少模型" = "Faltan los modelos";
 "程式發生錯誤，無法繼續：%@" = "El programa encontró un error y no puede continuar: %@";
 "紀錄檔：%@" = "Archivo de registro: %@";
+
+// 解錄音檔（2026-12-02）
+"這種聲音檔要有 ffmpeg 才讀得了（WAV 不必）" = "Este tipo de archivo de audio necesita ffmpeg (WAV no)";

@@ -71,6 +71,35 @@ enum SnapshotRunner {
             print("[snapshot] video-frame-snr.png：影片的一格，左上角印的是「\(newest.snrStamp)」")
         }
 
+        // 開發用：NBTV_SNAPSHOT_RECORDING=1 時多算兩張「解錄音檔」：解到一半（extra-recording-decoding.png）與解完、
+        // 有語音可以存的樣子（extra-recording-done.png）。同時設了 NBTV_SNAPSHOT_EXTRA_SIZE 的話，解完的那張再算一張那個大小的。
+        if environment["NBTV_SNAPSHOT_RECORDING"] != nil {
+            var decode = RecordingDecode(pending: [], total: 3, listenedForVoice: true)
+            decode.current = "20261127_113349.wav"
+            decode.number = 2
+            decode.progress = 0.37
+            decode.results = [.init(name: "20261127_101500.wav", seconds: 1834, pictures: 6)]
+            receiving.debugSetRecordingDecode(decode)
+            render(MainWindowView(placeholderControls: true).environmentObject(receiving), width: 1280, height: 840,
+                   to: directory.appendingPathComponent("extra-recording-decoding.png"))
+            let voice = ReceivedSpeechArchive(keepAll: true)
+            voice.append([Float](repeating: 0.1, count: 3 * 16_000 * 83), endingAt: 3 * 16_000 * 140)
+            decode.current = nil
+            decode.results.append(.init(name: "20261127_113349.wav", seconds: 2889, pictures: 6, voice: voice))
+            decode.results.append(.init(name: "notes.wav", error: L("讀不懂這個檔案裡的聲音")))
+            receiving.debugSetRecordingDecode(decode)
+            render(MainWindowView(placeholderControls: true).environmentObject(receiving), width: 1280, height: 840,
+                   to: directory.appendingPathComponent("extra-recording-done.png"))
+            if let extra = environment["NBTV_SNAPSHOT_EXTRA_SIZE"] {
+                let parts = extra.split(separator: "x").compactMap { Double($0) }
+                if parts.count == 2 {
+                    render(MainWindowView(placeholderControls: true).environmentObject(receiving), width: parts[0], height: parts[1],
+                           to: directory.appendingPathComponent("extra-recording-done-\(Int(parts[0]))x\(Int(parts[1])).png"))
+                }
+            }
+            receiving.debugSetRecordingDecode(nil)
+        }
+
         // 2. 發射中
         let transmitting = makeTransmittingModel(coffee: coffee, rocket: rocket, cat: cat, history: receiving.history)
         render(MainWindowView(placeholderControls: true).environmentObject(transmitting), width: 1280, height: 840,

@@ -458,7 +458,7 @@ struct SidePanel: View {
         .help(L("送去電台的聲音大小。發射中看著電台的 ALC 調：ALC 剛好不動或只動一點點"))
     }
 
-    private var ready: Bool { model.canTransmit && !model.settings.callsign.isEmpty }
+    private var ready: Bool { model.canTransmit && !model.settings.callsign.isEmpty && !model.decodingRecording }
 
     @ViewBuilder private var transmitButton: some View {
         if model.txPhase == .idle {
@@ -500,6 +500,7 @@ struct SidePanel: View {
         if model.txPhase == .transmitting, model.imagesPlayOnce { return L("圖片送完會自動停止，也可以隨時按停止") }
         if model.txPhase != .idle { return L("送完目前這張後放開 PTT，自動回到接收") }
         if model.settings.callsign.isEmpty { return L("還沒設定呼號，請先到設定裡填寫") }
+        if model.decodingRecording { return L("正在解碼錄音檔，解完或按停止之後才能發射") }
         if model.live, !model.canTransmit { return L("等來源有畫面後才能發射") }
         if model.videoPlaysOnce { return L("以 %@ 發射，影片播完自動停止", model.settings.callsign) }
         if model.imagesPlayOnce { return L("以 %@ 發射，圖片送完自動停止", model.settings.callsign) }

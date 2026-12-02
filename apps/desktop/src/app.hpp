@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <atomic>
 #include <functional>
 #include <future>
 #include <memory>
@@ -26,6 +27,9 @@
 
 namespace nbtvgui {
 
+class RecordingReader;
+class SpeechTrack;
+
 /// 接收端的一次更新，在主執行緒上交給介面。
 struct RxUpdate {
     /// 第幾次開始接收的結果。重新開始接收（換裝置、發射結束）之後，先前那一次晚到的更新要丟掉。
@@ -45,6 +49,8 @@ struct RxUpdate {
     /// 「同時送語音」開著時：語音那一路目前有沒有同步、訊雜比的估計。沒開著時是空的
     std::optional<bool> voice_synced;
     double voice_snr_db = 0;
+    /// 這一份來自錄音檔（App::decode_recordings），不是輸入裝置
+    bool recording = false;
 };
 
 class App {
@@ -64,6 +70,8 @@ public:
         int hq_groups = 0, hq_received = 0;
         std::uint64_t hq_reception_id = 0;
         double air_time_factor = 1.0;
+        /// 從哪一個錄音檔解出來的（解錄音檔時每個檔案一個編號，見 decode_recordings）；即時收到的是 0
+        int recording = 0;
     };
 
     /// live 是 false 時不碰任何裝置（算示範圖用）。
@@ -188,7 +196,8 @@ public:
 
     // ---- 接收
     void apply(const RxUpdate& update);
-    void add(const DecodedFrame& frame, double time);
+    /// recording：從哪一個錄音檔解出來的（ReceivedFrame::recording）；即時收到的是 0
+    void add(const DecodedFrame& frame, double time, int recording = 0);
     const ReceivedFrame* displayed_frame() const;
     void select(const ReceivedFrame& frame);
     bool is_displayed(const ReceivedFrame& frame) const;
@@ -239,6 +248,48 @@ public:
     /// 拖進視窗的檔案：一個影片檔（或一張圖片）當成在「影片檔」那裡選了它；好幾張圖片、資料夾，
     /// 或來源已經是圖片序列時拖進來的圖片，當成選了一批圖片序列。發射來源也換過去。
     void open_dropped(const std::vector<std::string>& paths);
+
+    // ---- 解錄音檔：錄下來的空中訊號（電台 SD 卡裡的錄音、網路 SDR 錄的 WAV…）當成收到的音訊，直接解出畫面與語音
+    struct RecordingResult {
+        std::string name;                     // 檔名
+        double seconds = 0;                   // 錄音的長度
+        int pictures = 0;                     // 進了「最近收到」的張數
+        std::shared_ptr<SpeechTrack> voice;   // 解出來的語音（有收語音、而且真的解出來時才有）
+        std::optional<std::string> error;     // 讀不了、或讀到一半出錯的原因
+        double voice_seconds() const;
+    };
+    struct RecordingDecode {
+        std::vector<std::string> pending;     // 還沒開始解的（路徑）
+        std::optional<std::string> current;   // 正在解的那一個的檔名；全部解完（或停了）之後是空的
+        int number = 0;                       // 正在解的是第幾個（1 起算）
+        int total = 0;                        // 一共幾個
+        double progress = 0;                  // 正在解的那一個解到哪裡（0–1）
+        std::vector<RecordingResult> results;
+        std::optional<std::string> stopped;   // 停下來的原因（按了停止、定時發射開始）；照常解完是空的
+        bool listened_for_voice = false;      // 有沒有收語音（開著「同時送語音」）：沒開的話，結果裡提醒一句
+        bool running() const { return current.has_value(); }
+        int pictures() const;
+        double voice_seconds() const;
+        int voices() const;                   // 幾個錄音檔有解出語音
+    };
+    /// 解錄音檔的進度與結果；沒有在解、也沒有結果要顯示時是空的
+    std::optional<RecordingDecode> recording_decode;
+    /// 解錄音檔：接收照平常的方式，只是搜尋全部的模式（不必先選對短波或 FM），而且盡快解完。畫面進「最近收到」，
+    /// 時間照錄音的時間（檔案最後修改的時刻往前推錄音的長度）；開著「同時送語音」的話也解語音，整段留著，解完可以存成 WAV。
+    /// 解的時候輸入裝置暫停、不能發射（定時發射到了時間會先停下來）；解完回到接收。可以給資料夾；正在解的時候再給的排在後面。
+    void decode_recordings(const std::vector<std::string>& selection);
+    bool decoding_recording() const { return recording_decode && recording_decode->running(); }
+    /// 解錄音檔到現在為止進了「最近收到」的張數（包含正在解的這一個）
+    int recording_pictures() const;
+    /// 「停止」：目前這個檔案解到哪裡就到哪裡（已經解出來的留著），後面排著的不解了。reason 空的是「按了停止」。
+    void stop_recording_decode(const std::string& reason = std::string());
+    /// 結果看過了：拿掉那一條。解出來的語音沒有存的話就沒了。
+    void dismiss_recording_decode();
+    /// 把解出來的語音存成 WAV（16 kHz、單聲道；時間和錄音檔對得上）。只有一個錄音檔有語音時 path 是要存的檔案，
+    /// 好幾個時是資料夾（每個錄音檔一個 WAV，同名的不蓋掉）。completion 在主執行緒上呼叫（出錯時帶著原因）。
+    void save_recording_voice(const std::string& path, std::function<void(std::optional<std::string>)> completion = {});
+    /// 存語音的預設檔名：錄音檔的名字加上「-voice」
+    static std::string recording_voice_file_name(const std::string& recording_name);
     void set_canvas_enabled(bool on);
     /// 送出的畫面多大：跟著發射模式（模式 3 與 11–14 是 96×72，模式 4–7 與 15 是 192×144）。
     /// 沒在發射時是設定裡選的模式，發射中是這一次發射用的模式。
@@ -403,6 +454,13 @@ private:
     void schedule_tick();
     void fire_schedule(const std::string& label);
     bool receiving_someone() const;
+    // 解錄音檔（見 decode_recordings）
+    void start_next_recording();
+    void recording_opened(const std::string& path, std::shared_ptr<RecordingReader> reader, int ticket);
+    void recording_finished(int ticket, const std::string& name, double seconds, const std::string& error);
+    void finish_recording_decode();
+    /// 錄音檔裡的一張畫面「收到的時刻」：照錄音的時間，是它送完的那一刻
+    double recording_time(const DecodedFrame& frame) const;
     void skip_schedule(const std::string& label, const std::string& reason);
     void finish_scheduled_run(const std::optional<std::string>& failure, std::optional<int> sent = std::nullopt);
 
@@ -491,6 +549,12 @@ private:
     std::unique_ptr<Worker> ptt_worker_;
     std::unique_ptr<Worker> preview_worker_;
     std::unique_ptr<Worker> io_worker_;
+    std::unique_ptr<Worker> recording_worker_;          // 讀錄音檔、一段一段交給接收端
+    std::shared_ptr<std::atomic<bool>> recording_stop_;  // 讀檔的那一邊看的「停下來」
+    int recording_ticket_ = 0;                          // 每開始一個錄音檔加一：晚到的回報認得出來
+    int recording_tag_ = 0;                             // 現在這個錄音檔解出來的畫面帶的編號（ReceivedFrame::recording）
+    double recording_epoch_ = 0;                        // 這個錄音檔的開頭是幾點（1970 年起的秒數）
+    std::shared_ptr<SpeechTrack> recording_track_;      // 這個錄音檔解出來的語音（沒有收語音時是空的）
 };
 
 }  // namespace nbtvgui
