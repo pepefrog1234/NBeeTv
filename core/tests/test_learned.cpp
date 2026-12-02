@@ -1036,7 +1036,15 @@ void test_hq_codec(const Mode& mode, const char* model_name, std::uint32_t crc, 
 
 }  // namespace
 
-int main() {
+// 「test_learned kernels」只做和卷積核心有關的那幾項：每個模型載入、和 PyTorch 的結果對照（每一層都用到）。
+// ctest 的 learned_generic 用它，在有專用核心的平台上把通用核心再驗一次；收發、幀、兩個模型一起用……那些和用哪一種核心無關，
+// 不必換一種核心再跑一遍（learned 那一項已經用這個平台自己的核心跑過）。
+int main(int argc, char** argv) {
+    const bool kernels_only = argc > 1 && std::strcmp(argv[1], "kernels") == 0;
+    if (argc > 1 && !kernels_only) {
+        std::fprintf(stderr, "用法：test_learned [kernels]\n");
+        return 2;
+    }
     test_hq_codec(kHqMode, "261201-3", 0x7E69D57Fu, 3);
     test_hq_codec(kHq10sMode, "261201-2", 0xB5481D19u, 1);
     test_hq_codec(kHq5sMode, "261201-1", 0xBC85E816u, 1);
@@ -1054,6 +1062,7 @@ int main() {
         const std::shared_ptr<const LearnedCodec> codec = LearnedCodec::load(file);
         if (codec == nullptr) continue;
         test_against_pytorch(*codec, read_file(std::string(NBTV_TEST_DATA_DIR) + "/" + model.name + "_ref.bin"));
+        if (kernels_only) continue;
         test_round_trip(model, *codec);
         test_frame(model, *codec);
         test_link(model, codec, file);
@@ -1066,5 +1075,5 @@ int main() {
         test_two_widths(models[0], models[2]);
         test_two_sizes(models[0], models[4]);
     }
-    return check::finish("learned");
+    return check::finish(kernels_only ? "learned（只驗卷積核心）" : "learned");
 }

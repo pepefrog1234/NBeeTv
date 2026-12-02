@@ -1,5 +1,5 @@
 # 把單一處理器（macos-arm64 或 macos-x86_64）建置好的 NBTV.app 用 Developer ID 憑證簽章、送 Apple 公證、釘上票據，
-# 再解開檢查簽章與票據（arm64 的那一份另外跑自我測試）。兩種處理器的工作都可以在 arm64 的機器上跑，不必等另一台 Mac。
+# 再解開檢查簽章與票據（arm64 的那一份另外開起來跑一小段自我測試）。兩種處理器的工作都可以在 arm64 的機器上跑，不必等另一台 Mac。
 name: sign-macos
 description: 簽章並送 Apple 公證單一處理器架構的 NBTV.app
 
@@ -188,8 +188,9 @@ runs:
         ls -l signed
         echo "signed=true" >> "$GITHUB_OUTPUT"
 
-    # 對著「使用者會拿到的那個 zip」再檢查一次：解開、簽章有效、票據釘著。arm64 的那一份在這台機器上跑它的自我測試
-    # （和建置時跑的一樣，不碰音訊裝置與鏡頭），確認開了 Hardened Runtime、換了簽章之後照樣能用。
+    # 對著「使用者會拿到的那個 zip」再檢查一次：解開、簽章有效、票據釘著。arm64 的那一份在這台機器上開起來跑一小段自我測試
+    # （--only core：載入全部的模型與權重、核心自發自收一次；不碰音訊裝置與鏡頭），確認開了 Hardened Runtime、換了簽章之後
+    # 開得起來、照樣能用。完整的自我測試建置時已經對著同一份程式跑過了（簽章不動程式本身），這裡不再花十分鐘重跑一遍。
     - name: 解開簽過的 NBTV.app 再檢查
       if: ${{ steps.sign.outputs.signed == 'true' }}
       shell: bash
@@ -203,7 +204,9 @@ runs:
           codesign --verify --deep --strict --verbose=2 "$work/NBTV.app"
           xcrun stapler validate "$work/NBTV.app"
           if [ "$TARGET" = macos-arm64 ]; then
-            "$work/NBTV.app/Contents/MacOS/NBTV" --selftest --no-devices
+            "$work/NBTV.app/Contents/MacOS/NBTV" --selftest --no-devices --only core 2>&1 | tee "$work/selftest.txt"
+            grep -q "各模式的模型：通過" "$work/selftest.txt"
+            grep -q "核心收發（.*）：通過" "$work/selftest.txt"
           fi
         done
 

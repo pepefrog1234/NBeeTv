@@ -11,3 +11,5 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(test_voice PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME voice COMMAND test_voice)
+# 編解碼器編進來時要一兩分鐘：ctest --parallel 早一點開始跑它（見 core/tests/CMakeLists.txt 的 COST）
+set_tests_properties(voice PROPERTIES COST 100)

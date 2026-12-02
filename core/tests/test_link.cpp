@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <future>
+#include <iterator>
 
 #include "check.hpp"
 #include "link_util.hpp"
@@ -1474,40 +1475,81 @@ void test_tail_candidate() {
 
 }  // namespace
 
-int main() {
-    test_noise_only();
-    if (!have_models()) {
-        std::printf("  少了權重檔，略過需要模型的測試\n");
-        return check::finish("link");
+// 一項測試：名稱、要做的事、大約要多久（秒：開發用的 Mac、NBTV_THREADS=4 量的，CI 的機器慢好幾倍；只拿來分份，見 main）、要不要權重檔
+struct LinkTest {
+    const char* name;
+    void (*run)();
+    double seconds;
+    bool needs_models;
+};
+
+// 可以只跑其中一份：「test_link 2/4」把下面這些照大約要多久分成四份，跑第二份（分法固定，每次都一樣）。
+// ctest 把它分成幾份登記、一起跑（core/tests/CMakeLists.txt）：整個 test_link 一次要十幾分鐘，原本是 CI 上最慢的一項。
+// 不給參數就全部照順序跑。每一項跑完印出它花了幾秒，之後調整上面的時間用。
+int main(int argc, char** argv) {
+    static const LinkTest tests[] = {
+        {"noise_only", test_noise_only, 0.9, false},
+        {"overlapping_transmissions", test_overlapping_transmissions, 1.7, true},
+        {"foreign_modes", test_foreign_modes, 6.6, true},
+        {"follow", test_follow, 12.2, true},
+        {"back_to_back", test_back_to_back, 10.2, true},
+        {"interrupted_transmission", test_interrupted_transmission, 3.9, true},
+        {"weak_signal", test_weak_signal, 0.4, true},
+        {"impulse_noise", test_impulse_noise, 0.3, true},
+        {"flat_pictures", test_flat_pictures, 3.4, true},
+        {"clean", test_clean, 3.4, true},
+        {"hq_header_loss", test_hq_header_loss, 0.1, true},
+        {"awgn", test_awgn, 0.7, true},
+        {"frequency_offset", test_frequency_offset, 0.4, true},
+        {"clock_offset", test_clock_offset, 0.7, true},
+        {"fading", test_fading, 0.2, true},
+        {"radae_hf_conditions", test_radae_hf_conditions, 1.1, true},
+        {"free_awgn", test_free_awgn, 4.1, true},
+        {"free_clock_offset", test_free_clock_offset, 3.8, true},
+        {"free_impulse_noise", test_free_impulse_noise, 0.6, true},
+        {"free_faded_preamble", test_free_faded_preamble, 0.8, true},
+        {"free_bursts", test_free_bursts, 9.7, true},
+        {"free_truncated_picture", test_free_truncated_picture, 0.4, true},
+        {"free_low_heavy_noise", test_free_low_heavy_noise, 5.1, true},
+        {"free_noise_bursts", test_free_noise_bursts, 2.9, true},
+        {"free_snr_follows", test_free_snr_follows, 1.1, true},
+        {"free_clean_after_noisy_start", test_free_clean_after_noisy_start, 1.1, true},
+        {"free_follow_through_damage", test_free_follow_through_damage, 1.7, true},
+        {"audio_break", test_audio_break, 10.7, true},
+        {"late_next_frame", test_late_next_frame, 10.3, true},
+        {"tail_candidate", test_tail_candidate, 7.1, true},
+    };
+    constexpr std::size_t count = std::size(tests);
+    int part = 1, parts = 1;
+    if (argc > 1 && (std::sscanf(argv[1], "%d/%d", &part, &parts) != 2 || parts < 1 || part < 1 || part > parts)) {
+        std::fprintf(stderr, "用法：test_link [第幾份/共幾份]（例如 2/4）\n");
+        return 2;
     }
-    test_overlapping_transmissions();
-    test_foreign_modes();
-    test_follow();
-    test_back_to_back();
-    test_interrupted_transmission();
-    test_weak_signal();
-    test_impulse_noise();
-    test_flat_pictures();
-    test_clean();
-    test_hq_header_loss();
-    test_awgn();
-    test_frequency_offset();
-    test_clock_offset();
-    test_fading();
-    test_radae_hf_conditions();
-    test_free_awgn();
-    test_free_clock_offset();
-    test_free_impulse_noise();
-    test_free_faded_preamble();
-    test_free_bursts();
-    test_free_truncated_picture();
-    test_free_low_heavy_noise();
-    test_free_noise_bursts();
-    test_free_snr_follows();
-    test_free_clean_after_noisy_start();
-    test_free_follow_through_damage();
-    test_audio_break();
-    test_late_next_frame();
-    test_tail_candidate();
-    return check::finish("link");
+    // 分份：由最久的開始，每一項放進目前加起來最少的那一份
+    std::size_t order[count];
+    for (std::size_t i = 0; i < count; ++i) order[i] = i;
+    std::stable_sort(order, order + count, [](std::size_t a, std::size_t b) { return tests[a].seconds > tests[b].seconds; });
+    double load[64] = {};
+    int owner[count] = {};
+    if (parts > 64) parts = 64;
+    for (const std::size_t i : order) {
+        int lightest = 0;
+        for (int p = 1; p < parts; ++p) {
+            if (load[p] < load[lightest]) lightest = p;
+        }
+        owner[i] = lightest;
+        load[lightest] += tests[i].seconds;
+    }
+    const bool models = have_models();
+    if (!models) std::printf("  少了權重檔，略過需要模型的測試\n");
+    for (std::size_t i = 0; i < count; ++i) {
+        if (owner[i] != part - 1 || (tests[i].needs_models && !models)) continue;
+        const auto start = std::chrono::steady_clock::now();
+        tests[i].run();
+        std::printf("  [%s：%.1f 秒]\n", tests[i].name, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        std::fflush(stdout);
+    }
+    char name[32];
+    std::snprintf(name, sizeof name, parts > 1 ? "link %d/%d" : "link", part, parts);
+    return check::finish(name);
 }

@@ -12,14 +12,17 @@
 # 由 voice-sources 這個工作先抓好（見那裡的說明）。
 #
 # 工作順序：macOS 與 Linux／Windows 分開平行跑——
-#   voice-sources ──┬─> macos-arm64 ──> sign-macos-arm64 ──┐
-#                   ├─> macos-x86_64 ─> sign-macos-x86_64 ─┼─> release
-#                   └─> build（Linux、Windows）────────────┘
-#   ffmpeg-windows ────┘
+#   main-build ─┬─> voice-sources ──┬─> macos-arm64 ──> sign-macos-arm64 ──┐
+#               │                   ├─> macos-x86_64 ─> sign-macos-x86_64 ─┼─> release
+#               │                   └─> build（Linux、Windows）────────────┘
+#               └─> ffmpeg-windows ────┘
 # macOS 不必等 Windows 用的 ffmpeg，而且 arm64 與 x86_64 各自一編譯測試完就立刻送 Apple 公證，連另一台 Mac 也不必等。
+# main-build 只在推版本標籤時做事（見那裡的說明），平常幾秒鐘就結束。
 #
 # 什麼時候跑：推到 main、開 PR、手動執行時，下載包留在那一次執行的 Artifacts 裡（7 天）；
 # 推版本標籤（v 開頭，例如 v0.1.0）時，等各條線都完成後一次把全部的下載包放上 GitHub Releases。
+# 發佈新版本的順序：先推 main，再推標籤。同一個提交在 main 上的那一次成功了的話，推標籤的那一次不再建置、測試一遍，
+# 直接拿那一次的下載包（改成版本號的名稱），只做 macOS 的簽章、公證與發佈，大約十分鐘（main 的那一次還在跑就等它跑完）。
 #
 # macOS 的 NBTV.app：建置出來的是 ad-hoc 簽章，下載之後 macOS 會擋。推版本標籤時，sign-macos-arm64 與 sign-macos-x86_64
 # 各自用 Developer ID 憑證重新簽章、送 Apple 公證、釘上票據，發佈的是那兩份（做法在 apps/macos/sign-and-notarize.sh 與
@@ -56,12 +59,77 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  # 推版本標籤時：同一個提交推到 main 時的那一次如果已經成功，這一次就不再建置、測試，直接拿那一次的下載包發佈——
+  # macOS 的 NBTV.app 照樣簽章、公證，release 把檔名與壓縮檔裡的資料夾從提交的編號改成版本號。
+  # 程式只和提交有關（版本號寫在 CMakeLists.txt，不看是不是標籤），兩次做出來的東西只差在名稱。
+  # main 的那一次還在跑就等它跑完（最多 90 分鐘）；它失敗了、被取消了，或下載包已經過了保留的 7 天，就照舊全部重新建置。
+  # 不是推標籤時什麼都不做。這個工作每次都跑（只是很快結束），下面的工作才不必為了「它被略過」另外寫條件。
+  main-build:
+    name: main-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      actions: read
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+      prefix: ${{ steps.find.outputs.prefix }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 找同一個提交在 main 上建置成功的那一次
+        id: find
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 那一次的下載包都要還在：六個平台，加上 Windows 的包裡那個 ffmpeg.exe 的原始碼。印出它們共同的開頭（NBeeTv-<提交>）
+          packages_of() {
+            local run="$1" names prefix suffix
+            names="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | .name')" || return 1
+            prefix="$(sed -n -e 's/^\(NBeeTv-.*\)-linux-x86_64$/\1/p' <<< "$names" | head -n 1)"
+            [ -n "$prefix" ] || { echo "執行 $run 的下載包不在了" >&2; return 1; }
+            for suffix in linux-x86_64 linux-arm64 windows-x86_64 windows-arm64 macos-arm64 macos-x86_64 windows-ffmpeg-source; do
+              grep -q -x -F -- "$prefix-$suffix" <<< "$names" || { echo "執行 $run 少了 $prefix-$suffix" >&2; return 1; }
+            done
+            echo "$prefix"
+          }
+          deadline=$((SECONDS + 90 * 60))
+          announced=
+          while :; do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&per_page=20" \
+              --jq '.workflow_runs[] | "\(.id) \(.status) \(.conclusion)"')" || runs=
+            waiting=
+            while read -r run status conclusion; do
+              [ -n "$run" ] || continue
+              if [ "$status" != completed ]; then
+                waiting="$run"
+              elif [ "$conclusion" = success ] && prefix="$(packages_of "$run")"; then
+                echo "沿用 main 上的那一次：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run（下載包 $prefix-*）"
+                echo "run_id=$run" >> "$GITHUB_OUTPUT"
+                echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done <<< "$runs"
+            if [ -z "$waiting" ] || [ "$SECONDS" -ge "$deadline" ]; then
+              break
+            fi
+            if [ "$announced" != "$waiting" ]; then
+              echo "main 上同一個提交的那一次還在跑，等它：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$waiting"
+              announced="$waiting"
+            fi
+            sleep 60
+          done
+          echo "::notice::main 上沒有同一個提交建置成功、下載包還在的那一次，全部重新建置"
+
   # Windows 的下載包附的 ffmpeg.exe：在 Linux 上從官方的原始碼交叉編譯，只放 nbtv-gui 用得到的格式
   # （apps/desktop/ffmpeg/build-windows.sh、components.txt）。這兩個檔案沒有改的話直接用上一次建好的（快取）。
   # ffmpeg.exe 以 GPL 發佈：它的原始碼另外留一份 NBeeTv-<版本>-windows-ffmpeg-source，推版本標籤時和下載包一起放上 GitHub Releases。
   ffmpeg-windows:
     name: ffmpeg-windows-${{ matrix.arch }}
-    if: ${{ !inputs.reuse_run }}
+    needs: main-build
+    if: ${{ !cancelled() && !inputs.reuse_run && !needs.main-build.outputs.run_id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -131,7 +199,8 @@ jobs:
   # 它們設定時就不必各自再連外面的網站；那個檔沒有改的話直接用上一次抓好的（快取）。
   voice-sources:
     name: voice-sources
-    if: ${{ !inputs.reuse_run }}
+    needs: main-build
+    if: ${{ !cancelled() && !inputs.reuse_run && !needs.main-build.outputs.run_id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -197,14 +266,16 @@ jobs:
   #   NOTARY_APPLE_ID、NOTARY_TEAM_ID、NOTARY_PASSWORD   Apple ID、Team ID 與 App 專用密碼（不是帳號的密碼）
   # 沒有設定 MACOS_CERTIFICATE_P12 的話這兩個工作什麼都不做（別人的 fork 就是這樣），發佈的仍然是 ad-hoc 簽章的 app。
   # 簽章身分的名稱不會印在紀錄裡（紀錄是公開的）。
-  # 平常各自等自己的建置成功就立刻開跑；手動執行填了 reuse_run 時建置被略過，改拿那一次執行的產物。
+  # 平常各自等自己的建置成功就立刻開跑；手動執行填了 reuse_run、或推標籤時沿用 main 上的那一次（main-build）時，
+  # 建置被略過，改拿那一次執行的產物。
   sign-macos-arm64:
     name: sign-macos-arm64
     if: >-
       ${{ !cancelled()
-          && (needs.macos-arm64.result == 'success' || (needs.macos-arm64.result == 'skipped' && inputs.reuse_run))
+          && (needs.macos-arm64.result == 'success'
+              || (needs.macos-arm64.result == 'skipped' && (inputs.reuse_run || needs.main-build.outputs.run_id)))
           && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.sign)) }}
-    needs: macos-arm64
+    needs: [main-build, macos-arm64]
     runs-on: macos-26
     timeout-minutes: 60
     environment: release-signing
@@ -220,7 +291,7 @@ jobs:
         with:
           target: macos-arm64
           have_certificate: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
-          reuse_run: ${{ inputs.reuse_run }}
+          reuse_run: ${{ inputs.reuse_run || needs.main-build.outputs.run_id }}
           github_token: ${{ github.token }}
           certificate_p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           certificate_password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -235,9 +306,10 @@ jobs:
     name: sign-macos-x86_64
     if: >-
       ${{ !cancelled()
-          && (needs.macos-x86_64.result == 'success' || (needs.macos-x86_64.result == 'skipped' && inputs.reuse_run))
+          && (needs.macos-x86_64.result == 'success'
+              || (needs.macos-x86_64.result == 'skipped' && (inputs.reuse_run || needs.main-build.outputs.run_id)))
           && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.sign)) }}
-    needs: macos-x86_64
+    needs: [main-build, macos-x86_64]
     runs-on: macos-26
     timeout-minutes: 60
     environment: release-signing
@@ -253,7 +325,7 @@ jobs:
         with:
           target: macos-x86_64
           have_certificate: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
-          reuse_run: ${{ inputs.reuse_run }}
+          reuse_run: ${{ inputs.reuse_run || needs.main-build.outputs.run_id }}
           github_token: ${{ github.token }}
           certificate_p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           certificate_password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -516,22 +588,38 @@ jobs:
   # 推版本標籤時：等 Linux／Windows 與兩條 macOS 簽章公證線都完成，一次把六個平台的下載包、
   # Windows 的包裡那個 ffmpeg.exe 的原始碼，與一份 SHA-256 清單放上 GitHub Releases。
   # macOS 的 NBTV.app 用 sign-macos-arm64 與 sign-macos-x86_64 簽過、公證過的那兩份；任一工作失敗就不發佈。
+  # 沿用 main 上的那一次（main-build）時，下載包從那一次拿，這一次的建置工作都被略過。
   release:
     name: release
-    if: github.ref_type == 'tag'
-    needs: [build, macos-arm64, macos-x86_64, sign-macos-arm64, sign-macos-x86_64]
+    if: >-
+      ${{ !cancelled() && github.ref_type == 'tag'
+          && needs.sign-macos-arm64.result == 'success' && needs.sign-macos-x86_64.result == 'success'
+          && (needs.main-build.outputs.run_id
+              || (needs.build.result == 'success' && needs.macos-arm64.result == 'success' && needs.macos-x86_64.result == 'success')) }}
+    needs: [main-build, build, macos-arm64, macos-x86_64, sign-macos-arm64, sign-macos-x86_64]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read   # 沿用 main 上的那一次時，拿它的產物要這一項
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/download-artifact@v8
+        if: ${{ !needs.main-build.outputs.run_id }}
         with:
           path: dist
           pattern: NBeeTv-*
           merge-multiple: true
+
+      - uses: actions/download-artifact@v8
+        if: ${{ needs.main-build.outputs.run_id }}
+        with:
+          path: dist
+          pattern: NBeeTv-*
+          merge-multiple: true
+          run-id: ${{ needs.main-build.outputs.run_id }}
+          github-token: ${{ github.token }}
 
       - name: 檢查兩份 NBTV.app 的簽章狀態一致
         if: needs.sign-macos-arm64.outputs.signed != needs.sign-macos-x86_64.outputs.signed
@@ -561,6 +649,64 @@ jobs:
             echo "::error::應該有兩份簽過的 NBTV.app（x86_64 與 arm64），找到 $count 份"
             exit 1
           fi
+
+      # 沿用 main 上的那一次時，檔名與壓縮檔裡最上層的資料夾是提交的編號（NBeeTv-<提交>-<平台>）：改成版本號。
+      # 命令列工具的壓縮檔解開、資料夾改名、照原來的格式重新壓縮（.tar.gz 用 tar；Windows 的 .zip 和建置時一樣用 cmake -E tar），
+      # 前後的檔案清單要一樣，裡面的檔案不動。NBTV.app 的 zip 與 ffmpeg 的原始碼裡面沒有這個名稱，只改檔名。
+      - name: 改成版本號的名稱
+        if: ${{ needs.main-build.outputs.run_id }}
+        env:
+          OLD: ${{ needs.main-build.outputs.prefix }}
+        run: |
+          new="NBeeTv-${GITHUB_REF_NAME#v}"
+          dist="$PWD/dist"
+          work="$RUNNER_TEMP/repack"
+          # 壓縮檔裡的檔案清單（排好順序；資料夾的名稱換成新的）
+          list() {
+            case "$1" in
+              *.tar.gz) tar -tzf "$1" ;;
+              *) cmake -E tar tf "$1" ;;
+            esac | sed -e "s#^$OLD-#$new-#" | sort
+          }
+          count=0
+          for file in "$dist/$OLD"-*; do
+            [ -e "$file" ] || continue
+            rest="${file#"$dist/$OLD"-}"
+            case "$rest" in
+              *-app.zip|*.tar)
+                mv -v "$file" "$dist/$new-$rest" ;;
+              *.tar.gz|*.zip)
+                platform="${rest%.tar.gz}"
+                platform="${platform%.zip}"
+                rm -rf "$work"
+                mkdir -p "$work"
+                if [ "${rest%.tar.gz}" != "$rest" ]; then
+                  tar -xzf "$file" -C "$work"
+                  test -d "$work/$OLD-$platform"
+                  mv "$work/$OLD-$platform" "$work/$new-$platform"
+                  tar -czf "$dist/$new-$rest" -C "$work" "$new-$platform"
+                else
+                  (cd "$work" && cmake -E tar xf "$file")
+                  test -d "$work/$OLD-$platform"
+                  mv "$work/$OLD-$platform" "$work/$new-$platform"
+                  (cd "$work" && cmake -E tar cf "$dist/$new-$rest" --format=zip "$new-$platform")
+                fi
+                diff <(list "$file") <(list "$dist/$new-$rest")
+                rm -f "$file"
+                echo "$(basename "$file") → $new-$rest（重新壓縮，$(list "$dist/$new-$rest" | wc -l) 個項目）"
+                ;;
+              *)
+                echo "::error::不認得的檔案：$(basename "$file")"
+                exit 1 ;;
+            esac
+            count=$((count + 1))
+          done
+          # 六個平台的下載包、兩份 NBTV.app、ffmpeg 的原始碼
+          if [ "$count" -ne 9 ]; then
+            echo "::error::應該有 9 個檔案，找到 $count 個"
+            exit 1
+          fi
+          ls -l "$dist"
 
       - name: SHA-256 清單
         run: |
