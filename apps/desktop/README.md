@@ -456,7 +456,7 @@ UndefinedBehaviorSanitizer 的版本跑 `voice` 沒有任何報告；在 macOS �
   （每張的間隔比預期長）：這種版本算一幀要 1.1 秒（平常 0.04 秒），比一幀還久，跟不上即時，和程式對不對無關。
   整套 40 項沒有用這種版本重跑；也沒有做「把程式故意改壞、看檢查會不會失敗」的對照。
 
-解碼錄音檔、語音來源跟著發射來源（2026-12-02 加的，還沒有推上 GitHub，下面都是在開發的那台電腦上做的；Windows 與 MSVC 要等 CI）：
+解碼錄音檔、語音來源跟著發射來源（2026-12-02 加的，v0.6.0；下面都是推上 GitHub 之前在開發的那台電腦上做的，Windows 與 MSVC 交給 CI）：
 
 - 整套自我測試在 macOS（Clang）上：通過 47 項、失敗 0 項、略過 2 項（找得到權重檔時略過的 `ui-no-models`；`video-voice` 因為從建置目錄執行
   找不到測試影片而略過，另外從 repo 的根目錄跑過，通過）。之後只改了檔名裡的時刻與 `recordings-real` 那一項，相關的四項重跑都通過。
@@ -467,7 +467,7 @@ UndefinedBehaviorSanitizer 的版本跑 `voice` 沒有任何報告；在 macOS �
 - 版面：`--snapshot` 配 `NBTV_SNAPSHOT_RECORDING=1`，解到一半與解完的那一條在五種語言算過，看了繁體中文的一般大小與西班牙文的最小視窗；
   頻譜那一列放不下時只縮灰色的說明。
 
-拿掉短波「疊加 V1」「疊加 V2」（2026-12-02，還沒有推上 GitHub，在開發的那台電腦上做的；Windows 與 MSVC 要等 CI）：
+拿掉短波「疊加 V1」「疊加 V2」（2026-12-02，v0.6.0；下面都是推上 GitHub 之前在開發的那台電腦上做的，Windows 與 MSVC 交給 CI）：
 
 - 整套自我測試在 macOS（Clang）上、從 repo 的根目錄執行：通過 47 項、失敗 0 項、略過 2 項（找得到權重檔時略過的 `ui-no-models`；
   沒有給錄音的 `recordings-real`）。少掉的一項是跟著拿掉的 `overlay-voice-gain`。

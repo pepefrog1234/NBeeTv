@@ -4,7 +4,7 @@
 
 NBeeTV 让业余电台通过音频收发彩色图像，还能把语音和图像一起发送。在短波 SSB 上，可以每 0.67 秒更新一张小图，也可以用 10 秒逐步收齐一张 288×216 的照片。在 VHF／UHF FM 上，可以每约 1 秒传一张 192×144 的图像。摄像头、视频文件和图片序列都能作为图像来源。
 
-[下载桌面版和命令行工具](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.5.4 更新说明](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.5.4)
+[下载桌面版和命令行工具](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.6.0 更新说明](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.6.0)
 
 ![NBeeTV 的 macOS 接收界面，显示收到的图片、瀑布图和接收历史](docs/images/app-receiving.zh-Hans.png)
 
@@ -80,7 +80,7 @@ NBeeTV 让业余电台通过音频收发彩色图像，还能把语音和图像�
 下面使用 macOS／Linux 终端，在解压后的命令行工具目录执行。这些命令会下载项目的 96×72 测试图，以模式 14 发送三次，加入可复现的短波多径衰落，再将解出的 PPM 图像保存到 `received/`。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.5.4/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.6.0/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received
