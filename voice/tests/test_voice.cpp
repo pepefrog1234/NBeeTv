@@ -254,10 +254,60 @@ struct CodecFacts {
     std::vector<int> pauses; // 測「停一下再接回去」時停幾個單位
 };
 
-const CodecFacts kV2{NBTV_VOICE_RADE_V2, DuplexLayout::Standard, 160, 0.25, 0.6, {1, 3, 8}};
+const CodecFacts kV2{NBTV_VOICE_RADE_V2, DuplexLayout::Standard, 320, 0.25, 0.6, {1, 3, 8}};
 // V1 的一段是 120 ms、「結束」的標記 144 ms；接收端要連續看到四個數據幀的導頻才算同步（約 0.6 秒）。
 // 停太久（接近一秒）它會因為那一秒裡解出來的輔助位元錯太多而放棄，所以只停到三個單位（0.36 秒）
 const CodecFacts kV1{NBTV_VOICE_RADE_V1, DuplexLayout::Overlay, 960, 0.27, 1.0, {1, 2, 3}};
+
+// 在 8 kHz IQ 的第 4 秒插入空白，保持後面每一個符號原封不動。三個符號會顛倒
+// 一幀內兩個符號的奇偶位置，四個則不會。兩者即使解錯仍可能保持同步並送出語音。
+void test_v2_gap_recovery(nbtv_voice_rx* rx, const std::vector<float>& iq) {
+    constexpr int symbols_per_second = 50;
+    constexpr int iq_per_symbol = NBTV_VOICE_SIGNAL_RATE / symbols_per_second;
+    constexpr int pcm_per_symbol = NBTV_VOICE_SPEECH_RATE / symbols_per_second;
+    constexpr int gap_at = 4 * symbols_per_second;
+    constexpr int compare_at = gap_at + 2 * symbols_per_second;
+    constexpr int compare_symbols = 2 * symbols_per_second;
+    const int required_iq = (compare_at + compare_symbols) * iq_per_symbol;
+    CHECK(iq.size() >= 2u * required_iq);
+    if (iq.size() < 2u * required_iq) return;
+
+    // 把每批解出的 PCM 排在交付時的 RF 取樣時間上。沒有輸出的時段也佔著原位，
+    // 因此解錯、多送或漏送的一幀都不會把後面的語音提早到前面的比較區間。
+    auto levels = [&](const std::vector<float>& input) {
+        nbtv_voice_rx_reset(rx);
+        std::vector<float> timeline((input.size() / (2 * iq_per_symbol)) * pcm_per_symbol);
+        for (std::size_t pos = 0; pos + 2 * iq_per_symbol <= input.size(); pos += 2 * iq_per_symbol) {
+            nbtv_voice_rx_push(rx, input.data() + pos, iq_per_symbol);
+            const int count = nbtv_voice_rx_available(rx);
+            if (count == 0) continue;
+            const std::size_t end = (pos / (2 * iq_per_symbol) + 1) * pcm_per_symbol;
+            if (static_cast<std::size_t>(count) > end) {
+                CHECK(static_cast<std::size_t>(count) <= end);
+                return std::vector<double>{};
+            }
+            nbtv_voice_rx_read(rx, timeline.data() + end - count, count);
+        }
+        return loudness(timeline);
+    };
+
+    const auto clean = levels(iq);
+    if (clean.empty()) return;
+    for (int gap_symbols : {3, 4}) {
+        auto paused = iq;
+        paused.insert(paused.begin() + 2 * gap_at * iq_per_symbol, 2 * gap_symbols * iq_per_symbol, 0.0f);
+        const auto recovered = levels(paused);
+        if (recovered.empty()) return;
+        double error_db = 0.0;
+        for (int i = compare_at; i < compare_at + compare_symbols; ++i) {
+            error_db += std::abs(clean[i] - recovered[i + gap_symbols]);
+        }
+        error_db /= compare_symbols;
+        std::printf("  RADE V2：插入 %d 個符號的空白，恢復後第 2–4 秒的語音音量相對乾淨解碼平均差 %.2f dB\n",
+                    gap_symbols, error_db);
+        CHECK(error_db < 4.0);
+    }
+}
 
 void test_codec(const CodecFacts& facts) {
     const std::vector<float> speech = sample_speech();
@@ -313,16 +363,17 @@ void test_codec(const CodecFacts& facts) {
     CHECK(decode(rx, padded, 1).speech == direct.speech);
     nbtv_voice_rx_reset(rx);
     CHECK(decode(rx, padded, 3331).speech == direct.speech);
+    if (facts.codec == NBTV_VOICE_RADE_V2) test_v2_gap_recovery(rx, iq);
 
-    // 訊號送到一半停一下再接著送（電腦一時忙不過來）：停的長度是那個單位（V2 一個符號、V1 一個數據幀）的整數倍的話，
+    // 訊號送到一半停一下再接著送（電腦一時忙不過來）：停的長度是數據幀的整數倍的話，
     // 接收端不必重新同步——就算停在結尾前不到半秒，「結束」的標記也收得到。外殼的音訊輸出靠的就是這一點：
     // 語音的佇列空掉之後，等到停的長度是它的整數倍才接回去（nbtv_voice_gap_samples 的說明）。
-    const int symbol = nbtv_voice_gap_samples(facts.codec);
-    CHECK(symbol > 0);
-    for (int symbols : facts.pauses) {
+    const int frame_samples = nbtv_voice_gap_samples(facts.codec);
+    CHECK(frame_samples > 0);
+    for (int frames : facts.pauses) {
         std::vector<float> paused = iq;
         const std::size_t at = 2 * (iq.size() / 2 - static_cast<std::size_t>(0.3 * NBTV_VOICE_SIGNAL_RATE));
-        paused.insert(paused.begin() + static_cast<std::ptrdiff_t>(at), 2 * static_cast<std::size_t>(symbols * symbol), 0.0f);
+        paused.insert(paused.begin() + static_cast<std::ptrdiff_t>(at), 2 * static_cast<std::size_t>(frames * frame_samples), 0.0f);
         paused.resize(paused.size() + 2 * NBTV_VOICE_SIGNAL_RATE, 0.0f);
         nbtv_voice_rx_reset(rx);
         const Decoded got = decode(rx, paused, 160);
@@ -331,15 +382,14 @@ void test_codec(const CodecFacts& facts) {
         CHECK(static_cast<double>(got.speech.size()) / NBTV_VOICE_SPEECH_RATE > seconds - facts.sync_seconds);
     }
     {
-        // 反過來，停的長度不是整數倍（半個單位）：接收端要重新同步，停在結尾前一秒半的話「結束」的標記多半就收不到了。
-        // 這是外殼要湊整數倍的理由。只印出來看，不檢查：重新同步要多久是編解碼器自己的事
+        // 半個數據幀會改變幀邊界。在結尾前 1.5 秒插入，記下接收端是否來得及收到結束標記。
         std::vector<float> paused = iq;
         const std::size_t at = 2 * (iq.size() / 2 - static_cast<std::size_t>(1.5 * NBTV_VOICE_SIGNAL_RATE));
-        paused.insert(paused.begin() + static_cast<std::ptrdiff_t>(at), 2 * static_cast<std::size_t>(symbol / 2), 0.0f);
+        paused.insert(paused.begin() + static_cast<std::ptrdiff_t>(at), 2 * static_cast<std::size_t>(frame_samples / 2), 0.0f);
         paused.resize(paused.size() + 2 * NBTV_VOICE_SIGNAL_RATE, 0.0f);
         nbtv_voice_rx_reset(rx);
         std::printf("  %s：在結尾前 1.5 秒停半個單位（%d 個取樣，不是整數倍）：「結束」的標記收到 %d 次（停整數倍時 1 次）\n", name.c_str(),
-                    symbol / 2, decode(rx, paused, 160).last.overs_ended);
+                    frame_samples / 2, decode(rx, paused, 160).last.overs_ended);
     }
 
     // 只有雜訊：不同步，也沒有語音出來
@@ -376,14 +426,14 @@ void test_codec(const CodecFacts& facts) {
             CHECK(shared.snr_db > 10.0);
             CHECK(shared_match > 0.8);
             CHECK_EQ(shared.last.overs_ended, 1);
-            // 合成之後才停一下也一樣（外殼就是在這裡停的；這時候一個符號是 48 kHz 的 960 個取樣）：
-            // 在語音結束前 0.3 秒停三個符號，「結束」的標記照樣收到
+            // 合成之後才停一下也一樣（外殼就是在這裡停的；這時候一個 V2 數據幀是 48 kHz 的 1920 個取樣）：
+            // 在語音結束前 0.3 秒停三個數據幀，「結束」的標記照樣收到
             {
                 const std::size_t ratio = static_cast<std::size_t>(kDuplexRate / NBTV_VOICE_SIGNAL_RATE);
                 const std::size_t voice_end = voice.size() * ratio;
                 std::vector<float> paused_air = air;
                 paused_air.insert(paused_air.begin() + static_cast<std::ptrdiff_t>(voice_end - static_cast<std::size_t>(0.3 * kDuplexRate)),
-                                  3 * static_cast<std::size_t>(symbol) * ratio, 0.0f);
+                                  3 * static_cast<std::size_t>(frame_samples) * ratio, 0.0f);
                 DuplexRx split(layout);
                 split.push(paused_air);
                 std::vector<cf> paused_voice(split.available_voice());

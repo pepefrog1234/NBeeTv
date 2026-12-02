@@ -65,7 +65,7 @@ enum VoiceLayout: String, CaseIterable {
     /// 要放得下墊著的那些、最後不滿一段補滿的、和標記本身（RADE V2 是 120 毫秒）
     var endSeconds: Double { 0.45 }
     /// 語音的佇列中途空掉之後，輸出要等到停的長度是這麼多個取樣（48 kHz）的整數倍才接回去，對方的接收端才不必重新同步
-    /// （見 AudioOutput.voiceGapStep）。RADE V2 是一個符號（960 個，20 毫秒）
+    /// （見 AudioOutput.voiceGapStep）。RADE V2 是一個數據幀（1920 個，40 毫秒）
     var gapSamples: Int { Int(nbtv_voice_gap_samples(codec)) * NBTV.sampleRate / Int(NBTV_VOICE_SIGNAL_RATE) }
 }
 

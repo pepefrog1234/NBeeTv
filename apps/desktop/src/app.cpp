@@ -2350,7 +2350,7 @@ void App::tx_tick() {
                 video_.set_audio_sink({});
                 engine_->voice_path.finish();
             }
-            // 語音可能比畫面晚播（包括對齊符號的等待）。結束標記及保護靜音實際送完才放開 PTT。
+            // 語音可能比畫面晚播（包括對齊語音數據幀的等待）。結束標記及保護靜音實際送完才放開 PTT。
             if (position >= tx_end_ && (!tx_voice_active_ || engine_->output.voice_queued_samples() == 0)) finish_transmit();
         }
     }

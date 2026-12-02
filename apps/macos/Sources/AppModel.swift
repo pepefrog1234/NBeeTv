@@ -2069,7 +2069,7 @@ final class AppModel: ObservableObject {
                 if txVoiceActive, !txVoiceFinished, let layout = txVoiceLayout, Double(txEnd - position) / Double(NBTV.sampleRate) < layout.endSeconds {
                     txVoiceFinished = true
                     voicePath.finish()
-                    // 語音剩下的（最後一小段語音與「結束」的標記，加上中途停過時對齊符號格所需的等待）
+                    // 語音剩下的（最後一小段語音與「結束」的標記，加上中途停過時對齊語音數據幀所需的等待）
                     // 這時候都排進語音的佇列了，要在放開 PTT 之前播完。
                     let voiceLeft = engine.output.voiceQueuedSamples + max(layout.gapSamples, NBTV.sampleRate / 50)
                     let left = Int(txEnd - engine.output.playedSamples)

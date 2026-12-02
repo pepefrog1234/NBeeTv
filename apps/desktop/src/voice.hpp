@@ -48,7 +48,7 @@ double slow_factor(VoiceLayout layout);
 /// 放慢最多的那一種是幾倍（輸出佇列照它配置）
 double slowest_factor(const ModeInfo& mode);
 /// 語音的佇列中途空掉之後，輸出要等到停的長度是這麼多個取樣（48 kHz）的整數倍才接回去，對方的接收端才不必重新同步
-/// （見 AudioOutput::voice_gap_step）。RADE V2 是一個符號（960 個，20 毫秒）；沒有編解碼器時是 0。
+/// （見 AudioOutput::voice_gap_step）。RADE V2 是一個數據幀（1920 個，40 毫秒）；沒有編解碼器時是 0。
 int gap_samples(VoiceLayout layout);
 /// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段）
 inline constexpr double kStartSeconds = 0.12;

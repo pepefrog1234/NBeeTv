@@ -4,7 +4,7 @@
 
 NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的音訊收發彩色畫面，也能同時講話。短波 SSB 上最快每 0.67 秒一張畫面，VHF／UHF FM 上約每秒一張 192×144；想要清楚的照片，也能用 10 秒漸進收齊一張 288×216。macOS、Windows、Linux 都有圖形介面。
 
-[下載最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.6.0 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.6.0)
+[下載最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.6.1 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.6.1)
 
 ![NBeeTV 的 macOS 接收畫面：收到的圖片、訊號資訊、最近收到與音訊瀑布圖](docs/images/app-receiving.zh-Hant.png)
 
@@ -102,7 +102,7 @@ NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的
 在解壓縮後的命令列工具資料夾執行（以下是 macOS／Linux 的終端機）。這幾行會下載專案的 96×72 測試圖，用模式 14 送三張，加上可重現的短波多徑衰落，再把解出的 PPM 圖片存進 `received/`。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.6.0/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.6.1/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

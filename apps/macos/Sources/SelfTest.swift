@@ -3983,7 +3983,7 @@ enum SelfTest {
             let expectedSingleSamples = Int((singleSeconds * rate).rounded())
             let compatible = Modes.all.allSatisfy { layout.supports($0) == !$0.fm }
             if !model.voiceWithTransmit || !compatible || VoiceLayout.stored("overlay") != .hfSplitV2
-                || layout.codec != NBTV_VOICE_RADE_V2 || layout.gapSamples != 960
+                || layout.codec != NBTV_VOICE_RADE_V2 || layout.gapSamples != 1920
                 || layout.startSeconds != VoiceLayout.standard.startSeconds || layout.endSeconds != VoiceLayout.standard.endSeconds {
                 problems.append("短波 V2 的模式、語音時序或舊版設定對應有誤")
             }
@@ -4152,16 +4152,16 @@ enum SelfTest {
         details.append(String(format: "和語音一起送 %d 張都收到（每張 %.2f 秒），平常的接收機收不到；語音解出 %.1f 秒、訊雜比 %.0f dB、「結束」標記 %d 次；"
                                   + "功率：語音那一段 %.0f%%、畫面那一段 %.0f%%",
                               shared.count, perFrame, heardSeconds, voiceStatus.snrDb, voiceStatus.oversEnded, voiceShare * 100, pictureShare * 100))
-        // 這一段訊號在語音結束之前停三個符號再接著送：對方不必重新同步，「結束」的標記照樣收到。
-        // （輸出在語音的佇列空掉之後，就是等到停的長度是符號的整數倍才接回去——見下面的第 7 步。）
-        let symbol = VoiceLayout.standard.gapSamples
-        if symbol <= 0 {
-            problems.append("語音的符號長度是 \(symbol)")
+        // 這一段訊號在語音結束之前停三個數據幀再接著送：對方不必重新同步，「結束」的標記照樣收到。
+        // （輸出在語音的佇列空掉之後，就是等到停的長度是數據幀的整數倍才接回去——見下面的第 7 步。）
+        let frameSamples = VoiceLayout.standard.gapSamples
+        if frameSamples <= 0 {
+            problems.append("語音的數據幀長度是 \(frameSamples)")
         } else {
             let at = max(0, together.count - Int((0.5 + VoiceLayout.standard.endSeconds + 0.25) * rate))
-            let paused = Array(together[..<at]) + [Float](repeating: 0, count: 3 * symbol) + Array(together[at...])
+            let paused = Array(together[..<at]) + [Float](repeating: 0, count: 3 * frameSamples) + Array(together[at...])
             let ends = listen(paused)?.oversEnded ?? 0
-            if ends != 1 { problems.append("訊號在結尾前停三個符號（\(3 * symbol) 個取樣）：語音的結尾收到 \(ends) 次「結束」的標記，應該是 1 次") }
+            if ends != 1 { problems.append("訊號在結尾前停三個數據幀（\(3 * frameSamples) 個取樣）：語音的結尾收到 \(ends) 次「結束」的標記，應該是 1 次") }
         }
 
         // 2. 把這一段當成收到的交給 app：畫面進「最近收到」、知道收到了語音、喇叭有聲音
@@ -4190,7 +4190,7 @@ enum SelfTest {
         if Demo.power(played) < 1e-7 { problems.append("交給 app 接收：喇叭沒有聲音") }
         details.append(String(format: "app 接收：%d 張進了「最近收到」、右側欄顯示收到語音（訊雜比 %.0f dB）、喇叭有聲音", received, voiceSnr ?? 0))
 
-        // 3. 發射中語音來不及：送出去的語音會停一下再接著送。停的長度是符號的整數倍，
+        // 3. 發射中語音來不及：送出去的語音會停一下再接著送。停的長度是數據幀的整數倍，
         //    對方不必重新同步；語音比平常晚了，「結束」的標記還是要送完才放開 PTT（app 會多補一點靜音等它）
         let choppy = transmit("語音來不及", frames: 3, interruptVoice: true) + Demo.silence(seconds: 0.5)
         let gaps = model.debugVoiceGaps
@@ -4233,12 +4233,12 @@ enum SelfTest {
             details.append("模式 \(hf.id) 不是 FM 用的：開關開著也照平常的送，\(otherFrames.count) 張")
         }
 
-        // 7. 輸出的語音佇列中途空掉：下一段語音接回去的時候，停的長度是那個單位（RADE V2 的一個符號）的整數倍
+        // 7. 輸出的語音佇列中途空掉：下一段語音接回去的時候，停的長度是那個單位（RADE V2 的一個數據幀）的整數倍
         //    （直接看輸出，不經過整個發射流程）
         for layout in [VoiceLayout.standard] {
-            let symbol = layout.gapSamples
-            guard symbol > 0 else {
-                problems.append("語音中途停的單位是 \(symbol)（\(layout.rawValue)）")
+            let frameSamples = layout.gapSamples
+            guard frameSamples > 0 else {
+                problems.append("語音中途停的單位是 \(frameSamples)（\(layout.rawValue)）")
                 continue
             }
             let output = AudioOutput(queueSeconds: 8)
@@ -4247,7 +4247,7 @@ enum SelfTest {
             output.simulatedSink = { played.append($0) }
             output.gain = 1
             output.voiceStartLevel = Int(layout.startSeconds * rate)
-            output.voiceGapStep = symbol
+            output.voiceGapStep = frameSamples
             if (try? output.start(deviceID: 0)) != nil {
                 let piece = Int(0.3 * rate)
                 /// 等語音的佇列播完（最多等五秒），再多等一下
@@ -4265,8 +4265,8 @@ enum SelfTest {
                 let trace = played.take()
                 if let last = trace.lastIndex(where: { $0 > 0.25 }), let next = trace.firstIndex(where: { $0 < -0.25 }), next > last {
                     let gap = next - last - 1
-                    if gap <= 0 || gap % symbol != 0 { problems.append("語音的佇列空掉之後，停了 \(gap) 個取樣才接回去，不是那個單位（\(symbol)）的整數倍") }
-                    details.append("語音的佇列空掉之後停了 \(gap) 個取樣（\(gap / symbol) 個單位，每個 \(symbol)）才接回去")
+                    if gap <= 0 || gap % frameSamples != 0 { problems.append("語音的佇列空掉之後，停了 \(gap) 個取樣才接回去，不是那個單位（\(frameSamples)）的整數倍") }
+                    details.append("語音的佇列空掉之後停了 \(gap) 個取樣（\(gap / frameSamples) 個單位，每個 \(frameSamples)）才接回去")
                 } else {
                     problems.append("語音的佇列空掉之後：兩段語音沒有都播出來")
                 }

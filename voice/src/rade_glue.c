@@ -16,7 +16,7 @@
 #include <string.h>
 
 #include "rade_api.h"
-#include "rade_v2_ofdm.h" /* 符號的長度（rade_c 對外的 rade_api.h 沒有給） */
+#include "rade_v2_ofdm.h" /* 數據幀的長度 */
 
 #include "arch.h"
 #include "cpu_support.h"
@@ -31,7 +31,7 @@
 #endif
 
 int nbtv_rade_gap_samples(int version) {
-    if (version == NBTV_RADE_V2) return RADE_V2_SYM_LEN;
+    if (version == NBTV_RADE_V2) return RADE_V2_NMF;
     if (version == NBTV_RADE_V1) return RADE_NMF;
     return 0;
 }
@@ -152,6 +152,9 @@ struct nbtv_rade_rx {
     int max_need;
     int max_frames; /* 一次最多解出幾個語音幀 */
     int warm;       /* 暖機已經收了幾幀；滿 WARMUP_FRAMES 之後才合成 */
+    int sync_window_symbols;  /* V2 最近這個視窗內，已經走過幾個 OFDM 符號 */
+    float sync_start_even, sync_start_odd;
+    int sync_candidate;  /* 上個視窗支持改用哪組：+1 奇、−1 偶、0 維持原判 */
     float warmup[WARMUP_FRAMES * NB_FEATURES];
     float *features;
     float *end_data; /* 「結束」的標記帶的資料：V1 的接收端一定會寫（這裡不用它的內容），V2 沒有 */
@@ -197,6 +200,9 @@ void nbtv_rade_rx_reset(nbtv_rade_rx *rx) {
     }
     fargan_init(&rx->synth);
     rx->warm = 0;
+    rx->sync_window_symbols = 0;
+    rx->sync_start_even = rx->sync_start_odd = 0.0f;
+    rx->sync_candidate = 0;
 }
 
 int nbtv_rade_rx_need(nbtv_rade_rx *rx) { return rade_nin(rx->rade); }
@@ -205,6 +211,43 @@ int nbtv_rade_rx_max_need(const nbtv_rade_rx *rx) { return rx != NULL ? rx->max_
 
 int nbtv_rade_rx_max_speech(const nbtv_rade_rx *rx) { return rx != NULL ? rx->max_frames * LPCNET_FRAME_SIZE : 0; }
 
+/*
+ * 一個 V2 資料幀佔兩個 OFDM 符號。若通道少了或多了奇數個符號，時脈仍可鎖定，
+ * 舊的奇偶分數卻會讓解碼器持續錯組。沿用 rade_c 的 FrameSyncNet，不必依賴輔助位的內容。
+ */
+static void check_v2_frame_alignment(nbtv_rade_rx *rx, int was_synced) {
+    rade_rx_v2_state *state = &rx->rade->rx_v2;
+    enum { window_frames = 16 };
+    int candidate = 0;
+    if (was_synced && state->state == RADE_RX_V2_SYNC) {
+        if (++rx->sync_window_symbols < 2 * window_frames) return;
+
+        /* 釘選版本的 update_frame_sync_decode 每 40 ms 對兩個分數各做一次
+         * score = 0.999 * score + 0.001 * metric。扣掉視窗開始時分數的剩餘權重，
+         * 即可直接比較最近 640 ms 的兩組證據，不需第二個解碼器。 */
+        const float retained = powf(0.999f, window_frames);
+        const float even = state->frame_sync_even - retained * rx->sync_start_even;
+        const float odd = state->frame_sync_odd - retained * rx->sync_start_odd;
+        const float margin = odd - even;
+        const float tracked_margin = state->frame_sync_odd - state->frame_sync_even;
+        /* 雜訊可能讓一個視窗誤判。連續兩個互不重疊的視窗都以超過 0.5 的平均分差
+         * 支持同一個新邊界，才丟棄舊分數；保留數據機的時脈、頻偏及語音解碼狀態。 */
+        if (fabsf(margin) > 0.5f * (1.0f - retained) && margin * tracked_margin < 0.0f)
+            candidate = margin > 0.0f ? 1 : -1;
+        if (candidate != 0 && candidate == rx->sync_candidate) {
+            state->frame_sync_even = even;
+            state->frame_sync_odd = odd;
+            candidate = 0;
+        }
+    }
+
+    /* 未同步、剛重鎖、收到結束標記，或剛走完一個視窗：下一個視窗從這裡開始。 */
+    rx->sync_window_symbols = 0;
+    rx->sync_candidate = candidate;
+    rx->sync_start_even = state->frame_sync_even;
+    rx->sync_start_odd = state->frame_sync_odd;
+}
+
 int nbtv_rade_rx_push(nbtv_rade_rx *rx, const float *iq, float *speech, int *ended) {
     const int need = rade_nin(rx->rade);
     for (int i = 0; i < need; i++) {
@@ -212,7 +255,10 @@ int nbtv_rade_rx_push(nbtv_rade_rx *rx, const float *iq, float *speech, int *end
         rx->signal[i].imag = iq[2 * i + 1];
     }
     int has_end = 0;
+    const int v2 = is_v2(rx->rade);
+    const int was_synced = v2 && rx->rade->rx_v2.state == RADE_RX_V2_SYNC;
     const int values = rade_rx(rx->rade, rx->features, &has_end, rx->end_data, rx->signal);
+    if (v2) check_v2_frame_alignment(rx, was_synced);
     if (ended != NULL && has_end) *ended = 1;
     int written = 0;
     for (int frame = 0; frame < values / FEATURE_SIZE; frame++) {

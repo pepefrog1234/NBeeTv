@@ -3903,16 +3903,16 @@ void test_voice(Check& c) {
     c.info("和語音一起送 " + std::to_string(sent) + " 張都收到（每張 " + number(per_frame) + " 秒），平常的接收機收不到；語音解出 " + number(heard_seconds, 1) + " 秒、訊雜比 " +
            number(voice_snr, 0) + " dB、「結束」標記 " + std::to_string(overs) + " 次；功率：語音那一段 " + number(voice_share * 100, 0) + "%、畫面那一段 " +
            number(picture_share * 100, 0) + "%");
-    // 這一段訊號在語音結束之前停三個符號再接著送：對方不必重新同步，「結束」的標記照樣收到。
-    // （輸出在語音的佇列空掉之後，就是等到停的長度是符號的整數倍才接回去——見下面的第 7 步。）
-    const int symbol = voice::gap_samples(VoiceLayout::standard);
-    c.expect(symbol > 0, "語音的符號長度是 " + std::to_string(symbol));
-    if (symbol > 0) {
+    // 這一段訊號在語音結束之前停三個數據幀再接著送：對方不必重新同步，「結束」的標記照樣收到。
+    // （輸出在語音的佇列空掉之後，就是等到停的長度是數據幀的整數倍才接回去——見下面的第 7 步。）
+    const int frame_samples = voice::gap_samples(VoiceLayout::standard);
+    c.expect(frame_samples > 0, "語音的數據幀長度是 " + std::to_string(frame_samples));
+    if (frame_samples > 0) {
         std::vector<float> paused = together;
         const std::size_t back = static_cast<std::size_t>((0.5 + voice::kEndSeconds + 0.25) * kSampleRate);
-        paused.insert(paused.begin() + static_cast<std::ptrdiff_t>(paused.size() > back ? paused.size() - back : 0), static_cast<std::size_t>(3 * symbol), 0.0f);
+        paused.insert(paused.begin() + static_cast<std::ptrdiff_t>(paused.size() > back ? paused.size() - back : 0), static_cast<std::size_t>(3 * frame_samples), 0.0f);
         const int ends = listen(paused).overs;
-        c.expect(ends == 1, "訊號在結尾前停三個符號（" + std::to_string(3 * symbol) + " 個取樣）：語音的結尾收到 " + std::to_string(ends) + " 次「結束」的標記，應該是 1 次");
+        c.expect(ends == 1, "訊號在結尾前停三個數據幀（" + std::to_string(3 * frame_samples) + " 個取樣）：語音的結尾收到 " + std::to_string(ends) + " 次「結束」的標記，應該是 1 次");
     }
 
     // 2. 把這一段當成收到的交給 app：畫面進「最近收到」、知道收到了語音、喇叭有聲音
@@ -3946,7 +3946,7 @@ void test_voice(Check& c) {
     rig.app->debug_stop_receiving();
     c.info("app 接收：" + std::to_string(received) + " 張進了「最近收到」、知道收到了語音、喇叭有聲音");
 
-    // 3. 發射中語音一陣一陣地來不及（電腦一時忙不過來）：送出去的語音會停一下再接著送。停的長度是符號的整數倍，
+    // 3. 發射中語音一陣一陣地來不及（電腦一時忙不過來）：送出去的語音會停一下再接著送。停的長度是數據幀的整數倍，
     //    對方不必重新同步；語音比平常晚了，仍要等「結束」標記播完才放開 PTT。
     {
         const std::vector<float> choppy = padded(transmit(3, true));
@@ -3985,12 +3985,12 @@ void test_voice(Check& c) {
         c.info("模式 12 不是 FM 用的：開關開著也照平常的送");
     }
 
-    // 7. 輸出的語音佇列中途空掉：下一段語音接回去的時候，停的長度是那個單位（RADE V2 的一個符號）的整數倍
+    // 7. 輸出的語音佇列中途空掉：下一段語音接回去的時候，停的長度是那個單位（RADE V2 的一個數據幀）的整數倍
     //    （直接看輸出，不經過整個發射流程）
     for (const VoiceLayout gap_layout : {VoiceLayout::standard}) {
-        const int symbol = voice::gap_samples(gap_layout);
-        c.expect(symbol > 0, "語音中途停的單位是 " + std::to_string(symbol));
-        if (symbol <= 0) continue;
+        const int frame_samples = voice::gap_samples(gap_layout);
+        c.expect(frame_samples > 0, "語音中途停的單位是 " + std::to_string(frame_samples));
+        if (frame_samples <= 0) continue;
         AudioOutput output(8);
         const std::shared_ptr<Sink> trace = std::make_shared<Sink>();
         output.simulated = true;
@@ -3999,7 +3999,7 @@ void test_voice(Check& c) {
             trace->samples.insert(trace->samples.end(), block.begin(), block.end());
         };
         output.voice_start_level = static_cast<std::size_t>(voice::kStartSeconds * kSampleRate);
-        output.voice_gap_step = static_cast<std::size_t>(symbol);
+        output.voice_gap_step = static_cast<std::size_t>(frame_samples);
         std::string error;
         if (output.start(0, &error)) {
             const std::vector<float> picture_half(static_cast<std::size_t>(6 * kSampleRate), 0.0f);   // 畫面那一半：內容不重要
@@ -4024,8 +4024,8 @@ void test_voice(Check& c) {
             }
             if (last >= 0 && next > last) {
                 const std::ptrdiff_t gap = next - last - 1;
-                c.expect(gap > 0 && gap % symbol == 0, "語音的佇列空掉之後，停了 " + std::to_string(gap) + " 個取樣才接回去，不是那個單位（" + std::to_string(symbol) + "）的整數倍");
-                c.info("語音的佇列空掉之後停了 " + std::to_string(gap) + " 個取樣（" + std::to_string(gap / symbol) + " 個單位，每個 " + std::to_string(symbol) + "）才接回去");
+                c.expect(gap > 0 && gap % frame_samples == 0, "語音的佇列空掉之後，停了 " + std::to_string(gap) + " 個取樣才接回去，不是那個單位（" + std::to_string(frame_samples) + "）的整數倍");
+                c.info("語音的佇列空掉之後停了 " + std::to_string(gap) + " 個取樣（" + std::to_string(gap / frame_samples) + " 個單位，每個 " + std::to_string(frame_samples) + "）才接回去");
             } else {
                 c.expect(false, "語音的佇列空掉之後：兩段語音沒有都播出來");
             }
@@ -4047,7 +4047,7 @@ void test_voice(Check& c) {
         rig.app->settings.set_picture_groups(id, true, groups);
         rig.set_still(picture_or_gray("rocket", hf->picture));
         c.expect(rig.app->voice_with_transmit() && !voice::supports(mode, layout), label + " 應支援短波發射");
-        c.expect(voice::gap_samples(layout) == 960, label + " 應使用 V2 時序");
+        c.expect(voice::gap_samples(layout) == 1920, label + " 應使用 V2 時序");
         const auto audio = padded(transmit(1));
         const int sent_hq = rig.app->tx_frames_sent;
         const double seconds = (static_cast<double>(audio.size()) / kSampleRate - 0.5 - App::kPttLeadSeconds - voice::kEndSeconds) / std::max(1, sent_hq);
