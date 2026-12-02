@@ -1282,18 +1282,13 @@ void UI::draw_side_panel(const Rect& rect) {
             voice_note = app_.voice_rx_snr_db ? LF("收到語音 · 訊雜比 %@", {App::snr_text(*app_.voice_rx_snr_db)}) : L("收到語音");
         } else if (!voice::supports(chosen, settings.voice_layout)) {
             if (settings.voice_layout == VoiceLayout::hf_split_v2) voice_note = L("短波分頻 V2 僅適用於模式 8–14，這次只送畫面");
-            else if (chosen && !chosen->fm()) voice_note = L("此模式請選短波分頻 V2 或疊加版面");
+            else if (chosen && !chosen->fm()) voice_note = L("此模式請選短波分頻 V2");
             else voice_note = L("FM 請選標準或窄版面");
         } else if (const auto problem = app_.video_voice_problem()) {
             voice_note = *problem;
         } else if (settings.voice_layout == VoiceLayout::hf_split_v2) {
             const auto seconds = chosen->seconds_text(groups, slow);
             voice_note = LF("語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。兩端請選短波分頻 V2。", {seconds});
-        } else if (voice::is_overlay(settings.voice_layout)) {
-            const auto seconds = LF("%.2f 秒", {chosen->picture_seconds(settings.hq_groups)});
-            voice_note = settings.voice_layout == VoiceLayout::overlay_v2
-                ? LF("實驗波形，每張 %@。收發兩端請選疊加 V2。", {seconds})
-                : LF("語音與畫面同頻，每張 %@。收發兩端請選相同的 RADE 版本。", {seconds});
         } else {
             const double slow = voice::slow_factor(settings.voice_layout);
             char factor[16];
@@ -1589,7 +1584,7 @@ void UI::draw_side_panel(const Rect& rect) {
         ImGui::EndDisabled();
         tooltip(L("發射時將所選語音來源與畫面一起送。接收時播放對方的語音。"));
         if (popup_button("##voicelayout", layout_rect, voice::layout_title(settings.voice_layout), !busy && settings.voice_enabled)) ImGui::OpenPopup("##voicelayoutmenu");
-        tooltip(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送。短波疊加 V1、V2 以原速傳送畫面。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"));
+        tooltip(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"));
         ImGui::SetNextWindowPos(ImVec2(layout_rect.x, layout_rect.bottom() + S(4)));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(6), S(6)));
         ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, S(8));

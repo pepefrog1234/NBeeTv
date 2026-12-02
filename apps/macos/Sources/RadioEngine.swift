@@ -77,7 +77,6 @@ final class RadioEngine {
     private var pending = RxUpdate()          // 還沒交給介面的更新
     private var lastDelivery: UInt64 = 0      // 上次交給介面的時間（DispatchTime 的奈秒）
     // 「同時送語音」開著時（voiceLayout 不是 nil）：另一個接收機收合成訊號裡的畫面，語音那一路解出來排到喇叭。
-    // 疊加的版面用不到另一個接收機：畫面沒有動過，上面那個平常的接收機就收到了
     private lazy var duplexReceiver = RadioEngine.makeReceiver()
     private var voiceReceiver: VoiceReceiver?
     private var voiceReceiverLayout: VoiceLayout?   // voiceReceiver 是照哪一種版面建立的
@@ -136,10 +135,8 @@ final class RadioEngine {
         inputSession = UUID()
         speechArchive = layout == nil ? nil : ReceivedSpeechArchive(keepAll: keepAllSpeech)
         guard let layout else { return }
-        if !layout.isOverlay {
-            duplexReceiver.setReceiveFamily(layout.receiveFamily)
-            duplexReceiver.setDuplex(layout)
-        }
+        duplexReceiver.setReceiveFamily(layout.receiveFamily)
+        duplexReceiver.setDuplex(layout)
         if voiceReceiverLayout == layout, let voiceReceiver {
             voiceReceiver.reset()
         } else {
@@ -243,8 +240,8 @@ final class RadioEngine {
         coreQueue.sync {
             guard receiving, recordingMode, activeGeneration == generation else { return }
             receiver.finish()
-            while let frame = receiver.pollFrame() { record(frame, withSpeech: voiceLayout?.isOverlay == true) }
-            if let layout = voiceLayout, !layout.isOverlay {
+            while let frame = receiver.pollFrame() { record(frame, withSpeech: false) }
+            if let layout = voiceLayout {
                 duplexReceiver.finish()
                 while var frame = duplexReceiver.pollFrame() {
                     frame.airtimeFactor = layout.slowFactor
@@ -275,18 +272,15 @@ final class RadioEngine {
 
     /// 「同時送語音」開著時：同一段音訊也交給收合成訊號的那個接收機，語音那一路解出來排到喇叭。
     private func processVoice(_ samples: [Float], layout: VoiceLayout, plainDecoded: Bool) {
-        var duplexStatus = nbtv_rx_status()
         var lastDuplexFrame: DecodedFrame?
-        if !layout.isOverlay {
-            duplexReceiver.push(samples)
-            duplexStatus = duplexReceiver.status()
-            while var frame = duplexReceiver.pollFrame() {
-                frame.airtimeFactor = layout.slowFactor
-                frame.offsetHz /= layout.slowFactor
-                lastDuplexFrame = frame
-                DebugTap.log("接收（和語音一起送的）：收到一幀，模式 \(frame.modeID)，\(frame.decoded ? "解碼成功" : "沒有畫面")，序號 \(frame.sequence)")
-                record(frame, withSpeech: true)
-            }
+        duplexReceiver.push(samples)
+        let duplexStatus = duplexReceiver.status()
+        while var frame = duplexReceiver.pollFrame() {
+            frame.airtimeFactor = layout.slowFactor
+            frame.offsetHz /= layout.slowFactor
+            lastDuplexFrame = frame
+            DebugTap.log("接收（和語音一起送的）：收到一幀，模式 \(frame.modeID)，\(frame.decoded ? "解碼成功" : "沒有畫面")，序號 \(frame.sequence)")
+            record(frame, withSpeech: true)
         }
         var voiceSynced = false
         var everVoiceSynced = voiceReceiver?.status.synced ?? false
@@ -309,33 +303,31 @@ final class RadioEngine {
             pending.voiceSynced = voice.synced
             pending.voiceSnrDb = voice.snrDb
         }
-        if !layout.isOverlay {
-            if !plainDecoded, everVoiceSynced || lastDuplexFrame?.decoded == true {
-                receiver.reset()
-            }
-            if duplexStatus.synced != 0 {
-                // 對方是和語音一起送的：同步、模式、進度看這個接收機的；輸入音量還是看整段音訊的
-                let level = pending.inputLevelDb
-                pending.take(duplexStatus)
-                pending.offsetHz /= layout.slowFactor
-                pending.inputLevelDb = level
-            } else if !plainDecoded, lastDuplexFrame != nil || everVoiceSynced || voiceSynced {
-                // 分頻剛交出畫面或語音通道已鎖定時，抑制原速接收機對複合波形的假同步與假頻偏。
-                pending.synced = false
-                pending.modeID = lastDuplexFrame?.modeID ?? -1
-                pending.snrValid = lastDuplexFrame != nil
-                pending.snrDb = lastDuplexFrame?.snrDb ?? 0
-                pending.offsetHz = lastDuplexFrame?.offsetHz ?? 0
-                pending.symbolsDone = 0
-                pending.symbolsTotal = 0
-            }
+        if !plainDecoded, everVoiceSynced || lastDuplexFrame?.decoded == true {
+            receiver.reset()
+        }
+        if duplexStatus.synced != 0 {
+            // 對方是和語音一起送的：同步、模式、進度看這個接收機的；輸入音量還是看整段音訊的
+            let level = pending.inputLevelDb
+            pending.take(duplexStatus)
+            pending.offsetHz /= layout.slowFactor
+            pending.inputLevelDb = level
+        } else if !plainDecoded, lastDuplexFrame != nil || everVoiceSynced || voiceSynced {
+            // 分頻剛交出畫面或語音通道已鎖定時，抑制原速接收機對複合波形的假同步與假頻偏。
+            pending.synced = false
+            pending.modeID = lastDuplexFrame?.modeID ?? -1
+            pending.snrValid = lastDuplexFrame != nil
+            pending.snrDb = lastDuplexFrame?.snrDb ?? 0
+            pending.offsetHz = lastDuplexFrame?.offsetHz ?? 0
+            pending.symbolsDone = 0
+            pending.symbolsTotal = 0
         }
     }
 
     private func receiveSpeech(_ voiceReceiver: VoiceReceiver, _ block: [Float], end: Int, layout: VoiceLayout) {
         let speech = voiceReceiver.process(block)
         // Nominal RADE speech delay, measured against the RF waveform with 20 ms input blocks.
-        let delay = NBTV.sampleRate * (layout.codec == NBTV_VOICE_RADE_V1 ? 120 : 80) / 1000
+        let delay = NBTV.sampleRate * 80 / 1000
         speechArchive?.append(speech, endingAt: end - delay)
         if !voiceReceiver.status.synced { speechArchive?.endOfSpeech() }
         // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚。
@@ -372,7 +364,7 @@ final class RadioEngine {
         while let frame = receiver.pollFrame() {
             plainDecoded = plainDecoded || frame.decoded
             DebugTap.log("接收：收到一幀，模式 \(frame.modeID)，\(frame.decoded ? "解碼成功" : (frame.modelMissing ? "模型不符，沒有畫面" : "沒解出來"))，標頭\(frame.headerOK ? "正確" : "錯誤")，序號 \(frame.sequence)")
-            record(frame, withSpeech: voiceLayout?.isOverlay == true)
+            record(frame, withSpeech: false)
         }
         if let voiceLayout { processVoice(samples, layout: voiceLayout, plainDecoded: plainDecoded) }
         if pending.synced != tapSynced {

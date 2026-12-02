@@ -364,9 +364,7 @@
 "語音發射中 · 影片編碼輸入峰值 %.0f dBFS" = "Transmitiendo voz · pico del audio del vídeo a la entrada del codificador %.0f dBFS";
 "窄" = "Estrecha";
 "和語音一起送時的版面" = "Disposición al enviar con voz";
-"疊加 V1" = "Superpuesta V1";
-"疊加 V2" = "Superpuesta V2";
-"模式 8–14 可選短波分頻 V2，語音與畫面分開傳送。短波疊加 V1、V2 以原速傳送畫面。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。" = "En los modos 8–14, Separada HF V2 transmite voz e imagen en bandas distintas. Superpuesta V1 y V2 transmiten imágenes a la velocidad original. En FM, Estándar y Estrecha multiplican el tiempo por imagen por 1,5 y 1,8, respectivamente.";
+"模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。" = "En los modos 8–14, Separada HF V2 transmite voz e imagen en bandas distintas y multiplica el tiempo por imagen por 1,8. En FM, Estándar y Estrecha lo multiplican por 1,5 y 1,8, respectivamente.";
 "%.3f 秒" = "%.3f s";
 "每張 %@ · %@ · 模型 %@" = "%@ por imagen · %@ · modelo %@";
 "單組（微調）" = "Un grupo (ajustado)";
@@ -374,15 +372,13 @@
 "選擇發射組數。接收時會自動辨認組數和模型。" = "Elige el número de grupos que se transmiten. El receptor detecta automáticamente el número de grupos y el modelo.";
 "短波分頻 V2" = "Separada HF V2";
 "語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。兩端請選短波分頻 V2。" = "Voz de 360 a 1220 Hz e imagen de 1335 a 2611 Hz. Cada imagen tarda %@. Seleccione Separada HF V2 en ambas estaciones.";
-"此模式請選短波分頻 V2 或疊加版面" = "Para este modo, seleccione Separada HF V2 o una opción superpuesta.";
+"此模式請選短波分頻 V2" = "Para este modo, seleccione Separada HF V2.";
 "短波分頻 V2 僅適用於模式 8–14，這次只送畫面" = "Separada HF V2 requiere los modos 8–14. Solo se transmitirá la imagen.";
 "語音發射中 · 麥克風 %@" = "Transmitiendo voz · micrófono %@";
 "這一次發射沒有語音" = "Esta transmisión va sin voz";
 "收到語音 · 訊雜比 %@" = "Recibiendo voz · SNR %@";
 "收到語音" = "Recibiendo voz";
 "FM 請選標準或窄版面" = "En FM, elija Estándar o Estrecha.";
-"語音與畫面同頻，每張 %@。收發兩端請選相同的 RADE 版本。" = "La voz y la imagen comparten banda. Cada imagen tarda %@. Seleccione la misma versión de RADE en ambas estaciones.";
-"實驗波形，每張 %@。收發兩端請選疊加 V2。" = "Forma de onda experimental. Cada imagen tarda %@. Seleccione Superpuesta V2 en ambas estaciones.";
 "和語音一起送時每張 %@（畫面放慢 %@ 倍）" = "Con voz, %@ por imagen (la imagen va %@ veces más lenta)";
 "麥克風與喇叭" = "Micrófono y altavoz";
 "同時送語音時用" = "Para enviar voz a la vez";

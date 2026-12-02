@@ -1,8 +1,9 @@
 // 同時送語音（實驗性）：一邊送畫面，一邊送即時的語音。
 //   標準、窄  給 FM 用的模式。通道的音訊頻帶切成兩段，語音在低的一段（360–1220 Hz），畫面放慢之後搬到高的一段（1335 Hz 起）。
 //             語音的編解碼器是 FreeDV 的 RADE V2。
-//   疊加 V1、V2  給短波的模式（SSB）。語音維持 RADE 原頻率，畫面維持原來的速度；收音雙方要選同一版。
 //   短波分頻 V2  模式 8–14 的畫面沿用「窄」的頻帶與速度，低頻留給 RADE V2。
+// 以前另有短波的「疊加 V1、V2」（RADE 的語音直接加在畫面的頻帶上），2026-12 拿掉了：實測效果不好。
+// 舊設定裡的 overlay、overlay-v2 讀成短波分頻 V2（VoiceLayout.stored）；核心與命令列工具 nbtv-duplex 還留著那兩種版面。
 // 編解碼器在核心之外的 voice 模組；建置時沒有把它編進來的話，Voice.available 是 false，介面上不會出現這個功能。
 // 合成與分離由核心做（nbtv.h 的 nbtv_duplex_*）。
 import CNBTV
@@ -19,16 +20,18 @@ enum VoiceSource: String, CaseIterable {
 enum VoiceLayout: String, CaseIterable {
     case standard   // 畫面放慢 1.5 倍，佔到 2866 Hz
     case narrow     // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
-    case overlay    // 短波 V1 保留舊設定的 rawValue
-    case overlayV2 = "overlay-v2"
     case hfSplitV2 = "hf-split-v2"
+
+    /// 設定裡存的值 → 版面。拿掉的短波疊加（overlay、overlay-v2）一樣是給短波的模式，換成短波分頻 V2；不認得的是 nil。
+    static func stored(_ value: String?) -> VoiceLayout? {
+        if value == "overlay" || value == "overlay-v2" { return .hfSplitV2 }
+        return value.flatMap(VoiceLayout.init(rawValue:))
+    }
 
     var code: Int32 {
         switch self {
         case .standard: return NBTV_DUPLEX_STANDARD
         case .narrow, .hfSplitV2: return NBTV_DUPLEX_NARROW
-        case .overlay: return NBTV_DUPLEX_OVERLAY
-        case .overlayV2: return NBTV_DUPLEX_OVERLAY_V2
         }
     }
     /// 介面上的名稱
@@ -36,22 +39,18 @@ enum VoiceLayout: String, CaseIterable {
         switch self {
         case .standard: return L("標準")
         case .narrow: return L("窄")
-        case .overlay: return L("疊加 V1")
-        case .overlayV2: return L("疊加 V2")
         case .hfSplitV2: return L("短波分頻 V2")
         }
     }
-    /// 語音是直接疊在畫面上的（不是分頻）：畫面沒有動過，平常的接收機就收得到，不必另外用一個接收機
-    var isOverlay: Bool { self == .overlay || self == .overlayV2 }
     var receiveFamily: ReceiveFamily {
         switch self {
         case .standard, .narrow: return .fm
-        case .overlay, .overlayV2, .hfSplitV2: return .shortwave
+        case .hfSplitV2: return .shortwave
         }
     }
-    /// 這個版面的語音用哪一版的編解碼器（NBTV_VOICE_RADE_V1 或 NBTV_VOICE_RADE_V2）
+    /// 這個版面的語音用哪一版的編解碼器（三種版面都是 NBTV_VOICE_RADE_V2）
     var codec: Int32 { nbtv_duplex_voice_codec(code) }
-    /// 一幀在空中的時間是原來的幾倍（疊加是 1：沒有放慢）
+    /// 一幀在空中的時間是原來的幾倍
     var slowFactor: Double { nbtv_duplex_slow_factor(code) }
     /// 畫面佔到多高的頻率（Hz）
     var pictureHighHz: Double { nbtv_duplex_picture_high_hz(code) }
@@ -60,14 +59,13 @@ enum VoiceLayout: String, CaseIterable {
         guard let mode else { return false }
         return mode.receiveFamily == receiveFamily
     }
-    /// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段），
-    /// V1 每段 120 毫秒（墊兩段）
-    var startSeconds: Double { codec == NBTV_VOICE_RADE_V1 ? 0.24 : 0.12 }
+    /// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段）
+    var startSeconds: Double { 0.12 }
     /// 和語音一起送時，結尾留這麼久的靜音（平常是 0.1 秒）：語音的「結束」標記要在放開 PTT 之前送完。
-    /// 要放得下墊著的那些、最後不滿一段補滿的、和標記本身（V2 是 120 毫秒，V1 是 144 毫秒）
-    var endSeconds: Double { codec == NBTV_VOICE_RADE_V1 ? 0.70 : 0.45 }
+    /// 要放得下墊著的那些、最後不滿一段補滿的、和標記本身（RADE V2 是 120 毫秒）
+    var endSeconds: Double { 0.45 }
     /// 語音的佇列中途空掉之後，輸出要等到停的長度是這麼多個取樣（48 kHz）的整數倍才接回去，對方的接收端才不必重新同步
-    /// （見 AudioOutput.voiceGapStep）。RADE V2 是一個符號（960 個，20 毫秒），V1 是一個數據幀（5760 個，120 毫秒）
+    /// （見 AudioOutput.voiceGapStep）。RADE V2 是一個符號（960 個，20 毫秒）
     var gapSamples: Int { Int(nbtv_voice_gap_samples(codec)) * NBTV.sampleRate / Int(NBTV_VOICE_SIGNAL_RATE) }
 }
 
@@ -88,6 +86,7 @@ final class VoiceSender {
     private let mixer: OpaquePointer
     private var iq = [Float](repeating: 0, count: 2 * 2048)
 
+    /// modeID 目前沒有用到：語音和畫面一樣大（核心預設的 0 dB，和 CoreTransmitter.setDuplex 給的同一個值）。
     init?(layout: VoiceLayout, modeID: Int) {
         guard let encoder = nbtv_voice_tx_create(layout.codec) else { return nil }
         guard let mixer = nbtv_duplex_tx_create(layout.code) else {
@@ -96,7 +95,6 @@ final class VoiceSender {
         }
         self.encoder = encoder
         self.mixer = mixer
-        nbtv_duplex_tx_set_voice_gain_db(mixer, nbtv_duplex_app_voice_gain_db(layout.code, Int32(modeID)))
     }
 
     deinit {
@@ -145,7 +143,7 @@ final class VoiceSender {
     }
 }
 
-/// 接收端：電台收到的音訊（48 kHz）→ 分出語音那一段（疊加的版面是整段音訊）→ 解出語音（48 kHz）。只能在同一條佇列上用。
+/// 接收端：電台收到的音訊（48 kHz）→ 分出語音那一段 → 解出語音（48 kHz）。只能在同一條佇列上用。
 final class VoiceReceiver {
     private let splitter: OpaquePointer
     private let decoder: OpaquePointer

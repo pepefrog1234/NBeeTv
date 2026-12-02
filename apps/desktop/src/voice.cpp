@@ -1,7 +1,5 @@
 #include "voice.hpp"
 
-#include "../../duplex_gain.h"
-
 #include <algorithm>
 #include <cmath>
 
@@ -20,8 +18,6 @@ const char* layout_key(VoiceLayout layout) {
     switch (layout) {
         case VoiceLayout::standard: return "standard";
         case VoiceLayout::narrow: return "narrow";
-        case VoiceLayout::overlay: return "overlay";
-        case VoiceLayout::overlay_v2: return "overlay-v2";
         case VoiceLayout::hf_split_v2: return "hf-split-v2";
     }
     return "standard";
@@ -31,6 +27,8 @@ VoiceLayout layout_from_key(std::string_view key) {
     for (const auto layout : kLayouts) {
         if (key == layout_key(layout)) return layout;
     }
+    // 拿掉的短波疊加 V1、V2：一樣是給短波的模式，換成短波分頻 V2
+    if (key == "overlay" || key == "overlay-v2") return VoiceLayout::hf_split_v2;
     return VoiceLayout::standard;
 }
 
@@ -38,8 +36,6 @@ std::string layout_title(VoiceLayout layout) {
     switch (layout) {
         case VoiceLayout::standard: return L("標準");
         case VoiceLayout::narrow: return L("窄");
-        case VoiceLayout::overlay: return L("疊加 V1");
-        case VoiceLayout::overlay_v2: return L("疊加 V2");
         case VoiceLayout::hf_split_v2: return L("短波分頻 V2");
     }
     return {};
@@ -47,8 +43,7 @@ std::string layout_title(VoiceLayout layout) {
 
 bool supports(const ModeInfo* mode, VoiceLayout layout) {
     if (!mode) return false;
-    if (layout == VoiceLayout::hf_split_v2) return !mode->fm();
-    return mode->fm() != is_overlay(layout);
+    return layout == VoiceLayout::hf_split_v2 ? !mode->fm() : mode->fm();
 }
 
 double slow_factor(VoiceLayout layout) { return nbtv_duplex_slow_factor(duplex_code(layout)); }
@@ -69,15 +64,15 @@ int gap_samples(VoiceLayout layout) {
 
 // ---------------------------------------------------------------- 發射端
 
-std::unique_ptr<VoiceSender> VoiceSender::create(VoiceLayout layout, int mode_id, VoiceSource source) {
+std::unique_ptr<VoiceSender> VoiceSender::create(VoiceLayout layout, int /*mode_id*/, VoiceSource source) {
     nbtv_voice_tx* encoder = nbtv_voice_tx_create(nbtv_duplex_voice_codec(duplex_code(layout)));
     if (encoder == nullptr) return nullptr;
+    // 語音和畫面一樣大（核心預設的 0 dB，和 CoreTransmitter::set_duplex 給的同一個值）
     nbtv_duplex_tx* mixer = nbtv_duplex_tx_create(duplex_code(layout));
     if (mixer == nullptr) {
         nbtv_voice_tx_destroy(encoder);
         return nullptr;
     }
-    nbtv_duplex_tx_set_voice_gain_db(mixer, nbtv_duplex_app_voice_gain_db(duplex_code(layout), mode_id));
     return std::unique_ptr<VoiceSender>(new VoiceSender(encoder, mixer, source));
 }
 

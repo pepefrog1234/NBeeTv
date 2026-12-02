@@ -86,11 +86,10 @@ struct App::Engine {
     AudioInput input;
     CoreReceiver receiver;       // 只在 rx 這條執行緒上使用
     // 「同時送語音」開著時（voice_layout 有值）：另一個接收機收合成訊號裡的畫面，語音那一路解出來排到喇叭。都只在 rx 這條執行緒上使用。
-    // 疊加的版面用不到另一個接收機：畫面沒有動過，平常的那個接收機就收到了
     CoreReceiver duplex_receiver;
     std::unique_ptr<VoiceReceiver> voice_receiver;
     std::optional<VoiceLayout> voice_layout;
-    bool split_picture = false;   // 分頻的畫面由 duplex_receiver 收
+    bool split_picture = false;   // 分頻的畫面由 duplex_receiver 收（「同時送語音」開著時）
     CoreSpectrum spectrum;       // 只在 spectrum 這條執行緒上使用
     CoreTransmitter transmitter;
     /// 開始接收了幾次（主執行緒上讀寫）。
@@ -149,7 +148,7 @@ struct App::Engine {
     // rx_worker 上切換分頻支線，保留主接收機和頻譜的連續音訊。
     void configure_voice(std::optional<VoiceLayout> voice) {
         voice_layout = voice;
-        split_picture = voice && !voice::is_overlay(*voice);
+        split_picture = voice.has_value();
         rx_pending.voice_synced.reset();
         if (!voice) return;
         if (split_picture) {
@@ -350,8 +349,8 @@ struct App::Engine {
             if (voice_receiver) {
                 ever_voice_synced = voice_receiver->status().synced;
                 constexpr int kVoiceQuantum = kSampleRate / 50;
-                // 編解碼器的延遲（RADE V1 約 120 毫秒、V2 約 80 毫秒）：解出來的語音往前放這麼多，才對得上錄音的時間
-                const int delay = kSampleRate * (*voice_layout == VoiceLayout::overlay ? 120 : 80) / 1000;
+                // 編解碼器的延遲（RADE V2 約 80 毫秒）：解出來的語音往前放這麼多，才對得上錄音的時間
+                const int delay = kSampleRate * 80 / 1000;
                 for (std::size_t at = 0; at < samples.size(); at += static_cast<std::size_t>(kVoiceQuantum)) {
                     const int count = static_cast<int>(std::min<std::size_t>(kVoiceQuantum, samples.size() - at));
                     const std::vector<float> speech = voice_receiver->process(samples.data() + at, count);
@@ -733,8 +732,7 @@ void App::start_voice_path(VoiceLayout layout) {
         tx_voice_active_ = true;
         voice_tx_on = true;
         if (device) microphone_name = device->name;
-        note("和語音一起送：麥克風「" + (device ? device->name : std::string("（測試：不開裝置）")) + "」" +
-             (voice::is_overlay(layout) ? "，" + voice::layout_title(layout) + "，畫面不放慢" : ""));
+        note("和語音一起送：麥克風「" + (device ? device->name : std::string("（測試：不開裝置）")) + "」");
     } else {
         notice = LF("無法開啟麥克風「%@」：%@，這次發射沒有語音", {device ? device->name : std::string("—"), error});
     }
@@ -2165,7 +2163,7 @@ void App::go_on_air(EncodedFrame first, int session) {
         }
     }
     engine_->output.gain = settings.output_gain();
-    engine_->output.voice_start_level = tx_voice_layout_ ? static_cast<std::size_t>(voice::start_seconds(*tx_voice_layout_) * kSampleRate) : 0;
+    engine_->output.voice_start_level = tx_voice_layout_ ? static_cast<std::size_t>(voice::kStartSeconds * kSampleRate) : 0;
     engine_->output.voice_gap_step = tx_voice_layout_ ? static_cast<std::size_t>(voice::gap_samples(*tx_voice_layout_)) : 0;
     engine_->output.keep_rendered = tx_voice_layout_.has_value();
     std::string error;
@@ -2347,7 +2345,7 @@ void App::tx_tick() {
         } else if (tx_tail_state_ == 2) {
             // 圖片進入這個語音版面的收尾靜音時，停止收麥克風並排入結束標記。
             if (tx_voice_active_ && !tx_voice_finished_ && tx_voice_layout_ &&
-                static_cast<double>(tx_end_ - position) / kSampleRate < voice::end_seconds(*tx_voice_layout_)) {
+                static_cast<double>(tx_end_ - position) / kSampleRate < voice::kEndSeconds) {
                 tx_voice_finished_ = true;
                 video_.set_audio_sink({});
                 engine_->voice_path.finish();
@@ -2519,7 +2517,7 @@ void App::queue_tail() {
             const bool late = engine_->output.played_samples() >= tx_end_;
             std::vector<float> block = late ? std::vector<float>() : tail;
             // 和語音一起送的時候留久一點：語音的「結束」標記要在放開 PTT 之前送完
-            const double quiet = tx_voice_layout_ ? std::max(kTailSilenceSeconds, voice::end_seconds(*tx_voice_layout_)) : kTailSilenceSeconds;
+            const double quiet = tx_voice_layout_ ? std::max(kTailSilenceSeconds, voice::kEndSeconds) : kTailSilenceSeconds;
             block.insert(block.end(), static_cast<std::size_t>(quiet * kSampleRate), 0.0f);
             engine_->output.enqueue(block);
             tx_end_ += static_cast<std::int64_t>(block.size());

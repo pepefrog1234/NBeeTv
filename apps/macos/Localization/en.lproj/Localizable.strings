@@ -364,9 +364,7 @@
 "語音發射中 · 影片編碼輸入峰值 %.0f dBFS" = "Sending voice · soundtrack encoder input peak %.0f dBFS";
 "窄" = "Narrow";
 "和語音一起送時的版面" = "Layout when sending with voice";
-"疊加 V1" = "Overlay V1";
-"疊加 V2" = "Overlay V2";
-"模式 8–14 可選短波分頻 V2，語音與畫面分開傳送。短波疊加 V1、V2 以原速傳送畫面。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。" = "Modes 8–14 can send voice and picture in separate bands with HF Split V2. HF overlays V1 and V2 send pictures at their original speed. FM Standard and Narrow take 1.5 and 1.8 times as long per picture.";
+"模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。" = "Modes 8–14 can send voice and picture in separate bands with HF Split V2, which takes 1.8 times as long per picture. FM Standard and Narrow take 1.5 and 1.8 times as long per picture.";
 "%.3f 秒" = "%.3f s";
 "每張 %@ · %@ · 模型 %@" = "%@ per picture · %@ · model %@";
 "單組（微調）" = "One group (fine-tuned)";
@@ -374,15 +372,13 @@
 "選擇發射組數。接收時會自動辨認組數和模型。" = "Choose the number of groups to transmit. The receiver detects the group count and model automatically.";
 "短波分頻 V2" = "HF Split V2";
 "語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。兩端請選短波分頻 V2。" = "Voice 360–1220 Hz, picture 1335–2611 Hz. Each picture takes %@. Select HF Split V2 at both stations.";
-"此模式請選短波分頻 V2 或疊加版面" = "For this mode, select HF Split V2 or an overlay.";
+"此模式請選短波分頻 V2" = "For this mode, select HF Split V2.";
 "短波分頻 V2 僅適用於模式 8–14，這次只送畫面" = "HF Split V2 requires Modes 8–14. Only the picture will be sent.";
 "語音發射中 · 麥克風 %@" = "Sending voice · microphone %@";
 "這一次發射沒有語音" = "This transmission has no voice";
 "收到語音 · 訊雜比 %@" = "Receiving voice · SNR %@";
 "收到語音" = "Receiving voice";
 "FM 請選標準或窄版面" = "For FM, select Standard or Narrow.";
-"語音與畫面同頻，每張 %@。收發兩端請選相同的 RADE 版本。" = "Voice and picture share one band. Each picture takes %@. Both stations must select the same RADE version.";
-"實驗波形，每張 %@。收發兩端請選疊加 V2。" = "Experimental waveform. Each picture takes %@. Select Overlay V2 at both stations.";
 "和語音一起送時每張 %@（畫面放慢 %@ 倍）" = "With voice, %@ per frame (picture slowed %@ times)";
 "麥克風與喇叭" = "Microphone and speaker";
 "同時送語音時用" = "Used when sending voice too";

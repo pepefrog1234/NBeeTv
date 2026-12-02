@@ -268,16 +268,13 @@ enum SelfTest {
         run("safety") { testTransmitSafety(rocket) }
         run("cat-pulse") { testCATPulse() }
         run("voice") { testVoice(rocket) }
-        run("voice-hf-v2") { testVoice(rocket, modeID: 10) }
         run("split-preferences") { testSplitPreferences() }
         for modeID in 8...14 {
             run("voice-hf-split\(modeID)") { testVoice(rocket, modeID: modeID, split: true, simulateHF: arguments.contains("--hf-channel")) }
         }
-        run("movie-audio") { testMovieAudio(rocket, layout: .overlayV2) }
-        run("movie-audio-v1") { testMovieAudio(rocket, layout: .overlay) }
+        run("movie-audio") { testMovieAudio(rocket, layout: .hfSplitV2) }
         run("movie-audio-boundary") { testMovieAudioBoundary() }
         run("movie-level") { testMovieVoiceLevel() }
-        run("overlay-v2-gain") { testOverlayV2Gain() }
         run("voice-source") { testVoiceSourceSwitch() }
         run("recordings") { testRecordings(coffee, rocket) }
         run("recordings-real") { testRealRecordings() }
@@ -339,19 +336,11 @@ enum SelfTest {
         let model = AppModel(settings: AppSettings(store: nil), live: false)
         let start = Date()
         var ok = frames.count == 2 * groups && mode.progressive && mode.adjustableGroups == !fixed && mode.receiveFamily == .shortwave
-            && mode.modelName == expectedModel && VoiceLayout.overlay.supports(mode) && !VoiceLayout.standard.supports(mode)
+            && mode.modelName == expectedModel && VoiceLayout.hfSplitV2.supports(mode) && !VoiceLayout.standard.supports(mode)
             && first.samples.count == samples && second.samples.count == samples && abs(mode.pictureSeconds(groups: 4) - expectedSeconds) < 0.00001
         if modeID == 9 {
-            let overlay = CoreTransmitter()
-            guard overlay.setMode(mode.id), overlay.setDuplex(.overlay, modeID: mode.id), let overlaid = overlay.encode(rgb: firstRGB) else {
-                report(name, false, "無法產生疊加語音版面的畫面音訊")
-                return
-            }
-            let overlayTail = overlay.finish()
-            let exact = tx.frameSamples == samples && tail.isEmpty && overlay.frameSamples == samples
-                && overlaid.samples.count == samples && overlayTail.isEmpty
-            report("模式 9 的 48 kHz 音訊與收尾", exact,
-                   "單送 \(first.samples.count) + \(tail.count) 個取樣，疊加 \(overlaid.samples.count) + \(overlayTail.count) 個取樣")
+            let exact = tx.frameSamples == samples && tail.isEmpty
+            report("模式 9 的 48 kHz 音訊與收尾", exact, "單送 \(first.samples.count) + \(tail.count) 個取樣")
             let id = LearnedModel.id(modeID: mode.id)
             ok = ok && id == 0xB5481D19 && mode.pictureSeconds(groups: 11) == 10 && mode.secondsText(groups: 11) == mode.secondsText(groups: 4)
                 && mode.summary.contains("分四組") && mode.frameSeconds == 2.48 && Modes.menuOrder.contains(where: { $0.id == modeID })
@@ -384,7 +373,7 @@ enum SelfTest {
         settings.txModeID = 13
         settings.voiceEnabled = true
         settings.voiceSource = .video
-        settings.voiceLayout = .overlay
+        settings.voiceLayout = .hfSplitV2
         let model = AppModel(settings: settings, live: false)
         defer { model.shutdown() }
         var opened: Bool?
@@ -564,7 +553,6 @@ enum SelfTest {
     ///   * MPP（2 ms／1 Hz）複合失真：雙路徑瑞利衰落＋線性頻率漂移＋功放 Hilbert 削波＋脈衝雜訊＋300–2600 Hz 窄通帶
     ///   * MPD（4 ms／2 Hz）劇烈電離層擾動（接近符號保護區間上限）
     ///   * MPP 8 dB 下的靜態多幀合併畫質增益
-    ///   * 短波語音＋畫面同頻疊加（V2 −4.5 dB、V1 −2.0 dB）經多路徑衰落後同時解出畫面與語音
     private static func testHfChannel(_ coffee: Data, _ rocket: Data) {
         let name = "短波多路徑衰落、頻率漂移與收發機失真的收訊"
         var problems: [String] = []
@@ -681,45 +669,6 @@ enum SelfTest {
             }
         }
 
-        // 5. 短波語音＋畫面同頻疊加經多路徑衰落同時解碼（V2 −4.5 dB 配 MPP 2 ms／1 Hz；V1 −2.0 dB 配 1 ms／0.5 Hz）
-        if Voice.available {
-            let speech = speechLike(seconds: 8.2)
-            let cases: [(layout: VoiceLayout, delayMs: Double, dopplerHz: Double, snrDb: Double, seed: UInt64, label: String)] = [
-                (.overlayV2, 2.0, 1.0, 13.0, 202604, "疊加 V2（−4.5 dB，MPP 2 ms／1 Hz）"),
-                (.overlay, 1.0, 0.5, 13.0, 202605, "疊加 V1（−2.0 dB，多路徑 1 ms／0.5 Hz）"),
-            ]
-            for oc in cases {
-                guard let picHalf = encodeFrames(modeID: 11, rgb: rocket, count: 4, duplex: oc.layout),
-                      let sender = VoiceSender(layout: oc.layout, modeID: 11),
-                      let vrx = VoiceReceiver(layout: oc.layout) else {
-                    problems.append("\(oc.label) 建立收發器失敗")
-                    continue
-                }
-                let voiceHalf = sender.process(speech, source: .microphone) + sender.finish()
-                var composite = [Float](repeating: 0, count: max(picHalf.count, voiceHalf.count))
-                for i in picHalf.indices { composite[i] += picHalf[i] }
-                for i in voiceHalf.indices { composite[i] += voiceHalf[i] }
-                let spec = Demo.HfChannelSpec(delayMs: oc.delayMs, dopplerHz: oc.dopplerHz, snrDb: oc.snrDb,
-                                              offsetHz: -9.0, driftHzPerSec: 0.15, passbandLowHz: 300.0, passbandHighHz: 2600.0, seed: oc.seed)
-                let onAir = Demo.hfChannel(withSilence(composite, lead: 0.5, trail: 0.8), signalPower: Demo.power(composite), spec: spec)
-                let pics = Demo.receive(onAir).flatMap(\.frames).filter { $0.decoded && $0.modeID == 11 && $0.rgb != nil }
-                var heard: [Float] = []
-                var synced = false
-                let chunk = NBTV.sampleRate / 50
-                var at = 0
-                while at < onAir.count {
-                    heard += vrx.process(Array(onAir[at..<min(at + chunk, onAir.count)]))
-                    synced = synced || vrx.status.synced
-                    at += chunk
-                }
-                let heardSec = Double(heard.count) / Double(NBTV.sampleRate)
-                if pics.count < 3 || !synced || heardSec < 2.0 || Demo.power(heard) <= 1e-6 {
-                    problems.append(String(format: "%@：畫面 %d/4 張、語音 %.1f 秒（同步 %@）", oc.label, pics.count, heardSec, synced ? "有" : "無"))
-                } else {
-                    details.append(String(format: "%@：畫面 %d/4 張、語音 %.1f 秒", oc.label, pics.count, heardSec))
-                }
-            }
-        }
         report(name, problems.isEmpty, problems.isEmpty ? details.joined(separator: "；") : problems.joined(separator: "；"))
     }
 
@@ -3128,95 +3077,6 @@ enum SelfTest {
 
     // MARK: 同時送語音
 
-    /// 模擬麥克風不輸入語音，空中波形的開頭只有圖片、末端只有語音結束標記。
-    /// 用獨立混音器按預期的功率比產生參考波形。影片音軌從一開始就混音，這條路比對收尾的語音標記。
-    private static func testOverlayV2Gain() {
-        let name = "短波疊加 V2：實際發射的語音相對畫面功率"
-        guard Voice.available else { return report(name, nil, "未建置語音編解碼器") }
-        guard let url = Bundle.main.url(forResource: "voice-track", withExtension: "mp4") else {
-            return report(name, false, "找不到測試用的固定畫面")
-        }
-        func powers(_ pcm: [Float]) -> (picture: Double, voice: Double)? {
-            guard let first = pcm.firstIndex(where: { abs($0) > 0.0001 }), let last = pcm.lastIndex(where: { abs($0) > 0.0001 }),
-                  last - first > NBTV.sampleRate / 2 else { return nil }
-            return (Demo.power(Array(pcm[(first + 1000)..<(first + 20000)])),
-                    Demo.power(Array(pcm[(last - 3900)..<(last - 200)])))
-        }
-        func reference(_ rgb: Data, layout: VoiceLayout, modeID: Int, gain: Float) -> (picture: Double, voice: Double)? {
-            let tx = CoreTransmitter(sampleRate: 12000)
-            tx.setCallsign("N0CALL")
-            guard tx.setMode(modeID), let frame = tx.encode(rgb: rgb),
-                  let mixer = nbtv_duplex_tx_create(layout.code) else { return nil }
-            defer { nbtv_duplex_tx_destroy(mixer) }
-            guard let encoder = nbtv_voice_tx_create(layout.codec) else { return nil }
-            defer { nbtv_voice_tx_destroy(encoder) }
-            nbtv_duplex_tx_set_voice_gain_db(mixer, gain)
-            nbtv_duplex_tx_push_picture(mixer, frame.samples, Int32(frame.samples.count))
-            var picture = [Float](repeating: 0, count: Int(nbtv_duplex_tx_pending_picture(mixer)))
-            nbtv_duplex_tx_read(mixer, &picture, Int32(picture.count))
-            nbtv_voice_tx_finish(encoder)
-            var iq = [Float](repeating: 0, count: 2 * 2048)
-            while true {
-                let n = nbtv_voice_tx_read(encoder, &iq, 2048)
-                guard n > 0 else { break }
-                nbtv_duplex_tx_push_voice(mixer, iq, n)
-            }
-            nbtv_duplex_tx_push_voice(mixer, [Float](repeating: 0, count: 800), 400)
-            var voice = [Float](repeating: 0, count: Int(nbtv_duplex_tx_pending_voice(mixer)))
-            nbtv_duplex_tx_read(mixer, &voice, Int32(voice.count))
-            return powers(picture + voice)
-        }
-        setenv("NBTV_NO_DEVICES", "1", 1)
-        func measure(layout: VoiceLayout, modeID: Int, source: VoiceSource, expected: Float, legacyGain: Int) -> (picture: Double, voice: Double)? {
-            let suite = "NBeeTV.selftest.overlay.\(UUID().uuidString)"
-            guard let store = UserDefaults(suiteName: suite) else { return nil }
-            defer { store.removePersistentDomain(forName: suite) }
-            store.set(legacyGain, forKey: "overlayV2VoiceGainDb")
-            let settings = AppSettings(store: store), air = SampleCollector(), ptt = RecordingPTT()
-            settings.callsign = "N0CALL"
-            settings.sourceKind = .video
-            settings.loopVideo = true
-            settings.txModeID = modeID
-            settings.voiceEnabled = true
-            settings.voiceSource = source
-            settings.voiceLayout = layout
-            settings.outputLevelDb = 0
-            settings.debugPTTDriver = { ptt }
-            let model = AppModel(settings: settings, live: true)
-            model.debugUseSimulatedOutput { air.append($0) }
-            model.start()
-            defer { model.shutdown() }
-            model.openVideo(url, autoplay: false)
-            guard Demo.wait(timeout: 10, until: { model.canTransmit && model.sourcePreview != nil }),
-                  let rgb = bytes(of: model.sourcePreview), let base = reference(rgb, layout: layout, modeID: modeID, gain: expected) else { return nil }
-            model.startTransmit()
-            guard Demo.wait(timeout: 8, until: { model.txFramesSent >= 1 }), model.voiceTxOn else { return nil }
-            model.stopTransmit()
-            guard Demo.wait(timeout: 8, until: { model.txPhase == .idle }), let actual = powers(air.take()),
-                  base.picture > 0, base.voice > 0, actual.picture > 0, actual.voice > 0 else { return nil }
-            return (10 * log10(actual.picture / base.picture), 10 * log10(actual.voice / base.voice))
-        }
-        var details = [String]()
-        let cases: [(VoiceLayout, Int, VoiceSource, Float, Int)] = [
-            (.overlay, 11, .microphone, -2.0, 0),
-            (.overlayV2, 11, .microphone, -4.5, 0),
-            (.overlayV2, 11, .video, -4.5, -6),
-            (.overlayV2, 14, .microphone, -3.0, -6),
-        ]
-        for (layout, modeID, source, expected, old) in cases {
-            guard let delta = measure(layout: layout, modeID: modeID, source: source, expected: expected, legacyGain: old) else {
-                return report(name, false, "\(layout.title) 模式 \(modeID)、\(source.title)：無法量測")
-            }
-            let measuredPicture = source == .microphone
-            details.append(String(format: "%@ 模式 %d、%@、舊設定 %d dB：目標 %.1f dB，語音與基準差 %.2f dB", layout.title, modeID, source.title, old, expected, delta.voice)
-                           + (measuredPicture ? String(format: "、畫面差 %.2f dB", delta.picture) : ""))
-            guard abs(delta.voice) < 0.10, !measuredPicture || abs(delta.picture) < 0.10 else {
-                return report(name, false, details.joined(separator: "；"))
-            }
-        }
-        report(name, true, details.joined(separator: "；"))
-    }
-
     /// 內附的立體聲 AAC 在偶數秒有聲、奇數秒靜音。直接透過影片檔發射，不注入麥克風樣本。
     private static func testMovieAudioBoundary() {
         let name = "影片音軌：在音軌結尾定位與循環"
@@ -3269,7 +3129,7 @@ enum SelfTest {
         settings.callsign = "N0CALL"
         settings.sourceKind = .video
         settings.loopVideo = true
-        settings.txModeID = layout == .overlay ? 11 : 14
+        settings.txModeID = layout == .hfSplitV2 ? 14 : 3
         settings.outputLevelDb = 0
         settings.voiceEnabled = true
         settings.voiceLayout = layout
@@ -3315,15 +3175,12 @@ enum SelfTest {
             decoded += rx.process(Array(captured[index..<min(index + 960, captured.count)]))
             synced = synced || rx.status.synced
         }
-        let pictures = Demo.receive(captured).flatMap(\.frames).filter { $0.decoded && $0.modeID == settings.txModeID }
-        guard let sender = VoiceSender(layout: layout, modeID: settings.txModeID) else { return report(name, false, "無法產生參考結束標記") }
-        let marker = sender.finish()
-        let sentEnd: Bool
-        if layout == .overlayV2 {
-            sentEnd = nbtv_selftest_has_one_v2_marker(captured, captured.count, marker, marker.count) != 0
-        } else {
-            sentEnd = nbtv_selftest_ends_with_v1_marker(captured, captured.count, marker, marker.count) != 0 && rx.status.oversEnded <= 1
-        }
+        // 畫面是放慢、搬到高頻段的：用照同一種版面收的接收機（平常的接收機收不到）
+        let pictureReceiver = CoreReceiver()
+        pictureReceiver.setReceiveFamily(layout.receiveFamily)
+        pictureReceiver.setDuplex(layout)
+        let pictures = Demo.receive(captured, receiver: pictureReceiver).flatMap(\.frames).filter { $0.decoded && $0.modeID == settings.txModeID }
+        let sentEnd = rx.status.oversEnded == 1
         guard played, loudBeforeLoop, quietBeforeLoop, paused, stayed, resumed, synced, !pictures.isEmpty, meterPeakDb <= -27,
               decoded.count > NBTV.sampleRate, Demo.power(decoded) > 1e-6, sentEnd else {
             return report(name, false, "循環前後有聲=\(loudBeforeLoop)/\(loudAfterLoop)，原檔靜音=\(quietBeforeLoop)，暫停/續播=\(paused && stayed)/\(resumed)，同步=\(synced)，收圖=\(pictures.count)，音軌表頭最高 \(meterPeakDb) dBFS，解碼=\(decoded.count) 個取樣，送出完整結束標記=\(sentEnd)，接收回報=\(rx.status.oversEnded)，\(model.notice ?? "")")
@@ -3344,8 +3201,8 @@ enum SelfTest {
         let name = "影片音軌：過大音量進入 RADE 前自動衰減"
         guard Voice.available else { return report(name, nil, "未建置語音編解碼器") }
         let speech = speechLike(seconds: 1.2)
-        for layout in [VoiceLayout.standard, .overlay, .overlayV2] {
-            let modeID = layout.isOverlay ? 11 : 3
+        for layout in [VoiceLayout.standard, .hfSplitV2] {
+            let modeID = layout == .hfSplitV2 ? 11 : 3
             for scale: Float in [0.1, 8] {
                 let pcm = speech.map { $0 * scale }
                 guard let movie = VoiceSender(layout: layout, modeID: modeID), let mic = VoiceSender(layout: layout, modeID: modeID) else {
@@ -3797,8 +3654,10 @@ enum SelfTest {
         guard let store = UserDefaults(suiteName: suite) else { return report(name, false, "無法建立測試設定") }
         defer { store.removePersistentDomain(forName: suite) }
         store.set(1, forKey: "hfSplitGroups")
+        store.set("overlay-v2", forKey: "voiceLayout")   // 拿掉的短波疊加：讀成短波分頻 V2
         let settings = AppSettings(store: store)
-        var ok = settings.hfSplitSingleModes == [8]
+        var ok = settings.hfSplitSingleModes == [8] && settings.voiceLayout == .hfSplitV2 && VoiceLayout.stored("overlay") == .hfSplitV2
+            && VoiceLayout.stored("沒有這種") == nil
         settings.hfSplitSingleModes.insert(9)
         settings.hfSplitSingleModes.remove(8)
         settings.hqGroups = 6
@@ -3806,7 +3665,7 @@ enum SelfTest {
         ok = ok && restored.hfSplitSingleModes == [9] && restored.hqGroups == 6
         for (id, original) in [(8, 2), (9, 4), (10, 6)] {
             guard let mode = Modes.find(id) else { return report(name, false, "缺少模式 \(id)") }
-            for layout: VoiceLayout? in [nil, .overlayV2, .hfSplitV2] {
+            for layout: VoiceLayout? in [nil, .standard, .hfSplitV2] {
                 let expected = layout == .hfSplitV2 ? 1 : original
                 let modelName = layout == .hfSplitV2 ? LearnedModel.singleGroupNames[id] : mode.modelName
                 ok = ok && mode.transmitGroups(hqGroups: restored.hqGroups, voice: layout, singleGroup: true) == expected
@@ -3816,11 +3675,11 @@ enum SelfTest {
         }
         for id in 11...14 {
             guard let mode = Modes.find(id) else { return report(name, false, "缺少模式 \(id) 的模型") }
-            for layout: VoiceLayout? in [nil, .overlayV2, .hfSplitV2] {
+            for layout: VoiceLayout? in [nil, .standard, .hfSplitV2] {
                 ok = ok && mode.transmitModelName(voice: layout, singleGroup: false) == mode.modelName
             }
         }
-        report(name, ok, "模式 8 舊設定、8–10 組數選擇與 11–14 原版模型")
+        report(name, ok, "模式 8 舊設定、8–10 組數選擇與 11–14 原版模型；舊設定的短波疊加換成短波分頻 V2")
     }
 
     /// 同時送語音（app 裡有語音的編解碼器時）。用的是 app 真正的狀態物件，音訊輸出、麥克風、喇叭都換成模擬的：
@@ -3828,11 +3687,10 @@ enum SelfTest {
     ///     每張的時間是放慢之後的；語音那一路解得出語音，結尾有「結束」的標記；語音在 360–1220 Hz、畫面在 1335 Hz 以上
     ///   * 把那一段音訊當成收到的交給 app：畫面進了「最近收到」，右側欄知道收到了語音，喇叭有聲音
     ///   * 開關關掉、或選的不是 FM 用的模式：照平常的送
-    ///   * 版面選「疊加」、短波的模式：畫面照平常的速度送，RADE V1 的語音疊在上面——平常的接收機收得到畫面，
-    ///     語音那一路解得出語音；交給 app 接收時每張畫面只進「最近收到」一次
+    ///   * split：版面選「短波分頻 V2」、短波的模式 8–14：畫面放慢 1.8 倍，語音與畫面分開——語音解得出來，
+    ///     交給 app 接收時每張畫面只進「最近收到」一次
     private static func testVoice(_ image: Data, modeID: Int = 3, split: Bool = false, simulateHF: Bool = false) {
-        let hfV2 = split || modeID == 10
-        let name = split ? "模式 \(modeID) 分頻 RADE V2 的發射與接收" : hfV2 ? "模式 10 疊加 RADE V2 的發射與接收" : "同時送語音：發射、接收、開關"
+        let name = split ? "模式 \(modeID) 分頻 RADE V2 的發射與接收" : "同時送語音：發射、接收、開關"
         guard Voice.available else {
             report(name, nil, "這份 app 沒有把語音的編解碼器編進來（建置時要加 -DNBTV_VOICE=ON）")
             return
@@ -3856,7 +3714,7 @@ enum SelfTest {
         settings.loopVideo = true
         settings.txModeID = mode.id
         settings.voiceEnabled = true
-        settings.voiceLayout = split ? .hfSplitV2 : hfV2 ? .overlayV2 : .standard
+        settings.voiceLayout = split ? .hfSplitV2 : .standard
         let ptt = RecordingPTT()
         settings.debugPTTDriver = { ptt }
         let model = AppModel(settings: settings, live: true)
@@ -3881,7 +3739,7 @@ enum SelfTest {
         func transmit(_ label: String, frames: Int, interruptVoice: Bool = false, stall: Double = 0) -> [Float] {
             _ = sent.take()
             _ = ptt.take()
-            let speech = speechLike(seconds: split && modeID == 10 ? 58 : hfV2 ? 34 : 30)
+            let speech = speechLike(seconds: split && modeID == 10 ? 58 : split ? 34 : 30)
             let withVoice = model.voiceWithTransmit
             model.startTransmit()
             var prefixCount = 0
@@ -3921,7 +3779,7 @@ enum SelfTest {
                 }
             } else {
                 // 短波影片在第一張開始後按停止，讓它完整送完這張。
-                if !Demo.wait(timeout: 30, until: { (hfV2 ? model.txFrameProgress > 0 : model.txFramesSent >= frames) || model.txPhase == .idle }) || model.txPhase == .idle {
+                if !Demo.wait(timeout: 30, until: { (split ? model.txFrameProgress > 0 : model.txFramesSent >= frames) || model.txPhase == .idle }) || model.txPhase == .idle {
                     problems.append("\(label)：發射沒有送到第 \(frames) 張")
                 }
                 model.stopTransmit()
@@ -3930,7 +3788,7 @@ enum SelfTest {
                 Demo.spin(0.15)   // 讓尾巴排進輸出佇列
                 Thread.sleep(forTimeInterval: stall)
             }
-            let stopTimeout = hfV2 ? mode.pictureSeconds(groups: settings.hqGroups) * settings.voiceLayout.slowFactor + 5 : 15
+            let stopTimeout = split ? mode.pictureSeconds(groups: settings.hqGroups) * settings.voiceLayout.slowFactor + 5 : 15
             if !Demo.wait(timeout: stopTimeout, until: { model.txPhase == .idle }) { problems.append("\(label)：按了停止之後還沒有回到待機") }
             talker.cancel()
             Demo.spin(0.3)   // PTT 的放開在背景佇列上做
@@ -4117,14 +3975,14 @@ enum SelfTest {
             return
         }
 
-        if hfV2 {
+        if split {
             let layout = settings.voiceLayout
             let expectedGroups = modeID == 8 ? 2 : modeID == 9 ? 4 : 11
             let singleName = LearnedModel.singleGroupNames[modeID] ?? ""
             let singleSeconds = modeID == 9 ? 4.608 : 4.896
             let expectedSingleSamples = Int((singleSeconds * rate).rounded())
             let compatible = Modes.all.allSatisfy { layout.supports($0) == !$0.fm }
-            if !model.voiceWithTransmit || !compatible || VoiceLayout(rawValue: "overlay") != .overlay
+            if !model.voiceWithTransmit || !compatible || VoiceLayout.stored("overlay") != .hfSplitV2
                 || layout.codec != NBTV_VOICE_RADE_V2 || layout.gapSamples != 960
                 || layout.startSeconds != VoiceLayout.standard.startSeconds || layout.endSeconds != VoiceLayout.standard.endSeconds {
                 problems.append("短波 V2 的模式、語音時序或舊版設定對應有誤")
@@ -4133,24 +3991,14 @@ enum SelfTest {
             // 最後一次進度是輸出裝置播完這張圖片的取樣長度。整段混音另含 PTT、語音尾碼與停機前的靜音。
             let duration = model.txFrameProgress
             let pictureSamples = Int((duration * rate).rounded())
-            let expectedSeconds = split ? (modeID == 8 ? 9.792 : modeID == 9 ? 18.000 : 53.856) : 29.92
+            let expectedSeconds = modeID == 8 ? 9.792 : modeID == 9 ? 18.000 : 53.856
             let expectedSamples = Int((expectedSeconds * rate).rounded())
             if model.txFramesSent != 1 || pictureSamples != expectedSamples {
                 problems.append("送出 \(model.txFramesSent) 張，畫面 \(pictureSamples) 個取樣，預期 1 張、\(expectedSamples) 個取樣")
             }
             let voice = listen(signal, layout: layout)
             let heard = Double(voice?.heard.count ?? 0) / rate
-            let markerOK: Bool
-            if split {
-                markerOK = voice?.oversEnded == 1
-            } else if let sender = VoiceSender(layout: layout, modeID: modeID) {
-                let gain = settings.outputGain
-                let marker = sender.finish().map { $0 * gain }
-                markerOK = (voice?.oversEnded ?? 0) >= 1
-                    && nbtv_selftest_has_one_v2_marker(signal, signal.count, marker, marker.count) != 0
-            } else {
-                markerOK = false
-            }
+            let markerOK = voice?.oversEnded == 1
             if voice?.everSynced != true || !markerOK || heard < expectedSeconds - 3 {
                 problems.append("V2 語音解出 \(heard) 秒，收到 \(voice?.oversEnded ?? 0) 次結束標記")
             }
@@ -4385,9 +4233,9 @@ enum SelfTest {
             details.append("模式 \(hf.id) 不是 FM 用的：開關開著也照平常的送，\(otherFrames.count) 張")
         }
 
-        // 7. 輸出的語音佇列中途空掉：下一段語音接回去的時候，停的長度是那個單位的整數倍（直接看輸出，不經過整個發射流程）。
-        //    兩版的編解碼器各看一次：RADE V2 的單位是一個符號，V1 是一個數據幀
-        for layout in [VoiceLayout.standard, VoiceLayout.overlay] {
+        // 7. 輸出的語音佇列中途空掉：下一段語音接回去的時候，停的長度是那個單位（RADE V2 的一個符號）的整數倍
+        //    （直接看輸出，不經過整個發射流程）
+        for layout in [VoiceLayout.standard] {
             let symbol = layout.gapSamples
             guard symbol > 0 else {
                 problems.append("語音中途停的單位是 \(symbol)（\(layout.rawValue)）")
@@ -4427,85 +4275,6 @@ enum SelfTest {
             }
         }
 
-        // 8. 版面選「疊加」、短波的模式：畫面照平常的速度送，RADE V1 的語音以 −2 dB 疊在同一個頻帶上
-        settings.voiceLayout = .overlay
-        Demo.spin(0.1)
-        if let fm = Modes.find(3) {
-            settings.txModeID = fm.id
-            Demo.spin(0.1)
-            if model.voiceWithTransmit { problems.append("版面選「疊加」、模式 \(fm.id) 是 FM 用的，卻算「和語音一起送」") }
-        }
-        if let hf = Modes.find(14) {
-            let overlay = VoiceLayout.overlay
-            settings.txModeID = hf.id
-            Demo.spin(0.1)
-            if !model.voiceWithTransmit { problems.append("版面選「疊加」、選的是短波的模式 \(hf.id)，卻不算「和語音一起送」") }
-            let frames = 9   // 六秒：RADE V1 的接收端要半秒多才同步
-            let overlaid = transmit("疊加", frames: frames) + Demo.silence(seconds: 0.5)
-            let sentFrames = model.txFramesSent
-            // 平常的接收機直接收：語音對它來說是雜訊，畫面都還在（標頭不一定每張都解得出來）
-            let pictures = Demo.receive(overlaid).flatMap(\.frames).filter { $0.decoded && $0.modeID == hf.id }
-            if pictures.count < sentFrames - 1 || pictures.count > sentFrames {
-                problems.append("疊加：平常的接收機收到 \(pictures.count) 張，app 說送了 \(sentFrames) 張")
-            }
-            // 每一張在空中的時間和平常一樣（沒有放慢）
-            let each = (Double(overlaid.count) / rate - 0.5 - AppModel.pttLeadSeconds - overlay.endSeconds) / Double(max(sentFrames, 1))
-            if abs(each - hf.frameSeconds) > 0.1 { problems.append(String(format: "疊加：每張 %.2f 秒，應該是 %.2f 秒", each, hf.frameSeconds)) }
-            // 同頻的畫面會影響 V1 解碼器的同步狀態，即使尾端完整也可能漏報 EOO；直接核對送出的波形。
-            let voiceOut = listen(overlaid, layout: overlay)
-            let heardOverlay = Double(voiceOut?.heard.count ?? 0) / rate
-            if !(voiceOut?.everSynced ?? false) || heardOverlay < 1.5 {
-                problems.append(String(format: "疊加：語音那一路只解出 %.1f 秒的語音", heardOverlay))
-            }
-            if let reference = VoiceSender(layout: overlay, modeID: hf.id) {
-                let gain = Float(pow(10.0, settings.outputLevelDb / 20.0))
-                let marker = reference.finish().map { $0 * gain }
-                if nbtv_selftest_ends_with_v1_marker(overlaid, overlaid.count, marker, marker.count) == 0 {
-                    problems.append("疊加：發射輸出尾端缺少完整的 RADE V1 結束標記")
-                }
-            }
-            if (voiceOut?.oversEnded ?? 0) > 1 { problems.append("疊加：語音的結束標記回報次數異常：\(voiceOut?.oversEnded ?? 0)") }
-            if listen(overlaid)?.everSynced ?? false { problems.append("疊加的訊號，分頻版面（RADE V2）的語音接收端卻同步了") }
-            // 兩個訊號在同一個頻帶裡
-            let band = share(overlaid, 340, 2660)
-            if band < 0.97 { problems.append(String(format: "疊加：頻譜不對，352–2648 Hz 只佔 %.0f%%", band * 100)) }
-            // 交給 app 接收：畫面進「最近收到」（每張只進一次，沒有另一個接收機重複交）、右側欄知道收到語音、喇叭有聲音
-            let speakerOverlay = SampleCollector()
-            let beforeOverlay = model.history.count
-            model.debugStartReceiving { speakerOverlay.append($0) }
-            var sawOverlayVoice = false
-            var at = 0
-            while at < overlaid.count {
-                model.debugReceive(Array(overlaid[at..<min(at + block, overlaid.count)]))
-                Demo.spin(0.12)
-                if model.voiceRxSynced { sawOverlayVoice = true }
-                at += block
-            }
-            model.debugReceive(Demo.silence(seconds: 4))
-            Demo.spin(0.3)
-            let gotOverlay = model.history.count - beforeOverlay
-            if gotOverlay < sentFrames - 1 || gotOverlay > sentFrames {
-                problems.append("疊加，交給 app 接收：「最近收到」多了 \(gotOverlay) 張，送的是 \(sentFrames) 張")
-            }
-            if !sawOverlayVoice { problems.append("疊加，交給 app 接收：右側欄一直不知道收到了語音") }
-            if model.voiceRxSynced { problems.append("疊加：訊號沒了之後，右側欄還顯示收到語音") }
-            if Demo.power(speakerOverlay.take()) < 1e-7 { problems.append("疊加，交給 app 接收：喇叭沒有聲音") }
-            details.append(String(format: "疊加（模式 %d）：送 %d 張、平常的接收機收到 %d 張（標頭正確 %d），每張 %.2f 秒；語音解出 %.1f 秒、"
-                                      + "量到的訊雜比 %.0f dB、「結束」標記 %d 次；app 接收 %d 張、顯示收到語音",
-                                  hf.id, sentFrames, pictures.count, pictures.filter(\.headerOK).count, each, heardOverlay, voiceOut?.snrDb ?? 0,
-                                  voiceOut?.oversEnded ?? 0, gotOverlay))
-
-            // 語音來不及：停的長度是 RADE V1 一個數據幀（120 毫秒）的整數倍。
-            // 這一步不要求「結束」的標記：V1 的接收端停超過半秒左右就會失去同步、要 0.6 秒才接回來，慢的機器上停的時間拉長、
-            // 又剛好在結尾前的話標記就收不到（停的長度對不對，上面第 7 步直接看輸出；停一到三個數據幀標記照樣收到，語音模組的測試看）
-            let choppyOverlay = transmit("疊加、語音來不及", frames: frames, interruptVoice: true) + Demo.silence(seconds: 0.5)
-            let overlayGaps = model.debugVoiceGaps
-            let choppyOut = listen(choppyOverlay, layout: overlay)
-            if overlayGaps < 1 { problems.append("疊加、語音來不及：語音的佇列應該空掉過，卻沒有") }
-            if (choppyOut?.oversEnded ?? 0) > 1 { problems.append("疊加、語音來不及：語音的結尾收到 \(choppyOut?.oversEnded ?? 0) 次「結束」的標記") }
-            if Double(choppyOut?.heard.count ?? 0) / rate < 1.5 { problems.append("疊加、語音來不及：對方只解出不到 1.5 秒的語音") }
-            details.append("疊加、語音來不及（中途停了 \(overlayGaps) 次再接上）：對方照樣解得出語音（「結束」標記 \(choppyOut?.oversEnded ?? 0) 次）")
-        }
         report(name, problems.isEmpty, problems.isEmpty ? details.joined(separator: "；") : problems.joined(separator: "；"))
     }
 

@@ -60,16 +60,15 @@ struct Picture {
 using PicturePtr = std::shared_ptr<const Picture>;
 
 /// 同時送語音（見 voice.hpp）的版面：語音與畫面怎麼放在同一個音訊通道裡。
+/// 核心另有短波疊加的版面（NBTV_DUPLEX_OVERLAY、NBTV_DUPLEX_OVERLAY_V2），app 不提供（2026-12 拿掉：實測效果不好）。
 enum class VoiceLayout {
-    standard = NBTV_DUPLEX_STANDARD,  // 畫面放慢 1.5 倍，佔到 2866 Hz
-    narrow = NBTV_DUPLEX_NARROW,      // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
-    overlay = NBTV_DUPLEX_OVERLAY,    // 短波疊加 RADE V1
-    overlay_v2 = NBTV_DUPLEX_OVERLAY_V2,  // 短波疊加 RADE V2
-    hf_split_v2,                      // 短波模式 8–14 分頻，沿用窄版面的空中頻帶
+    standard,      // 畫面放慢 1.5 倍，佔到 2866 Hz
+    narrow,        // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
+    hf_split_v2,   // 短波模式 8–14 分頻，沿用窄版面的空中頻帶
 };
 /// 核心的 C API 用的版面代碼
 constexpr int duplex_code(VoiceLayout layout) {
-    return layout == VoiceLayout::hf_split_v2 ? NBTV_DUPLEX_NARROW : static_cast<int>(layout);
+    return layout == VoiceLayout::standard ? NBTV_DUPLEX_STANDARD : NBTV_DUPLEX_NARROW;
 }
 
 /// 把輸入整理成可以傳送的呼號（轉大寫、去掉不能用的字元、最多 9 個字元）。
@@ -244,8 +243,8 @@ public:
     /// 一幀最多有幾個取樣（語音＋畫面打開時，實際的個數可能少幾個）
     int frame_samples() const;
     /// 語音＋畫面：打開之後給的是「畫面那一半」（放慢、搬到畫面的頻段、音量照比例調好），每一幀在空中的時間是原來的
-    /// voice::slow_factor 倍（疊加的版面不放慢，只是照比例調小）；語音那一半另外做（VoiceSender），播放時加上去。給空的關掉。
-    /// 在兩次發射之間、選定這次的模式後呼叫，以該模式的功率比混音。
+    /// voice::slow_factor 倍；語音那一半另外做（VoiceSender），播放時加上去。給空的關掉。
+    /// 在兩次發射之間、選定這次的模式後呼叫。
     bool set_duplex(std::optional<VoiceLayout> layout);
     /// 目前這個模式的畫面大小：encode 只收這個大小的畫面
     PictureSize picture_size() const { return picture_size_; }

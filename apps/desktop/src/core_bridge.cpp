@@ -1,7 +1,5 @@
 #include "core_bridge.hpp"
 
-#include "../../duplex_gain.h"
-
 #include <algorithm>
 #include <cstring>
 #include <tuple>
@@ -298,8 +296,8 @@ void CoreTransmitter::set_callsign(const std::string& callsign) { nbtv_tx_set_ca
 int CoreTransmitter::frame_samples() const { return nbtv_tx_frame_samples(handle_); }
 
 bool CoreTransmitter::set_duplex(std::optional<VoiceLayout> layout) {
-    const int code = layout ? duplex_code(*layout) : NBTV_DUPLEX_OFF;
-    return nbtv_tx_set_duplex(handle_, code, nbtv_duplex_app_voice_gain_db(code, nbtv_tx_mode(handle_))) == 0;
+    // 語音和畫面一樣大（0 dB）：語音那一半的 VoiceSender 用核心預設的同一個值
+    return nbtv_tx_set_duplex(handle_, layout ? duplex_code(*layout) : NBTV_DUPLEX_OFF, 0.0f) == 0;
 }
 
 std::optional<EncodedFrame> CoreTransmitter::encode(const Picture& picture, bool preview_apart) {

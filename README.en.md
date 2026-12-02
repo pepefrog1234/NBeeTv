@@ -61,13 +61,11 @@ Turn on **Send voice too** and select the same voice layout at both stations. To
 
 | Channel and layout | Voice source | Effect on pictures |
 | --- | --- | --- |
-| HF **Overlay V1** | Microphone or video soundtrack | The app sets voice power 2 dB below picture power. Pictures keep their original timing, and stations receiving pictures only can still decode them. |
-| HF **Overlay V2** | Microphone or video soundtrack | The app sets voice power 4.5 dB below picture power in mode 11 and 3 dB below in other HF modes. In v0.4.0 the difference is 3 dB in all HF modes. Picture timing stays the same, and stations receiving pictures only can still decode them. |
 | HF modes 8, 9 and 10 **HF Split V2** | Microphone or video soundtrack | RADE V2 voice occupies 360–1220 Hz and pictures occupy 1335–2611 Hz. Select the same mode and layout at both stations. The fine-tuned one-group options take 4.896, 4.608 and 4.896 s per picture respectively. The original models support 2 groups in mode 8, 4 in mode 9 and 4–11 in mode 10, and the receiver selects the model from the frame header. |
 | HF modes 11–14 **HF Split V2** | Microphone or video soundtrack | Uses the standard 96×72 models with cross-frame merging; picture intervals are 4.896, 1.872, 4.896 and 1.200 s respectively. On macOS, received-video exports include an AAC track when decoded voice is available. |
 | FM **Standard** or **Narrow** | Microphone or video soundtrack | RADE V2 voice and pictures occupy separate frequency bands. Each picture takes 1.5 times the listed duration with Standard, or 1.8 times with Narrow. |
 
-Transmit and receive tests cover both 8 kHz and 16 kHz video soundtracks. The app attenuates the entire soundtrack by 5 dB after limiting. The transmit meter shows the encoder input peak, which is capped at −27 dBFS. At the receiver, the FARGAN vocoder reconstructs 16 kHz speech for dialogue. RADE V2 uses an experimental waveform, so use compatible versions at both stations. Under HF multipath fading, overlaying voice can reduce the number of picture groups received. The voice decoder can also miss an end-of-transmission marker or report it twice. [HF overlay tests and power comparison](docs/TECHNICAL.md#hf-voice-overlay)
+Transmit and receive tests cover both 8 kHz and 16 kHz video soundtracks. The app attenuates the entire soundtrack by 5 dB after limiting. The transmit meter shows the encoder input peak, which is capped at −27 dBFS. At the receiver, the FARGAN vocoder reconstructs 16 kHz speech for dialogue. RADE V2 uses an experimental waveform, so use compatible versions at both stations. The app no longer offers HF **Overlay V1** and **Overlay V2**, which performed poorly in real-world tests. If you had an overlay selected, the app switches to **HF Split V2**. If the other station still transmits an overlay from an older version, you receive its pictures but not its voice.
 
 ## Simulation and on-air results
 
@@ -89,7 +87,7 @@ mkdir -p received
 ./nbtv-rx --out-dir received rx.wav
 ```
 
-You should receive three pictures, each with the callsign N0CALL. You can also give `nbtv-rx` your own 12 or 48 kHz WAV recording. Use `nbtv-sim` to measure reception rate and picture quality over multiple runs, or `nbtv-learned` to test the image models alone. Use `nbtv-voice` and `nbtv-duplex` to encode, decode and mix voice using files. For HF overlays on the command line, adjust the relative voice power with the `--voice-gain` option of `nbtv-duplex mux`.
+You should receive three pictures, each with the callsign N0CALL. You can also give `nbtv-rx` your own 12 or 48 kHz WAV recording. Use `nbtv-sim` to measure reception rate and picture quality over multiple runs, or `nbtv-learned` to test the image models alone. Use `nbtv-voice` and `nbtv-duplex` to encode, decode and mix voice using files. `nbtv-duplex` keeps the HF overlay layouts for experiments. Adjust the relative voice power with the `--voice-gain` option of `nbtv-duplex mux` ([HF overlay tests and power comparison](docs/TECHNICAL.md#hf-voice-overlay)).
 
 If your radio records 8 kHz WAV files, as the IC-705 does, convert the recording to 12 kHz with `ffmpeg -i radio-8k.wav -ar 12000 -ac 1 -c:a pcm_s16le radio-12k.wav` and pass `radio-12k.wav` to `nbtv-rx`.
 

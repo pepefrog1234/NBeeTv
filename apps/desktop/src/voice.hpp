@@ -2,7 +2,8 @@
 //   標準、窄  給 FM 用的模式。通道的音訊頻帶切成兩段，語音在低的一段（360–1220 Hz），畫面放慢之後搬到高的一段（1335 Hz 起）。
 //             語音的編解碼器是 FreeDV 的 RADE V2。
 //   短波分頻 V2   給短波模式 8–14 使用窄版面的頻帶，畫面放慢 1.8 倍。
-//   疊加      給短波的模式（SSB）。畫面原樣，FreeDV RADE V1 或 V2 的語音直接加在同一頻帶上。收發端使用相同版本解語音。
+// 以前另有短波的「疊加 V1／V2」（RADE 的語音直接加在畫面的頻帶上），2026-12 拿掉了：實測效果不好。
+// 舊設定檔裡的 overlay、overlay-v2 讀成短波分頻 V2；核心與命令列工具 nbtv-duplex 還留著那兩種版面。
 // 編解碼器在核心之外的 voice 模組；建置時沒有把它編進來的話，voice::available() 是 false，介面上不會出現這個功能。
 // 合成與分離由核心做（nbtv.h 的 nbtv_duplex_*）。
 #pragma once
@@ -33,29 +34,27 @@ namespace voice {
 bool available();
 /// 編解碼器的名稱與版本，例如「FreeDV RADE V1 + V2 (rade_c 23c3746)」
 std::string codec_name();
-/// 依選單的順序。overlay 的既有設定值固定對應 V1。
-inline constexpr std::array<VoiceLayout, 5> kLayouts{VoiceLayout::standard, VoiceLayout::narrow, VoiceLayout::overlay, VoiceLayout::overlay_v2, VoiceLayout::hf_split_v2};
+/// 依選單的順序。
+inline constexpr std::array<VoiceLayout, 3> kLayouts{VoiceLayout::standard, VoiceLayout::narrow, VoiceLayout::hf_split_v2};
 const char* layout_key(VoiceLayout layout);
+/// 設定檔裡的值 → 版面。已經拿掉的短波疊加（overlay、overlay-v2）讀成短波分頻 V2，不認得的讀成標準。
 VoiceLayout layout_from_key(std::string_view key);
-/// 介面上的名稱（標準、窄、疊加）
+/// 介面上的名稱（標準、窄、短波分頻 V2）
 std::string layout_title(VoiceLayout layout);
-/// 語音是直接疊在畫面上的（不是分頻）：畫面沒有動過，平常的接收機就收得到，不必另外用一個接收機
-constexpr bool is_overlay(VoiceLayout layout) { return layout == VoiceLayout::overlay || layout == VoiceLayout::overlay_v2; }
-/// 此版面適用的發射模式。短波分頻 V2 適用短波模式 8–14。
+/// 此版面適用的發射模式。短波分頻 V2 適用短波模式 8–14，標準與窄適用 FM 的模式。
 bool supports(const ModeInfo* mode, VoiceLayout layout);
-/// 一幀在空中的時間是原來的幾倍（疊加是 1：沒有放慢）
+/// 一幀在空中的時間是原來的幾倍
 double slow_factor(VoiceLayout layout);
 /// 放慢最多的那一種是幾倍（輸出佇列照它配置）
 double slowest_factor(const ModeInfo& mode);
 /// 語音的佇列中途空掉之後，輸出要等到停的長度是這麼多個取樣（48 kHz）的整數倍才接回去，對方的接收端才不必重新同步
-/// （見 AudioOutput::voice_gap_step）。RADE V2 是一個符號（960 個，20 毫秒），V1 是一個數據幀（5760 個，120 毫秒）；
-/// 沒有編解碼器時是 0。
+/// （見 AudioOutput::voice_gap_step）。RADE V2 是一個符號（960 個，20 毫秒）；沒有編解碼器時是 0。
 int gap_samples(VoiceLayout layout);
-/// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段），V1 每段 120 毫秒（墊兩段）
-constexpr double start_seconds(VoiceLayout layout) { return layout == VoiceLayout::overlay ? 0.24 : 0.12; }
+/// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段）
+inline constexpr double kStartSeconds = 0.12;
 /// 和語音一起送時，結尾留這麼久的靜音：語音的「結束」標記要在放開 PTT 之前送完。
-/// 要放得下墊著的那些、最後不滿一段補滿的、和標記本身（V2 是 120 毫秒，V1 是 144 毫秒）
-constexpr double end_seconds(VoiceLayout layout) { return layout == VoiceLayout::overlay ? 0.70 : 0.45; }
+/// 要放得下墊著的那些、最後不滿一段補滿的、和標記本身（RADE V2 是 120 毫秒）
+inline constexpr double kEndSeconds = 0.45;
 /// 喇叭那一頭：解出來的語音墊到這麼多才開始播，積到上限就先不排新的（兩邊音效卡的快慢不會剛好一樣）
 inline constexpr double kSpeakerStartSeconds = 0.15;
 inline constexpr double kSpeakerLimitSeconds = 0.8;
@@ -86,7 +85,7 @@ private:
     std::vector<float> iq_;
 };
 
-/// 接收端：電台收到的音訊（48 kHz）→ 分出語音那一段（疊加的版面是整段音訊）→ 解出語音（48 kHz）。只能在同一條執行緒上用。
+/// 接收端：電台收到的音訊（48 kHz）→ 分出語音那一段 → 解出語音（48 kHz）。只能在同一條執行緒上用。
 class VoiceReceiver {
 public:
     static std::unique_ptr<VoiceReceiver> create(VoiceLayout layout);

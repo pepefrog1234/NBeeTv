@@ -671,7 +671,7 @@ final class AppModel: ObservableObject {
             txVoiceActive = true
             voiceTxOn = true
             if let device { microphoneName = device.name }
-            let how = layout.isOverlay ? "語音疊在畫面上（RADE V\(layout.codec)），畫面不放慢" : "畫面放慢 \(layout.slowFactor) 倍"
+            let how = "畫面放慢 \(layout.slowFactor) 倍"
             DebugTap.log("和語音一起送：麥克風「\(device?.name ?? "（測試：不開裝置）")」，\(how)")
             AppModel.trace?("和語音一起送：\(how)")
         } catch {

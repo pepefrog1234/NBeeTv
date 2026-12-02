@@ -354,7 +354,7 @@ struct SidePanel: View {
                 .opacity(settings.voiceEnabled ? 1 : 0.45)
                 .accessibilityLabel(L("和語音一起送時的版面"))
                 .accessibilityValue(settings.voiceLayout.title)
-                .help(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送。短波疊加 V1、V2 以原速傳送畫面。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"))
+                .help(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"))
             }
             .opacity(usable || settings.voiceEnabled ? 1 : 0.6)
             if settings.voiceEnabled {
@@ -428,13 +428,8 @@ struct SidePanel: View {
         if let problem = model.movieVoiceProblem { return problem }
         guard let mode = Modes.find(settings.txModeID), layout.supports(mode) else {
             if layout == .hfSplitV2 { return L("短波分頻 V2 僅適用於模式 8–14，這次只送畫面") }
-            if Modes.find(settings.txModeID)?.receiveFamily == .shortwave { return L("此模式請選短波分頻 V2 或疊加版面") }
+            if Modes.find(settings.txModeID)?.receiveFamily == .shortwave { return L("此模式請選短波分頻 V2") }
             return L("FM 請選標準或窄版面")
-        }
-        if layout.isOverlay {
-            let duration = mode.secondsText(groups: settings.hqGroups)
-            return layout == .overlayV2 ? L("實驗波形，每張 %@。收發兩端請選疊加 V2。", duration)
-                : L("語音與畫面同頻，每張 %@。收發兩端請選相同的 RADE 版本。", duration)
         }
         let duration = mode.secondsText(groups: settings.hqGroups, voice: layout, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
         if layout == .hfSplitV2 {

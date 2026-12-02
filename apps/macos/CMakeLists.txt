@@ -103,8 +103,6 @@ endif()
 set(NBTV_APP_HEADERS
   CNBTV/nbtv_shim.h
   CNBTV/module.modulemap
-  ${PROJECT_SOURCE_DIR}/apps/duplex_gain.h
-  ${PROJECT_SOURCE_DIR}/apps/selftest_v2_marker.h
   ${PROJECT_SOURCE_DIR}/core/include/nbtv/nbtv.h
   ${PROJECT_SOURCE_DIR}/voice/include/nbtv/voice.h
 )
