@@ -129,4 +129,15 @@ ctest --test-dir build -C Release --output-on-failure
 
 ## 授權
 
-程式碼採 [GNU GPL 第 3 版](LICENSE)。影像模型用 COCO 的照片訓練，照片的授權依各作者而定。語音模組用到的 rade_c 與 Opus 另有[第三方授權](voice/LICENSES/README.md)。
+NBeeTV 的程式碼採 [GNU GPL 第 3 版](LICENSE)。影像模型用 COCO 的照片訓練，照片的授權依各作者而定。
+
+下載包裡還有下面這些別人的程式，條文都隨下載包附上：macOS App 在 `NBTV.app/Contents/Resources`，Windows、Linux 與命令列工具在 `THIRD-PARTY-LICENSES.txt`，FFmpeg 在 `FFMPEG-LICENSE.txt`。
+
+| 程式 | 用在哪裡 | 授權 |
+| --- | --- | --- |
+| [rade_c](https://github.com/freedv/rade_c)：FreeDV 的 RADE 語音編解碼器的 C 實作與權重，© Peter B Marks、David Rowe | 語音（所有下載包） | BSD 兩條款 |
+| [Opus](https://github.com/xiph/opus)：語音的特徵（LPCNet）與合成（FARGAN），© Xiph.Org 等 | 語音（所有下載包） | BSD 三條款 |
+| [Dear ImGui](https://github.com/ocornut/imgui)（© Omar Cornut）、[SDL 3](https://libsdl.org)（© Sam Lantinga）、[stb](https://github.com/nothings/stb)（© Sean Barrett） | Windows／Linux App | 依序為 MIT、zlib、公有領域或 MIT |
+| [FFmpeg](https://ffmpeg.org)，含 x264、dav1d、zlib | Windows 下載包附的 `ffmpeg.exe`：獨立的程式，沒有連進 NBeeTV | GPL 第 2 版或更新版；完整原始碼是每一版[發佈頁](https://github.com/pepefrog1234/NBeeTv/releases)上的 `windows-ffmpeg-source.tar` |
+
+rade_c 與 Opus 用的是哪一個提交、建置時改了哪兩處，見 [voice/LICENSES](voice/LICENSES/README.md)。

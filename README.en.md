@@ -129,4 +129,15 @@ To build the graphical app yourself, add `-DNBTV_BUILD_MACOS_APP=ON` on macOS (i
 
 ## License
 
-The code is licensed under the [GNU GPL version 3](LICENSE). The image models were trained on COCO photographs, whose licenses vary by photographer. The rade_c and Opus libraries used by the voice module come with their own [third-party licenses](voice/LICENSES/README.md).
+NBeeTV’s code is licensed under the [GNU GPL version 3](LICENSE). The image models were trained on COCO photographs, whose licenses vary by photographer.
+
+The packages also contain the third-party software below, and every package includes the license texts: in `NBTV.app/Contents/Resources` for the macOS app, in `THIRD-PARTY-LICENSES.txt` for the Windows and Linux app and the command-line tools, and in `FFMPEG-LICENSE.txt` for FFmpeg.
+
+| Software | Where it is used | License |
+| --- | --- | --- |
+| [rade_c](https://github.com/freedv/rade_c): the C implementation and weights of FreeDV’s RADE voice codec, © Peter B Marks, David Rowe | Voice (every package) | BSD 2-Clause |
+| [Opus](https://github.com/xiph/opus): speech features (LPCNet) and synthesis (FARGAN), © Xiph.Org and others | Voice (every package) | BSD 3-Clause |
+| [Dear ImGui](https://github.com/ocornut/imgui) (© Omar Cornut), [SDL 3](https://libsdl.org) (© Sam Lantinga), [stb](https://github.com/nothings/stb) (© Sean Barrett) | Windows and Linux app | MIT, zlib, and public domain or MIT, respectively |
+| [FFmpeg](https://ffmpeg.org), with x264, dav1d and zlib | The `ffmpeg.exe` bundled in the Windows packages: a separate program, not linked into NBeeTV | GPL version 2 or later; the complete source code is `windows-ffmpeg-source.tar` on each [release page](https://github.com/pepefrog1234/NBeeTv/releases) |
+
+[voice/LICENSES](voice/LICENSES/README.md) lists which rade_c and Opus commits are used and the two changes made to them at build time.

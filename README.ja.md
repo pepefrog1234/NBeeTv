@@ -129,4 +129,15 @@ GUI アプリを自分でビルドするには、macOS では `-DNBTV_BUILD_MACO
 
 ## ライセンス
 
-コードのライセンスは [GNU GPL 第 3 版](LICENSE) です。画像モデルは COCO の写真で学習しており、各写真のライセンスは撮影者によって異なります。音声モジュールが使う rade_c と Opus には、それぞれ[サードパーティーのライセンス](voice/LICENSES/README.md)があります。
+NBeeTV のコードのライセンスは [GNU GPL 第 3 版](LICENSE) です。画像モデルは COCO の写真で学習しており、各写真のライセンスは撮影者によって異なります。
+
+パッケージには次のサードパーティーのプログラムも含まれており、ライセンス文はすべてパッケージに同梱しています。macOS 版は `NBTV.app/Contents/Resources`、Windows・Linux 版とコマンドラインツールは `THIRD-PARTY-LICENSES.txt`、FFmpeg は `FFMPEG-LICENSE.txt` にあります。
+
+| プログラム | 使われている場所 | ライセンス |
+| --- | --- | --- |
+| [rade_c](https://github.com/freedv/rade_c)：FreeDV の RADE 音声コーデックの C 実装と重み、© Peter B Marks、David Rowe | 音声（すべてのパッケージ） | BSD 2 条項 |
+| [Opus](https://github.com/xiph/opus)：音声の特徴量（LPCNet）と合成（FARGAN）、© Xiph.Org ほか | 音声（すべてのパッケージ） | BSD 3 条項 |
+| [Dear ImGui](https://github.com/ocornut/imgui)（© Omar Cornut）、[SDL 3](https://libsdl.org)（© Sam Lantinga）、[stb](https://github.com/nothings/stb)（© Sean Barrett） | Windows・Linux 版 | 順に MIT、zlib、パブリックドメインまたは MIT |
+| [FFmpeg](https://ffmpeg.org)（x264、dav1d、zlib を含む） | Windows のパッケージに同梱の `ffmpeg.exe`：独立したプログラムで、NBeeTV にはリンクしていません | GPL 第 2 版以降。完全なソースコードは各バージョンの[リリースページ](https://github.com/pepefrog1234/NBeeTv/releases)にある `windows-ffmpeg-source.tar` です |
+
+rade_c と Opus のどのコミットを使っているか、ビルド時にどの 2 か所を変更しているかは、[voice/LICENSES](voice/LICENSES/README.md) を参照してください。
