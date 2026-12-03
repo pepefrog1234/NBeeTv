@@ -64,7 +64,7 @@ final class VideoSaveOptions: NSObject {
 
     init(settings: AppSettings) {
         self.settings = settings
-        stampBox = NSButton(checkboxWithTitle: L("在每一張的左上角印上訊雜比與模型名稱"), target: nil, action: nil)
+        stampBox = NSButton(checkboxWithTitle: L("在影片左上角標示影像 SNR、模型與語音 SNR"), target: nil, action: nil)
         stampBox.state = settings.stampVideoSNR ? .on : .off
         stampBox.sizeToFit()
         let fitting = stampBox.fittingSize
@@ -94,6 +94,7 @@ final class AppModel: ObservableObject {
         let image: CGImage
         let modeID: Int
         let callsign: String
+        var contactTag: ContactTag?
         let sequence: Int    // 幀序號；不知道時是 -1
         var hqGroups = 0
         var hqReceived = 0
@@ -105,6 +106,7 @@ final class AppModel: ObservableObject {
         var receivedSpeech: ReceivedSpeechWindow?
         let time: Date
         let snrDb: Double    // 收到這一張時接收機量到的訊雜比（3 kHz 雜訊頻寬）
+        var radeV2SnrDb: Double?
 
         /// 實收畫面使用核心回報的解碼權重。示範資料未記錄識別碼時，沿用該模式的預設。
         var modelName: String {
@@ -118,6 +120,10 @@ final class AppModel: ObservableObject {
         var snrStamp: String {
             let snr = "SNR " + AppModel.snrText(snrDb)
             return modelName.isEmpty ? snr : snr + " · " + modelName
+        }
+        var videoSNRStamp: String {
+            guard let radeV2SnrDb, radeV2SnrDb.isFinite else { return snrStamp }
+            return snrStamp + " · RADE V2 SNR " + AppModel.snrText(radeV2SnrDb)
         }
     }
 
@@ -143,6 +149,12 @@ final class AppModel: ObservableObject {
 
     // 發射
     @Published var txPhase: TxPhase = .idle
+    @Published private(set) var txContactTag: ContactTag?
+
+    func selectContactTag(_ tag: ContactTag) {
+        guard txPhase != .stopping else { return }
+        txContactTag = tag
+    }
     @Published var txModeID = Modes.defaultID
     @Published var txElapsed = 0.0
     @Published var txFramesSent = 0
@@ -187,6 +199,7 @@ final class AppModel: ObservableObject {
     // 同時送語音（見 Voice.swift）
     @Published var microphoneName = "—"
     @Published var speakerName = "—"
+    private var pendingSpeakerNotice: String?
     @Published var voiceRxSynced = false     // 收到的訊號裡有語音，而且同步到了
     @Published var voiceRxSnrDb: Double?     // 那時候語音的訊雜比
     @Published var voiceTxOn = false         // 這一次發射正在送語音（麥克風那一條路開起來了）
@@ -243,6 +256,7 @@ final class AppModel: ObservableObject {
     private var recordingSession: (generation: Int, session: UUID)?
     private var pendingPreview: (image: CGImage?, size: CGSize)?
     private struct TransmitDisplay {
+        let tag: ContactTag?
         let number: Int
         let preview: CGImage?
         let progress: Double
@@ -250,6 +264,7 @@ final class AppModel: ObservableObject {
         let elapsed: Double
     }
     private var txDisplay: TransmitDisplay?
+    var onAirContactTag: ContactTag? { txDisplay?.tag }
     private var lastSourceRGB: Data?
     private var scrubbing = false
     private let previewQueue = DispatchQueue(label: "nbtv.preview", qos: .userInitiated)
@@ -263,6 +278,7 @@ final class AppModel: ObservableObject {
 
     // 發射流程
     private struct OnAirFrame {
+        let tag: ContactTag?
         let start: Int64
         let end: Int64
         let samples: [Float]
@@ -378,10 +394,16 @@ final class AppModel: ObservableObject {
         settings.$outputLevelDb.sink { [weak self] value in
             self?.engine?.output.gain = Float(pow(10.0, value / 20.0))
         }.store(in: &cancellables)
-        // 「同時送語音」的開關、版面、喇叭改了：接收照新的設定重來（發射中不動，結束回到接收時就是新的）
-        settings.$voiceEnabled.dropFirst().sink { [weak self] _ in self?.voiceSettingsChanged() }.store(in: &cancellables)
-        settings.$voiceLayout.dropFirst().sink { [weak self] _ in self?.voiceSettingsChanged() }.store(in: &cancellables)
-        settings.$speakerUID.dropFirst().sink { [weak self] _ in self?.voiceSettingsChanged() }.store(in: &cancellables)
+        settings.$speakerUID.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshDevices()
+                if self.receiveWanted, self.txPhase == .idle, !self.decodingRecording {
+                    self.engine?.speaker.stop()
+                    self.startSpeaker()
+                }
+            }
+        }.store(in: &cancellables)
         settings.$microphoneUID.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.refreshDevices() }
         }.store(in: &cancellables)
@@ -392,11 +414,6 @@ final class AppModel: ObservableObject {
         settings.$txModeID.sink { [weak self] value in
             guard let self, self.txPhase == .idle else { return }
             self.txModeID = value
-            // 正在解錄音檔：那裡搜尋的是全部的模式，不動它；解完重新開始接收時才照新的模式選類別（startReceiving）
-            if !self.decodingRecording, let mode = Modes.find(value), engine.setReceiveFamily(mode.receiveFamily) {
-                self.clearSyncState()
-                self.clearVoiceState()
-            }
         }.store(in: &cancellables)
     }
 
@@ -572,12 +589,11 @@ final class AppModel: ObservableObject {
             return
         }
         do {
-            if let mode = Modes.find(settings.txModeID) { engine.setReceiveFamily(mode.receiveFamily) }
-            try engine.startReceiving(deviceID: device.id, voice: voiceOn ? settings.voiceLayout : nil)
+            try engine.startReceiving(deviceID: device.id)
             activeInputID = device.id
             activeInputRate = AudioDevices.sampleRate(device.id)
             inputDeviceName = device.name
-            DebugTap.log("開始接收：輸入「\(device.name)」，裝置取樣率 \(Int(activeInputRate)) Hz\(voiceOn ? "，也收和語音一起送的訊號" : "")")
+            DebugTap.log("開始接收：輸入「\(device.name)」，裝置取樣率 \(Int(activeInputRate)) Hz")
         } catch {
             DebugTap.log("開始接收失敗：\(error.localizedDescription)")
             notice = L("無法開啟輸入裝置「%@」：%@", device.name, error.localizedDescription)
@@ -610,14 +626,15 @@ final class AppModel: ObservableObject {
 
     /// 解出來的語音從設定的喇叭播。開不了只是聽不到語音，接收照常。
     private func startSpeaker() {
-        guard let engine, voiceOn else { return }
+        pendingSpeakerNotice = nil
+        guard let engine, Voice.available else { return }
         guard let device = AudioDevices.resolve(uid: settings.speakerUID, input: false) else {
-            notice = L("找不到播放語音的喇叭")
+            pendingSpeakerNotice = L("找不到播放語音的喇叭")
             return
         }
         // 喇叭不可以是送去電台的那個輸出裝置：收到的語音會被送進電台的音訊輸入，電台開著 VOX 的話還會自己發射出去
         if device.id == AudioDevices.resolve(uid: settings.outputDeviceUID, input: false)?.id {
-            notice = L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭")
+            pendingSpeakerNotice = L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭")
             DebugTap.log("語音的喇叭和電台的輸出裝置是同一個（「\(device.name)」）：不播")
             return
         }
@@ -626,19 +643,7 @@ final class AppModel: ObservableObject {
             speakerName = device.name
             DebugTap.log("語音從「\(device.name)」播出")
         } catch {
-            notice = L("無法開啟喇叭「%@」：%@", device.name, error.localizedDescription)
-        }
-    }
-
-    private func voiceSettingsChanged() {
-        // 這時候設定的新值還沒寫進去（@Published 是在改之前通知），所以排到下一輪再做
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.refreshDevices()
-            // 正在解錄音檔：這一個照原來的設定解完，下一個與之後的接收用新的設定
-            guard self.receiveWanted, self.txPhase == .idle, !self.decodingRecording else { return }
-            self.engine?.stopReceiving()
-            self.startReceiving()
+            pendingSpeakerNotice = L("無法開啟喇叭「%@」：%@", device.name, error.localizedDescription)
         }
     }
 
@@ -684,9 +689,8 @@ final class AppModel: ObservableObject {
         guard let engine else { return }
         engine.speaker.simulated = true
         engine.speaker.simulatedSink = speakerSink
-        if let mode = Modes.find(settings.txModeID) { engine.setReceiveFamily(mode.receiveFamily) }
-        try? engine.startReceiving(deviceID: nil, voice: voiceOn ? settings.voiceLayout : nil)
-        if voiceOn { try? engine.startSpeaker(deviceID: 0) }
+        try? engine.startReceiving(deviceID: nil)
+        if Voice.available { try? engine.startSpeaker(deviceID: 0) }
     }
 
     /// 測試用：當成輸入裝置收到了這一段音訊。
@@ -730,6 +734,10 @@ final class AppModel: ObservableObject {
         // 語音那一路的狀態和畫面的同步無關（對方可以只講話）
         let voice = update.voiceSynced ?? false
         if voice != voiceRxSynced { voiceRxSynced = voice }
+        if voice, !update.recording, let pendingSpeakerNotice {
+            notice = pendingSpeakerNotice
+            self.pendingSpeakerNotice = nil
+        }
         let voiceSnr = voice ? update.voiceSnrDb.rounded() : nil
         if voiceSnr != voiceRxSnrDb { voiceRxSnrDb = voiceSnr }
         for frame in update.frames { add(frame, time: update.recording ? recordingTime(of: frame) : Date()) }
@@ -754,11 +762,11 @@ final class AppModel: ObservableObject {
         if frame.headerOK, !frame.callsign.isEmpty { syncCallsign = frame.callsign }
         let sequence = frame.hqIdentity?.pictureNumber ?? (frame.headerOK ? frame.sequence : -1)
         let callsign = frame.hqIdentity?.callsign ?? (frame.headerOK ? frame.callsign : "")
-        var received = ReceivedFrame(image: image, modeID: frame.modeID, callsign: callsign, sequence: sequence,
+        var received = ReceivedFrame(image: image, modeID: frame.modeID, callsign: callsign, contactTag: frame.contactTag, sequence: sequence,
                                      hqGroups: frame.hqGroups, hqReceived: frame.hqReceived, hqReceptionID: frame.hqIdentity?.receptionID,
                                      airtimeFactor: frame.airtimeFactor, decodedModelID: frame.decodedModelID,
                                      airStart: frame.airStart, rxSession: frame.rxSession, receivedSpeech: frame.receivedSpeech,
-                                     time: time, snrDb: frame.snrDb)
+                                     time: time, snrDb: frame.snrDb, radeV2SnrDb: frame.radeV2SnrDb)
         if let receptionID = received.hqReceptionID, let index = history.firstIndex(where: { $0.hqReceptionID == receptionID }) {
             received.id = history[index].id
             if index == 0 { history[0] = received }
@@ -843,7 +851,7 @@ final class AppModel: ObservableObject {
     // MARK: - 解錄音檔
 
     /// 解錄音檔：把錄下來的空中訊號（電台 SD 卡裡的錄音、網路 SDR 錄的 WAV…）當成收到的音訊，盡快解完。
-    /// 接收照平常的方式，只是搜尋全部的模式（不必先選對短波或 FM）：畫面進「最近收到」，時間照錄音的時間；
+    /// 與即時接收一樣，自動搜尋全部模式與分頻版面：畫面進「最近收到」，時間照錄音的時間；
     /// 開著「同時送語音」的話也解語音，整段留著，解完可以存成 WAV（saveRecordingVoice）。
     /// 解的時候輸入裝置暫停、不能發射（定時發射到了時間會先停下來）；解完回到接收。
     /// 可以給資料夾（解裡面的聲音檔）；正在解的時候再給的排在後面。
@@ -868,7 +876,7 @@ final class AppModel: ObservableObject {
             notice = L("正在測試 CAT PTT…")
             return
         }
-        recordingDecode = RecordingDecode(pending: files, total: files.count, listenedForVoice: voiceOn)
+        recordingDecode = RecordingDecode(pending: files, total: files.count)
         startNextRecording()
     }
 
@@ -939,7 +947,7 @@ final class AppModel: ObservableObject {
         applyQueuedUpdates()   // 先前收到的先套完：下面開始新的一次之後，舊的那一次晚到的更新會被丟掉
         clearSyncState()
         clearVoiceState()
-        let started = engine.beginRecording(voice: voiceOn ? settings.voiceLayout : nil, epoch: epoch)
+        let started = engine.beginRecording(epoch: epoch)
         activeInputID = nil   // 輸入裝置關掉了：解完之後重新打開
         recordingSession = (started.generation, started.session)
         let stop = RecordingStopFlag()
@@ -1152,7 +1160,7 @@ final class AppModel: ObservableObject {
             let continuousSpeech = next?.receivedSpeech != nil && next?.rxSession == frame.rxSession
             let speech = !manualSelection && continuousSpeech
                 ? frame.receivedSpeech : frame.receivedSpeech?.prefix(seconds: frame.pictureSeconds)
-            pictures.append(.init(image: frame.image, start: start, label: stampSNR ? frame.snrStamp : nil,
+            pictures.append(.init(image: frame.image, start: start, label: stampSNR ? frame.videoSNRStamp : nil,
                                   receivedSpeech: speech))
             if manualSelection, let next {
                 let gap = (next.airStart ?? next.time).timeIntervalSince(sourceTime)
@@ -1765,6 +1773,7 @@ final class AppModel: ObservableObject {
                 self.txLastRGB = rgb
                 let picture = self.applyCanvas(to: rgb)   // 畫布的字在這裡印上去；txLastRGB 留的是沒有印字的
                 let apart = mode.previewApart
+                let tag = self.txContactTag
                 self.txQueue.async {
                     // 上一次若有編好卻沒送出去的幀（取消、PTT 失敗），先取消它，再把重取樣濾波器清乾淨
                     self.transmitter.discardLast()
@@ -1776,7 +1785,7 @@ final class AppModel: ObservableObject {
                     }
                     self.transmitter.setCallsign(callsign)
                     let began = Date()
-                    let frame = self.transmitter.encode(rgb: picture, previewApart: apart)
+                    let frame = self.transmitter.encode(rgb: picture, previewApart: apart, tag: tag)
                     let spent = Date().timeIntervalSince(began)
                     DispatchQueue.main.async {
                         if session == self.txSession { self.txPrepareSeconds = spent }
@@ -1939,7 +1948,7 @@ final class AppModel: ObservableObject {
                                 txNextNumber, frame.modeID, frame.samples.count, peak, bad ? "（含 NaN 或無限大！）" : "",
                                 Double(engine.output.queuedSamples) / rate, Double(engine.output.playedSamples) / rate, engine.output.underruns))
         }
-        onAir.append(OnAirFrame(start: start, end: txEnd, samples: frame.samples, preview: NBTV.image(fromRGB: frame.preview),
+        onAir.append(OnAirFrame(tag: frame.contactTag, start: start, end: txEnd, samples: frame.samples, preview: NBTV.image(fromRGB: frame.preview),
                                 number: txNextNumber, image: txPendingImage))
         if !frame.values.isEmpty { scheduleTransmitPreview(values: frame.values, modeID: frame.modeID, number: txNextNumber) }
         txPendingImage = nil
@@ -2039,7 +2048,7 @@ final class AppModel: ObservableObject {
         // 目前正在播的那一張（還在開頭的靜音時是第一張）。這裡只記下來，畫面上的數字由 uiTick 更新。
         if let current = onAir.last(where: { $0.start <= position }) ?? onAir.first {
             let rate = Double(NBTV.sampleRate)
-            txDisplay = TransmitDisplay(number: current.number, preview: current.preview,
+            txDisplay = TransmitDisplay(tag: current.tag, number: current.number, preview: current.preview,
                                         progress: Double(max(0, min(position, current.end) - current.start)) / rate,
                                         sent: position >= current.end ? current.number : current.number - 1,
                                         elapsed: max(0, Double(position - txLead) / rate))
@@ -2127,9 +2136,10 @@ final class AppModel: ObservableObject {
             self.txLastRGB = rgb
             let picture = self.applyCanvas(to: rgb)   // 發射中改了畫布的字，下一張就照新的印
             let apart = Modes.find(self.txModeID)?.previewApart ?? false
+            let tag = self.txContactTag
             self.txQueue.async {
                 let began = Date()
-                let frame = self.transmitter.encode(rgb: picture, previewApart: apart)
+                let frame = self.transmitter.encode(rgb: picture, previewApart: apart, tag: tag)
                 let spent = Date().timeIntervalSince(began)
                 DispatchQueue.main.async {
                     guard session == self.txSession else { return }
@@ -2310,6 +2320,7 @@ final class AppModel: ObservableObject {
         txVoiceActive = false
         if voiceTxOn { voiceTxOn = false }
         voiceTxLevelDb = nil
+        txContactTag = nil
         txPhase = .idle
         txModeID = settings.txModeID
         onAir.removeAll()

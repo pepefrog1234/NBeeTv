@@ -232,6 +232,63 @@ void test_header_list4() {
     CHECK(header_decode(clean, noise, result, find_mode(8)));  // 原本 CRC 正確的標頭仍照舊交給呼叫端判讀
 }
 
+void test_contact_tag() {
+    Rng rng(1741);
+    for (const Mode& mode : kModes) {
+        FrameHeader h;
+        h.format = mode.groups > 1 ? kHqFrameFormat : kLearnedFrameFormat;
+        h.sequence = 0x20;
+        h.callsign = "JA1/BX4AC";
+        h.model_tag = 0x91;
+        std::vector<float> values(mode.group_values());
+        for (float& value : values) value = static_cast<float>(rng.gauss());
+        const auto legacy = learned_pack_group(mode, h, values);
+        const auto& positions = learned_cell_order(mode);
+        const std::vector<float> noise(legacy.size(), 0.02f);
+        CHECK_EQ(learned_unpack(mode, legacy, noise).tag.id, NBTV_TAG_NONE);
+        const std::array<nbtv_contact_tag, 5> tags{{{NBTV_TAG_CQ, 0}, {NBTV_TAG_QSY, 1},
+            {NBTV_TAG_QSY, UINT64_MAX}, {NBTV_TAG_QSY, 7'128'001}, {NBTV_TAG_73, 0}}};
+        for (const auto tag : tags) {
+            auto tagged = learned_pack_group(mode, h, values, tag);
+            const auto frame = learned_unpack(mode, tagged, noise);
+            CHECK(frame.header_ok && frame.header.callsign == h.callsign && frame.header.sequence == h.sequence);
+            CHECK(frame.tag.id == tag.id && frame.tag.frequency_hz == tag.frequency_hz);
+            CHECK(frame.values == values);
+            bool compatible = true;
+            for (int i = 0; i < kHeaderCells / 2; ++i) {
+                const cf average = (tagged[positions[i]] + tagged[positions[i + kHeaderCells / 2]]) * 0.5f;
+                compatible = compatible && std::abs(average - legacy[positions[i]]) < 1e-6f;
+            }
+            CHECK(compatible);
+            CHECK(std::all_of(positions.begin() + kHeaderCells, positions.end(),
+                              [&](auto i) { return tagged[i] == legacy[i]; }));
+        }
+    }
+    // A valid codeword transplanted from a different sequence must not label this picture.
+    const auto& mode = kModes.front();
+    FrameHeader first;
+    first.callsign = "N0CALL";
+    std::array<cf, kHeaderCells> original;
+    header_encode(first, original);
+    auto modified = original;
+    add_contact_tag(mode, first, {NBTV_TAG_QSY, 430'300'001}, modified);
+    auto next = first;
+    ++next.sequence;
+    std::array<cf, kHeaderCells> other;
+    header_encode(next, other);
+    for (std::size_t i = 0; i < other.size(); ++i) {
+        other[i] = cf(other[i].real() * modified[i].real() / original[i].real(),
+                      other[i].imag() * modified[i].imag() / original[i].imag());
+    }
+    std::array<float, kHeaderCells> noise{};
+    CHECK_EQ(read_contact_tag(mode, next, other, noise).id, NBTV_TAG_NONE);
+    for (int reserved = 4; reserved <= 15; ++reserved) {
+        modified = original;
+        add_contact_tag(mode, first, {reserved, 0}, modified);
+        CHECK_EQ(read_contact_tag(mode, first, modified, noise).id, NBTV_TAG_NONE);
+    }
+}
+
 void test_frame_map() {
     // 資料格的順序與數量
     for (const Mode& m : kModes) {
@@ -503,6 +560,7 @@ void test_hq_assembly() {
     unknown.header_ok = false;
     CHECK(!picture.receive(mode, unknown, -period));
     auto first = frame(15, 0, 1, 4);
+    first.tag = {NBTV_TAG_QSY, 7'128'001};
     std::fill_n(first.noise_var.begin(), n / 10, 0.001f);
     first.noise_var[n / 10] = 0.1f;
     CHECK(picture.receive(mode, first, 0));
@@ -514,6 +572,7 @@ void test_hq_assembly() {
     CHECK(!picture.receive(mode, unknown, period + 3));
     CHECK_EQ(picture.received(), 1);
     CHECK(picture.receive(mode, frame(15, 3, 1, 1), 3 * period));
+    CHECK(picture.tag().id == NBTV_TAG_QSY && picture.tag().frequency_hz == 7'128'001);
     CHECK_EQ(picture.received(), 3);  // 兩側標頭確認組 1；組 2 完全沒收到
     picture.decoder_input(mode, -6, values, weight);
     CHECK(weight[n] > 0 && weight[2 * n] == 0 && weight[3 * n] > 0);
@@ -524,6 +583,7 @@ void test_hq_assembly() {
     CHECK(!picture.receive(mode, frame(15, 3, 3, 3), 4 * period));  // 同一時刻重處理不能重複加權
     CHECK(!picture.receive(mode, unknown, 5 * period));
     CHECK(picture.receive(mode, frame(0, 1, 4, 0.1f), 6 * period)); // 15→0 換圖；即使丟了新圖組 0 仍可從組 1 起
+    CHECK_EQ(picture.tag().id, NBTV_TAG_NONE);
     CHECK_EQ(picture.received(), 1);
     picture.decoder_input(mode, -6, values, weight);
     CHECK(weight[0] == 0 && weight[n] == 1 && weight[4 * n] == 0);
@@ -581,6 +641,7 @@ int main() {
     test_conv_list4();
     test_header();
     test_header_list4();
+    test_contact_tag();
     test_frame_map();
     test_ofdm_modulator();
     test_hq_allocation(kHqMode, 0x1541B649u, 0x33F96397u, 249, 3);

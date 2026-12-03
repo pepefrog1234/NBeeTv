@@ -1,6 +1,7 @@
 #include "core_bridge.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <tuple>
 
@@ -14,6 +15,36 @@ std::string normalize_callsign(const std::string& text) {
     // 核心只看到第一個結尾的 0 為止；輸入再長也只會寫出最多 9 個字元
     nbtv_callsign_normalize(text.c_str(), buffer);
     return buffer;
+}
+
+std::optional<std::uint64_t> qsy_frequency_hz(const std::string& khz) {
+    const auto first = khz.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return std::nullopt;
+    std::string digits = khz.substr(first, khz.find_last_not_of(" \t\r\n") - first + 1);
+    const auto dot = digits.find_first_of(".,");
+    const std::size_t fraction = dot == std::string::npos ? 0 : digits.size() - dot - 1;
+    if (dot != std::string::npos) {
+        if (dot == 0 || fraction == 0 || fraction > 3) return std::nullopt;
+        digits.erase(dot, 1);
+    }
+    digits.append(3 - fraction, '0');
+    std::uint64_t hz = 0;
+    const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), hz);
+    if (parsed.ec != std::errc() || parsed.ptr != digits.data() + digits.size() || hz == 0) return std::nullopt;
+    return hz;
+}
+
+std::string contact_tag_text(nbtv_contact_tag tag) {
+    if (tag.id == NBTV_TAG_CQ) return "CQ";
+    if (tag.id == NBTV_TAG_73) return "73";
+    if (tag.id != NBTV_TAG_QSY || !tag.frequency_hz) return {};
+    std::string frequency = std::to_string(tag.frequency_hz / 1000);
+    if (const auto remainder = tag.frequency_hz % 1000) {
+        std::string fraction = std::to_string(1000 + remainder).substr(1);
+        while (fraction.back() == '0') fraction.pop_back();
+        frequency += "." + fraction;
+    }
+    return "QSY " + frequency + " kHz";
 }
 
 namespace {
@@ -146,6 +177,7 @@ const std::vector<ModeInfo>& all() {
             ModeInfo mode;
             mode.id = info.id;
             mode.frame_seconds = info.frame_seconds;
+            mode.frame_samples = info.frame_samples;
             mode.frame_symbols = info.frame_symbols;
             mode.payload_symbols = info.payload_symbols;
             mode.learned_values = info.learned_values;
@@ -247,7 +279,7 @@ nbtv_rx_status CoreReceiver::status() const {
 
 std::optional<DecodedFrame> CoreReceiver::poll_frame() {
     DecodedFrame frame;
-    if (nbtv_rx_poll_frame_with_hq_id(handle_, frame_.get(), &frame.hq_id) != 1) return std::nullopt;
+    if (nbtv_rx_poll_frame_with_tag(handle_, frame_.get(), &frame.hq_id, &frame.contact_tag) != 1) return std::nullopt;
     frame.mode_id = frame_->mode_id;
     // 畫面的大小跟著模式（核心填在這一幀裡）；緩衝區是照最大的畫面配的，超出它的不拿（不應該發生）
     const PictureSize size{frame_->image_width, frame_->image_height};
@@ -264,6 +296,7 @@ std::optional<DecodedFrame> CoreReceiver::poll_frame() {
     frame.snr_db = frame_->snr_db;
     frame.offset_hz = frame_->freq_offset_hz;
     frame.picture_start_sample = frame_->picture_start_sample;
+    frame.frame_start_sample = frame_->start_sample;
     if (frame.decoded) {
         auto picture = std::make_shared<Picture>(size);
         std::memcpy(picture->rgb.data(), frame_->rgb, picture->rgb.size());
@@ -292,6 +325,8 @@ bool CoreTransmitter::set_hq_groups(int groups) { return nbtv_tx_set_hq_groups(h
 bool CoreTransmitter::set_picture_groups(int mode_id, int groups) { return nbtv_tx_set_picture_groups(handle_, mode_id, groups) == 0; }
 
 void CoreTransmitter::set_callsign(const std::string& callsign) { nbtv_tx_set_callsign(handle_, callsign.c_str()); }
+
+bool CoreTransmitter::set_contact_tag(nbtv_contact_tag tag) { return nbtv_tx_set_tag(handle_, tag.id, tag.frequency_hz) == 0; }
 
 int CoreTransmitter::frame_samples() const { return nbtv_tx_frame_samples(handle_); }
 

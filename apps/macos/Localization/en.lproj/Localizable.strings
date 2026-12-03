@@ -354,7 +354,6 @@
 
 // 同時送語音（語音與畫面共用 FM 語音通道）：右側欄的開關與說明、設定裡的麥克風與喇叭、相關的訊息
 "同時送語音" = "Send voice too";
-"發射時將所選語音來源與畫面一起送。接收時播放對方的語音。" = "Transmit the selected audio source with the picture. On receive, play the other station’s voice.";
 "語音來源" = "Voice source";
 "麥克風" = "Microphone";
 "影片音軌" = "Video soundtrack";
@@ -371,7 +370,6 @@
 "%d 組（原版）" = "%d groups (original)";
 "選擇發射組數。接收時會自動辨認組數和模型。" = "Choose the number of groups to transmit. The receiver detects the group count and model automatically.";
 "短波分頻 V2" = "HF Split V2";
-"語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。兩端請選短波分頻 V2。" = "Voice 360–1220 Hz, picture 1335–2611 Hz. Each picture takes %@. Select HF Split V2 at both stations.";
 "此模式請選短波分頻 V2" = "For this mode, select HF Split V2.";
 "短波分頻 V2 僅適用於模式 8–14，這次只送畫面" = "HF Split V2 requires Modes 8–14. Only the picture will be sent.";
 "語音發射中 · 麥克風 %@" = "Sending voice · microphone %@";
@@ -396,14 +394,8 @@
 "短波 HQ" = "HF HQ";
 "每張組數" = "Groups per picture";
 "已收 %d/%d 組" = "%d/%d groups received";
-"收發模式" = "Transmit and receive mode";
-"接收範圍：短波 8–14" = "Receive scope: HF modes 8–14";
-"接收範圍：FM 3–7、15" = "Receive scope: FM modes 3–7 and 15";
 "發射使用所選模式。接收只搜尋同類模式，以減少運算量。" = "You transmit in the selected mode. To reduce CPU use, the receiver searches only modes in the same group.";
 "同類別內換模式會保留接收同步。切換短波與 FM 時，接收器會重新搜尋。" = "Switching modes within a group keeps receiver sync. Switching between HF and FM restarts the search.";
-"以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。" = "In a test with 30 seconds of white noise, median CPU time for sync search was 0.713 s for all modes and 0.323 s for HF only (about 55% less). Actual times depend on the computer and signal.";
-"選擇收發模式：%@" = "Select transmit and receive mode: %@";
-"收發模式：%@，發射中不能更換" = "Transmit and receive mode: %@, locked while transmitting";
 "每張固定 %@ · %@，分四組逐步接收" = "Fixed %@ per picture · %@, updated as each of four groups arrives";
 "每張 %@ · %@，每收到一組就更新畫面" = "%@ per picture · %@, updated with each group";
 
@@ -416,7 +408,7 @@
 "儲存所選影片" = "Save selected as video";
 "選取要匯出的畫面" = "Select pictures to export";
 "按接收順序匯出所選畫面" = "Export selected pictures in received order";
-"在每一張的左上角印上訊雜比與模型名稱" = "Stamp each frame’s SNR and model name in the top-left corner";
+"在影片左上角標示影像 SNR、模型與語音 SNR" = "Show picture SNR, model and voice SNR in the top-left corner";
 "畫面與縮圖的左上角，標出每張的訊雜比與接收模型名稱" = "Show each picture’s SNR and receive model name in the top-left corner of the picture and its thumbnail";
 "檢查更新…" = "Check for Updates…";
 "軟體更新" = "Software Update";
@@ -479,11 +471,19 @@
 "，語音 %@" = ", voice %@";
 "停下來的原因：%@；已經解出來的留著" = "Stopped because %@; everything decoded so far is kept";
 "「%@」讀不了：%@" = "Cannot read “%@”: %@";
-"沒有解出畫面。對方如果是和語音一起送的，請先打開「同時送語音」、選對版面，再解一次。" = "No pictures decoded. If the other station was sending voice too, turn on “Send voice too”, choose the matching layout and decode again.";
 "沒有解出畫面：錄音裡可能沒有這個 app 的訊號，或訊號太弱。" = "No pictures decoded: the recording may not contain this app’s signal, or the signal is too weak.";
-"沒有打開「同時送語音」，所以沒有解語音。" = "“Send voice too” is off, so no voice was decoded.";
 "語音存成 WAV 時，時間和錄音檔對得上。" = "The saved WAV lines up in time with the recording.";
 "解碼錄音檔" = "Decoding recording";
 "解碼錄音檔…" = "Decode Recording…";
 "把錄下來的訊號（電台 SD 卡、網路 SDR 錄的 WAV 等）當成收到的音訊解碼。錄音檔也可以直接拖進視窗。" = "Decode recorded signals (from the radio’s SD card, WAVs from a web SDR, etc.) as received audio. You can also drag recordings into the window.";
 "錄下來的訊號可以拖進視窗解碼" = "Drag recorded signals into the window to decode them";
+"通聯標記" = "Contact tag";
+"QSY 頻率（kHz）" = "QSY frequency (kHz)";
+"套用" = "Apply";
+"選定後，每張畫面都會重送標記，直到停止發射。" = "The selected tag repeats with each picture until transmission ends.";
+"接收範圍：自動偵測全部模式" = "Receive range: all modes detected automatically";
+"發射時將所選語音來源與畫面一起送。接收會自動辨識語音。" = "Send the selected voice source with the picture. Voice is detected automatically on receive.";
+"語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。" = "Voice 360–1220 Hz, picture 1335–2611 Hz, %@ per picture.";
+"發射模式" = "Transmit mode";
+"選擇發射模式：%@" = "Choose transmit mode: %@";
+"發射模式：%@，發射中不能更換" = "Transmit mode: %@. Cannot change while transmitting";

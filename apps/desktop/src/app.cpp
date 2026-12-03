@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "i18n.hpp"
+#include "nbtv/voice.h"
 #include "png.hpp"
 #include "process.hpp"
 #include "recording.hpp"
@@ -77,19 +78,26 @@ struct App::Engine {
     static constexpr double kDeliveryInterval = 0.08;
 
     AudioOutput output{queue_seconds()};
-    /// 「同時送語音」開著時，解出來的語音從這裡播。語音是一小段一小段解出來的，先墊一點才開始播。
+    /// 接收解出的語音從這裡播。語音是一小段一小段解出來的，先墊一點才開始播。
     AudioOutput speaker{2.0};
     /// 喇叭開著嗎（主執行緒寫，rx 那條執行緒讀）
     std::atomic<bool> speaker_on{false};
     /// 發射時語音走的那一條路（麥克風 → 編碼 → output 的語音佇列）。宣告在 output 後面：比它先解構
     VoiceTransmitPath voice_path;
     AudioInput input;
-    CoreReceiver receiver;       // 只在 rx 這條執行緒上使用
-    // 「同時送語音」開著時（voice_layout 有值）：另一個接收機收合成訊號裡的畫面，語音那一路解出來排到喇叭。都只在 rx 這條執行緒上使用。
-    CoreReceiver duplex_receiver;
+    // 窄版 FM 與短波分頻共用 1.8 倍的空中波形；三種分頻版面的語音則共用同一個 RADE V2 通道。
+    struct PicturePath {
+        CoreReceiver receiver;
+        double factor = 1;
+        std::int64_t last_header = -1;
+        int last_mode = -1;
+        double last_offset = 0;
+    };
+    std::array<PicturePath, 3> picture_paths;  // 原速、FM 標準、FM 窄／短波分頻
     std::unique_ptr<VoiceReceiver> voice_receiver;
-    std::optional<VoiceLayout> voice_layout;
-    bool split_picture = false;   // 分頻的畫面由 duplex_receiver 收（「同時送語音」開著時）
+    VoiceSnrHistory voice_snr;
+    struct SeenHeader { std::int64_t start; double factor; int mode, sequence; std::string call; };
+    std::deque<SeenHeader> recent_headers;
     CoreSpectrum spectrum;       // 只在 spectrum 這條執行緒上使用
     CoreTransmitter transmitter;
     /// 開始接收了幾次（主執行緒上讀寫）。
@@ -127,8 +135,12 @@ struct App::Engine {
 
     Engine() {
         // app 接收用的接收機一律把最近幾幀合起來解（畫面沒變的地方合併前面幾張，訊號弱時比較清楚也比較穩定）
-        receiver.set_merging(true);
-        duplex_receiver.set_merging(true);
+        picture_paths[1].receiver.set_duplex(VoiceLayout::standard);
+        picture_paths[1].receiver.set_mode_family(NBTV_MODE_FAMILY_FM);
+        picture_paths[1].factor = voice::slow_factor(VoiceLayout::standard);
+        picture_paths[2].receiver.set_duplex(VoiceLayout::narrow);
+        picture_paths[2].factor = voice::slow_factor(VoiceLayout::narrow);
+        for (auto& path : picture_paths) path.receiver.set_merging(true);
         speaker.start_level = static_cast<std::size_t>(voice::kSpeakerStartSeconds * kSampleRate);
         input.on_samples = [this](std::vector<float> samples) { feed(std::move(samples), active.load()); };
     }
@@ -145,48 +157,68 @@ struct App::Engine {
 
     bool is_receiving() const { return input.running(); }
 
-    // rx_worker 上切換分頻支線，保留主接收機和頻譜的連續音訊。
-    void configure_voice(std::optional<VoiceLayout> voice) {
-        voice_layout = voice;
-        split_picture = voice.has_value();
-        rx_pending.voice_synced.reset();
-        if (!voice) return;
-        if (split_picture) {
-            duplex_receiver.set_duplex(voice);   // 順便清成初始狀態
-            duplex_receiver.set_decode_pictures(!skipping);
+    // 在音訊執行緒上依各自的 RF 時鐘收幀。兩組不同速率的分頻畫面共用語音觀測。
+    bool collect_frames(PicturePath& path) {
+        bool decoded = false;
+        while (auto frame = path.receiver.poll_frame()) {
+            frame->air_time_factor = path.factor;
+            frame->offset_hz /= path.factor;
+            const double scale = path.factor * kSampleRate / NBTV_DUPLEX_PICTURE_RATE;
+            const auto start = std::llround(static_cast<double>(frame->frame_start_sample) * scale);
+            const auto* mode = modes::find(frame->mode_id);
+            const auto end = mode ? std::llround(static_cast<double>(frame->frame_start_sample + mode->frame_samples) * scale) : rx_input;
+            if (frame->header_ok) {
+                if (std::any_of(recent_headers.begin(), recent_headers.end(), [&](const SeenHeader& seen) {
+                    return seen.factor != path.factor && seen.mode == frame->mode_id && seen.sequence == frame->sequence &&
+                           seen.call == frame->callsign && std::abs(start - seen.start) < kSampleRate / 4;
+                })) continue;
+                recent_headers.push_back({start, path.factor, frame->mode_id, frame->sequence, frame->callsign});
+                if (end >= path.last_header) {
+                    path.last_header = end;
+                    path.last_mode = frame->mode_id;
+                    path.last_offset = frame->offset_hz;
+                }
+            }
+            if (path.factor != 1 && frame->decoded && mode) {
+                const auto first = std::llround(static_cast<double>(frame->picture_start_sample) * scale);
+                frame->voice_snr_db = voice_snr.average(first, end);
+            }
+            decoded = decoded || frame->decoded;
+            rx_pending.frames.push_back(std::move(*frame));
         }
-        if (voice_receiver && voice_receiver->layout() == *voice) voice_receiver->reset();
-        else voice_receiver = VoiceReceiver::create(*voice);
+        return decoded;
     }
 
-    /// 開始新的一次接收：接收機與頻譜先清成初始狀態，之後交進來的音訊才算這一次的。
-    /// voice：「同時送語音」開著時是它的版面——除了平常的訊號，也收和語音一起送的那一種。
-    void begin(int family, std::optional<VoiceLayout> voice) {
+    int begin(bool from_recording = false, std::shared_ptr<SpeechTrack> track = {}) {
         const int current = ++generation;
-        // 排在新的音訊前面：輪到的時候，這一次的第一段音訊還在後面
-        rx_worker.post([this, voice, family] {
-            receiver.reset();
-            receiver.set_mode_family(family);
-            duplex_receiver.set_mode_family(family);
-            receiver.set_decode_pictures(true);
+        rx_worker.post([this, from_recording, track = std::move(track)] {
+            for (auto& path : picture_paths) {
+                path.receiver.reset();
+                path.receiver.set_decode_pictures(true);
+                path.last_header = -1;
+            }
             skipping = false;
-            configure_voice(voice);
+            if (voice_receiver) voice_receiver->reset();
+            else if (voice::available()) voice_receiver = VoiceReceiver::create(VoiceLayout::standard);
+            voice_snr = {};
+            recent_headers.clear();
             rx_pending = RxUpdate();
             rx_synced.store(false);
             rx_input = 0;
-            recording = false;
-            speech_track.reset();
+            recording = from_recording;
+            speech_track = track;
         });
         spectrum_worker.post([this] {
             spectrum.reset();
             rows_pending.clear();
         });
         active.store(current);
+        return current;
     }
 
     /// 從指定的輸入裝置開始接收。
-    bool start_receiving(SDL_AudioDeviceID device, int family, std::optional<VoiceLayout> voice, std::string* error) {
-        begin(family, voice);
+    bool start_receiving(SDL_AudioDeviceID device, std::string* error) {
+        begin();
         if (input.start(device, error)) return true;
         active.store(0);
         return false;
@@ -216,34 +248,11 @@ struct App::Engine {
     }
 
     /// 開始解一個錄音檔：關掉輸入裝置與喇叭，接收機清成初始狀態、搜尋全部的模式（使用者不必先選對短波或 FM）。
-    /// voice：「同時送語音」的版面，也收和語音一起送的那一種，解出來的語音記到 track（沒開是空的）。
-    /// 音訊由 feed 交進來（交的那一邊要等 rx_waiting 消化，見 App::recording_opened），最後 finish_recording。回傳這一次的編號。
-    int begin_recording(std::optional<VoiceLayout> voice, std::shared_ptr<SpeechTrack> track) {
+    int begin_recording(std::shared_ptr<SpeechTrack> track) {
         input.stop();
         speaker_on.store(false);
         speaker.stop();
-        const int current = ++generation;
-        rx_worker.post([this, voice, track] {
-            receiver.reset();
-            receiver.set_mode_family(NBTV_MODE_FAMILY_ALL);
-            // 分頻的版面：那一個接收機收的類別跟著版面（FM 的標準、窄；短波分頻 V2）
-            const bool fm_layout = voice && (*voice == VoiceLayout::standard || *voice == VoiceLayout::narrow);
-            duplex_receiver.set_mode_family(fm_layout ? NBTV_MODE_FAMILY_FM : NBTV_MODE_FAMILY_SHORTWAVE);
-            receiver.set_decode_pictures(true);
-            skipping = false;
-            configure_voice(voice);
-            rx_pending = RxUpdate();
-            rx_synced.store(false);
-            rx_input = 0;
-            recording = true;
-            speech_track = track;
-        });
-        spectrum_worker.post([this] {
-            spectrum.reset();
-            rows_pending.clear();
-        });
-        active.store(current);
-        return current;
+        return begin(true, std::move(track));
     }
 
     /// 錄音檔讀完了（或停了）：接收機留著的那一幀交出來，最後的更新立刻交給介面，之後在 rx 那條執行緒上呼叫 done。
@@ -251,16 +260,9 @@ struct App::Engine {
     void finish_recording(int session, std::function<void()> done) {
         rx_worker.post([this, session, done = std::move(done)] {
             if (recording && session == active.load()) {
-                receiver.finish();
-                while (std::optional<DecodedFrame> frame = receiver.poll_frame()) rx_pending.frames.push_back(std::move(*frame));
-                if (split_picture && voice_layout) {
-                    duplex_receiver.finish();
-                    const double factor = voice::slow_factor(*voice_layout);
-                    while (std::optional<DecodedFrame> frame = duplex_receiver.poll_frame()) {
-                        frame->air_time_factor = factor;
-                        frame->offset_hz /= factor;
-                        rx_pending.frames.push_back(std::move(*frame));
-                    }
+                for (auto& path : picture_paths) {
+                    path.receiver.finish();
+                    collect_frames(path);
                 }
                 RxUpdate update = std::move(rx_pending);
                 rx_pending = RxUpdate();
@@ -305,95 +307,77 @@ struct App::Engine {
         rx_input += static_cast<std::int64_t>(samples.size());
         if (!recording && !skipping && behind > kSkipAbove) {
             skipping = true;
-            receiver.set_decode_pictures(false);
-            if (split_picture) duplex_receiver.set_decode_pictures(false);
+            for (auto& path : picture_paths) path.receiver.set_decode_pictures(false);
         } else if (skipping && behind < kResumeBelow) {
             skipping = false;
-            receiver.set_decode_pictures(true);
-            if (split_picture) duplex_receiver.set_decode_pictures(true);
-        }
-        receiver.push(samples.data(), static_cast<int>(samples.size()));
-        const nbtv_rx_status status = receiver.status();
-        rx_synced.store(status.synced != 0);
-        rx_pending.has_status = true;
-        rx_pending.synced = status.synced != 0;
-        rx_pending.mode_id = status.mode_id;
-        rx_pending.snr_valid = status.snr_valid != 0;
-        rx_pending.snr_db = status.snr_db;
-        rx_pending.offset_hz = status.freq_offset_hz;
-        rx_pending.input_level_db = status.input_level_db;
-        bool plain_decoded = false;
-        while (std::optional<DecodedFrame> frame = receiver.poll_frame()) {
-            plain_decoded = plain_decoded || frame->decoded;
-            rx_pending.frames.push_back(std::move(*frame));
-        }
-        bool decoded = plain_decoded;
-        nbtv_rx_status other{};
-        std::optional<DecodedFrame> last_duplex_frame;
-        const double time_factor = split_picture && voice_layout ? voice::slow_factor(*voice_layout) : 1.0;
-        if (split_picture) {
-            // 同一段音訊也交給收合成訊號的那個接收機
-            duplex_receiver.push(samples.data(), static_cast<int>(samples.size()));
-            other = duplex_receiver.status();
-            while (std::optional<DecodedFrame> frame = duplex_receiver.poll_frame()) {
-                frame->air_time_factor = time_factor;
-                frame->offset_hz /= time_factor;
-                last_duplex_frame = *frame;
-                decoded = decoded || frame->decoded;
-                rx_pending.frames.push_back(std::move(*frame));
-            }
+            for (auto& path : picture_paths) path.receiver.set_decode_pictures(true);
         }
         bool ever_voice_synced = false;
-        if (voice_layout) {
-            // 語音那一路解出來排到喇叭
-            if (voice_receiver) {
-                ever_voice_synced = voice_receiver->status().synced;
-                constexpr int kVoiceQuantum = kSampleRate / 50;
-                // 編解碼器的延遲（RADE V2 約 80 毫秒）：解出來的語音往前放這麼多，才對得上錄音的時間
-                const int delay = kSampleRate * 80 / 1000;
-                for (std::size_t at = 0; at < samples.size(); at += static_cast<std::size_t>(kVoiceQuantum)) {
-                    const int count = static_cast<int>(std::min<std::size_t>(kVoiceQuantum, samples.size() - at));
-                    const std::vector<float> speech = voice_receiver->process(samples.data() + at, count);
-                    const bool voice_synced = voice_receiver->status().synced;
-                    ever_voice_synced = ever_voice_synced || voice_synced;
-                    if (recording) {
-                        // 錄音檔解得比實際的時間快得多：不排到喇叭，整段記下來（解完可以存成 WAV）
-                        if (speech_track) {
-                            speech_track->append(speech, input_start + static_cast<std::int64_t>(at) + count, delay);
-                            if (!voice_synced) speech_track->end_of_speech();
-                        }
-                    } else if (!speech.empty() && speaker_on.load() && speaker.queued_samples() < static_cast<std::int64_t>(voice::kSpeakerLimitSeconds * kSampleRate)) {
-                        // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚
-                        speaker.enqueue(speech);
+        if (voice_receiver) {
+            ever_voice_synced = voice_receiver->status().synced;
+            const bool rade_v2 = nbtv_duplex_voice_codec(duplex_code(voice_receiver->layout())) == NBTV_VOICE_RADE_V2;
+            constexpr int kVoiceQuantum = kSampleRate / 50;
+            // 編解碼器的延遲（RADE V2 約 80 毫秒）：解出來的語音往前放這麼多，才對得上錄音的時間
+            const int delay = kSampleRate * 80 / 1000;
+            for (std::size_t at = 0; at < samples.size(); at += static_cast<std::size_t>(kVoiceQuantum)) {
+                const int count = static_cast<int>(std::min<std::size_t>(kVoiceQuantum, samples.size() - at));
+                const std::vector<float> speech = voice_receiver->process(samples.data() + at, count);
+                const VoiceReceiver::Status status = voice_receiver->status();
+                if (rade_v2) voice_snr.append(count, status);
+                const bool voice_synced = status.synced;
+                ever_voice_synced = ever_voice_synced || voice_synced;
+                if (recording) {
+                    // 錄音檔解得比實際的時間快得多：不排到喇叭，整段記下來（解完可以存成 WAV）
+                    if (speech_track) {
+                        speech_track->append(speech, input_start + static_cast<std::int64_t>(at) + count, delay);
+                        if (!voice_synced) speech_track->end_of_speech();
                     }
+                } else if (!speech.empty() && speaker_on.load() && speaker.queued_samples() < static_cast<std::int64_t>(voice::kSpeakerLimitSeconds * kSampleRate)) {
+                    // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚
+                    speaker.enqueue(speech);
                 }
-                const VoiceReceiver::Status voice = voice_receiver->status();
-                rx_pending.voice_synced = voice.synced;
-                rx_pending.voice_snr_db = voice.snr_db;
             }
+            const VoiceReceiver::Status voice = voice_receiver->status();
+            rx_pending.voice_synced = voice.synced;
+            rx_pending.voice_snr_db = voice.snr_db;
         }
-        if (split_picture) {
-            if (!plain_decoded && (ever_voice_synced || (last_duplex_frame && last_duplex_frame->decoded))) {
-                receiver.reset();
-            }
-            if (other.synced != 0) {
-                // 對方是和語音一起送的：同步、模式、訊雜比看這個接收機的；輸入音量還是看整段音訊的
-                rx_synced.store(true);
-                rx_pending.synced = true;
-                rx_pending.mode_id = other.mode_id;
-                rx_pending.snr_valid = other.snr_valid != 0;
-                rx_pending.snr_db = other.snr_db;
-                rx_pending.offset_hz = other.freq_offset_hz / time_factor;
-            } else if (!plain_decoded && (last_duplex_frame || ever_voice_synced)) {
-                // 分頻剛交出畫面或語音通道已鎖定時，抑制原速接收機對複合波形的假同步與假頻偏。
-                rx_synced.store(false);
-                rx_pending.synced = false;
-                rx_pending.mode_id = last_duplex_frame ? last_duplex_frame->mode_id : -1;
-                rx_pending.snr_valid = last_duplex_frame.has_value();
-                rx_pending.snr_db = last_duplex_frame ? last_duplex_frame->snr_db : 0.0;
-                rx_pending.offset_hz = last_duplex_frame ? last_duplex_frame->offset_hz : 0.0;
-            }
+        // 所有接收機持續處理同一段 RF。介面優先顯示最近確實收到標頭的支線，再看同步進度。
+        bool decoded = false;
+        double best = -1;
+        rx_pending.has_status = true;
+        rx_pending.synced = false;
+        rx_pending.snr_valid = false;
+        rx_pending.mode_id = -1;
+        for (auto& path : picture_paths) {
+            path.receiver.push(samples.data(), static_cast<int>(samples.size()));
+            decoded = collect_frames(path) || decoded;
         }
+        const PicturePath& latest = *std::max_element(picture_paths.begin(), picture_paths.end(), [](const PicturePath& a, const PicturePath& b) {
+            return a.last_header < b.last_header;
+        });
+        // 幀尾與 RADE 收尾有時會讓另一支線暫時假鎖。只在顯示器使用短暫的確認期；各接收機照常搜尋，新標頭可立即接手。
+        const bool confirmed = latest.last_header >= 0 && rx_input - latest.last_header <= kSampleRate * 3 / 2;
+        for (const auto& path : picture_paths) {
+            const auto status = path.receiver.status();
+            if (path.factor == 1) rx_pending.input_level_db = status.input_level_db;
+            if (!status.synced) continue;
+            const double offset = status.freq_offset_hz / path.factor;
+            if (confirmed && (&path != &latest || status.mode_id != path.last_mode || std::abs(offset - path.last_offset) > 30.0)) continue;
+            const bool recent = path.last_header >= 0 && rx_input - path.last_header < 8 * kSampleRate;
+            if (path.factor == 1 && ever_voice_synced && !recent) continue;
+            const double progress = static_cast<double>(status.frame_symbols_done) / std::max(1, status.frame_symbols_total);
+            const double score = (recent ? 2.0 : 0) + (status.snr_valid ? 1.0 : 0) + progress;
+            if (score <= best) continue;
+            best = score;
+            rx_pending.synced = true;
+            rx_pending.mode_id = status.mode_id;
+            rx_pending.snr_valid = status.snr_valid != 0;
+            rx_pending.snr_db = status.snr_db;
+            rx_pending.offset_hz = offset;
+        }
+        rx_synced.store(rx_pending.synced);
+        voice_snr.trim();
+        while (!recent_headers.empty() && rx_input - recent_headers.front().start > 20 * kSampleRate) recent_headers.pop_front();
         if (decoded && test_hold.load()) {
             test_held.store(true);
             while (test_hold.load()) SDL_Delay(1);
@@ -565,11 +549,14 @@ void App::refresh_devices() {
     const std::optional<AudioDevice> input = resolve_audio_device(settings.input_device, true);
     input_device_name = input ? input->name : L("沒有輸入裝置");
     const std::optional<AudioDevice> output = resolve_audio_device(settings.output_device, false);
-    output_device_name = output ? output->name : L("沒有輸出裝置");
+    const std::string new_output = output ? output->name : L("沒有輸出裝置");
     const std::optional<AudioDevice> microphone = resolve_audio_device(settings.microphone, true);
     microphone_name = microphone ? microphone->name : L("沒有輸入裝置");
     const std::optional<AudioDevice> speaker = resolve_audio_device(settings.speaker, false);
-    speaker_name = speaker ? speaker->name : L("沒有輸出裝置");
+    const std::string new_speaker = speaker ? speaker->name : L("沒有輸出裝置");
+    const bool speaker_route_changed = new_output != output_device_name || new_speaker != speaker_name;
+    output_device_name = new_output;
+    speaker_name = new_speaker;
 
     // 該用的輸入裝置和正在用的不一樣了（改了設定、裝置被拔掉或插回來，或是先前沒開成功）：改從現在該用的那一個接收。
     // 正在解錄音檔時不動（解完會重新開始接收）。
@@ -579,6 +566,10 @@ void App::refresh_devices() {
         note("輸入裝置改變，重新開始接收");
         engine_->stop_receiving();
         start_receiving();
+    } else if (speaker_route_changed && engine_->is_receiving() && voice::available()) {
+        engine_->speaker_on.store(false);
+        engine_->speaker.stop();
+        start_speaker();
     }
 }
 
@@ -587,34 +578,8 @@ void App::devices_changed() {
     refresh_devices();
 }
 
-/// 從設定的輸入裝置開始接收（接收機會清成初始狀態）。發射中不做事。
-static int receive_family(int mode_id) {
-    const ModeInfo* mode = modes::find(mode_id);
-    return mode && mode->fm() ? NBTV_MODE_FAMILY_FM : NBTV_MODE_FAMILY_SHORTWAVE;
-}
-
-std::optional<VoiceLayout> App::receive_voice_layout() const {
-    if (!voice_on() || (settings.voice_layout == VoiceLayout::hf_split_v2 && !voice::supports(modes::find(settings.tx_mode_id), settings.voice_layout))) return std::nullopt;
-    return settings.voice_layout;
-}
-
 void App::choose_mode(int mode_id) {
-    if (tx_phase != TxPhase::idle || !modes::find(mode_id)) return;
-    const int previous = receive_family(settings.tx_mode_id);
-    const auto previous_voice = receive_voice_layout();
-    settings.tx_mode_id = mode_id;
-    const int family = receive_family(mode_id);
-    const auto voice = receive_voice_layout();
-    // 正在解錄音檔：那裡搜尋的是全部的模式，不動它；解完重新開始接收時才照新的模式選類別
-    if (!engine_ || !engine_->active.load() || decoding_recording()) return;
-    if (previous != family) {
-        clear_sync_state();
-        clear_voice_state();
-        engine_->begin(family, voice);
-    } else if (previous_voice != voice) {
-        clear_voice_state();
-        engine_->rx_worker.post([engine = engine_.get(), voice] { engine->configure_voice(voice); });
-    }
+    if (tx_phase == TxPhase::idle && modes::find(mode_id)) settings.tx_mode_id = mode_id;
 }
 
 void App::start_receiving() {
@@ -628,11 +593,10 @@ void App::start_receiving() {
         return;
     }
     std::string error;
-    const auto voice = receive_voice_layout();
-    if (engine_->start_receiving(device->id, receive_family(settings.tx_mode_id), voice, &error)) {
+    if (engine_->start_receiving(device->id, &error)) {
         active_input_ = device->name;
         input_device_name = device->name;
-        note("開始接收：輸入「" + device->name + "」" + (voice ? "，也收和語音一起送的訊號" : ""));
+        note("開始接收：輸入「" + device->name + "」");
     } else {
         notice = LF("無法開啟輸入裝置「%@」：%@", {device->name, error});
         return;
@@ -656,27 +620,19 @@ std::optional<std::string> App::video_voice_problem() const {
     return std::nullopt;
 }
 
-void App::voice_settings_changed() {
-    settings.save();
-    refresh_devices();
-    // 正在解錄音檔：這一個照原來的設定解完，下一個與之後的接收用新的設定
-    if (!engine_ || !receive_wanted_ || tx_phase != TxPhase::idle || decoding_recording()) return;
-    engine_->stop_receiving();
-    start_receiving();
-}
-
 /// 解出來的語音從設定的喇叭播。開不了只是聽不到語音，接收照常。
 void App::start_speaker() {
-    if (!engine_ || !voice_on()) return;
+    pending_speaker_notice_.reset();
+    if (!engine_ || !voice::available()) return;
     const std::optional<AudioDevice> device = resolve_audio_device(settings.speaker, false);
     if (!device) {
-        notice = L("找不到播放語音的喇叭");
+        pending_speaker_notice_ = L("找不到播放語音的喇叭");
         return;
     }
     // 喇叭不可以是送去電台的那個輸出裝置：收到的語音會被送進電台的音訊輸入，電台開著 VOX 的話還會自己發射出去
     const std::optional<AudioDevice> radio = resolve_audio_device(settings.output_device, false);
     if (radio && radio->name == device->name) {
-        notice = L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭");
+        pending_speaker_notice_ = L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭");
         note("語音的喇叭和電台的輸出裝置是同一個（「" + device->name + "」）：不播");
         return;
     }
@@ -685,7 +641,7 @@ void App::start_speaker() {
         speaker_name = device->name;
         note("語音從「" + device->name + "」播出");
     } else {
-        notice = LF("無法開啟喇叭「%@」：%@", {device->name, error});
+        pending_speaker_notice_ = LF("無法開啟喇叭「%@」：%@", {device->name, error});
     }
 }
 
@@ -791,6 +747,10 @@ void App::apply(const RxUpdate& update) {
         input_level_db = update.input_level_db;
         // 語音那一路的狀態和畫面的同步無關（對方可以只講話）
         voice_rx_synced = update.voice_synced.value_or(false);
+        if (voice_rx_synced && !update.recording && pending_speaker_notice_) {
+            notice = std::move(pending_speaker_notice_);
+            pending_speaker_notice_.reset();
+        }
         voice_rx_snr_db = voice_rx_synced ? std::optional<double>(std::round(update.voice_snr_db)) : std::nullopt;
         for (const DecodedFrame& frame : update.frames) {
             if (update.recording) add(frame, recording_time(frame), recording_tag_);
@@ -839,6 +799,8 @@ void App::add(const DecodedFrame& frame, double time, int recording) {
     received.time = time;
     received.recording = recording;
     received.snr_db = frame.snr_db;
+    received.voice_snr_db = frame.voice_snr_db;
+    received.contact_tag = frame.contact_tag;
     if (hq) {
         const auto prior = std::find_if(history.begin(), history.end(), [&](const ReceivedFrame& f) {
             return f.hq_reception_id == received.hq_reception_id;
@@ -952,9 +914,10 @@ std::vector<App::ReceivedFrame> App::video_frames() const {
     return frames;
 }
 
-std::string App::frame_stamp(const ReceivedFrame& frame) {
+std::string App::frame_stamp(const ReceivedFrame& frame, bool include_voice) {
     std::string label = "SNR " + snr_text(frame.snr_db);
     if (const ModeInfo* mode = modes::find(frame.mode_id)) label += " · " + mode->model_name_for_groups(frame.hq_groups);
+    if (include_voice && frame.voice_snr_db) label += " · RADE V2 SNR " + snr_text(*frame.voice_snr_db);
     return label;
 }
 
@@ -976,7 +939,7 @@ App::VideoTimeline App::video_timeline(const std::vector<ReceivedFrame>& frames,
     double start = 0.0;
     for (std::size_t i = 0; i < frames.size(); ++i) {
         const ReceivedFrame& frame = frames[i];
-        timeline.pictures.push_back({frame.picture, start, stamp_snr ? frame_stamp(frame) : std::string()});
+        timeline.pictures.push_back({frame.picture, start, stamp_snr ? frame_stamp(frame, true) : std::string()});
         const ModeInfo* mode = modes::find(frame.mode_id);
         const double duration = mode ? mode->picture_seconds(frame.hq_groups) * frame.air_time_factor : 1.0;
         if (i + 1 == frames.size()) {
@@ -1433,7 +1396,6 @@ void App::decode_recordings(const std::vector<std::string>& selection) {
     RecordingDecode decode;
     decode.pending = files;
     decode.total = static_cast<int>(files.size());
-    decode.listened_for_voice = voice_on();
     recording_decode = std::move(decode);
     start_next_recording();
 }
@@ -1498,17 +1460,16 @@ void App::recording_opened(const std::string& path, std::shared_ptr<RecordingRea
     recording_epoch_ = named ? *named : modified - reader->duration();
     clear_sync_state();
     clear_voice_state();
-    const std::optional<VoiceLayout> voice = voice_on() ? std::optional<VoiceLayout>(settings.voice_layout) : std::nullopt;
-    recording_track_ = voice ? std::make_shared<SpeechTrack>() : nullptr;
+    recording_track_ = voice::available() ? std::make_shared<SpeechTrack>() : nullptr;
     active_input_.reset();   // 輸入裝置關掉了：解完之後重新打開
     ++recording_tag_;
-    const int session = engine_->begin_recording(voice, recording_track_);
+    const int session = engine_->begin_recording(recording_track_);
     auto stop = std::make_shared<std::atomic<bool>>(false);
     recording_stop_ = stop;
     const std::string name = file_name_of(path);
     const double seconds = reader->duration();
     note("解錄音檔「" + name + "」：" + (reader->through_ffmpeg() ? std::string("交給 ffmpeg 讀") : std::to_string(reader->sample_rate()) + " Hz、" + std::to_string(reader->channels()) + " 聲道") +
-         "，" + one_decimal(seconds) + " 秒" + (voice ? "，也解語音" : ""));
+         "，" + one_decimal(seconds) + " 秒" + (recording_track_ ? "，也解語音" : ""));
     Engine* engine = engine_.get();
     recording_worker_->post([this, engine, reader, session, stop, ticket, name, seconds] {
         std::vector<float> chunk;
@@ -2029,7 +1990,7 @@ void App::start_transmit(bool from_start) {
             const Picture picture = apply_canvas(*capture.rgb);   // 畫布的字在這裡印上去；tx_last_rgb_ 留的是沒有印字的
             const ModeInfo* sending = modes::find(mode_id);
             const bool apart = sending != nullptr && sending->preview_apart();
-            tx_worker_->post([this, session, callsign, hq_groups, mode_id, picture, apart, duplex] {
+            tx_worker_->post([this, session, callsign, hq_groups, mode_id, picture, apart, duplex, tag = tx_contact_tag] {
                 // 上一次若有編好卻沒送出去的幀（取消、PTT 失敗），先取消它，再把重取樣濾波器清乾淨
                 CoreTransmitter& transmitter = engine_->transmitter;
                 transmitter.discard_last();
@@ -2038,6 +1999,7 @@ void App::start_transmit(bool from_start) {
                 transmitter.set_duplex(duplex);
                 if (mode_id >= 8 && mode_id <= 10) transmitter.set_picture_groups(mode_id, hq_groups);
                 transmitter.set_callsign(callsign);
+                transmitter.set_contact_tag(tag);
                 const double began = uptime_seconds();
                 std::optional<EncodedFrame> frame = transmitter.encode(picture, apart);
                 const double spent = uptime_seconds() - began;
@@ -2095,9 +2057,9 @@ void App::debug_use_simulated_output(std::function<void(const std::vector<float>
 
 void App::debug_begin_receiving() {
     if (!engine_) return;
-    engine_->begin(receive_family(settings.tx_mode_id), receive_voice_layout());
+    engine_->begin();
     // 喇叭只有換成模擬的才開（測試不碰真的裝置）
-    if (voice_on() && engine_->speaker.simulated) engine_->start_speaker(0, nullptr);
+    if (voice::available() && engine_->speaker.simulated) engine_->start_speaker(0, nullptr);
 }
 
 void App::debug_stop_receiving() {
@@ -2392,7 +2354,8 @@ void App::prepare_next_frame() {
         const Picture picture = apply_canvas(*rgb);   // 發射中改了畫布的字，下一張就照新的印
         const ModeInfo* sending = modes::find(tx_mode_id);
         const bool apart = sending != nullptr && sending->preview_apart();
-        tx_worker_->post([this, session, started, last_picture, picture, apart, image, revision] {
+        tx_worker_->post([this, session, started, last_picture, picture, apart, image, revision, tag = tx_contact_tag] {
+            engine_->transmitter.set_contact_tag(tag);
             std::optional<EncodedFrame> frame = engine_->transmitter.encode(picture, apart);
             post_main([this, session, started, last_picture, frame, image, revision] {
                 if (session != tx_session_) return;
@@ -2563,6 +2526,7 @@ void App::end_transmit(const std::optional<std::string>& failure) {
     if (engine_) engine_->voice_path.stop();
     if (engine_) engine_->output.stop();
     release_ptt();
+    tx_contact_tag = {};
     tx_voice_layout_.reset();
     tx_voice_active_ = false;
     voice_tx_on = false;

@@ -74,7 +74,7 @@ enum SnapshotRunner {
         // 開發用：NBTV_SNAPSHOT_RECORDING=1 時多算兩張「解錄音檔」：解到一半（extra-recording-decoding.png）與解完、
         // 有語音可以存的樣子（extra-recording-done.png）。同時設了 NBTV_SNAPSHOT_EXTRA_SIZE 的話，解完的那張再算一張那個大小的。
         if environment["NBTV_SNAPSHOT_RECORDING"] != nil {
-            var decode = RecordingDecode(pending: [], total: 3, listenedForVoice: true)
+            var decode = RecordingDecode(pending: [], total: 3)
             decode.current = "20261127_113349.wav"
             decode.number = 2
             decode.progress = 0.37
@@ -205,13 +205,13 @@ enum SnapshotRunner {
 
         var audio = Demo.silence(seconds: 0.6)
         var signal: [Float] = []
-        func session(mode: Int, images: [Data], keepFrom: Int = 0, partial: Int? = nil) -> [Float] {
+        func session(mode: Int, images: [Data], tag: ContactTag? = nil, keepFrom: Int = 0, partial: Int? = nil) -> [Float] {
             let tx = CoreTransmitter()
             tx.setMode(mode)
             tx.setCallsign("N0CALL")
             var out: [Float] = []
             for (index, image) in images.enumerated() {
-                guard let frame = tx.encode(rgb: image) else { continue }
+                guard let frame = tx.encode(rgb: image, tag: tag) else { continue }
                 if index < keepFrom { continue }
                 if index == images.count - 1, let partial {
                     out += frame.samples[0..<min(partial, frame.samples.count)]
@@ -227,7 +227,7 @@ enum SnapshotRunner {
         // 模式 13：共 13 張，只收第 10–12 張，以及第 13 張的前 61 個符號
         let cycle = [coffee, rocket, cat]
         let symbolSamples = Modes.find(13).map { Int(($0.frameSeconds * Double(NBTV.sampleRate) / Double($0.frameSymbols)).rounded()) } ?? 1280
-        let last = session(mode: 13, images: (0..<13).map { cycle[$0 % 3] }, keepFrom: 9, partial: 61 * symbolSamples)
+        let last = session(mode: 13, images: (0..<13).map { cycle[$0 % 3] }, tag: .qsy(7_128_005), keepFrom: 9, partial: 61 * symbolSamples)
         signal = fast + medium + last
         // 兩次發射之間的空檔。開發用：NBTV_SNAPSHOT_GAP=秒數 可以換成別的長度——不論多長，接收機都應該解出 6 張
         // （核心曾經在 0.75–0.81 秒這幾個長度漏掉下一張或多交出一張，回歸測試在 core/tests/test_link.cpp）

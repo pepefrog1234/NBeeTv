@@ -363,7 +363,7 @@ void UI::tooltip(const std::string& value) {
 }
 
 /// 一般的按鈕：圓角的深色底加一圈邊。leading 是字前面的圖示，trailing 是字後面比較淡的一小段（「3 張」）。
-bool UI::button(const char* id, const Rect& rect, const std::string& label, bool enabled, Icon* leading, const std::string& trailing) {
+bool UI::button(const char* id, const Rect& rect, const std::string& label, bool enabled, Icon* leading, const std::string& trailing, bool selected) {
     note_hit(id, rect);
     ImGui::SetCursorScreenPos(ImVec2(rect.x, rect.y));
     ImGui::BeginDisabled(!enabled);
@@ -371,9 +371,9 @@ bool UI::button(const char* id, const Rect& rect, const std::string& label, bool
     const bool hovered = ImGui::IsItemHovered();
     ImGui::EndDisabled();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(ImVec2(rect.x, rect.y), ImVec2(rect.right(), rect.bottom()), enabled ? (hovered ? kButtonHover : kButton) : kDisabledFill, S(7));
+    dl->AddRectFilled(ImVec2(rect.x, rect.y), ImVec2(rect.right(), rect.bottom()), enabled ? (selected ? kTx : hovered ? kButtonHover : kButton) : kDisabledFill, S(7));
     dl->AddRect(ImVec2(rect.x + 0.5f, rect.y + 0.5f), ImVec2(rect.right() - 0.5f, rect.bottom() - 0.5f), enabled ? kButtonRing : kSeparator, S(7));
-    const ImU32 ink = enabled ? kText : kTertiary;
+    const ImU32 ink = !enabled ? kTertiary : selected ? kTxInk : kText;
     const float icon_w = leading != nullptr ? S(14) + S(6) : 0;
     const float trailing_w = trailing.empty() ? 0 : text_width(mono_, 11.5f, trailing) + S(7);
     const float label_w = text_width(regular_, 12.5f, label);
@@ -822,10 +822,7 @@ void UI::draw_recording_banner(const Rect& spectrum) {
             if (result.error) lines.push_back(LF("「%@」讀不了：%@", {result.name, *result.error}));
         }
         if (readable > 0 && decode.pictures() == 0 && decode.voice_seconds() == 0) {
-            lines.push_back(!decode.listened_for_voice && voice::available() ? L("沒有解出畫面。對方如果是和語音一起送的，請先打開「同時送語音」、選對版面，再解一次。")
-                                                                             : L("沒有解出畫面：錄音裡可能沒有這個 app 的訊號，或訊號太弱。"));
-        } else if (!decode.listened_for_voice && voice::available() && decode.pictures() > 0) {
-            lines.push_back(L("沒有打開「同時送語音」，所以沒有解語音。"));
+            lines.push_back(L("沒有解出畫面：錄音裡可能沒有這個 app 的訊號，或訊號太弱。"));
         }
         if (decode.voices() > 0) lines.push_back(L("語音存成 WAV 時，時間和錄音檔對得上。"));
     }
@@ -1013,6 +1010,19 @@ void UI::draw_picture_panel(const Rect& rect) {
         const std::string call = frame->callsign.empty() ? "—" : frame->callsign;
         text(dl, mono_bold_, 17, x, text_y, kText, call);
         x += text_width(mono_bold_, 17, call) + S(14);
+        const std::string tag = contact_tag_text(frame->contact_tag);
+        if (!tag.empty()) {
+            const float tag_w = text_width(mono_bold_, 12, tag);
+            if (x + tag_w <= limit) {
+                text(dl, mono_bold_, 12, x, caption_y + (caption - S(12)) / 2 - S(1.5f), kText, tag);
+                x += tag_w + S(12);
+            } else {
+                // 窄視窗仍要看得到完整的 QSY 頻率。
+                const float tx = image.x + S(12), ty = image.bottom() - S(28);
+                dl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tag_w + S(12), ty + S(20)), kWell, S(4));
+                text(dl, mono_bold_, 12, tx + S(6), ty + S(3), kText, tag);
+            }
+        }
         std::string info = LF("模式 %d", {frame->mode_id});
         if (const ModeInfo* mode = modes::find(frame->mode_id)) info = mode->label();
         if (frame->hq_groups > 0) info += " · " + LF("已收 %d/%d 組", {frame->hq_received, frame->hq_groups});
@@ -1246,8 +1256,8 @@ void UI::draw_side_panel(const Rect& rect) {
     const double slow = split_tx ? voice::slow_factor(settings.voice_layout) : 1.0;
     const int groups = settings.picture_groups(settings.tx_mode_id, split_tx);
     const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(groups, slow) : L("找不到模型的權重檔");
-    const std::string mode_heading = L("收發模式");
-    const std::string scope = !mode ? "" : mode->fm() ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 8–14");
+    const std::string mode_heading = L("發射模式");
+    const std::string scope = L("接收範圍：自動偵測全部模式");
     const float scope_w = text_width(regular_, 12, scope);
     const bool scope_below = !scope.empty() && text_width(bold_, 12, mode_heading) + S(12) + scope_w > width;
     const float scope_extra = scope_below ? paragraph_height(regular_, 12, scope, width) + S(3) : 0;
@@ -1269,7 +1279,7 @@ void UI::draw_side_panel(const Rect& rect) {
     // 「同時送語音」那一列與它下面的說明（程式裡有語音的編解碼器才有）：正在和語音一起送、正在收對方的語音，或現在按下發射會怎麼送
     const bool voice_row = voice::available();
     std::string voice_note;
-    if (voice_row && settings.voice_enabled) {
+    if (voice_row && (settings.voice_enabled || app_.voice_rx_synced)) {
         const ModeInfo* chosen = modes::find(settings.tx_mode_id);
         if (app_.voice_tx_on) {
             if (!app_.voice_tx_level_db) voice_note = L("語音發射中");
@@ -1288,7 +1298,7 @@ void UI::draw_side_panel(const Rect& rect) {
             voice_note = *problem;
         } else if (settings.voice_layout == VoiceLayout::hf_split_v2) {
             const auto seconds = chosen->seconds_text(groups, slow);
-            voice_note = LF("語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。兩端請選短波分頻 V2。", {seconds});
+            voice_note = LF("語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。", {seconds});
         } else {
             const double slow = voice::slow_factor(settings.voice_layout);
             char factor[16];
@@ -1300,7 +1310,7 @@ void UI::draw_side_panel(const Rect& rect) {
     const float voice_input_h = voice_row && settings.voice_enabled ? S(32) : 0;
     const float voice_h = voice_row ? S(10) + S(30) + voice_input_h + (voice_note.empty() ? 0 : S(4) + voice_note_h) : 0;
     // 底下那一塊（輸出音量、發射鈕、說明）與預覽以外的每一列加起來要多高
-    const float bottom_block = S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
+    const float bottom_block = S(36) + S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
     const bool adjustable_groups = (mode && mode->id == 10) || hf_split_hq;
     const float mode_h = S(24) + scope_extra + S(40) + (adjustable_groups ? S(32) : 0) + summary_h + voice_h + S(14);
     const float source_h = std::max(S(1), rect.h - bottom_block - mode_h);
@@ -1531,13 +1541,12 @@ void UI::draw_side_panel(const Rect& rect) {
         const float scope_x = scope_below ? left : left + width - scope_w;
         const float scope_y = scope_below ? y + S(18) : y;
         const float scope_h = paragraph(dl, regular_, 12, scope_x, scope_y, width, kSecondary, scope);
-        note_hit(mode->fm() ? "##scope/fm" : "##scope/shortwave", Rect{scope_x, scope_y, std::min(width, scope_w), scope_h});
+        note_hit("##scope/all", Rect{scope_x, scope_y, std::min(width, scope_w), scope_h});
     }
     y += S(24) + scope_extra;
     mode_anchor_ = Rect{left, y, width, S(32)};
     if (popup_button("##mode", mode_anchor_, mode_label, mode != nullptr, nullptr, busy)) want_mode_menu_ = true;
-    tooltip((busy ? LF("收發模式：%@，發射中不能更換", {mode_label}) : LF("選擇收發模式：%@", {mode_label})) + "\n\n" +
-            L("以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。"));
+    tooltip(busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode_label);
     y += S(40);
     if (adjustable_groups) {
         const auto group_text = [hf_split_hq](int n) { return hf_split_hq ? (n == 1 ? L("單組（微調）") : LF("%d 組（原版）", {n})) : std::to_string(n); };
@@ -1579,10 +1588,10 @@ void UI::draw_side_panel(const Rect& rect) {
         ImGui::BeginDisabled(busy);
         if (checkbox("##voice", left, y + S(5), fitted(regular_, 12.5f, L("同時送語音"), layout_rect.x - left - S(34)), settings.voice_enabled)) {
             settings.voice_enabled = !settings.voice_enabled;
-            app_.voice_settings_changed();
+            settings.save();
         }
         ImGui::EndDisabled();
-        tooltip(L("發射時將所選語音來源與畫面一起送。接收時播放對方的語音。"));
+        tooltip(L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"));
         if (popup_button("##voicelayout", layout_rect, voice::layout_title(settings.voice_layout), !busy && settings.voice_enabled)) ImGui::OpenPopup("##voicelayoutmenu");
         tooltip(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"));
         ImGui::SetNextWindowPos(ImVec2(layout_rect.x, layout_rect.bottom() + S(4)));
@@ -1600,7 +1609,7 @@ void UI::draw_side_panel(const Rect& rect) {
                 if (ImGui::Selectable(voice::layout_title(each).c_str(), each == settings.voice_layout, ImGuiSelectableFlags_None, ImVec2(layout_w - S(12), 0)) &&
                     each != settings.voice_layout) {
                     settings.voice_layout = each;
-                    app_.voice_settings_changed();
+                    settings.save();
                 }
                 const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
                 note_hit(std::string("##voicelayout/") + voice::layout_key(each), Rect{a.x, a.y, b.x - a.x, b.y - a.y});
@@ -1651,6 +1660,33 @@ void UI::draw_side_panel(const Rect& rect) {
     }
     const std::string tx_shown = fitted(bold_, 15, tx_label, tx_button.w - S(16));
     text(dl, bold_, 15, tx_button.x + (tx_button.w - text_width(bold_, 15, tx_shown)) / 2, tx_button.y + (tx_button.h - S(15)) / 2 - S(2), busy ? kTx : enabled ? kTxInk : kTertiary, tx_shown);
+    by -= S(8) + S(28);
+    const float tag_w = S(45), gap = S(5), tag_x = left + width - (3 * tag_w + 2 * gap);
+    const bool can_tag = app_.tx_phase != App::TxPhase::stopping;
+    text(dl, regular_, 12.5f, left, by + S(6), kSecondary, fitted(regular_, 12.5f, L("通聯標記"), tag_x - left - gap));
+    if (button("##tagcq", {tag_x, by, tag_w, S(28)}, "CQ", can_tag, nullptr, {}, app_.tx_contact_tag.id == NBTV_TAG_CQ))
+        app_.tx_contact_tag = {NBTV_TAG_CQ, 0};
+    if (button("##tagqsy", {tag_x + tag_w + gap, by, tag_w, S(28)}, "QSY…", can_tag, nullptr, {}, app_.tx_contact_tag.id == NBTV_TAG_QSY))
+        ImGui::OpenPopup("##qsyeditor");
+    tooltip(app_.tx_contact_tag.id == NBTV_TAG_QSY ? contact_tag_text(app_.tx_contact_tag) : L("QSY 頻率（kHz）"));
+    if (button("##tag73", {tag_x + 2 * (tag_w + gap), by, tag_w, S(28)}, "73", can_tag, nullptr, {}, app_.tx_contact_tag.id == NBTV_TAG_73))
+        app_.tx_contact_tag = {NBTV_TAG_73, 0};
+    if (ImGui::BeginPopup("##qsyeditor")) {
+        close_popup_on_escape();
+        ImGui::PushFont(regular_, 13 * scale_);
+        ImGui::TextUnformatted(L("QSY 頻率（kHz）").c_str());
+        const auto field = ImGui::GetCursorScreenPos();
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        input_text("##qsyfrequency", Rect{field.x, field.y, S(152), S(30)}, qsy_khz_, "7128.5", true);
+        const bool enter = ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_Enter);
+        const auto hz = qsy_frequency_hz(qsy_khz_);
+        if (button("##qsyapply", {field.x + S(160), field.y, S(64), S(30)}, L("套用"), can_tag && hz.has_value()) || (can_tag && hz && enter)) {
+            app_.tx_contact_tag = {NBTV_TAG_QSY, *hz};
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopFont();
+        ImGui::EndPopup();
+    }
     by -= S(14) + S(22);
     const std::string level_label = L("輸出音量"), level_value = App::db_text(settings.output_level_db);
     text(dl, regular_, 12.5f, left, by + S(3), kSecondary, level_label);
@@ -1881,7 +1917,7 @@ void UI::draw_save_video_menu() {
         want_save_video_menu_ = false;
     }
     Settings& settings = app_.settings;
-    const std::string option = L("在每一張的左上角印上訊雜比與模型名稱"), go = L("儲存…");
+    const std::string option = L("在影片左上角標示影像 SNR、模型與語音 SNR"), go = L("儲存…");
     const float go_w = text_width(regular_, 12.5f, go) + S(32);
     const float inner = std::max(S(15) + S(8) + text_width(regular_, 12.5f, option), go_w), w = inner + S(28);
     ImGui::SetNextWindowPos(ImVec2(std::max(S(8), save_video_anchor_.right() - w), save_video_anchor_.bottom() + S(6)));
@@ -2195,7 +2231,7 @@ void UI::draw_settings() {
     if (voice::available()) {
         section(L("同時送語音"));
         const float top = card(row_h * 2);
-        const std::function<void()> voice_changed = [this] { app_.voice_settings_changed(); };
+        const std::function<void()> voice_changed = [this] { app_.devices_changed(); };
         device_row(top, "##microphone", L("麥克風"), L("同時送語音時自己講話用"), settings.microphone, app_.input_devices, voice_changed);
         divider(top + row_h);
         device_row(top + row_h, "##speaker", L("喇叭"), L("同時送語音時聽對方講話用"), settings.speaker, app_.output_devices, voice_changed);

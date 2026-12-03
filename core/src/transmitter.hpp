@@ -17,6 +17,7 @@ class Transmitter {
 public:
     void set_callsign(std::string callsign) { callsign_ = std::move(callsign); }
     const std::string& callsign() const { return callsign_; }
+    void set_tag(nbtv_contact_tag tag) { tag_ = tag; }
 
     // 包絡峰均比目標（dB）；0 表示用預設值（kDefaultPaprDb），負值表示不削波。
     void set_papr_db(float papr_db) { papr_db_ = papr_db; }
@@ -56,6 +57,7 @@ public:
 
 private:
     std::string callsign_;
+    nbtv_contact_tag tag_{};
     float papr_db_ = 0.0f;
     int sequence_ = 0;
     std::array<int, kModeIdCount> groups_by_mode_{};

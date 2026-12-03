@@ -10,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
@@ -113,6 +114,18 @@ private:
     nbtv_voice_rx* decoder_;
     std::vector<float> iq_;
     std::vector<float> speech_;
+};
+
+/// RADE V2 的觀測區間與分頻畫面接收機同時起算，單位是 48 kHz 電台輸入取樣。
+class VoiceSnrHistory {
+public:
+    void append(int samples, VoiceReceiver::Status status);
+    std::optional<double> average(std::int64_t first, std::int64_t end) const;
+    void trim();
+private:
+    struct Interval { std::int64_t first, end; double db; };
+    std::deque<Interval> intervals_;
+    std::int64_t input_ = 0;
 };
 
 /// 發射時語音走的那一條路：麥克風 → 編碼 → 排進輸出的語音佇列。編碼在自己的執行緒上做。

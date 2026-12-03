@@ -140,11 +140,7 @@ struct RecordingBanner: View {
             lines.append(L("「%@」讀不了：%@", failed.name, failed.error ?? ""))
         }
         if !decoded.isEmpty, decode.pictures == 0, decode.voiceSeconds == 0 {
-            lines.append(!decode.listenedForVoice && Voice.available
-                         ? L("沒有解出畫面。對方如果是和語音一起送的，請先打開「同時送語音」、選對版面，再解一次。")
-                         : L("沒有解出畫面：錄音裡可能沒有這個 app 的訊號，或訊號太弱。"))
-        } else if decode.listenedForVoice == false, Voice.available, decode.pictures > 0 {
-            lines.append(L("沒有打開「同時送語音」，所以沒有解語音。"))
+            lines.append(L("沒有解出畫面：錄音裡可能沒有這個 app 的訊號，或訊號太弱。"))
         }
         if !decode.voices.isEmpty { lines.append(L("語音存成 WAV 時，時間和錄音檔對得上。")) }
         return lines

@@ -32,7 +32,7 @@ std::vector<float> Transmitter::learned_frame(const Mode& mode, std::span<const 
             if (groups == 1) header.version = mode.single_group_version;
             else if (mode.id == kHqMode.id) header.version = groups - kMinHqGroups;
         }
-        auto cells = learned_pack_group(mode, header, std::span<const float>(latent).subspan(group * per, per));
+        auto cells = learned_pack_group(mode, header, std::span<const float>(latent).subspan(group * per, per), tag_);
         auto sound = ofdm_modulate(mode, cells, papr_db);
         if (groups == 1) audio = std::move(sound);
         else audio.insert(audio.end(), sound.begin(), sound.end());

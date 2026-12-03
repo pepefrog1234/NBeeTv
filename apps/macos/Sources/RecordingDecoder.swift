@@ -164,8 +164,6 @@ struct RecordingDecode {
     var results: [Result] = []
     /// 停下來的原因（按了停止、定時發射開始）；照常解完是 nil
     var stopped: String?
-    /// 有沒有收語音（「同時送語音」開著）：沒開的話，結果裡提醒一句
-    var listenedForVoice: Bool
 
     var running: Bool { current != nil }
     var pictures: Int { results.reduce(0) { $0 + $1.pictures } }

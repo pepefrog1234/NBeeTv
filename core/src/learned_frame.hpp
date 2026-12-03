@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "frame_header.hpp"
+#include "contact_tag.hpp"
 #include "learned_codec.hpp"
 #include "modes.hpp"
 #include "types.hpp"
@@ -49,7 +50,8 @@ const std::vector<std::uint16_t>& learned_value_order(const Mode& mode);
 const std::vector<std::uint16_t>& learned_cell_order(const Mode& mode);
 
 // 填入一幀的格點；header 已帶格式與模型標記。group_values 是一組、依通道排列的實數。
-std::vector<cf> learned_pack_group(const Mode& mode, const FrameHeader& header, std::span<const float> group_values);
+std::vector<cf> learned_pack_group(const Mode& mode, const FrameHeader& header, std::span<const float> group_values,
+                                   nbtv_contact_tag tag = {});
 
 // 模型的實數個數、寬度與畫面大小須符合模式。HQ 另核對已發布的權重版本與分組配置。
 bool learned_model_fits(const Mode& mode, const LearnedCodec& codec);
@@ -76,6 +78,7 @@ std::vector<cf> learned_encode(const Mode& mode, const LearnedCodec& codec, cons
 struct LearnedUnpacked {
     bool header_ok = false;
     FrameHeader header;            // header_ok 時有效；model_tag 是對方模型識別碼的最低 8 位元
+    nbtv_contact_tag tag{};
     std::vector<float> values;     // mode.group_values() 個實數，依組內的通道排列
     std::vector<float> noise_var;  // 各實數所在格點的複數雜訊變異數
     // HQ 標頭解不出來時，兩份 QPSK 依雜訊倒數合併並正規化。只用於對照已有錨點的候選組。
@@ -101,12 +104,14 @@ public:
     int received() const;
     int group_count(const Mode& mode) const { return hq_group_count(mode, anchor_); }
     const FrameHeader& anchor() const { return anchor_; }
+    nbtv_contact_tag tag() const { return tag_; }
     std::uint64_t reception_id() const { return reception_id_; }
     std::int64_t picture_start_sample() const { return picture_start_; }
     // 依實收各組的第 10 百分位雜訊及可靠度產生完整的解碼器輸入，未收到的組填 0。
     float decoder_input(const Mode& mode, float min_snr_db, std::vector<float>& values, std::vector<float>& weight) const;
 
 private:
+    nbtv_contact_tag tag_{};
     struct Group {
         std::vector<float> values, noise;
     };

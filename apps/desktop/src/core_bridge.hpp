@@ -73,6 +73,8 @@ constexpr int duplex_code(VoiceLayout layout) {
 
 /// 把輸入整理成可以傳送的呼號（轉大寫、去掉不能用的字元、最多 9 個字元）。
 std::string normalize_callsign(const std::string& text);
+std::optional<std::uint64_t> qsy_frequency_hz(const std::string& khz);
+std::string contact_tag_text(nbtv_contact_tag tag);
 
 /// 各個模式用的模型與「合併最近幾幀」用的權重：從 models/ 載入一次，之後大家共用。
 /// 哪個模式用哪一份權重檔，照命令列工具的那一份對照（tools/model_file.hpp 的 default_model_path、default_merge_path；
@@ -108,6 +110,7 @@ private:
 struct ModeInfo {
     int id = 0;
     double frame_seconds = 0;
+    int frame_samples = 0;
     int frame_symbols = 0;
     int payload_symbols = 0;
     int learned_values = 0;   // 一張畫面變成幾個實數
@@ -181,9 +184,12 @@ struct DecodedFrame {
     PicturePtr picture;          // 有畫面時才有；大小跟著那一幀的模式（96×72，模式 4–7 與 15 是 192×144）
     int hq_groups = 0, hq_received = 0;
     nbtv_hq_picture_id hq_id{};
+    nbtv_contact_tag contact_tag{};
     double air_time_factor = 1.0;
     /// 這一幀（HQ 是那張圖的第 0 組）從哪裡開始：從接收機上次重設起算的 12 kHz 取樣（和語音一起送的放慢之前）
     std::int64_t picture_start_sample = 0;
+    std::int64_t frame_start_sample = 0;  // HQ 是這次收到的那一組
+    std::optional<double> voice_snr_db;   // 分頻接收時由 Engine 依畫面空中時段填入
 };
 
 class CoreReceiver {
@@ -240,6 +246,7 @@ public:
     bool set_hq_groups(int groups);
     bool set_picture_groups(int mode_id, int groups);
     void set_callsign(const std::string& callsign);
+    bool set_contact_tag(nbtv_contact_tag tag);
     /// 一幀最多有幾個取樣（語音＋畫面打開時，實際的個數可能少幾個）
     int frame_samples() const;
     /// 語音＋畫面：打開之後給的是「畫面那一半」（放慢、搬到畫面的頻段、音量照比例調好），每一幀在空中的時間是原來的

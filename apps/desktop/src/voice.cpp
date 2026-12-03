@@ -167,6 +167,32 @@ VoiceReceiver::Status VoiceReceiver::status() const {
     return status;
 }
 
+void VoiceSnrHistory::append(int samples, VoiceReceiver::Status status) {
+    const std::int64_t first = input_;
+    input_ += samples;
+    if (status.synced && std::isfinite(status.snr_db)) intervals_.push_back({first, input_, status.snr_db});
+}
+
+std::optional<double> VoiceSnrHistory::average(std::int64_t first, std::int64_t end) const {
+    double sum = 0;
+    std::int64_t samples = 0;
+    for (auto it = intervals_.rbegin(); it != intervals_.rend() && it->end > first; ++it) {
+        const auto overlap = std::min(end, it->end) - std::max(first, it->first);
+        if (overlap > 0) {
+            sum += it->db * static_cast<double>(overlap);
+            samples += overlap;
+        }
+    }
+    if (!samples) return std::nullopt;
+    return sum / static_cast<double>(samples);
+}
+
+void VoiceSnrHistory::trim() {
+    // 最長的 HQ 圖（11 組，短波分頻）約 50 秒；再留一張的餘裕給延遲交付的畫面。
+    const auto oldest = input_ - 120 * kSampleRate;
+    while (!intervals_.empty() && intervals_.front().end <= oldest) intervals_.pop_front();
+}
+
 // ---------------------------------------------------------------- 發射時語音走的那一條路
 
 VoiceTransmitPath::VoiceTransmitPath() {

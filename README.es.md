@@ -36,15 +36,17 @@ En la [página de versiones](https://github.com/pepefrog1234/NBeeTv/releases/lat
 ## Primera recepción y transmisión
 
 1. **Conecta el audio del equipo.** Introduce tu indicativo en «Ajustes». En «Audio», el dispositivo de entrada recibe el sonido de la radio y el de salida lo envía al equipo. En macOS, concede acceso al micrófono la primera vez que recibas. En HF, usa banda lateral superior (USB) o el modo de datos correspondiente, ajusta el filtro para que deje pasar de 352 a 2648 Hz y desactiva la compresión de voz y la reducción de ruido. Ajusta el nivel de transmisión para que no actúe el ALC del equipo.
-2. **Recibe primero.** En la ventana principal, elige un modo de HF o FM en «Modo de transmisión y recepción». La app reconoce automáticamente el modo de la otra estación dentro de esa familia, y las imágenes recibidas aparecen en la vista principal y en «Recibidas».
+2. **Recibe primero.** Selecciona la entrada de audio de la radio. La app reconoce automáticamente las imágenes de HF y FM y la voz RADE V2. Las imágenes aparecen en la vista principal y en «Recibidas».
 3. **Configura el PTT.** Si usas el VOX del equipo, elige «Sin control (VOX)». También puedes usar las líneas RTS/DTR del puerto serie, enviar órdenes CAT con Hamlib o conectarte a un `rigctld` que ya esté en marcha. Con CAT, pulsa «Probar PTT por CAT»: el equipo transmite un momento y vuelve a recepción, lo que confirma que la conexión funciona.
 4. **Transmite una imagen.** A la derecha, elige una cámara, un vídeo o una secuencia de imágenes, comprueba la vista previa y pulsa «Transmitir». Con una secuencia, la app prepara la imagen siguiente por adelantado para que la señal no se corte al cambiar de imagen. «Lienzo» añade texto a la imagen (el texto largo se ajusta solo) y «TX programada» fija la hora de emisión.
+
+Antes o durante la transmisión se puede elegir una etiqueta de contacto. Los códigos son **1 = CQ, 2 = QSY y 3 = 73**. El 0 indica que no hay etiqueta. Para QSY, introduce la frecuencia de destino en kHz (p. ej., `7128.005`). Desde la siguiente imagen que se codifique, la etiqueta se repite en cada imagen y grupo HQ hasta que cambies de etiqueta o termines la transmisión. El receptor la muestra junto al indicativo.
 
 Puedes guardar una imagen recibida como PNG, o pulsar «Seleccionar» en «Recibidas», marcar varias y guardarlas como MP4 en el orden de recepción. Para la vista principal y para el vídeo puedes elegir por separado si se muestran en la esquina superior izquierda la relación señal/ruido y el nombre del modelo de recepción de cada imagen.
 
 ## Modos de transmisión y recepción
 
-«Modo de transmisión y recepción» determina el modo de emisión y también qué modos busca el receptor: **con HF busca solo los modos 8–14; con FM, solo los modos 3–7 y 15.** Cambiar de modo dentro de una misma familia no interrumpe la sincronización; al pasar de HF a FM o viceversa, el receptor inicia una nueva búsqueda. La tabla indica el tamaño y la duración de cada imagen cuando se transmite sin voz.
+«Modo de transmisión» selecciona el modo de salida. El receptor detecta automáticamente los modos 8–14 de HF y 3–7 y 15 de FM. La tabla indica el tamaño y la duración de cada imagen cuando se transmite sin voz.
 
 | Canal | Modo | Imagen | Tiempo por imagen | Uso o diferencia |
 | --- | --- | --- | --- | --- |
@@ -63,7 +65,7 @@ Ambas estaciones necesitan los mismos modelos de imagen (todos los paquetes los 
 
 ## Voz e imagen a la vez
 
-Activa «Enviar voz a la vez» en ambas estaciones y elige la misma disposición. Si la fuente de transmisión es un vídeo, puedes cambiar «Fuente de voz» de «Micrófono» a «Audio del vídeo» para enviar también su diálogo. Al cambiar la fuente de transmisión a una cámara o a una secuencia de imágenes, «Fuente de voz» vuelve sola a «Micrófono».
+Para transmitir voz, activa «Enviar voz a la vez» y elige la disposición en la estación transmisora. Si la fuente de transmisión es un vídeo, puedes cambiar «Fuente de voz» de «Micrófono» a «Audio del vídeo» para enviar también su diálogo. Al cambiar la fuente de transmisión a una cámara o a una secuencia de imágenes, «Fuente de voz» vuelve sola a «Micrófono».
 
 | Canal | Disposición | Reparto de frecuencias | Tiempo por imagen |
 | --- | --- | --- | --- |
@@ -80,7 +82,7 @@ Puedes decodificar señales grabadas dentro de la app: arrastra a la ventana pri
 
 - Se buscan todos los modos de HF y FM. Las frecuencias de muestreo como 8 kHz o 12 kHz no necesitan conversión, y la decodificación tarda mucho menos que la propia grabación.
 - Las imágenes decodificadas se añaden a «Recibidas» con la hora de la grabación: la del nombre del archivo, si este indica la hora de inicio (por ejemplo, `20261127_113349.wav` de un IC-705 o `…_2026-11-25T12_48_26Z_…` de KiwiSDR), o, si no, una calculada hacia atrás desde la fecha de modificación del archivo.
-- Con «Enviar voz a la vez» activado y la disposición correcta, también se decodifica la voz. Al terminar, pulsa «Guardar voz…» para guardarla como WAV.
+- La voz RADE V2 se decodifica automáticamente. Al terminar, pulsa «Guardar voz…» para guardarla como WAV.
 - Formatos: en macOS, cualquier archivo de audio que admita el sistema (WAV, AIFF, M4A, MP3, FLAC…). La app para Windows y Linux lee WAV por sí misma y deja los demás formatos a FFmpeg. El FFmpeg incluido en el paquete de Windows no lee FLAC, MP3 ni AIFF, así que conviértelos antes a WAV.
 
 ## Resultados de recepción

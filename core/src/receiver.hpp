@@ -23,6 +23,7 @@
 namespace nbtv {
 
 struct RxFrame {
+    nbtv_contact_tag tag{};
     int mode_id = -1;
     bool decoded = false;        // 有畫面（rgb 有效）
     std::uint32_t decoded_model_id = 0;  // 實際產生畫面的權重 CRC32

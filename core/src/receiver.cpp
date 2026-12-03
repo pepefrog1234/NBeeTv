@@ -1928,6 +1928,7 @@ void Receiver::remember(const LearnedMerge& merge, const Mode& mode, const Learn
 
 // 把一幀收到的值解成畫面（whole：確定這是一整幀）。兩種幀共用。
 void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame) {
+    frame.tag = l.tag;
     // 沒有這個模式用的模型，或標頭說對方用的是另一份權重：解出來只會是雜訊，不交出畫面，只回報收到了一幀
     const int groups = l.header_ok ? hq_group_count(mode, l.header) :
                        (hq_.mode_id() == mode.id ? hq_.group_count(mode) : 0);
@@ -1950,6 +1951,7 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
         frame.hq_picture_start_sample = hq_.picture_start_sample();
         frame.hq_picture_number = hq_.anchor().sequence >> 4;
         frame.hq_callsign = hq_.anchor().callsign;
+        frame.tag = hq_.tag();
         frame.skipped = tuning_.skip_pictures;
         if (frame.skipped) return;
         std::vector<float> values, weight;

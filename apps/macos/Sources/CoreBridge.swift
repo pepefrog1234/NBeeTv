@@ -150,13 +150,13 @@ enum ReceiveFamily {
     case fm
 
     var code: Int32 { self == .fm ? NBTV_MODE_FAMILY_FM : NBTV_MODE_FAMILY_SHORTWAVE }
-    var description: String { self == .fm ? L("接收範圍：FM 3–7、15") : L("接收範圍：短波 8–14") }
 }
 
 /// 一個傳輸模式，資料取自 nbtv_mode_at()。
 struct ModeInfo: Identifiable, Hashable {
     let id: Int
     let frameSeconds: Double
+    let frameSamples: Int
     let frameSymbols: Int
     let payloadSymbols: Int
     let learnedValues: Int  // 一張畫面變成幾個實數
@@ -265,7 +265,8 @@ enum Modes {
             let values = Int(info.learned_values), width = Int(info.learned_width)
             let picture = PictureSize(width: Int(info.image_width), height: Int(info.image_height))
             guard let model = LearnedModel.find(modeID: Int(info.id)) else { continue }
-            list.append(ModeInfo(id: Int(info.id), frameSeconds: info.frame_seconds, frameSymbols: Int(info.frame_symbols),
+            list.append(ModeInfo(id: Int(info.id), frameSeconds: info.frame_seconds, frameSamples: Int(info.frame_samples),
+                                 frameSymbols: Int(info.frame_symbols),
                                  payloadSymbols: Int(info.payload_symbols), learnedValues: values, learnedWidth: width,
                                  pictureSize: picture, scatteredPilots: info.scattered_pilots != 0,
                                  modelName: model.name))
@@ -288,6 +289,54 @@ enum Modes {
     static let defaultID: Int = find(11)?.id ?? all.first?.id ?? 11
 }
 
+enum ContactTag: Equatable {
+    case cq, qsy(UInt64), seventyThree
+
+    init?(wire: nbtv_contact_tag) {
+        switch (wire.id, wire.frequency_hz) {
+        case (NBTV_TAG_CQ, 0): self = .cq
+        case (NBTV_TAG_QSY, let hz) where hz > 0: self = .qsy(hz)
+        case (NBTV_TAG_73, 0): self = .seventyThree
+        default: return nil
+        }
+    }
+
+    var isQSY: Bool {
+        if case .qsy = self { return true }
+        return false
+    }
+
+    var wire: (id: Int32, hz: UInt64) {
+        switch self {
+        case .cq: return (NBTV_TAG_CQ, 0)
+        case .qsy(let hz): return (NBTV_TAG_QSY, hz)
+        case .seventyThree: return (NBTV_TAG_73, 0)
+        }
+    }
+
+    /// Convert decimal kHz to integer Hz without rounding a floating-point value.
+    static func qsy(kHz text: String) -> ContactTag? {
+        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        let parts = normalized.components(separatedBy: ".")
+        guard (1...2).contains(parts.count), parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return nil }
+        let fraction = parts.count == 2 ? parts[1] : ""
+        guard fraction.count <= 3, let hz = UInt64(parts[0] + fraction + String(repeating: "0", count: 3 - fraction.count)), hz > 0 else { return nil }
+        return .qsy(hz)
+    }
+
+    var text: String {
+        switch self {
+        case .cq: return "CQ"
+        case .seventyThree: return "73"
+        case .qsy(let hz):
+            let whole = String(hz / 1000)
+            var fraction = String(format: "%03d", Int(hz % 1000))
+            while fraction.last == "0" { fraction.removeLast() }
+            return "QSY " + whole + (fraction.isEmpty ? "" : "." + fraction) + " kHz"
+        }
+    }
+}
+
 /// 接收機交出來的一幀。
 struct DecodedFrame {
     struct HQIdentity {
@@ -300,6 +349,7 @@ struct DecodedFrame {
     let modelMissing: Bool  // 收到了一幀，但權重和對方的不同（或 app 裡沒有那個模式的權重檔），所以沒有畫面
     let headerOK: Bool
     let callsign: String
+    var contactTag: ContactTag?
     let sequence: Int
     let snrDb: Double
     var offsetHz: Double
@@ -308,10 +358,12 @@ struct DecodedFrame {
     var hqIdentity: HQIdentity? = nil
     var airtimeFactor = 1.0
     var decodedModelID: UInt32 = 0
+    var startSample: Int64 = 0
     var pictureStartSample: Int64 = 0
     var airStart: Date?
     var rxSession: UUID?
     var receivedSpeech: ReceivedSpeechWindow?
+    var radeV2SnrDb: Double?
     let rgb: Data?          // 有畫面時是「寬×高×3」：96×72，模式 4–7 與 15 是 192×144（見 NBTV.pictureSize(ofRGB:)）
 }
 
@@ -352,7 +404,7 @@ final class CoreReceiver {
     /// 音訊到此為止（讀完一個錄音檔）：接收機留著、等下一幀的位置確定才交的那一幀，之後可以用 pollFrame 取出來。
     func finish() { nbtv_rx_finish(handle) }
 
-    /// 搜尋全部的模式（短波與 FM 都收）：解錄音檔時用，使用者不必先選對類別。
+    /// 搜尋短波及 FM 的導頻。
     func searchAllFamilies() { _ = nbtv_rx_set_mode_family(handle, NBTV_MODE_FAMILY_ALL) }
 
     func status() -> nbtv_rx_status {
@@ -363,7 +415,8 @@ final class CoreReceiver {
 
     func pollFrame() -> DecodedFrame? {
         var hq = nbtv_hq_picture_id()
-        guard nbtv_rx_poll_frame_with_hq_id(handle, frame, &hq) == 1 else { return nil }
+        var tag = nbtv_contact_tag()
+        guard nbtv_rx_poll_frame_with_tag(handle, frame, &hq, &tag) == 1 else { return nil }
         // 畫面的大小跟著模式（核心填在這一幀裡）；緩衝區是照最大的畫面配的
         let bytes = Int(frame.pointee.image_width) * Int(frame.pointee.image_height) * 3
         let decoded = frame.pointee.decoded != 0 && bytes > 0 && bytes <= Int(nbtv_shim_frame_rgb_capacity())
@@ -373,6 +426,7 @@ final class CoreReceiver {
             modelMissing: frame.pointee.model_missing != 0,
             headerOK: frame.pointee.header_ok != 0,
             callsign: String(cString: nbtv_shim_frame_callsign(frame)),
+            contactTag: ContactTag(wire: tag),
             sequence: Int(frame.pointee.sequence),
             snrDb: Double(frame.pointee.snr_db),
             offsetHz: Double(frame.pointee.freq_offset_hz),
@@ -380,6 +434,7 @@ final class CoreReceiver {
             hqIdentity: hq.reception_id == 0 ? nil : .init(receptionID: hq.reception_id, pictureNumber: Int(hq.picture_number),
                                                            callsign: withUnsafePointer(to: &hq) { String(cString: nbtv_shim_hq_callsign($0)) }),
             decodedModelID: frame.pointee.decoded_model_id,
+            startSample: frame.pointee.start_sample,
             pictureStartSample: frame.pointee.picture_start_sample,
             rgb: decoded ? Data(bytes: nbtv_shim_frame_rgb(frame), count: bytes) : nil)
     }
@@ -387,6 +442,7 @@ final class CoreReceiver {
 
 /// 發射端做好的一幀。
 struct EncodedFrame {
+    let contactTag: ContactTag?
     let samples: [Float]   // 48 kHz
     let preview: Data      // 沒有雜訊時對方看到的畫面，和送進去的那一張一樣大；預覽另外解的時候是空的
     let modeID: Int
@@ -436,8 +492,9 @@ final class CoreTransmitter {
     /// 失敗（大小不對、目前的模式沒有模型）回傳 nil。
     /// previewApart：不在這裡解預覽，改給這張畫面的通道值，之後由 LearnedModel.preview(values:modeID:) 在別的佇列上解
     /// （模型大、幀又短的模式用，見 ModeInfo.previewApart）。
-    func encode(rgb: Data, previewApart: Bool = false) -> EncodedFrame? {
-        guard rgb.count == pictureSize.rgbBytes else { return nil }
+    func encode(rgb: Data, previewApart: Bool = false, tag: ContactTag? = nil) -> EncodedFrame? {
+        let wireTag = tag?.wire ?? (id: NBTV_TAG_NONE, hz: UInt64(0))
+        guard rgb.count == pictureSize.rgbBytes, nbtv_tx_set_tag(handle, wireTag.id, wireTag.hz) == 0 else { return nil }
         let count = frameSamples
         var samples = [Float](repeating: 0, count: count)
         var info = nbtv_tx_frame_info()
@@ -451,7 +508,7 @@ final class CoreTransmitter {
             guard nbtv_mode_by_id(info.mode_id, &mode) == 0 else { return nil }
             var values = [Float](repeating: 0, count: Int(mode.learned_values))
             guard nbtv_tx_last_values(handle, &values, Int32(values.count)) == Int32(values.count) else { return nil }
-            return EncodedFrame(samples: samples, preview: Data(), modeID: Int(info.mode_id), sequence: Int(info.sequence), values: values)
+            return EncodedFrame(contactTag: tag, samples: samples, preview: Data(), modeID: Int(info.mode_id), sequence: Int(info.sequence), values: values)
         }
         var preview = [UInt8](repeating: 0, count: pictureSize.rgbBytes)
         let written = rgb.withUnsafeBytes { src in
@@ -459,7 +516,7 @@ final class CoreTransmitter {
         }
         guard written > 0, Int(written) <= count else { return nil }
         samples.removeLast(count - Int(written))
-        return EncodedFrame(samples: samples, preview: Data(preview), modeID: Int(info.mode_id), sequence: Int(info.sequence))
+        return EncodedFrame(contactTag: tag, samples: samples, preview: Data(preview), modeID: Int(info.mode_id), sequence: Int(info.sequence))
     }
 
     /// 取消最近編好、但決定不送的那一幀：發射機回到編它之前的狀態（幀序號、重取樣濾波器）。

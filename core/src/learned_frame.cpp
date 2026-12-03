@@ -204,10 +204,11 @@ std::vector<cf> learned_encode(const Mode& mode, const LearnedCodec& codec, cons
     return cells;
 }
 
-std::vector<cf> learned_pack_group(const Mode& mode, const FrameHeader& header, std::span<const float> values) {
+std::vector<cf> learned_pack_group(const Mode& mode, const FrameHeader& header, std::span<const float> values, nbtv_contact_tag tag) {
     if (static_cast<int>(values.size()) != mode.group_values()) return {};
     std::array<cf, kHeaderCells> encoded;
     header_encode(header, encoded);
+    if (tag.id != NBTV_TAG_NONE) add_contact_tag(mode, header, tag, encoded);
     const auto& pos = learned_cell_order(mode);
     std::vector<cf> cells(pos.size());
     for (std::size_t i = 0; i < encoded.size(); ++i) cells[pos[i]] = encoded[i];
@@ -234,6 +235,7 @@ LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std:
     const auto header_cells = std::span<const cf>(plain).first(kHeaderCells);
     const auto header_var = std::span<const float>(var).first(kHeaderCells);
     out.header_ok = header_decode(header_cells, header_var, out.header, header_list ? &mode : nullptr);
+    if (out.header_ok && out.header.callsign_valid) out.tag = read_contact_tag(mode, out.header, header_cells, header_var);
     if (!out.header_ok && mode.groups > 1) out.header_soft = soft_header(header_cells, header_var);
     const std::size_t n = static_cast<std::size_t>(mode.group_values());
     out.values.resize(n);
@@ -325,6 +327,7 @@ bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int
         }
     } else if (!same || group < previous || (group == previous && slots != 1)) {
         groups_ = {};
+        tag_ = {};
         // 不同接收機或重設後可能在同一個取樣位置收到相同的四位圖號。
         static std::atomic<std::uint64_t> next_reception_id{1};
         reception_id_ = next_reception_id.fetch_add(1, std::memory_order_relaxed);
@@ -345,6 +348,7 @@ bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int
     add(group, frame.values, frame.noise_var);
     start_ = start;
     anchor_ = h;
+    if (frame.tag.id != NBTV_TAG_NONE) tag_ = frame.tag;
     return true;
 }
 

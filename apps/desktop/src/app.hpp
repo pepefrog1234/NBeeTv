@@ -46,7 +46,7 @@ struct RxUpdate {
     std::vector<std::array<float, kSpectrumBins>> spectrum_rows;
     /// 這幾列頻譜進來的時候接收機是不是同步中（同步中瀑布圖的參考位準不跟著訊號動）。
     bool rows_synced = false;
-    /// 「同時送語音」開著時：語音那一路目前有沒有同步、訊雜比的估計。沒開著時是空的
+    /// 語音接收機的同步與訊雜比。這一份更新沒有語音狀態時是空的。
     std::optional<bool> voice_synced;
     double voice_snr_db = 0;
     /// 這一份來自錄音檔（App::decode_recordings），不是輸入裝置
@@ -72,6 +72,8 @@ public:
         double air_time_factor = 1.0;
         /// 從哪一個錄音檔解出來的（解錄音檔時每個檔案一個編號，見 decode_recordings）；即時收到的是 0
         int recording = 0;
+        nbtv_contact_tag contact_tag{};
+        std::optional<double> voice_snr_db;  // 這張圖傳送期間已同步的 RADE V2 語音訊雜比
     };
 
     /// live 是 false 時不碰任何裝置（算示範圖用）。
@@ -147,12 +149,11 @@ public:
     std::optional<double> voice_tx_level_db;     // 影片送入編碼器的峰值或麥克風的均方根（dBFS）
     /// 「同時送語音」現在有沒有作用：程式裡有語音的編解碼器，而且開關開著。
     bool voice_on() const;
+    nbtv_contact_tag tx_contact_tag{};
     /// 現在按下發射時，模式、版面與語音來源是否相容。
     /// 定時發射一律不送語音：沒有人在的時候不開麥克風。
     bool voice_with_transmit() const;
     std::optional<std::string> video_voice_problem() const;
-    /// 設定裡「同時送語音」的開關、版面、麥克風或喇叭改了：存起來，接收照新的設定重來（發射中不動）。
-    void voice_settings_changed();
     void choose_mode(int mode_id);
 
     /// 要讓使用者看到的訊息（裝置或 PTT 出錯等），顯示在底列。
@@ -209,7 +210,7 @@ public:
     static std::vector<ReceivedFrame> sequence(std::uint64_t id, const std::deque<ReceivedFrame>& history);
     std::vector<ReceivedFrame> displayed_sequence() const;
     std::vector<ReceivedFrame> video_frames() const;
-    static std::string frame_stamp(const ReceivedFrame& frame);
+    static std::string frame_stamp(const ReceivedFrame& frame, bool include_voice = false);
     static std::string video_file_name(const std::vector<ReceivedFrame>& frames);
     /// 影片裡的一張畫面：從影片的第幾秒開始顯示，顯示到下一張開始為止。label 不是空的話，印在這一張的左上角（例如「SNR 12.3 dB · 261129-1」）。
     struct VideoPicture {
@@ -266,7 +267,6 @@ public:
         double progress = 0;                  // 正在解的那一個解到哪裡（0–1）
         std::vector<RecordingResult> results;
         std::optional<std::string> stopped;   // 停下來的原因（按了停止、定時發射開始）；照常解完是空的
-        bool listened_for_voice = false;      // 有沒有收語音（開著「同時送語音」）：沒開的話，結果裡提醒一句
         bool running() const { return current.has_value(); }
         int pictures() const;
         double voice_seconds() const;
@@ -406,7 +406,6 @@ private:
     void after(double seconds, std::function<void()> job);
     void warn_ptt_may_be_keyed(const std::string& reason);
     void start_receiving();
-    std::optional<VoiceLayout> receive_voice_layout() const;
     void start_speaker();
     void start_voice_path(VoiceLayout layout);
     void stop_video_voice(const std::string& problem);
@@ -502,6 +501,7 @@ private:
     double last_device_refresh_ = -1e9;
     bool started_ = false;
     bool receive_wanted_ = false;
+    std::optional<std::string> pending_speaker_notice_;
     std::optional<std::string> active_input_;   // 目前收音的裝置的名稱；沒有開成功時是空的
 
     // 發射流程

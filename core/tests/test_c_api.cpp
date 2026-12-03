@@ -39,6 +39,7 @@ void test_helpers() {
     nbtv_rx_push(nullptr, nullptr, 0);
     CHECK_EQ(nbtv_tx_frame_samples(nullptr), 0);
     CHECK_EQ(nbtv_rx_poll_frame(nullptr, nullptr), 0);
+    CHECK_EQ(nbtv_tx_set_tag(nullptr, NBTV_TAG_CQ, 0), -1);
 }
 
 // 專案 models/ 底下的檔案；找不到時是空的
@@ -344,8 +345,14 @@ void test_hq_single_and_multi(const nbtv::Mode& mode, const char* original_name,
     nbtv_tx_set_callsign(tx, "TEST");
     const int multi = std::min(4, mode.groups);
     const std::array<int, 4> requested{multi, 1, 1, multi};
+    const std::array<nbtv_contact_tag, 4> tags{{{NBTV_TAG_CQ, 0}, {NBTV_TAG_QSY, UINT64_C(10'368'100'001)},
+                                               {NBTV_TAG_73, 0}, {NBTV_TAG_NONE, 0}}};
     for (int picture = 0; picture < static_cast<int>(requested.size()); ++picture) {
         const int groups = requested[picture];
+        CHECK_EQ(nbtv_tx_set_tag(tx, tags[picture].id, tags[picture].frequency_hz), 0);
+        CHECK_EQ(nbtv_tx_set_tag(tx, NBTV_TAG_QSY, 0), -1);
+        CHECK_EQ(nbtv_tx_set_tag(tx, NBTV_TAG_CQ, 1), -1);
+        CHECK_EQ(nbtv_tx_set_tag(tx, 4, 0), -1);
         CHECK_EQ(nbtv_tx_set_picture_groups(tx, mode.id, groups), 0);
         const int samples = mode.picture_samples(groups);
         const int on_air = split ? samples * 36 / 5 : samples;
@@ -379,12 +386,14 @@ void test_hq_single_and_multi(const nbtv::Mode& mode, const char* original_name,
         auto collect = [&] {
             nbtv_rx_frame f{};
             nbtv_hq_picture_id identity{};
-            while (nbtv_rx_poll_frame_with_hq_id(rx, &f, &identity)) {
+            nbtv_contact_tag tag{};
+            while (nbtv_rx_poll_frame_with_tag(rx, &f, &identity, &tag)) {
                 ++count;
                 CHECK(f.mode_id == mode.id && f.header_ok && std::strcmp(f.callsign, "TEST") == 0);
                 const int picture = f.sequence >> 4;
                 CHECK(picture >= 0 && picture < 4);
                 if (picture < 0 || picture >= 4) continue;
+                CHECK(tag.id == tags[picture].id && tag.frequency_hz == tags[picture].frequency_hz);
                 CHECK_EQ(f.hq_groups, requested[picture]);
                 if (!with_single && requested[picture] == 1) {
                     CHECK(f.model_missing && !f.decoded && !identity.reception_id);
@@ -848,6 +857,44 @@ void test_discard_last() {
 // 音訊到此為止（nbtv_rx_finish）：接收機把可疑的一幀留著、等下一幀的位置確定才交；錄音在那之後馬上結束的話，
 // 要呼叫它才拿得到。這裡的最後一幀在八成的地方停了 48 毫秒再接續（發射端的音訊輸出卡了一下的樣子）：標頭照樣解得出來，
 // 但導頻前後對不上，所以被留著；後面只有 0.1 秒的靜音，等不到下一幀。
+void test_contact_session() {
+    auto* model = load_model("261122-3");
+    if (!model) return;
+    const int rate = 48000;
+    auto* tx = nbtv_tx_create(rate);
+    auto* rx = nbtv_rx_create(rate);
+    CHECK_EQ(nbtv_tx_set_mode(tx, 12), 0);
+    nbtv_tx_set_model(tx, model);
+    nbtv_rx_set_model(rx, model);
+    nbtv_tx_set_callsign(tx, "BX4ACP");
+    const auto image = test_images::load("coffee");
+    std::vector<float> samples(nbtv_tx_frame_samples(tx)), tail(nbtv_tx_tail_samples(tx)), quiet(rate / 2);
+    for (bool discard : {false, true}) {
+        CHECK_EQ(nbtv_tx_set_tag(tx, NBTV_TAG_QSY, 7'128'001), 0);
+        CHECK_EQ(nbtv_tx_encode_image(tx, image.data(), samples.data(), samples.size(), nullptr, nullptr), static_cast<int>(samples.size()));
+        if (discard) CHECK_EQ(nbtv_tx_discard_last(tx), 0);
+        const int flushed = nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size()));
+        CHECK(discard ? flushed == 0 : flushed > 0);
+        // Start again on the same handle without setting a new tag.
+        nbtv_rx_reset(rx);
+        nbtv_rx_push(rx, quiet.data(), quiet.size());
+        CHECK_EQ(nbtv_tx_encode_image(tx, image.data(), samples.data(), samples.size(), nullptr, nullptr), static_cast<int>(samples.size()));
+        nbtv_rx_push(rx, samples.data(), samples.size());
+        const int n = nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size()));
+        nbtv_rx_push(rx, tail.data(), n);
+        nbtv_rx_push(rx, quiet.data(), quiet.size());
+        nbtv_rx_finish(rx);
+        nbtv_rx_frame frame{};
+        nbtv_contact_tag tag{NBTV_TAG_73, 42};
+        CHECK_EQ(nbtv_rx_poll_frame_with_tag(rx, &frame, nullptr, &tag), 1);
+        CHECK(frame.decoded && frame.header_ok && std::strcmp(frame.callsign, "BX4ACP") == 0);
+        CHECK(tag.id == NBTV_TAG_NONE && tag.frequency_hz == 0);
+    }
+    nbtv_rx_destroy(rx);
+    nbtv_tx_destroy(tx);
+    nbtv_model_destroy(model);
+}
+
 void test_finish() {
     nbtv_rx_finish(nullptr);  // 空指標不會出事
     const std::vector<std::uint8_t> rgb = test_images::load("cat");
@@ -1776,6 +1823,7 @@ int main() {
     test_skip_pictures(12, "261122-3", "261124-8", 23.5);
     test_skip_pictures(5, "261125-3", nullptr, 26.0);  // 幀裡沒有導頻的模式
     test_discard_last();
+    test_contact_session();
     test_finish();
     // 下限：各個模型對那張圖不加雜訊時的 PSNR（test_learned.cpp 的對照表）減 0.3 dB
     loopback(12000, 11, "261123-1", "coffee", 28.3);

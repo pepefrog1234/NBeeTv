@@ -354,7 +354,6 @@
 
 // 同時送語音（語音與畫面共用 FM 語音通道）：右側欄的開關與說明、設定裡的麥克風與喇叭、相關的訊息
 "同時送語音" = "Enviar voz a la vez";
-"發射時將所選語音來源與畫面一起送。接收時播放對方的語音。" = "Envía el audio de la fuente seleccionada junto con la imagen. En recepción, reproduce la voz de la otra estación.";
 "語音來源" = "Fuente de voz";
 "麥克風" = "Micrófono";
 "影片音軌" = "Audio del vídeo";
@@ -371,7 +370,6 @@
 "%d 組（原版）" = "%d grupos (original)";
 "選擇發射組數。接收時會自動辨認組數和模型。" = "Elige el número de grupos que se transmiten. El receptor detecta automáticamente el número de grupos y el modelo.";
 "短波分頻 V2" = "Separada HF V2";
-"語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。兩端請選短波分頻 V2。" = "Voz de 360 a 1220 Hz e imagen de 1335 a 2611 Hz. Cada imagen tarda %@. Seleccione Separada HF V2 en ambas estaciones.";
 "此模式請選短波分頻 V2" = "Para este modo, seleccione Separada HF V2.";
 "短波分頻 V2 僅適用於模式 8–14，這次只送畫面" = "Separada HF V2 requiere los modos 8–14. Solo se transmitirá la imagen.";
 "語音發射中 · 麥克風 %@" = "Transmitiendo voz · micrófono %@";
@@ -396,14 +394,8 @@
 "短波 HQ" = "HQ de HF";
 "每張組數" = "Grupos por imagen";
 "已收 %d/%d 組" = "%d/%d grupos recibidos";
-"收發模式" = "Modo de transmisión y recepción";
-"接收範圍：短波 8–14" = "Recepción: modos de HF 8–14";
-"接收範圍：FM 3–7、15" = "Recepción: modos de FM 3–7 y 15";
 "發射使用所選模式。接收只搜尋同類模式，以減少運算量。" = "Se transmite en el modo elegido. Para reducir el uso de CPU, el receptor solo busca los modos del mismo grupo.";
 "同類別內換模式會保留接收同步。切換短波與 FM 時，接收器會重新搜尋。" = "Al cambiar de modo dentro de un grupo se conserva la sincronización. Al pasar de HF a FM o viceversa, el receptor reinicia la búsqueda.";
-"以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。" = "En una prueba con 30 s de ruido blanco, la mediana del tiempo de CPU para buscar la sincronización fue de 0.713 s con todos los modos y de 0.323 s solo con HF (aproximadamente un 55 % menos). El tiempo depende del equipo y de la señal.";
-"選擇收發模式：%@" = "Elegir modo de transmisión y recepción: %@";
-"收發模式：%@，發射中不能更換" = "Modo de transmisión y recepción: %@, bloqueado al transmitir";
 "每張固定 %@ · %@，分四組逐步接收" = "%@ fijos por imagen · %@, se actualiza al recibir cada uno de los cuatro grupos";
 "每張 %@ · %@，每收到一組就更新畫面" = "%@ por imagen · %@, se actualiza con cada grupo";
 
@@ -416,7 +408,7 @@
 "儲存所選影片" = "Guardar selección como vídeo";
 "選取要匯出的畫面" = "Selecciona las imágenes que quieras exportar";
 "按接收順序匯出所選畫面" = "Exportar las imágenes seleccionadas en orden de recepción";
-"在每一張的左上角印上訊雜比與模型名稱" = "Incluir la SNR y el nombre del modelo en la esquina superior izquierda de cada imagen";
+"在影片左上角標示影像 SNR、模型與語音 SNR" = "Mostrar la SNR de imagen, el modelo y la SNR de voz en la esquina superior izquierda";
 "畫面與縮圖的左上角，標出每張的訊雜比與接收模型名稱" = "Mostrar la SNR y el modelo de recepción en la esquina superior izquierda de cada imagen y su miniatura";
 "檢查更新…" = "Buscar actualizaciones…";
 "軟體更新" = "Actualización de software";
@@ -479,11 +471,19 @@
 "，語音 %@" = ", voz %@";
 "停下來的原因：%@；已經解出來的留著" = "Se detuvo porque %@; lo ya decodificado se conserva";
 "「%@」讀不了：%@" = "No se puede leer «%@»: %@";
-"沒有解出畫面。對方如果是和語音一起送的，請先打開「同時送語音」、選對版面，再解一次。" = "No se decodificó ninguna imagen. Si la otra estación enviaba voz a la vez, active «Enviar voz a la vez», elija la disposición correcta y vuelva a decodificar.";
 "沒有解出畫面：錄音裡可能沒有這個 app 的訊號，或訊號太弱。" = "No se decodificó ninguna imagen: puede que la grabación no contenga señales de esta app o que sean demasiado débiles.";
-"沒有打開「同時送語音」，所以沒有解語音。" = "«Enviar voz a la vez» está desactivado, así que no se decodificó voz.";
 "語音存成 WAV 時，時間和錄音檔對得上。" = "Al guardar la voz en WAV, los tiempos coinciden con la grabación.";
 "解碼錄音檔" = "Decodificando grabación";
 "解碼錄音檔…" = "Decodificar grabación…";
 "把錄下來的訊號（電台 SD 卡、網路 SDR 錄的 WAV 等）當成收到的音訊解碼。錄音檔也可以直接拖進視窗。" = "Decodifica señales grabadas (de la tarjeta SD de la radio, WAV de un SDR web, etc.) como audio recibido. También puede arrastrar las grabaciones a la ventana.";
 "錄下來的訊號可以拖進視窗解碼" = "Arrastre señales grabadas a la ventana para decodificarlas";
+"通聯標記" = "Etiqueta de contacto";
+"QSY 頻率（kHz）" = "Frecuencia QSY (kHz)";
+"套用" = "Aplicar";
+"選定後，每張畫面都會重送標記，直到停止發射。" = "La etiqueta elegida se repite en cada imagen hasta que termine la transmisión.";
+"接收範圍：自動偵測全部模式" = "Recepción: detección automática de todos los modos";
+"發射時將所選語音來源與畫面一起送。接收會自動辨識語音。" = "Envía la fuente de voz seleccionada con la imagen. La voz se detecta automáticamente al recibir.";
+"語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。" = "Voz de 360 a 1220 Hz, imagen de 1335 a 2611 Hz, %@ por imagen.";
+"發射模式" = "Modo de transmisión";
+"選擇發射模式：%@" = "Seleccionar modo de transmisión: %@";
+"發射模式：%@，發射中不能更換" = "Modo de transmisión: %@. No se puede cambiar durante la transmisión";

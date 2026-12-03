@@ -5,6 +5,8 @@ struct SidePanel: View {
     @EnvironmentObject var model: AppModel
     /// 鍵盤的輸入焦點是不是在畫布的輸入框裡
     @FocusState private var canvasFocused: Bool
+    @State private var editingQSY = false
+    @State private var qsyKHz = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,7 +59,7 @@ struct SidePanel: View {
             }
             canvasRow
             Rectangle().fill(Theme.separator).frame(height: 1)
-            SectionTitle(L("收發模式"))
+            SectionTitle(L("發射模式"))
             modeButton
             if Modes.find(settings.txModeID)?.adjustableGroups == true, !(settings.voiceEnabled && settings.voiceLayout == .hfSplitV2 && Voice.available) {
                 HStack {
@@ -81,6 +83,7 @@ struct SidePanel: View {
 
     private var transmitControls: some View {
         VStack(alignment: .leading, spacing: 12) {
+            tagControls
             volumeRow
             transmitButton
             Text(buttonNote)
@@ -92,6 +95,44 @@ struct SidePanel: View {
                 .frame(maxWidth: .infinity)
                 .lineHeight()
         }
+    }
+
+    private var tagControls: some View {
+        HStack(spacing: 6) {
+            Text(L("通聯標記")).font(Theme.ui(12)).foregroundColor(Theme.secondary)
+            Spacer(minLength: 0)
+            tagButton("CQ", selected: model.txContactTag == .cq) { model.selectContactTag(.cq) }
+            tagButton("QSY…", selected: model.txContactTag?.isQSY == true) { editingQSY = true }
+                .popover(isPresented: $editingQSY) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L("QSY 頻率（kHz）")).font(Theme.ui(12))
+                        HStack {
+                            TextField("7128.5", text: $qsyKHz).frame(width: 120).onSubmit(applyQSY)
+                            Button(L("套用"), action: applyQSY).disabled(ContactTag.qsy(kHz: qsyKHz) == nil)
+                        }
+                    }.padding(12)
+                }
+            tagButton("73", selected: model.txContactTag == .seventyThree) { model.selectContactTag(.seventyThree) }
+        }
+        .disabled(model.txPhase == .stopping)
+        .help(model.txContactTag?.text ?? L("選定後，每張畫面都會重送標記，直到停止發射。"))
+    }
+
+    private func tagButton(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(Theme.mono(12, .semibold))
+                .padding(.horizontal, 9).frame(height: 24)
+                .foregroundColor(selected ? Theme.txInk : Theme.text)
+                .background(RoundedRectangle(cornerRadius: 5).fill(selected ? Theme.tx : Theme.button))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func applyQSY() {
+        guard let tag = ContactTag.qsy(kHz: qsyKHz) else { return }
+        model.selectContactTag(tag)
+        editingQSY = false
     }
 
     // MARK: 來源
@@ -287,7 +328,7 @@ struct SidePanel: View {
                 PopupButtonLabel(title: label)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(L("選擇收發模式：%@", label))
+            .accessibilityLabel(L("選擇發射模式：%@", label))
             .popover(isPresented: Binding(get: { model.showModeMenu }, set: { model.showModeMenu = $0 }), arrowEdge: .leading) {
                 ModeMenuView(selectedID: model.settings.txModeID, standalone: false, hqGroups: model.settings.hqGroups,
                              voiceLayout: model.requestedTransmitVoiceLayout, hfSplitSingleModes: model.settings.hfSplitSingleModes) { id in
@@ -297,7 +338,7 @@ struct SidePanel: View {
             }
         } else {
             PopupButtonLabel(title: label, locked: true)
-                .accessibilityLabel(L("收發模式：%@，發射中不能更換", label))
+                .accessibilityLabel(L("發射模式：%@，發射中不能更換", label))
         }
     }
 
@@ -313,12 +354,7 @@ struct SidePanel: View {
                 Text(mode.summary(groups: model.settings.hqGroups, voice: model.displayedTransmitVoiceLayout,
                                   singleGroup: model.settings.hfSplitSingleModes.contains(mode.id)))
             }
-            if let family = panelMode?.receiveFamily {
-                let benchmark = L("以 30 秒白雜訊測試，同步搜尋的 CPU 時間中位數為全模式 0.713 秒、僅短波 0.323 秒，約少 55%。實際耗時取決於電腦與訊號。")
-                Text(family.description)
-                    .help(benchmark)
-                    .accessibilityHint(benchmark)
-            }
+            Text(L("接收範圍：自動偵測全部模式"))
         }
         .font(Theme.ui(12))
         .foregroundColor(Theme.secondary)
@@ -338,7 +374,7 @@ struct SidePanel: View {
             HStack(spacing: 8) {
                 CheckBox(isOn: Binding(get: { settings.voiceEnabled }, set: { settings.voiceEnabled = $0 }), title: L("同時送語音"))
                     .disabled(!idle)
-                    .help(L("發射時將所選語音來源與畫面一起送。接收時播放對方的語音。"))
+                    .help(L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"))
                 Spacer(minLength: 0)
                 // 版面是下拉選單：選項排成一列的話，名稱比較長的語言放不下
                 Button {
@@ -396,6 +432,8 @@ struct SidePanel: View {
                     .accessibilityLabel(L("語音來源"))
                     .accessibilityValue(settings.voiceSource.title)
                 }
+            }
+            if settings.voiceEnabled || model.voiceRxSynced {
                 Text(voiceNote)
                     .font(Theme.ui(12))
                     .foregroundColor(Theme.secondary)
@@ -433,7 +471,7 @@ struct SidePanel: View {
         }
         let duration = mode.secondsText(groups: settings.hqGroups, voice: layout, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
         if layout == .hfSplitV2 {
-            return L("語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。兩端請選短波分頻 V2。", duration)
+            return L("語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。", duration)
         }
         return L("和語音一起送時每張 %@（畫面放慢 %@ 倍）", duration, String(format: "%.1f", layout.slowFactor))
     }

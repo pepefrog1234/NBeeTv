@@ -36,15 +36,17 @@ On the [releases page](https://github.com/pepefrog1234/NBeeTv/releases/latest), 
 ## Your first reception and transmission
 
 1. **Connect the radio audio.** Enter your callsign in **Settings**. Under **Audio**, the input device takes the audio from the radio and the output device feeds audio to the radio. On macOS, allow microphone access the first time you receive. On HF, use upper sideband (USB) or the matching data mode, open the filter to cover 352–2648 Hz, and turn off speech compression and noise reduction. Set the transmit audio level so that the radio’s ALC doesn’t act.
-2. **Receive first.** Choose an HF or FM mode under **Transmit and receive mode** in the main window. The app recognizes the other station’s mode within that group automatically, and received pictures appear in the main view and under **Recent**.
+2. **Receive first.** Select the audio input from the radio. The app automatically recognizes HF and FM pictures, including transmissions with RADE V2 voice. Pictures appear in the main view and under **Recent**.
 3. **Set up PTT.** If you use the radio’s VOX, choose **None (VOX)**. You can also use serial RTS/DTR, send CAT commands through Hamlib, or connect to a `rigctld` that is already running. With CAT, click **Test CAT PTT**: the radio transmits briefly and then releases, which confirms the connection works.
 4. **Send a picture.** On the right, choose a camera, a video file or an image sequence, check the preview and click **Start transmitting**. With an image sequence, the next picture is prepared in advance, so the signal doesn’t break when the picture changes. **Canvas** adds text to the picture (long text wraps), and **Scheduled TX** sets when transmissions go out.
+
+Choose a contact tag before or during transmission. The codes are **1 = CQ, 2 = QSY and 3 = 73**. Code 0 means no tag. For QSY, enter the destination frequency in kHz (e.g. `7128.005`). Starting with the next picture encoded, the tag repeats in every picture and HQ group until you select another tag or stop transmitting. The receiver shows the tag beside the callsign.
 
 You can save a received picture as a PNG, or click **Select** under **Recent**, tick several pictures and save them as an MP4 in the order they were received. The main view and the video have separate settings for marking each picture’s SNR and receive model name in the top-left corner.
 
 ## Transmit and receive modes
 
-**Transmit and receive mode** sets the mode you transmit in and the range the receiver searches: **HF searches only modes 8–14, and FM searches only modes 3–7 and 15.** Changing modes within a group keeps receiver sync; switching between HF and FM starts a new search. The table shows picture sizes and times for pictures sent without voice.
+**Transmit mode** selects the outgoing mode. Reception automatically covers HF modes 8–14 and FM modes 3–7 and 15. The table shows picture sizes and times for pictures sent without voice.
 
 | Channel | Mode | Picture | Time per picture | Notes |
 | --- | --- | --- | --- | --- |
@@ -63,7 +65,7 @@ Both stations need the same image models (every package includes them). In modes
 
 ## Voice and pictures together
 
-Turn on **Send voice too** at both stations and choose the same layout. When the transmit source is a video file, you can change **Voice source** from **Microphone** to **Video soundtrack** to send the video’s dialogue with it. When you switch the transmit source to a camera or an image sequence, **Voice source** goes back to **Microphone** automatically.
+To transmit voice, enable **Send voice too** and choose a layout at the transmitting station. When the transmit source is a video file, you can change **Voice source** from **Microphone** to **Video soundtrack** to send the video’s dialogue with it. When you switch the transmit source to a camera or an image sequence, **Voice source** goes back to **Microphone** automatically.
 
 | Channel | Layout | How the band is split | Time per picture |
 | --- | --- | --- | --- |
@@ -80,7 +82,7 @@ You can decode recorded signals in the app: drag an audio file recorded on your 
 
 - All HF and FM modes are searched. Sample rates such as 8 kHz and 12 kHz need no conversion, and decoding is much faster than the recording itself.
 - Decoded pictures go into **Recent** at the time they were recorded. The time comes from the file name when it includes the start time (for example `20261127_113349.wav` from an IC-705 or `…_2026-11-25T12_48_26Z_…` from KiwiSDR); otherwise it is counted back from the file’s modification time.
-- With **Send voice too** on and the matching layout selected, the voice is decoded too. When decoding finishes, click **Save Voice…** to save it as a WAV file.
+- The app automatically decodes RADE V2 voice in a recording. Click **Save Voice…** to save it as a WAV file.
 - Formats: on macOS, any audio file the system can read (WAV, AIFF, M4A, MP3, FLAC…). The Windows and Linux app reads WAV itself and hands other formats to FFmpeg. The FFmpeg bundled with the Windows package can’t read FLAC, MP3 or AIFF, so convert those to WAV first.
 
 ## How well it receives

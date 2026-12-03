@@ -6,6 +6,7 @@ add_library(nbtvcore STATIC
   src/callsign.cpp
   src/chanest.cpp
   src/conv_code.cpp
+  src/contact_tag.cpp
   src/dsp.cpp
   src/duplex.cpp
   src/fft.cpp

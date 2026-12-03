@@ -99,7 +99,7 @@ struct PictureSection: View {
     @ViewBuilder private var infoBar: some View {
         HStack(spacing: 12) {
             if model.txPhase != .idle {
-                title(model.settings.callsign, onAirMeta)
+                title(model.settings.callsign, onAirMeta, tag: model.onAirContactTag)
                 Spacer(minLength: 0)
                 Text(onAirNote).font(Theme.ui(12)).foregroundColor(Theme.secondary).lineLimit(1)
             } else if let frame = model.displayedFrame {
@@ -139,7 +139,7 @@ struct PictureSection: View {
     /// 收到畫面時的資訊列：左邊是呼號與說明，右邊是「儲存影片」「儲存圖片」。
     private func received(_ frame: AppModel.ReceivedFrame, sequence count: Int, level: InfoBarLevel) -> some View {
         HStack(spacing: 12) {
-            title(frame.callsign.isEmpty ? "—" : frame.callsign, meta(frame, compact: level != .full))
+            title(frame.callsign.isEmpty ? "—" : frame.callsign, meta(frame, compact: level != .full), tag: frame.contactTag)
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 saveVideoButton(count: count, level: level)
@@ -193,9 +193,13 @@ struct PictureSection: View {
         }
     }
 
-    private func title(_ callsign: String, _ meta: String) -> some View {
+    private func title(_ callsign: String, _ meta: String, tag: ContactTag?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(callsign).font(Theme.mono(20, .semibold)).tracking(0.4).lineLimit(1).fixedSize()
+            if let tag {
+                Text(tag.text).font(Theme.mono(12, .semibold)).foregroundColor(Theme.text)
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            }
             Text(meta).font(Theme.ui(12)).foregroundColor(Theme.secondary).lineLimit(1).truncationMode(.tail)
         }
         .frame(height: 28)

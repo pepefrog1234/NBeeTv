@@ -210,6 +210,21 @@ int nbtv_tx_set_picture_groups(nbtv_tx *tx, int mode_id, int groups);
 /* 呼號會先經過 nbtv_callsign_normalize。 */
 void nbtv_tx_set_callsign(nbtv_tx *tx, const char *callsign);
 
+/* Per-picture on-air contact tags. QSY carries an unsigned frequency in Hz.
+ * Other tags have frequency_hz = 0. Unknown or unverified tags are reported as NONE. */
+#define NBTV_TAG_NONE 0
+#define NBTV_TAG_CQ   1
+#define NBTV_TAG_QSY  2
+#define NBTV_TAG_73   3
+typedef struct nbtv_contact_tag {
+    int id;
+    uint64_t frequency_hz;
+} nbtv_contact_tag;
+
+/* Applies to the next encode and subsequent pictures until changed or nbtv_tx_finish. Returns 0
+ * on success, or -1 for an invalid tag/frequency pair without changing the setting. */
+int nbtv_tx_set_tag(nbtv_tx *tx, int id, uint64_t frequency_hz);
+
 /*
  * 可登錄多份模型。HQ 各模式的單組與多組各自保留，encode 依 nbtv_tx_set_picture_groups 選擇。
  * 其他相容權重仍依實數個數、寬度與畫面大小取代同用途的模型。
@@ -262,7 +277,7 @@ int nbtv_tx_discard_last(nbtv_tx *tx);
 /*
  * 發射結束時呼叫：取出重取樣濾波器裡還沒送完的尾巴（只有 48 kHz 時才有，約 24 個取樣；
  * 打開了 nbtv_tx_set_duplex 的話比較長，容量要有 nbtv_tx_tail_samples() 那麼多）。
- * 回傳寫入的取樣數。之後可以再開始新的發射。
+ * 回傳寫入的取樣數。結束時清除通聯標記，下一次發射預設為 NBTV_TAG_NONE。
  */
 int nbtv_tx_finish(nbtv_tx *tx, float *samples, int capacity);
 
@@ -413,6 +428,9 @@ typedef struct nbtv_hq_picture_id {
 /* 和 nbtv_rx_poll_frame 一樣只取一幀；同時可取回該畫面所屬的 HQ 圖片（hq_id 可為 NULL）。
  * 即使這個空中幀缺少有效標頭，已確認歸屬的漸進畫面仍有圖片識別。out 的 header_ok、sequence、callsign 只描述本幀。 */
 int nbtv_rx_poll_frame_with_hq_id(nbtv_rx *rx, nbtv_rx_frame *out, nbtv_hq_picture_id *hq_id);
+
+/* Same queue and result as poll_frame; both optional metadata pointers may be NULL. */
+int nbtv_rx_poll_frame_with_tag(nbtv_rx *rx, nbtv_rx_frame *out, nbtv_hq_picture_id *hq_id, nbtv_contact_tag *tag);
 
 /* ------------------------------------------------------------------ 頻譜 */
 

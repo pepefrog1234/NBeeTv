@@ -15,6 +15,7 @@
 #include <ctime>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1446,11 +1447,14 @@ void test_video_stamp(Check& c, const std::string& work) {
         frame.sequence = i;
         frame.time = base + i;
         frame.snr_db = levels[i];
+        if (i == 0) frame.voice_snr_db = -3.74;
+        if (i == 2) frame.voice_snr_db = 0;
         frames.push_back(frame);
     }
     std::vector<std::string> labels;
     for (const App::VideoPicture& picture : App::video_timeline(frames, true).pictures) labels.push_back(picture.label);
-    c.expect(labels == std::vector<std::string>({"SNR 12.3 dB · 261201-3", "SNR −4.7 dB · 261201-2", "SNR 28.0 dB · 261122-3"}), "要印的字是 " + (labels.size() == 3 ? labels[0] + "、" + labels[1] + "、" + labels[2] : std::string("（張數不對）")));
+    c.expect(labels == std::vector<std::string>({"SNR 12.3 dB · 261201-3 · RADE V2 SNR −3.7 dB", "SNR −4.7 dB · 261201-2", "SNR 28.0 dB · 261122-3 · RADE V2 SNR 0.0 dB"}), "要印的字是 " + (labels.size() == 3 ? labels[0] + "、" + labels[1] + "、" + labels[2] : std::string("（張數不對）")));
+    c.expect(App::frame_stamp(frames[0]) == "SNR 12.3 dB · 261201-3", "收圖畫面上的標籤應保留原樣");
     auto nonconsecutive = frames;
     nonconsecutive[2].time += 86400.0;
     const auto selected_timeline = App::video_timeline(nonconsecutive, true, true);
@@ -1473,12 +1477,13 @@ void test_video_stamp(Check& c, const std::string& work) {
     if (!VideoStamp::has_fonts()) return c.skip("找不到字型，訊雜比印不出來", "fonts");
 
     // ---- 那一塊的位置與樣子
-    const int corner_w = sequence_video::kWidth / 2, corner_h = 100;
+    const int corner_w = sequence_video::kWidth, corner_h = 100;
     std::vector<VideoStamp::Rect> rects;
     for (const std::string& label : labels) {
         const VideoStamp::Rect rect = VideoStamp::rect_for(label);
         rects.push_back(rect);
-        c.expect(rect.x >= 4 && rect.y >= 4 && rect.x + rect.width <= corner_w && rect.y + rect.height <= corner_h && rect.width * rect.height <= 0.04 * sequence_video::kWidth * sequence_video::kHeight,
+        const double max_area = label.find("RADE") == std::string::npos ? 0.04 : 0.08;
+        c.expect(rect.x >= 4 && rect.y >= 4 && rect.x + rect.width <= corner_w && rect.y + rect.height <= corner_h && rect.width * rect.height <= max_area * sequence_video::kWidth * sequence_video::kHeight,
                  "「" + label + "」那一塊的位置是 " + std::to_string(rect.x) + "," + std::to_string(rect.y) + " 起 " + std::to_string(rect.width) + "×" + std::to_string(rect.height));
     }
     c.expect(plain_gray.size() == static_cast<std::size_t>(sequence_video::kWidth) * sequence_video::kHeight * 3 && sequence_video::kWidth == 960 && sequence_video::kHeight == 720, "影片的一格是 960×720");
@@ -1561,7 +1566,7 @@ void test_video_stamp(Check& c, const std::string& work) {
             if (other == index) continue;
             auto wrong_frame = frames[static_cast<std::size_t>(index)];
             wrong_frame.mode_id = frames[static_cast<std::size_t>(other)].mode_id;
-            const auto wrong = expected(App::frame_stamp(wrong_frame));
+            const auto wrong = expected(App::frame_stamp(wrong_frame, true));
             int delta = 0, count = 0;
             for (std::size_t j = 0; j < own.size(); ++j) {
                 if (std::abs(own[j] - wrong[j]) < 32) continue;
@@ -3047,7 +3052,7 @@ void test_ui_render(Check& c, const std::string& work) {
                         if (const auto source = side.ui().rect_of("##sourcearea")) {
                             side.move_mouse(source->x + source->w / 2, source->y + source->h / 2);
                             side.scroll(-5);
-                            const auto canvas = side.ui().rect_of("##canvas"), scope = side.ui().rect_of("##scope/shortwave");
+                            const auto canvas = side.ui().rect_of("##canvas"), scope = side.ui().rect_of("##scope/all");
                             c.expect(canvas && scope && canvas->y >= source->y && canvas->y + canvas->h <= source->y + source->h && source->y + source->h <= scope->y,
                                      where + "：來源區捲到底可以調畫布，接收範圍仍在原位");
                         }
@@ -3102,11 +3107,10 @@ void test_ui_render(Check& c, const std::string& work) {
             c.expect(screen.ok() && screen.distinct_colors() > 20, std::to_string(size.width) + "×" + std::to_string(size.height) + " 畫不出來");
             c.expect(button && level && button->y + button->h < static_cast<float>(size.height) && level->y + level->h <= button->y + 1 && level->y > 0,
                      std::to_string(size.width) + "×" + std::to_string(size.height) + "：右側欄的東西疊在一起或跑出視窗");
-            const auto* mode = modes::find(app->settings.tx_mode_id);
-            const auto scope = screen.ui().rect_of(mode && mode->fm() ? "##scope/fm" : "##scope/shortwave");
+            const auto scope = screen.ui().rect_of("##scope/all");
             const auto picker = screen.ui().rect_of("##mode");
             c.expect(scope && picker && scope->x + scope->w <= size.width && scope->y + scope->h <= picker->y,
-                     "接收範圍應隨短波／FM 顯示，發射中也能讀到");
+                     "接收範圍應顯示全模式，發射中也能讀到");
         }
     }
     // 很多張：只畫看得到的那幾列，其餘的捲動時才畫
@@ -3523,10 +3527,13 @@ void test_ui_images(Check& c, const std::string& work) {
     const auto source_area = compact.ui().rect_of("##sourcearea");
     if (!source_area) return c.expect(false, "高度不足時應可捲動圖片來源");
     compact.move_mouse(source_area->x + source_area->w / 2, source_area->y + source_area->h / 2);
-    compact.scroll(-6);
     auto slider = compact.ui().rect_of("##imageposition");
-    if (!slider || slider->y < source_area->y || slider->y + slider->h > source_area->y + source_area->h)
-        return c.expect(false, "小視窗捲動後應能操作圖片滑桿");
+    const auto visible = [&] { return slider && slider->y >= source_area->y && slider->y + slider->h <= source_area->y + source_area->h; };
+    for (int step = 0; !visible() && step < 30; ++step) {
+        compact.scroll(slider && slider->y < source_area->y ? 0.5f : -0.5f);
+        slider = compact.ui().rect_of("##imageposition");
+    }
+    if (!visible()) return c.expect(false, "小視窗捲動後應能操作圖片滑桿");
     compact.click(slider->x + slider->w * 0.75f, slider->y + slider->h / 2);
     c.expect(app.image_index == 3, "小視窗在圖片滑桿四分之三處選到第四張");
     c.expect(frames_until(5, [&] { return shows(3) && app.can_transmit(); }), "位置移到第四張");
@@ -3742,6 +3749,55 @@ void test_video_voice(Check& c, const std::string& work) {
     }
 }
 
+void test_contact_tags(Check& c) {
+    c.expect(qsy_frequency_hz(" 7128,005 ") == 7128005 && qsy_frequency_hz("0.001") == 1 &&
+             qsy_frequency_hz("18446744073709551.615") == UINT64_MAX &&
+             !qsy_frequency_hz("18446744073709551.616") && !qsy_frequency_hz("7.1234") &&
+             !qsy_frequency_hz("7.") && !qsy_frequency_hz("-7128") && !qsy_frequency_hz("0"),
+             "QSY 的 kHz 應可精確到 1 Hz 並拒絕無效值及溢位");
+    Rig rig(14);
+    rig.set_still(picture_or_gray("rocket", rig.app->tx_picture_size()));
+    App& app = *rig.app;
+    OffscreenUI screen(app, 1280, 840, 1.0f);
+    screen.frames();
+    c.expect(screen.click("##tagcq") && app.tx_contact_tag.id == NBTV_TAG_CQ, "發射前可預選 CQ");
+    app.start_transmit();
+    c.expect(rig.wait(20, [&] { return app.tx_frames_sent >= 2; }), "CQ 應持續發射");
+    screen.frames();
+    c.expect(screen.click("##tagqsy"), "發射中可以打開 QSY 頻率欄");
+    screen.frames();
+    c.expect(screen.click("##qsyfrequency"), "能點選 QSY kHz 欄");
+    screen.type_text("7128.005");
+    c.expect(screen.click("##qsyapply") && app.tx_contact_tag.id == NBTV_TAG_QSY && app.tx_contact_tag.frequency_hz == 7128005,
+             "發射中應能套用 QSY 7128.005 kHz");
+    const int qsy_from = app.tx_frames_sent;
+    c.expect(rig.wait(20, [&] { return app.tx_frames_sent >= qsy_from + 4; }), "QSY 應持續發射");
+    screen.frames();
+    c.expect(screen.click("##tag73") && app.tx_contact_tag.id == NBTV_TAG_73, "發射中可以改送 73");
+    const int bye_from = app.tx_frames_sent;
+    c.expect(rig.wait(20, [&] { return app.tx_frames_sent >= bye_from + 4; }), "73 應持續發射");
+    app.stop_transmit();
+    c.expect(rig.wait_idle(20) && app.tx_contact_tag.id == NBTV_TAG_NONE, "停發應清除標記");
+    std::vector<int> changes;
+    std::array<int, 4> seen{};
+    for (const auto& frame : decode(rig.sink->drain())) {
+        if (!frame.decoded) continue;
+        const auto tag = frame.contact_tag;
+        if (tag.id < NBTV_TAG_NONE || tag.id > NBTV_TAG_73) continue;
+        if (tag.id == NBTV_TAG_QSY) c.expect(tag.frequency_hz == 7128005, "QSY 空中頻率應為整數 Hz");
+        if (changes.empty() || changes.back() != tag.id) changes.push_back(tag.id);
+        ++seen[static_cast<std::size_t>(tag.id)];
+    }
+    c.expect(changes == std::vector<int>({NBTV_TAG_CQ, NBTV_TAG_QSY, NBTV_TAG_73}) && seen[1] >= 2 && seen[2] >= 2 && seen[3] >= 2,
+             "從發射波形解回的標記應依序為 CQ、QSY、73，各自連續至少兩張");
+    app.start_transmit();
+    rig.wait(20, [&] { return app.tx_frames_sent >= 1; });
+    app.stop_transmit();
+    c.expect(rig.wait_idle(20), "第二次發射要能結束");
+    const auto plain = decode(rig.sink->drain());
+    c.expect(!plain.empty() && std::all_of(plain.begin(), plain.end(), [](const auto& f) { return f.contact_tag.id == NBTV_TAG_NONE; }), "下次發射從第一張起就應沒有標記");
+}
+
 /// 同時送語音（程式裡有語音的編解碼器時）。用的是 app 真正的流程，音訊輸出、麥克風、喇叭都是模擬的：
 ///   * 開關開著、選 FM 用的模式：送出去的是合成的訊號——平常的接收機收不到，照同一種版面收的接收機每一張都收得到，
 ///     每張的時間是放慢之後的；語音那一路解得出語音，結尾有「結束」的標記；語音在 360–1220 Hz、畫面在 1335 Hz 以上
@@ -3750,6 +3806,14 @@ void test_video_voice(Check& c, const std::string& work) {
 ///   * 版面選「短波分頻 V2」、短波的模式 8–14：畫面放慢 1.8 倍，語音與畫面分開——語音解得出來，
 ///     交給 app 接收時每張畫面只進「最近收到」一次
 void test_voice(Check& c) {
+    VoiceSnrHistory snr;
+    snr.append(120, {true, -8});
+    snr.append(150, {false, 77});
+    snr.append(60, {true, std::numeric_limits<double>::quiet_NaN()});
+    snr.append(60, {true, std::numeric_limits<double>::infinity()});
+    snr.append(100, {true, 4});
+    c.expect(snr.average(110, 440) == 2.0 && !snr.average(120, 390) && !snr.average(490, 500),
+             "每張圖的語音 SNR 應依觀測與畫面重疊的取樣數加權，略過未鎖定與無效讀值");
     if (!voice::available()) return c.skip("這份程式沒有把語音的編解碼器編進來（建置時要加 -DNBTV_VOICE=ON）", "voice");
     const ModeInfo* mode = modes::find(3);
     if (mode == nullptr) return c.expect(false, "app 裡沒有模式 3");
@@ -4062,12 +4126,7 @@ void test_voice(Check& c) {
         speaker->take();
         rig.app->debug_begin_receiving();
         app_heard = false;
-        if (id == 8 && modes::find(15) != nullptr) {
-            rig.app->choose_mode(15);
-            feed(audio);
-            c.expect(!app_heard && rig.app->history.size() == before_hq, "切到 FM 模式 15 應停止解短波分頻");
-            rig.app->choose_mode(11);  // 短波 8–14 共用分頻接收範圍
-        }
+        if (id == 8 && modes::find(15)) rig.app->choose_mode(15);  // 發射選擇 FM，仍應收齊短波畫面和 RADE V2
         last_hq_offset.reset();
         feed(demo::radio_channel(audio, demo::power(audio), std::nullopt, 12.0));
         c.expect(last_hq_offset && std::abs(*last_hq_offset - 12.0) < 2.0, label + " 的電台頻偏應為 +12 Hz，量到 " + number(last_hq_offset.value_or(0)) + " Hz");
@@ -4079,6 +4138,7 @@ void test_voice(Check& c) {
             const auto& received = rig.app->history.front();
             const int expected_hq = hf->progressive() ? groups : 0;
             c.expect(received.mode_id == hf->id && received.hq_received == expected_hq && received.callsign == "BX4ACP", label + " 應收齊畫面並解出呼號");
+            c.expect(received.voice_snr_db.has_value(), label + " 即時收圖應記下這張圖的 RADE V2 SNR");
             if (hf->progressive()) {
                 c.expect(received.hq_groups == groups && App::frame_stamp(received).find(hf->model_name_for_groups(groups)) != std::string::npos,
                          label + " 接收紀錄應顯示實際發送組數與模型");
@@ -4185,7 +4245,7 @@ void test_recordings(Check& c, const std::string& work) {
     std::uint32_t seed = 12345;
     /// 一段錄音：前面 lead 秒、後面一秒只有雜訊（約 −50 dBFS），中間是 count 張（模式 mode_id）。duplex 有值時畫面放慢、搬到上面，
     /// 另外加上 RADE 的語音（和平常發射時一樣兩者相加）。回傳那一段與每張在空中多久。
-    const auto recording = [&](int mode_id, int count, std::optional<VoiceLayout> duplex) -> std::pair<std::vector<float>, double> {
+    const auto recording = [&](int mode_id, int count, std::optional<VoiceLayout> duplex, bool with_speech = true) -> std::pair<std::vector<float>, double> {
         const ModeInfo* mode = modes::find(mode_id);
         if (mode == nullptr) return {};
         CoreTransmitter tx;
@@ -4201,10 +4261,11 @@ void test_recordings(Check& c, const std::string& work) {
         }
         const std::vector<float> tail = tx.finish();
         signal.insert(signal.end(), tail.begin(), tail.end());
-        if (duplex) {
+        if (duplex && with_speech) {
             const std::unique_ptr<VoiceSender> sender = VoiceSender::create(*duplex, mode_id, VoiceSource::microphone);
             if (!sender) return {};
-            const std::vector<float> speech = speech_like(static_cast<double>(signal.size()) / kSampleRate - 0.6);
+            // 提早送 EOO；最後一張分頻圖仍可解，該張的語音頻段已沒有訊號。
+            const std::vector<float> speech = speech_like(static_cast<double>(signal.size()) / kSampleRate - 1.5);
             double level = 0;
             std::vector<float> voice = sender->process(speech.data(), static_cast<int>(speech.size()), level);
             const std::vector<float> end = sender->finish();
@@ -4374,7 +4435,7 @@ void test_recordings(Check& c, const std::string& work) {
     app.settings.voice_enabled = false;
     app.decode_recordings({voice_path});
     rig.wait(60, [&] { return !app.decoding_recording(); });
-    c.expect(app.recording_decode && !app.recording_decode->listened_for_voice && app.recording_decode->voice_seconds() == 0, "沒開「同時送語音」時不應該解語音");
+    c.expect(app.recording_decode && app.recording_decode->voice_seconds() >= 2 && app.recording_decode->pictures() == 4, "沒開「同時送語音」也應自動解出 4 張分頻圖與語音");
     app.dismiss_recording_decode();
     app.settings.voice_enabled = true;
     app.settings.voice_layout = VoiceLayout::standard;
@@ -4392,6 +4453,13 @@ void test_recordings(Check& c, const std::string& work) {
         direct = static_cast<double>(heard) / kSampleRate;
     }
     c.expect(pictures == 4, "和語音一起送的錄音：應該解出 4 張，實際 " + std::to_string(pictures) + " 張");
+    if (pictures == 4 && !app.history.empty()) {
+        for (const auto& frame : app.history) {
+            if (frame.recording != app.history.front().recording) continue;
+            c.expect(frame.voice_snr_db.has_value() == (frame.sequence < 3),
+                     "錄音第 " + std::to_string(frame.sequence + 1) + " 張應只在它的 RF 時段有鎖定時標示語音 SNR");
+        }
+    }
     c.expect(voice_seconds >= 2 && std::fabs(voice_seconds - direct) <= 0.4, "和語音一起送的錄音：解出 " + number(voice_seconds, 1) + " 秒的語音，同一段訊號直接解是 " + number(direct, 1) + " 秒");
     if (!app.recording_decode || app.recording_decode->voices() != 1) return c.expect(false, "和語音一起送的錄音：結果裡沒有可以存的語音");
     const std::string saved = work + "/saved-voice.wav";
@@ -4425,6 +4493,44 @@ void test_recordings(Check& c, const std::string& work) {
     c.expect(start >= lead - 0.05 && start <= lead + 1.2, "存下來的語音在第 " + number(start) + " 秒才開始，和錄音（第 " + number(lead, 1) + " 秒開始講）對不上");
     c.info("和語音一起送（FM 標準版面、模式 3，存成 16 kHz）：" + std::to_string(pictures) + " 張、語音 " + number(voice_seconds, 1) + " 秒（同一段訊號直接解 " + number(direct, 1) +
            " 秒），存成 WAV 從第 " + number(start) + " 秒開始有聲音（錄音裡第 " + number(lead, 1) + " 秒開始講）");
+    app.dismiss_recording_decode();
+
+    // 下一個檔案用同一個分頻版面、同一個 RF 起點，只送畫面：舊檔案的語音讀值不能用在這裡。
+    const auto silent_channel = recording(3, 1, VoiceLayout::standard, false);
+    const std::string silent_path = work + "/split-picture-only.wav";
+    if (silent_channel.first.empty() || !write_test_wav(silent_channel.first, silent_path, 16000, 1, 16)) return c.expect(false, "寫不出只有分頻畫面的錄音");
+    app.decode_recordings({silent_path});
+    rig.wait(60, [&] { return !app.decoding_recording(); });
+    c.expect(app.recording_decode && app.recording_decode->pictures() == 1 && !app.history.empty() && !app.history.front().voice_snr_db,
+             "新錄音的分頻畫面不應沿用前一個檔案的語音 SNR");
+    app.dismiss_recording_decode();
+
+    // 單一錄音中途換空中波形；發射面板完全不配合切換。
+    struct Segment { int mode; std::optional<VoiceLayout> layout; };
+    const std::array<Segment, 5> segments{{{11, {}}, {3, VoiceLayout::standard}, {3, VoiceLayout::narrow}, {14, VoiceLayout::hf_split_v2}, {5, {}}}};
+    std::vector<float> mixed;
+    for (const auto& segment : segments) {
+        const auto [samples, seconds] = recording(segment.mode, 2, segment.layout);
+        mixed.insert(mixed.end(), samples.begin(), samples.end());
+    }
+    const std::string mixed_path = work + "/mixed-rx.wav";
+    if (!write_test_wav(mixed, mixed_path, 48000, 1, 16)) return c.expect(false, "寫不出混合版面的錄音");
+    app.settings.voice_enabled = false;
+    app.settings.voice_layout = VoiceLayout::standard;
+    app.choose_mode(7);
+    app.decode_recordings({mixed_path});
+    rig.wait(60, [&] { return !app.decoding_recording(); });
+    c.expect(app.recording_decode && app.recording_decode->pictures() == 10 && app.recording_decode->voices() == 1,
+             "同一個錄音的普通短波、FM 標準分頻、FM 窄分頻、短波分頻和普通 FM 應各收兩張，並自動解語音");
+    if (app.history.size() >= 10 && app.recording_decode && app.recording_decode->pictures() == 10) {
+        for (std::size_t i = 0; i < 10; ++i) {
+            const auto& got = app.history[9 - i];
+            const auto& sent = segments[i / 2];
+            c.expect(got.mode_id == sent.mode && got.sequence == static_cast<int>(i % 2) &&
+                     got.air_time_factor == (sent.layout ? voice::slow_factor(*sent.layout) : 1.0),
+                     "跨版面時仍應解回正確的第一張與第二張");
+        }
+    }
     app.dismiss_recording_decode();
 }
 
@@ -4477,24 +4583,27 @@ void test_real_recordings(Check& c) {
                 SDL_DestroyAudioStream(stream);
             }
             SDL_free(buffer);
-            CoreReceiver receiver;
-            receiver.set_merging(true);
-            receiver.set_mode_family(NBTV_MODE_FAMILY_ALL);
-            std::set<std::uint64_t> pictures;
             direct = 0;
-            const auto poll = [&] {
-                while (std::optional<DecodedFrame> frame = receiver.poll_frame()) {
-                    if (!frame->decoded) continue;
-                    if (frame->hq_id.reception_id != 0) direct += pictures.insert(frame->hq_id.reception_id).second ? 1 : 0;
-                    else ++direct;
+            const std::array<std::optional<VoiceLayout>, 3> layouts{{std::nullopt, VoiceLayout::standard, VoiceLayout::narrow}};
+            for (const auto layout : layouts) {
+                CoreReceiver receiver;
+                receiver.set_merging(true);
+                if (layout) receiver.set_duplex(layout);
+                if (layout == VoiceLayout::standard) receiver.set_mode_family(NBTV_MODE_FAMILY_FM);
+                std::set<std::uint64_t> pictures;
+                const auto poll = [&] {
+                    while (const auto frame = receiver.poll_frame()) {
+                        if (!frame->decoded) continue;
+                        if (!frame->hq_id.reception_id || pictures.insert(frame->hq_id.reception_id).second) ++direct;
+                    }
+                };
+                for (std::size_t at = 0; at < samples.size(); at += kSampleRate / 4) {
+                    receiver.push(samples.data() + at, static_cast<int>(std::min<std::size_t>(kSampleRate / 4, samples.size() - at)));
+                    poll();
                 }
-            };
-            for (std::size_t at = 0; at < samples.size(); at += kSampleRate / 4) {
-                receiver.push(samples.data() + at, static_cast<int>(std::min<std::size_t>(kSampleRate / 4, samples.size() - at)));
+                receiver.finish();
                 poll();
             }
-            receiver.finish();
-            poll();
         }
         total += result.pictures;
         audio += result.seconds;
@@ -4837,6 +4946,7 @@ int run(const Options& options) {
         {"ui-scale", "介面：Windows 的顯示放大倍率與小螢幕（用滑鼠開選單、選模式、開設定）", test_ui_scale},
         {"ui-images", "介面：圖片序列的上一張、下一張、滑桿，從按鈕發射", [&work](Check& c) { test_ui_images(c, work); }},
         {"ui-transmit", "介面：從按鈕發射", test_ui_transmit},
+        {"contact-tags", "CQ、QSY、73 逐幀發射與重新接收", test_contact_tags},
         {"voice", "同時送語音：發射、接收、開關", test_voice},
         {"video-voice", "影片 AAC 音軌經 RADE V2 發射與接收", [&work](Check& c) { test_video_voice(c, work); }},
         {"voice-source", "切到鏡頭或圖片序列時，語音來源換成麥克風", test_voice_source_switch},

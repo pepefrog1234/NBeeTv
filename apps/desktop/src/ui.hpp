@@ -85,7 +85,7 @@ private:
     /// 折行的字，行高是字高的幾倍
     static constexpr float kLineSpacing = 1.42f;
     void icon(ImDrawList* dl, Icon kind, float x, float y, float w, float h, std::uint32_t color, float line_width = 1.5f) const;
-    bool button(const char* id, const Rect& rect, const std::string& label, bool enabled = true, Icon* leading = nullptr, const std::string& trailing = {});
+    bool button(const char* id, const Rect& rect, const std::string& label, bool enabled = true, Icon* leading = nullptr, const std::string& trailing = {}, bool selected = false);
     int segmented(const char* id, const Rect& rect, const std::vector<std::string>& labels, int selected, bool enabled = true);
     bool checkbox(const char* id, float x, float y, const std::string& label, bool value);
     bool popup_button(const char* id, const Rect& rect, const std::string& label, bool enabled = true, Icon* leading = nullptr, bool locked = false);
@@ -132,6 +132,7 @@ private:
     void update_waterfall_texture();
 
     App& app_;
+    std::string qsy_khz_;
     SDL_Renderer* renderer_;
     SDL_Window* window_;
     float scale_ = 1.0f;

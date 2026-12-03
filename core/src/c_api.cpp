@@ -316,6 +316,12 @@ void nbtv_tx_set_callsign(nbtv_tx* tx, const char* callsign) {
     if (tx != nullptr) tx->tx.set_callsign(nbtv::normalize_callsign(callsign != nullptr ? callsign : ""));
 }
 
+int nbtv_tx_set_tag(nbtv_tx* tx, int id, uint64_t frequency_hz) {
+    if (tx == nullptr || !nbtv::valid_contact_tag({id, frequency_hz})) return -1;
+    tx->tx.set_tag({id, frequency_hz});
+    return 0;
+}
+
 void nbtv_tx_set_model(nbtv_tx* tx, const nbtv_model* model) {
     if (tx != nullptr) tx->tx.set_model(model != nullptr ? model->codec : nullptr);
 }
@@ -391,8 +397,10 @@ int nbtv_tx_set_duplex(nbtv_tx* tx, int layout, float voice_gain_db) {
 }
 
 int nbtv_tx_finish(nbtv_tx* tx, float* samples, int capacity) {
-    if (tx != nullptr) tx->undo.valid = false;
-    if (tx == nullptr || samples == nullptr || !tx->need_flush) return 0;
+    if (tx == nullptr) return 0;
+    tx->undo.valid = false;
+    tx->tx.set_tag({});
+    if (samples == nullptr || !tx->need_flush) return 0;
     if (tx->duplex) {
         tx->duplex->flush_picture();
         const int n = std::min(static_cast<int>(tx->duplex->pending_picture()), capacity);
@@ -525,9 +533,14 @@ int nbtv_rx_poll_frame(nbtv_rx* rx, nbtv_rx_frame* out) {
 }
 
 int nbtv_rx_poll_frame_with_hq_id(nbtv_rx* rx, nbtv_rx_frame* out, nbtv_hq_picture_id* hq_id) {
+    return nbtv_rx_poll_frame_with_tag(rx, out, hq_id, nullptr);
+}
+
+int nbtv_rx_poll_frame_with_tag(nbtv_rx* rx, nbtv_rx_frame* out, nbtv_hq_picture_id* hq_id, nbtv_contact_tag* tag) {
     if (rx == nullptr || out == nullptr) return 0;
     nbtv::RxFrame f;
     if (!rx->rx.poll(f)) return 0;
+    if (tag) *tag = f.tag;
     if (hq_id) {
         *hq_id = {};
         hq_id->reception_id = f.hq_reception_id;
