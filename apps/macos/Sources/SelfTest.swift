@@ -4163,15 +4163,10 @@ enum SelfTest {
             }
             let speaker = SampleCollector()
             model.debugStartReceiving { speaker.append($0) }
-            if split {
-                settings.txModeID = 15   // FM 類別應停止搜尋短波分頻。
-                Demo.spin(0.1)
-                let sawVoice = replay(signal)
-                if model.voiceWithTransmit || sawVoice || !model.history.isEmpty { problems.append("切到 FM 模式 15 後仍啟用短波分頻") }
-                settings.txModeID = modeID
-                Demo.spin(0.1)
-                if !model.voiceWithTransmit { problems.append("切回模式 \(modeID) 後沒有啟用分頻") }
-            }
+            // 發射選 FM 時，接收端仍應自動辨識這張短波 HQ 圖與其中的 RADE 語音。
+            settings.txModeID = 15
+            Demo.spin(0.1)
+            if model.voiceWithTransmit { problems.append("FM 模式 15 仍允許以短波分頻版面發射") }
             let sawVoice = replay(signal)
             let frame = model.history.first
             let groups = frame?.hqReceived ?? 0
@@ -4183,6 +4178,9 @@ enum SelfTest {
                 problems.append("接收歷史計算的每張秒數與空中時間不符")
             }
             if !sawVoice || model.voiceRxSynced || Demo.power(speaker.take()) < 1e-7 { problems.append("接收時的語音狀態或喇叭輸出有誤") }
+            settings.txModeID = modeID
+            Demo.spin(0.1)
+            if !model.voiceWithTransmit { problems.append("切回模式 \(modeID) 後沒有恢復短波分頻發射") }
             report(name, problems.isEmpty, problems.isEmpty ? String(format: "畫面 %d/%d 組、%.3f 秒，語音解出 %.2f 秒並收到結束標記", groups, expectedGroups, duration, heard) : problems.joined(separator: "；"))
             if split {
                 settings.hfSplitSingleModes.remove(modeID)
