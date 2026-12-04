@@ -30,6 +30,7 @@
 "輸出佇列放不下這一張，已停止發射" = "The output queue has no room for this frame; transmission stopped";
 "放開 PTT 失敗：%@" = "Could not release PTT: %@";
 "音訊輸出裝置沒有回應（可能被拔掉了），已停止發射並放開 PTT" = "The audio output device stopped responding (it may have been unplugged); transmission stopped and PTT released";
+"來源一直沒有給下一張畫面，已停止發射並放開 PTT" = "The source never delivered the next picture; transmission stopped and PTT released";
 "按了立刻停止，最後一張沒有送完" = "Stopped immediately; the last frame was not sent in full";
 "電腦進入睡眠，已停止發射並放開 PTT" = "The Mac went to sleep; transmission stopped and PTT released";
 "PTT 可能還按著" = "PTT may still be keyed";
@@ -147,6 +148,7 @@
 "這台電腦沒有裝 Hamlib（找不到 rigctld）；可以用 Homebrew 安裝：brew install hamlib" = "Hamlib is not installed on this Mac (rigctld not found); install it with Homebrew: brew install hamlib";
 "找不到可以用的本機連接埠" = "No free local port available";
 "無法啟動 rigctld：%@" = "Could not start rigctld: %@";
+"看守 PTT 的程序啟動不了，為了安全沒有按下 PTT" = "The process that watches over PTT could not be started, so PTT was not keyed (for safety)";
 "rigctld 自己結束了" = "rigctld exited unexpectedly";
 "rigctld 自己結束了（%@）" = "rigctld exited unexpectedly (%@)";
 "電台一直沒有回應 CAT 指令，請檢查型號、序列埠與速率" = "The radio is not answering CAT commands; check the model, serial port and baud rate";

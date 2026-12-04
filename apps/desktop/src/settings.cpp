@@ -112,9 +112,18 @@ Settings Settings::load(const std::string& path) {
         const auto found = values.find(key);
         return found == values.end() ? fallback : found->second;
     };
+    // 設定檔可能壞掉（寫到一半斷電、被別的程式蓋掉）、也可能被人改過，裡面什麼都有可能：
+    // 不是有限的數字（nan、inf）不用——輸出音量是 nan 的話，送進電台的每一個取樣都會是 nan
     const auto number = [&values](const char* key, double fallback) {
         const auto found = values.find(key);
-        return found == values.end() || found->second.empty() ? fallback : std::atof(found->second.c_str());
+        if (found == values.end() || found->second.empty()) return fallback;
+        const double value = std::atof(found->second.c_str());
+        return std::isfinite(value) ? value : fallback;
+    };
+    // 整數的設定：超出 int 範圍的浮點數（1e300）直接轉成 int 是未定義行為，先看範圍；不在範圍裡的不用
+    const auto whole = [&number](const char* key, int fallback, int low, int high) {
+        const double value = number(key, fallback);
+        return value >= low && value <= high ? static_cast<int>(value) : fallback;
     };
     const auto flag = [&values](const char* key, bool fallback) {
         const auto found = values.find(key);
@@ -129,11 +138,11 @@ Settings Settings::load(const std::string& path) {
     s.serial_line = text("serialLine", "rts") == "dtr" ? SerialLine::dtr : SerialLine::rts;
     s.rig_host = text("rigHost", "127.0.0.1");
     s.rig_port = text("rigPort", "4532");
-    s.rig_model = std::max(0, static_cast<int>(number("rigModel", 0)));
+    s.rig_model = whole("rigModel", 0, 0, 99999999);
     s.rig_model_name = text("rigModelName", "");
-    const int baud = static_cast<int>(number("serialBaud", 0));
+    const int baud = whole("serialBaud", 0, 0, 99999999);
     s.serial_baud = std::find(hamlib::baud_rates().begin(), hamlib::baud_rates().end(), baud) != hamlib::baud_rates().end() ? baud : 0;
-    const int mode = static_cast<int>(number("txModeID", modes::default_id()));
+    const int mode = whole("txModeID", modes::default_id(), 0, 999999);
     s.tx_mode_id = modes::find(mode) != nullptr ? mode : modes::default_id();
     const double groups = number("hqGroups", 11);
     if (groups >= 4 && groups <= 11) s.hq_groups = static_cast<int>(groups);
@@ -153,7 +162,7 @@ Settings Settings::load(const std::string& path) {
         if (found == values.end() || found->second.empty()) break;
         s.image_paths.push_back(found->second);
     }
-    const int interval = static_cast<int>(number("scheduleIntervalMinutes", schedule::kDefaultInterval));
+    const int interval = whole("scheduleIntervalMinutes", schedule::kDefaultInterval, 0, 999999);
     s.schedule_interval_minutes = std::find(schedule::intervals().begin(), schedule::intervals().end(), interval) != schedule::intervals().end() ? interval : schedule::kDefaultInterval;
     s.schedule_skip_when_busy = flag("scheduleSkipWhenBusy", true);
     s.show_frame_snr = flag("showFrameSNR", false);
@@ -168,8 +177,10 @@ Settings Settings::load(const std::string& path) {
     s.speaker = text("speaker", "");
     const std::string language = text("language", "");
     s.language = std::find(i18n::languages().begin(), i18n::languages().end(), language) != i18n::languages().end() ? language : "";
-    s.window_width = std::max(0, static_cast<int>(number("windowWidth", 0)));
-    s.window_height = std::max(0, static_cast<int>(number("windowHeight", 0)));
+    // 視窗的大小：app 自己存的不會比視窗的下限小、也不會比螢幕大。不像話的（1×1、幾十億）不用，照預設的大小開
+    s.window_width = whole("windowWidth", 0, 200, 32768);
+    s.window_height = whole("windowHeight", 0, 150, 32768);
+    if (s.window_width == 0 || s.window_height == 0) s.window_width = s.window_height = 0;
     s.saved_ = s.serialized();
     return s;
 }

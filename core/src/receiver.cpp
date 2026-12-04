@@ -310,6 +310,11 @@ constexpr int kNullFirst = 58;        // 頻帶上方沒用到的頻率從第幾
 constexpr int kCyclicFirst = 16;      // 循環字首（64 個取樣）裡拿來和符號尾巴比的那一段：前面一截留給通道的拖尾，
 constexpr int kCyclicLast = 56;       // 最後幾個留給定時誤差
 constexpr double kDriftRange = 14.0;  // 頭尾兩個參考符號之間的時間差找到 ±這麼多個取樣（4.4 秒的幀、時脈差 250 ppm 是 13 個）
+// 一幀裡頭尾的時間差最多採用到 kDriftRange 再多這麼多個取樣（細找的那一步與量測的誤差）。
+// 接著前幾幀收的幀是在「預測的位置」附近找的，預測又是由前幾幀量到的累計出來的；不設上限的話，一連串故意把結尾
+// 一幀比一幀提早的訊號可以讓估計的時脈差愈滾愈大，幀與幀的間隔跟著愈縮愈短。兩台音效卡的時脈不會差到這個範圍之外，
+// 超過的量測就是對不上（process_frame_free）。
+constexpr double kDriftSlack = 0.5;
 constexpr double kFreeReliable = 0.5;       // 參考符號和預測的對得上（正規化相關值）才採用；結尾的對不上就是這一幀沒有送完
 constexpr double kFreeFreshStart = 0.8;     // 頭尾兩個參考符號彼此對得這麼好、卻和預測的對不上：留著的通道不對了，重新開始
 constexpr int kFreeAverageFrames = 8;       // 通道最多平均這麼多幀
@@ -1379,6 +1384,9 @@ void Receiver::process_frame_free() {
     // 和預測對不上的那一個不用，改照預測走，兩個都對不上就整幀照預測。
     // 這次發射的第一幀沒有東西可以預測：開頭的參考符號就是基準，結尾的和它比。
     bool tracked = free_.frames > 0;
+    // 一幀裡頭尾最多差這麼多個取樣（這次發射的第一幀本來就只找到這個範圍；見 kDriftSlack）。留著的時脈漂移也不超過它。
+    const double span_limit = kDriftRange + kDriftSlack;
+    free_.drift = std::clamp(free_.drift, -span_limit / span, span_limit / span);
     std::array<cf, kCarriers> predicted;  // 預測開頭的參考符號量到的通道
     TimeShift head, end_shift;
     auto measure = [&] {
@@ -1427,9 +1435,16 @@ void Receiver::process_frame_free() {
     }
 
     const bool head_ok = head.rho >= kFreeReliable;
-    const bool tail_ok = end_shift.rho >= kFreeReliable;  // 結尾的參考符號在：對方把這一幀送完了
-    // 開頭與結尾相對於「預測的開頭」晚了多少、相位差多少；中間的符號照比例內插
     const double predicted_span = free_.drift * span;
+    // 結尾的參考符號在：對方把這一幀送完了。它比開頭晚（或早）的量超過兩邊時脈可能差的範圍時不算數——
+    // 那不是時脈差量得出來的位置，採用的話留著的時脈漂移會被它一幀一幀帶走。
+    const bool tail_in_range = !head_ok || std::fabs(end_shift.tau + predicted_span - head.tau) <= span_limit;
+    const bool tail_ok = end_shift.rho >= kFreeReliable && tail_in_range;
+    if (trace_ && !tail_in_range && end_shift.rho >= kFreeReliable) {
+        std::fprintf(stderr, "[rx]   結尾的參考符號比開頭晚 %+.2f 個取樣，超過時脈可能差的範圍（±%.1f），不採用\n",
+                     end_shift.tau + predicted_span - head.tau, span_limit);
+    }
+    // 開頭與結尾相對於「預測的開頭」晚了多少、相位差多少；中間的符號照比例內插
     double tau0 = 0.0, tau1 = predicted_span, phi0 = 0.0, phi1 = 0.0;
     if (head_ok && tail_ok) {
         tau0 = head.tau;

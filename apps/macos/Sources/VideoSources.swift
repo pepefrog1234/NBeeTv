@@ -306,6 +306,12 @@ final class VideoFileSource {
     /// 最近一次取到的那一格（copyCurrentFrame）。同一格只給一次，所以影片停著、那一格已經取過之後再問會拿不到；
     /// 這時候它就是目前位置的畫面（位置要是動過，新位置的那一格會是「新的」，問得到）。
     private(set) var lastFrame: CVPixelBuffer?
+    /// 第幾次開檔或關檔。背景試讀（見 open）回來時對不上，就是這段時間已經換了別的檔案或關掉了，那一次不算。
+    private var openGeneration = 0
+    /// 試讀用的佇列。試讀卡住（檔案在沒有回應的磁碟上）時佔著的只是這裡的一條執行緒，不擋別的檔案。
+    private static let probeQueue = DispatchQueue(label: "nbtv.video.probe", qos: .userInitiated, attributes: .concurrent)
+    /// 測試用：每次試讀之前先呼叫（在試讀的那條佇列上）。自測拿它模擬「一碰就回不來的檔案」。平常是 nil。
+    static var debugBeforeProbe: ((URL) -> Void)?
 
     init() {
         player.isMuted = true  // 原音不送喇叭；語音編碼器另外依播放器的位置讀取音軌。
@@ -314,14 +320,43 @@ final class VideoFileSource {
 
     deinit { close() }
 
+    /// 開一個影片檔；開不開得起來在主執行緒上用 completion 回報。
+    /// 先在背景確定它是一般的檔案、打得開、讀得到開頭，才交給 AVFoundation。讀不回來的東西（具名管線、裝置檔、
+    /// 斷了線的網路磁碟上的檔案）一旦交給 AVFoundation，它卡住的那一步可能連帶讓這個行程之後開的每一個影片都等在後面
+    /// （實測：把具名管線當影片開，另一頭開了又關之後，之後的影片全部開不起來），只能重開 app。
+    /// 卡在這裡的試讀佔的只是一條背景執行緒：completion 不會被呼叫，使用者換一個影片照樣開得起來。
     func open(_ url: URL, completion: @escaping (Bool) -> Void) {
         close()
+        self.url = url
+        guard url.isFileURL else { return attach(url, completion: completion) }
+        let generation = openGeneration
+        VideoFileSource.probeQueue.async {
+            VideoFileSource.debugBeforeProbe?(url)
+            let readable = VideoFileSource.isReadableFile(url)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.openGeneration == generation else { return }
+                if readable { self.attach(url, completion: completion) } else { completion(false) }
+            }
+        }
+    }
+
+    /// 是一般的檔案，而且打得開、讀得到第一個位元組。檔案在沒有回應的磁碟上、或還沒從雲端下載回來時，這裡會等到它回來為止。
+    static func isReadableFile(_ url: URL) -> Bool {
+        var info = stat()
+        guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
+        let descriptor = Darwin.open(url.path, O_RDONLY)
+        guard descriptor >= 0 else { return false }
+        defer { Darwin.close(descriptor) }
+        var byte: UInt8 = 0
+        return read(descriptor, &byte, 1) == 1
+    }
+
+    private func attach(_ url: URL, completion: @escaping (Bool) -> Void) {
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         item.add(output)
         self.output = output
-        self.url = url
         player.replaceCurrentItem(with: item)
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -367,6 +402,7 @@ final class VideoFileSource {
     }
 
     func close() {
+        openGeneration += 1
         player.pause()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil

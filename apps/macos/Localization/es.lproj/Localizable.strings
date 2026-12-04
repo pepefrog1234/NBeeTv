@@ -30,6 +30,7 @@
 "輸出佇列放不下這一張，已停止發射" = "La imagen no cabe en la cola de salida; se detuvo la transmisión";
 "放開 PTT 失敗：%@" = "No se pudo soltar el PTT: %@";
 "音訊輸出裝置沒有回應（可能被拔掉了），已停止發射並放開 PTT" = "El dispositivo de salida de audio no responde (puede que se haya desconectado); se detuvo la transmisión y se soltó el PTT";
+"來源一直沒有給下一張畫面，已停止發射並放開 PTT" = "La fuente no entregó la imagen siguiente; se detuvo la transmisión y se soltó el PTT";
 "按了立刻停止，最後一張沒有送完" = "Se detuvo de inmediato; la última imagen quedó incompleta";
 "電腦進入睡眠，已停止發射並放開 PTT" = "El Mac entró en reposo; se detuvo la transmisión y se soltó el PTT";
 "PTT 可能還按著" = "Puede que el PTT siga pulsado";
@@ -147,6 +148,7 @@
 "這台電腦沒有裝 Hamlib（找不到 rigctld）；可以用 Homebrew 安裝：brew install hamlib" = "Hamlib no está instalado en este Mac (no se encuentra rigctld); se puede instalar con Homebrew: brew install hamlib";
 "找不到可以用的本機連接埠" = "No hay ningún puerto local disponible";
 "無法啟動 rigctld：%@" = "No se pudo iniciar rigctld: %@";
+"看守 PTT 的程序啟動不了，為了安全沒有按下 PTT" = "No se pudo iniciar el proceso que vigila el PTT; por seguridad no se activó el PTT";
 "rigctld 自己結束了" = "rigctld terminó por su cuenta";
 "rigctld 自己結束了（%@）" = "rigctld terminó por su cuenta (%@)";
 "電台一直沒有回應 CAT 指令，請檢查型號、序列埠與速率" = "El equipo no responde a los comandos CAT; revisa el modelo, el puerto serie y la velocidad";

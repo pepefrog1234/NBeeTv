@@ -171,10 +171,12 @@ public:
 
     // 流程裡的幾個時間；測試時改小
     static double output_stall_seconds;      // 輸出裝置超過這麼久沒有來取取樣，就當成它壞了：立刻停止發射、放開 PTT
+    static double dead_air_seconds;          // 手上的畫面都送完了、下一張卻這麼久還沒準備好（讀圖卡住）：停止發射、放開 PTT
     static double schedule_margin_seconds;   // 定時發射最多送「影片的長度＋兩張＋這麼多秒」
     static double still_schedule_seconds;    // 定時發射的來源是圖片時送多久
     static constexpr double kPttLeadSeconds = 0.3;      // 按下 PTT 後等多久才開始送音訊
     static constexpr double kAbortGuardSeconds = 0.5;   // 「結束發射中」要過這麼久，再按一次才算「立刻停止」
+    static constexpr double kStopGraceSeconds = 1.0;    // 按了停止、手上的也送完了，還在準備的那一張最多再等這麼久
     static constexpr double kPrepareLeadSeconds = 0.6;  // 目前這張剩多久時開始準備下一張（至少）
     static constexpr double kScheduleLateLimit = 5.0;   // 到了時間卻晚了這麼久才輪到：那一次不發射
     static constexpr double kSequenceGapSeconds = 10.0; // 兩張畫面之間的空檔要小於這麼多秒，才算同一段
@@ -185,8 +187,14 @@ public:
     // ---- 啟動與結束
     /// 開始接收、打開發射來源。app 啟動後呼叫一次。
     void start();
-    /// app 結束前呼叫：停止輸出並放開 PTT（同步做完才回來）。
+    /// app 結束前呼叫：停止輸出並放開 PTT（同步做完才回來），存設定，再把接收、來源收起來。
     void shutdown();
+    /// 電台那一邊先收好：停止輸出、放開 PTT，同步做完才回來。可以重複呼叫。app 要結束時最先做這一件，
+    /// 後面的收尾再慢（甚至回不來）都不影響電台。
+    void release_radio();
+    /// 排著或正在做的存檔工作有幾件（存影片、存語音）。app 結束時要等它們做完，不算卡住；
+    /// 給結束時的期限看的（ExitDeadline，見 tasks.hpp），所以別的執行緒也可以讀、app 不在了也還可以讀。
+    std::shared_ptr<std::atomic<int>> saving_jobs() const { return saving_jobs_; }
     /// 主迴圈每一圈呼叫。
     void tick();
 
@@ -326,6 +334,8 @@ public:
     /// 等於一台解一張畫面要很久的電腦（停止或重新開始接收也打斷不了它，和真的解碼一樣）。
     void debug_hold_decoder(bool hold);
     bool debug_decoder_held() const;
+    /// 測試用：解出來的語音現在有沒有裝置在播。
+    bool debug_speaker_on() const;
     /// 測試用：交進來、接收機還沒處理的音訊有幾秒。
     double debug_receive_backlog() const;
 
@@ -407,6 +417,7 @@ private:
     void warn_ptt_may_be_keyed(const std::string& reason);
     void start_receiving();
     void start_speaker();
+    std::string speaker_route() const;
     void start_voice_path(VoiceLayout layout);
     void stop_video_voice(const std::string& problem);
     void clear_sync_state();
@@ -464,6 +475,7 @@ private:
     void finish_scheduled_run(const std::optional<std::string>& failure, std::optional<int> sent = std::nullopt);
 
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    std::shared_ptr<std::atomic<int>> saving_jobs_ = std::make_shared<std::atomic<int>>(0);
     std::unique_ptr<Engine> engine_;
     CameraSource camera_;
     FileSource video_;
@@ -502,6 +514,7 @@ private:
     bool started_ = false;
     bool receive_wanted_ = false;
     std::optional<std::string> pending_speaker_notice_;
+    std::string speaker_route_;   // 上一次決定喇叭能不能播的時候，喇叭與電台的輸出各是系統上的哪一個裝置
     std::optional<std::string> active_input_;   // 目前收音的裝置的名稱；沒有開成功時是空的
 
     // 發射流程
@@ -514,6 +527,7 @@ private:
     std::int64_t tx_monitored_ = 0; // 已交給頻譜分析的位置
     int tx_next_number_ = 1;
     bool tx_preparing_ = false;
+    double tx_dry_since_ = -1;      // 手上的畫面都送完了、後面沒有東西接上：從什麼時候開始的（沒有這回事時是負的）
     // 預覽另外解（ModeInfo::preview_apart）：一次只解一張。上一張還沒解完又排進新的一張，等著的那一張就換成新的
     // （電腦慢的時候預覽跳著更新，發射不受影響）。
     bool tx_preview_busy_ = false;

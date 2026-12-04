@@ -63,17 +63,35 @@ private:
 };
 
 /// Hamlib rigctld：每次連線送一個指令，「T 1」按下、「T 0」放開，回覆「RPRT 0」表示成功。
+///
+/// 用指令按下的 PTT，這個 app 當掉或被強制結束之後不會自己放開（rigctld 是使用者另外開著的，它不知道我們不在了）。
+/// 所以和 HamlibPTT 一樣有看門的程序（見下面的 start_ptt_watchdog）：按下之前先啟動它，管線一斷它就替我們對
+/// rigctld 送「T 0」；成功放開之後把它收掉。它啟動不了的話不按 PTT——沒有人看著的 PTT 寧可不按。
 class RigctldPTT : public PTTDriver {
 public:
     /// timeout_seconds：連線、等回覆各最多等幾秒
     RigctldPTT(std::string host, std::string port, int timeout_seconds = 2) : host_(std::move(host)), port_(std::move(port)), timeout_seconds_(timeout_seconds) {}
+    /// 看門的程序還在（按下之後沒有成功放開過）的話，放掉它的管線，讓它再送一次「T 0」。
+    ~RigctldPTT() override;
     PTTResult key(bool on) override;
     /// 送出一行指令並讀回覆（測試時也用來查詢狀態）。失敗時回傳錯誤。
     PTTResult send(const std::string& command, std::string& reply);
 
+    /// 看門的程序現在在不在（測試用）
+    bool guarded() const;
+    /// 測試用：模擬 app 突然不在了——不送「T 0」，只把看門程序的管線放掉。
+    void debug_abandon();
+
 private:
+    /// delivered：指令有沒有可能已經到了 rigctld（連不上、送不出去的是 false）
+    PTTResult request(const std::string& command, std::string& reply, bool& delivered);
+    bool guard();
+    void unguard();
+
     std::string host_, port_;
     int timeout_seconds_;
+    mutable std::mutex mutex_;
+    std::unique_ptr<Process> watchdog_;
 };
 
 /// 這台電腦上裝的 Hamlib：找它的程式（rigctl、rigctld）、列出它支援的電台型號。
@@ -156,7 +174,22 @@ private:
     std::optional<int> listening_;
 };
 
-/// 看門程序的主程式（nbtv-gui --ptt-watchdog 連接埠 行程編號）：等標準輸入斷掉，然後對 rigctld 送「T 0」、把它結束。
-int ptt_watchdog_main(const std::string& tcp_port, const std::string& pid);
+/// 啟動看門的程序（這個執行檔自己，加上 --ptt-watchdog）：它的標準輸入接著我們手上的管線，管線一斷
+/// ——這個 app 不管怎麼結束——它就對 host:port 的 rigctld 送「T 0」，再把 pid 那個行程結束（沒有要結束的給 0）。
+/// 啟動不了時回傳空的。
+std::unique_ptr<Process> start_ptt_watchdog(const std::string& host, const std::string& port, long pid);
+/// 測試用：開著的時候看門的程序一律啟動不了。
+extern bool debug_ptt_watchdog_unavailable;
+
+/// 看門程序的主程式（nbtv-gui --ptt-watchdog 主機 連接埠 行程編號）：等標準輸入斷掉，然後對 rigctld 送「T 0」，
+/// 行程編號不是 0 的話再把那個行程結束。
+int ptt_watchdog_main(const std::string& host, const std::string& port, const std::string& pid);
+
+/// 「nbtv-gui --hold-ptt …」做的事（自我測試用）：這個行程按下 PTT 之後停著不動，讓測試把它強制結束——
+/// 看的是「按著 PTT 的 app 突然不在了」之後，它帶著的看門程序有沒有把 PTT 放開。
+/// args 是「rigctld 主機 連接埠」（自己另外開的 rigctld 那一種）或「cat 型號」（Hamlib 的那個型號；1 是不接電台的假電台）。
+/// 按下之後它再啟動一個會多活十幾秒的行程（發射中 app 也會啟動 ffmpeg、rigctl：它們不可以連帶握著看門程序的管線），
+/// 然後在標準輸出印一行五位數：cat 是它自己開的 rigctld 聽的連接埠，rigctld 是 00000。按不下去時結束碼是 1。
+int ptt_hold_main(const std::vector<std::string>& args);
 
 }  // namespace nbtvgui

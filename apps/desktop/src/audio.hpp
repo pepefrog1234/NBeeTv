@@ -29,6 +29,18 @@ std::vector<AudioDevice> audio_outputs();
 /// 不會改用別的裝置——發射的聲音送錯地方比送不出去糟。
 std::optional<AudioDevice> resolve_audio_device(const std::string& name, bool input);
 
+/// 設定裡記的那個裝置，現在是系統上的哪一個（它的名稱）。name 是空字串（系統預設）時，是系統「現在」的預設裝置：
+/// 預設裝置隨時會換（插上電台的 USB 音效、使用者在系統裡改），所以每次要用都重新問，不要記著。問不到時回傳空字串。
+std::string physical_audio_device_name(const std::string& name, bool input);
+
+/// 設定裡的兩個裝置（空字串＝系統預設）現在是不是系統上的同一個。只比設定裡的名稱不夠：
+/// 一邊選「系統預設」、另一邊指名的正好就是系統預設的那一個時，名稱不一樣，聲音卻從同一個裝置出去。
+/// 問不到系統預設的是哪一個時當作是同一個（寧可不播，也不要把聲音送錯地方）。
+bool same_audio_device(const std::string& a, const std::string& b, bool input);
+
+/// 系統預設的裝置現在是清單裡的哪一個（開它的話，之後系統預設換了也不會跟著換）；找不到時回傳空的。
+std::optional<AudioDevice> current_default_audio_device(bool input);
+
 /// 從一個輸入裝置收音。多聲道的裝置只取第一個聲道。
 class AudioInput {
 public:

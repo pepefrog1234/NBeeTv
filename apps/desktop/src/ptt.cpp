@@ -12,6 +12,10 @@
 #include "net.hpp"
 #include "startup.hpp"
 
+#if !defined(_WIN32)
+#include <csignal>
+#endif
+
 namespace nbtvgui {
 
 namespace {
@@ -78,8 +82,15 @@ PTTResult SerialPTT::key(bool on) {
 // ---------------------------------------------------------------- rigctld
 
 PTTResult RigctldPTT::send(const std::string& command, std::string& reply) {
+    bool delivered = false;
+    return request(command, reply, delivered);
+}
+
+PTTResult RigctldPTT::request(const std::string& command, std::string& reply, bool& delivered) {
     const std::string where = host_ + ":" + port_;
     const net::Reply result = net::request(host_, port_, command, timeout_seconds_);
+    // 連上了、指令也送出去了，才有可能到了電台（之後有沒有回覆是另一回事）
+    delivered = result.failure == net::Reply::Failure::none || result.failure == net::Reply::Failure::no_reply;
     switch (result.failure) {
     case net::Reply::Failure::none:
         reply = result.text;
@@ -100,9 +111,69 @@ PTTResult RigctldPTT::send(const std::string& command, std::string& reply) {
 
 PTTResult RigctldPTT::key(bool on) {
     std::string reply;
-    if (PTTResult error = send(on ? "T 1\n" : "T 0\n", reply)) return error;
+    if (on) {
+        // 先有看門的程序才按：按下去之後才啟動的話，中間那一小段 app 不在了就沒有人放開
+        if (!guard()) return PTTError{L("看守 PTT 的程序啟動不了，為了安全沒有按下 PTT")};
+        bool delivered = false;
+        if (PTTResult error = request("T 1\n", reply, delivered)) {
+            if (!delivered) unguard();   // 指令沒有送到，不可能按著
+            return error;                // 可能送到了的：看門的留著，外殼接著會叫我們放開
+        }
+        if (reply.find("RPRT 0") == std::string::npos) return PTTError{LF("rigctld 回覆「%@」", {trimmed(reply)})};
+        return std::nullopt;
+    }
+    // 沒有放開成功的話看門的程序留著：這個物件不用了的時候（見解構子），由它再送一次
+    if (PTTResult error = send("T 0\n", reply)) return error;
     if (reply.find("RPRT 0") == std::string::npos) return PTTError{LF("rigctld 回覆「%@」", {trimmed(reply)})};
+    unguard();
     return std::nullopt;
+}
+
+RigctldPTT::~RigctldPTT() { debug_abandon(); }
+
+bool RigctldPTT::guarded() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return watchdog_ != nullptr;
+}
+
+bool RigctldPTT::guard() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (watchdog_ && !watchdog_->exited()) return true;
+    watchdog_ = start_ptt_watchdog(host_, port_, 0);
+    return watchdog_ != nullptr;
+}
+
+void RigctldPTT::unguard() {
+    std::unique_ptr<Process> dog;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        dog = std::move(watchdog_);
+    }
+    // 先讓看門的程序結束，再放掉管線：正常收尾時不需要它再去動 rigctld
+    if (dog) {
+        dog->kill(true);
+        dog->close_stdin();
+    }
+}
+
+void RigctldPTT::debug_abandon() {
+    std::unique_ptr<Process> dog;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        dog = std::move(watchdog_);
+    }
+    Process::let_go(std::move(dog));   // 管線跟著放掉：它送「T 0」，然後自己結束
+}
+
+bool debug_ptt_watchdog_unavailable = false;
+
+std::unique_ptr<Process> start_ptt_watchdog(const std::string& host, const std::string& port, long pid) {
+    if (debug_ptt_watchdog_unavailable) return nullptr;
+    Process::Options options;
+    options.args = {nbtv::tools::executable_path(), "--ptt-watchdog", host, port, std::to_string(pid)};
+    options.pipe_stdin = true;
+    if (options.args[0].empty()) return nullptr;   // 查不出這個執行檔自己在哪裡
+    return Process::spawn(options, nullptr);
 }
 
 // ---------------------------------------------------------------- Hamlib
@@ -477,10 +548,8 @@ PTTResult HamlibPTT::start(int& tcp_port) {
     });
 
     // 看門的程序：這個執行檔自己。它的標準輸入接著我們手上的管線
-    Process::Options dog_options;
-    dog_options.args = {nbtv::tools::executable_path(), "--ptt-watchdog", std::to_string(tcp), std::to_string(process->pid())};
-    dog_options.pipe_stdin = true;
-    std::unique_ptr<Process> dog = dog_options.args[0].empty() ? nullptr : Process::spawn(dog_options, nullptr);
+    std::unique_ptr<Process> dog = start_ptt_watchdog("127.0.0.1", std::to_string(tcp), process->pid());
+    const bool guarded = dog != nullptr;
 
     Process* running = process.get();
     {
@@ -494,6 +563,11 @@ PTTResult HamlibPTT::start(int& tcp_port) {
     {
         std::lock_guard<std::mutex> lock(error_buffers_mutex());
         error_buffers()[this] = buffer;
+    }
+    // 看門的程序啟動不了：不按 PTT（rigctld 收掉）。沒有它的話，這個 app 當掉之後電台會一直發射下去
+    if (!guarded) {
+        stop();
+        return PTTError{L("看守 PTT 的程序啟動不了，為了安全沒有按下 PTT")};
     }
 
     // rigctld 先試著把電台開起來（序列埠打不開時它自己會重試兩三秒），然後才開始聽連線：等到連得上為止。
@@ -572,7 +646,12 @@ void HamlibPTT::debug_abandon() {
     if (process) abandoned().push_back(std::move(process));
 }
 
-int ptt_watchdog_main(const std::string& tcp_port, const std::string& pid) {
+int ptt_watchdog_main(const std::string& host, const std::string& port, const std::string& pid) {
+#if !defined(_WIN32)
+    // 從終端機啟動的時候，這裡和 app 在同一個行程群組：關掉終端機、按 Ctrl-C 的訊號是整組一起收到的。
+    // app 因此結束的話，這裡要活著把 PTT 放開，所以這些訊號都不理（正常收尾時 app 用 SIGKILL 結束這裡）
+    for (const int signal_number : {SIGHUP, SIGINT, SIGTERM, SIGQUIT, SIGPIPE}) std::signal(signal_number, SIG_IGN);
+#endif
     // 一直讀到管線斷掉：握著另一頭的行程（app）不在了
 #if defined(_WIN32)
     const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
@@ -583,9 +662,45 @@ int ptt_watchdog_main(const std::string& tcp_port, const std::string& pid) {
     char buffer[64];
     while (std::fread(buffer, 1, sizeof buffer, stdin) > 0) {}
 #endif
-    // 「q」讓 rigctld 馬上掛斷這條連線；連不上的話立刻就回來
-    net::request("127.0.0.1", tcp_port, "T 0\nq\n", 2);
-    kill_pid(std::atol(pid.c_str()));
+    // 「q」讓 rigctld 馬上掛斷這條連線；連不上的話立刻就回來。沒有得到「RPRT 0」就再試，一共三次
+    // （剛啟動的 rigctld 偶爾會把頭一條連線直接掛斷；電台忙的時候也可能來不及回）
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (attempt > 0) sleep_ms(200);
+        const net::Reply reply = net::request(host, port, "T 0\nq\n", 2);
+        if (reply.failure == net::Reply::Failure::none && reply.text.find("RPRT 0") != std::string::npos) break;
+    }
+    kill_pid(std::atol(pid.c_str()));   // 0：沒有要結束的行程
+    return 0;
+}
+
+int ptt_hold_main(const std::vector<std::string>& args) {
+    std::unique_ptr<PTTDriver> driver;
+    HamlibPTT* cat = nullptr;
+    if (args.size() >= 3 && args[0] == "rigctld") {
+        driver = std::make_unique<RigctldPTT>(args[1], args[2]);
+    } else if (args.size() >= 2 && args[0] == "cat") {
+        auto hamlib_driver = std::make_unique<HamlibPTT>(std::atoi(args[1].c_str()), "", 0);
+        cat = hamlib_driver.get();
+        driver = std::move(hamlib_driver);
+    } else {
+        return 2;
+    }
+    if (const PTTResult error = driver->key(true)) {
+        std::fprintf(stderr, "%s\n", error->message.c_str());
+        return 1;
+    }
+    // 發射中 app 還會啟動別的程式（影片來源的 ffmpeg、問電台頻率的 rigctl）。它們不可以連帶握著看門程序的那條管線：
+    // 握著的話，app 不在了而它們還在的時候，看門的程序等不到管線斷掉，PTT 就一直按著。
+    // 這裡照樣啟動一個（接著它的標準輸出，像 ffmpeg 那樣），它會比這個行程多活十幾秒。
+    Process::Options bystander_options;
+    bystander_options.args = {nbtv::tools::executable_path(), "--sleep", "15"};
+    bystander_options.pipe_stdout = true;
+    const std::unique_ptr<Process> bystander = Process::spawn(bystander_options, nullptr);
+    if (!bystander) return 1;
+    std::printf("%05d\n", cat != nullptr ? cat->tcp_port().value_or(0) : 0);
+    std::fflush(stdout);
+    sleep_ms(120000);       // 測試會在這段時間裡把這個行程強制結束
+    driver->key(false);     // 沒有人來結束：照平常的方式放開
     return 0;
 }
 

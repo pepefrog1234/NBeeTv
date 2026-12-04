@@ -60,6 +60,12 @@ public:
 
     // 權重檔的結構編號（tools/learned/model.py）：1 的解碼器只吃訊雜比，2 的另外吃各個值的可靠程度。
     int architecture() const;
+
+    // 編一張畫面、解一張畫面各要幾次乘加（由各層的形狀算出來的；花的時間大致和它成正比）。
+    // 載入時兩個都不能超過上限（learned_nn.hpp 的 kMaxForwardWork），超過的權重檔讀不進來：格式合法的檔案也可以
+    // 把各層都開到很寬，一張畫面要算上一分鐘。隨附的模型裡最重的是模式 4 的，解一張畫面約 2.0e10 次。
+    double encode_work() const;
+    double decode_work() const;
     // 結構 2 權重沒有分組欄位。依發布的 CRC 和網路形狀取回對應 HQ 模式，其他模型回傳 nullptr。
     const Mode* hq_mode() const;
     bool is_hq() const { return hq_mode() != nullptr; }

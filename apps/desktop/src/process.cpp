@@ -48,11 +48,17 @@ std::unique_ptr<Process> Process::spawn(const Options& options, std::string* err
 }
 
 Process::~Process() {
-    if (!exited()) {
+    if (!let_go_ && !exited()) {
         kill(true);
         SDL_WaitProcess(handle_, true, nullptr);
     }
-    SDL_DestroyProcess(handle_);
+    SDL_DestroyProcess(handle_);   // 只是放掉 SDL 手上的東西（管線跟著關），不會結束那個行程
+}
+
+void Process::let_go(std::unique_ptr<Process> process) {
+    if (!process) return;
+    process->let_go_ = true;
+    process.reset();
 }
 
 SDL_IOStream* Process::out() const {

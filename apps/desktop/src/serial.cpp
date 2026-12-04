@@ -133,7 +133,9 @@ std::vector<std::string> serial_ports() {
 
 bool SerialPort::open(const std::string& path, std::string* error) {
     close();
-    fd_ = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+    // O_CLOEXEC：不讓之後啟動的別的程式（ffmpeg、rigctld）也拿到這個序列埠。它們手上要是也有一份，
+    // 這個 app 當掉的時候序列埠就不算關掉，RTS／DTR 還拉著，電台會繼續發射到那個程式也結束為止
+    fd_ = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd_ < 0) {
         if (error != nullptr) *error = std::strerror(errno);
         return false;

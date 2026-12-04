@@ -4,11 +4,15 @@
 // 介面的狀態（App）只在主執行緒上讀寫；花時間的事（解調、影像編碼、PTT、縮圖）各自丟到一個 Worker。
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -117,6 +121,53 @@ private:
     std::deque<std::function<void()>> jobs_;
     bool stopping_ = false;
     std::thread thread_;
+};
+
+/// app 結束時的期限。電台已經收好（輸出停了、PTT 放開了）、設定也存好之後，剩下的收尾（等各條執行緒做完、關檔案）
+/// 最多等這麼久；超過就直接結束行程。
+/// 為什麼要有：讀檔的那一邊可能卡在系統裡回不來（檔案在斷了線的網路磁碟、還沒下載回來的雲端資料夾上）。照規矩等它的話，
+/// 視窗關不掉，或是視窗沒了、行程卻留在背景握著音效卡與序列埠，下一次開 app 就打不開裝置。
+/// saving：排著或正在做的存檔工作有幾件（App::saving_jobs）。有存檔在做的時候不算時間——存影片要等 ffmpeg 編完，
+/// 不可以切掉；做完之後才開始算。
+/// 用法：電台收好之後造一個，收尾做完讓它解構（期限就取消了）。
+class ExitDeadline {
+public:
+    ExitDeadline(double seconds, std::shared_ptr<std::atomic<int>> saving, std::function<void()> before_exit = {})
+        : seconds_(seconds), saving_(std::move(saving)), before_exit_(std::move(before_exit)), thread_([this] { watch(); }) {}
+    ~ExitDeadline() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            done_ = true;
+        }
+        wake_.notify_all();
+        if (thread_.joinable()) thread_.join();
+    }
+    ExitDeadline(const ExitDeadline&) = delete;
+    ExitDeadline& operator=(const ExitDeadline&) = delete;
+
+private:
+    void watch() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        double since = uptime_seconds();
+        while (!done_) {
+            wake_.wait_for(lock, std::chrono::milliseconds(50));
+            if (done_) return;
+            const double now = uptime_seconds();
+            if (saving_ && saving_->load() > 0) since = now;   // 還有存檔的工作：等它，做完才開始算
+            if (now - since < seconds_) continue;
+            if (before_exit_) before_exit_();
+            std::fflush(nullptr);
+            std::_Exit(0);
+        }
+    }
+
+    const double seconds_;
+    const std::shared_ptr<std::atomic<int>> saving_;
+    const std::function<void()> before_exit_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool done_ = false;
+    std::thread thread_;   // 宣告在最後：上面的都準備好了才開始看
 };
 
 }  // namespace nbtvgui

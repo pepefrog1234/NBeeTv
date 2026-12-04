@@ -68,8 +68,17 @@ final class RecordingReader {
     private let chunk: AVAudioFrameCount
     private var ended = false
 
+    /// 測試用：每次開檔之前先呼叫（在開檔的那條佇列上）。可以在裡面等，用來做出「開檔卡在系統裡回不來」的情形。平常是 nil。
+    static var debugBeforeOpen: ((URL) -> Void)?
+
+    /// 可能要一點時間（檔案在網路磁碟上時更久），不要在主執行緒上呼叫。
     init(url: URL) throws {
         self.url = url
+        // 只開一般的檔案：名字像聲音檔的具名管線，系統開檔那一步會一直等（等另一頭有人寫），不會回報錯誤
+        var info = stat()
+        guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw NSError(domain: "NBTV.recording", code: 1, userInfo: [NSLocalizedDescriptionKey: L("讀不懂這個檔案裡的聲音")])
+        }
         file = try AVAudioFile(forReading: url)   // 讀出來是 32 位元浮點、各聲道分開
         let format = file.processingFormat
         sampleRate = format.sampleRate

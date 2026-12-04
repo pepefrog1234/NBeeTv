@@ -11,7 +11,9 @@
 //                        有人回報「開不起來」的時候請他附上這個檔案
 //   --quit-after 秒數    開視窗之後過這麼久自己結束（檢查「開得起來」用）
 // 給自己用的：
-//   nbtv-gui --ptt-watchdog 連接埠 行程   見 ptt.cpp 的 HamlibPTT
+//   nbtv-gui --ptt-watchdog 主機 連接埠 行程   見 ptt.hpp 的 start_ptt_watchdog
+//   nbtv-gui --hold-ptt rigctld 主機 連接埠 ｜ --hold-ptt cat 型號   按下 PTT 之後停著不動（自我測試把它強制結束，
+//                                        看看門的程序有沒有放開）；見 ptt.hpp 的 ptt_hold_main
 //   nbtv-gui --sleep 秒數                什麼都不做，過幾秒結束（自我測試拿它當「別的行程」）
 //   nbtv-gui --read-image 圖片檔 [輸出.png]  照「圖片序列」讀圖的方式把一張圖讀進來（照記載的方向轉正、縮小），印出大小；
 //                                        有給輸出檔就把讀進來的樣子存成 PNG。用來看某一張真的相片這個程式讀成什麼樣子
@@ -19,8 +21,10 @@
 #include <SDL3/SDL_main.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -199,11 +203,14 @@ void stage(const std::string& text, const char* step = nullptr) {
 #endif
 }
 
-/// 已經開始碰音訊裝置與 PTT 了。之後出了錯只寫紀錄檔、不再跳訊息：訊息開著的時候行程還活著，
-/// 序列埠也還開著——萬一 PTT 正按著，電台會一直發射到有人按掉那個訊息為止。
+/// 已經開始碰音訊裝置與 PTT 了。之後出了錯只寫紀錄檔、不再跳訊息，而且要立刻結束行程：訊息開著的時候行程還活著，
+/// 序列埠也還開著、看門程序手上的管線也還沒斷——萬一 PTT 正按著，電台會一直發射到有人按掉那個訊息為止。
+/// PTT 靠的是「行程一結束」：序列埠的 RTS／DTR 由系統在關埠時放掉，CAT 與 rigctld 的由看門的程序送「T 0」（見 ptt.hpp）。
 bool devices_started = false;
 /// 自動檢查（--quit-after）：沒有人按訊息，出了錯只寫紀錄檔、照結束碼回報，不能停在訊息上。
 bool unattended = false;
+/// 關視窗之後，電台收好、設定存好了，剩下的收尾最多等這麼多秒（見 ExitDeadline）。平常不到一秒就做完。
+constexpr double kExitSeconds = 6.0;
 
 /// 程式出了它自己處理不了的錯（沒有人接的例外、當掉）：寫進紀錄檔；還沒碰裝置的話再跳一個訊息說一聲。
 /// 不然視窗只是突然不見（或根本沒出現），回報的人說不出發生了什麼事。
@@ -239,16 +246,18 @@ std::string windows_build() {
     return result;
 }
 
-/// 當掉了（存取到不該碰的記憶體、這顆處理器沒有的指令…）：把例外的代碼與發生在哪個模組的哪裡寫進紀錄檔，
-/// 再交回給原來的處理方式。沒有人接的 C++ 例外在 Windows 上也先到這裡（代碼 0xE06D7363）：只記一行，
+/// 當掉了（存取到不該碰的記憶體、這顆處理器沒有的指令…）：把例外的代碼與發生在哪個模組的哪裡寫進紀錄檔。
+/// 還沒碰裝置的話交回給原來的處理方式（系統的「已停止運作」）；已經在碰裝置了就立刻結束行程——交回去的話，
+/// 那個視窗開著、系統在蒐集錯誤報告、或是等著附上來的偵錯工具的這段時間行程都還活著，PTT 放不開（見 devices_started）。
+/// 沒有人接的 C++ 例外在 Windows 上也先到這裡（代碼 0xE06D7363）：只記一行，
 /// 接下來 C 執行階段會呼叫 std::terminate，主執行緒上由 on_terminate 把例外的內容寫出來
-/// （Windows 上 std::set_terminate 每條執行緒各管各的，別的執行緒丟出來的就只有這一行）。
+/// （Windows 上 std::set_terminate 每條執行緒各管各的，別的執行緒丟出來的走 abort，見 on_abort）。
 LPTOP_LEVEL_EXCEPTION_FILTER previous_crash_filter = nullptr;
 LONG WINAPI crash_filter(EXCEPTION_POINTERS* info) {
     static LONG entered = 0;
-    if (InterlockedExchange(&entered, 1) == 0 && info != nullptr && info->ExceptionRecord != nullptr) {
+    const DWORD code = info != nullptr && info->ExceptionRecord != nullptr ? info->ExceptionRecord->ExceptionCode : 0;
+    if (InterlockedExchange(&entered, 1) == 0 && code != 0) {
         const void* address = info->ExceptionRecord->ExceptionAddress;
-        const DWORD code = info->ExceptionRecord->ExceptionCode;
         HMODULE module = nullptr;
         char name[MAX_PATH] = "?";
         if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(address), &module) && module != nullptr)
@@ -264,13 +273,25 @@ LONG WINAPI crash_filter(EXCEPTION_POINTERS* info) {
             report_crash(text);
         }
     }
+    if (devices_started && code != 0xE06D7363) TerminateProcess(GetCurrentProcess(), code != 0 ? code : 1);
     return previous_crash_filter != nullptr ? previous_crash_filter(info) : EXCEPTION_CONTINUE_SEARCH;
 }
+
+/// C 執行階段自己要中止程式的幾條路（abort——別的執行緒上沒有人接的 C++ 例外走的就是它——、傳給 C 函式的參數不合法、
+/// 呼叫到純虛擬函式）：預設會交給系統的錯誤報告，行程在那段時間還活著。改成寫一行紀錄就立刻結束。
+[[noreturn]] void leave_after(const char* what) {
+    report_crash(what);
+    std::_Exit(3);
+}
+void on_abort(int) { leave_after("abort()"); }
+void on_invalid_parameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) { leave_after("invalid parameter passed to a C runtime function"); }
+void on_pure_call() { leave_after("pure virtual function call"); }
 #endif
 
 /// 沒有人接的例外：寫進紀錄檔（還沒碰裝置的話跳訊息），然後立刻結束。
 /// 不用 try/catch 包住整個 run_window 來接：例外一路往外丟的時候會先把 App 解構、等各條執行緒收尾，
-/// 萬一卡在那裡，行程還活著、序列埠還開著，PTT 就一直按著。這裡不解構任何東西，行程一結束系統就把埠關掉。
+/// 萬一卡在那裡，行程還活著、序列埠還開著，PTT 就一直按著。這裡不解構任何東西：行程一結束，序列埠由系統關掉
+/// （RTS／DTR 的 PTT 跟著放開），用指令按下的 PTT（CAT、rigctld）由看門的程序放開。
 [[noreturn]] void on_terminate() {
     std::string what = "std::terminate";
     if (const std::exception_ptr error = std::current_exception()) {
@@ -408,6 +429,11 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
     const bool can_start = options.update_handoff.empty() || updates::acknowledge(options.update_handoff);
     if (can_start) {
         devices_started = !options.demo;
+#if defined(_WIN32)
+        // 從這裡開始，當掉時不要停在系統的「已停止運作」上（crash_filter 接不到的那幾種：堆疊用完、系統直接中止的）。
+        // 之後啟動的別的程式（rigctld、ffmpeg）也跟著這個設定：它們當掉時同樣不會停在那個視窗上、握著序列埠不放
+        if (devices_started) SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#endif
         stage("開始接收（開音訊裝置）", "start");
         app.start();
         if (!audio_problem.empty()) app.notice = LF("音訊的子系統起不來：%@", {audio_problem});
@@ -493,20 +519,72 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
         }
     }
     SDL_RemoveEventWatch(expose_watch, &loop);
+    // 電台最先收好（停止輸出、放開 PTT，同步做完）：後面的收尾再慢都不影響電台
+    if (can_start) app.release_radio();
     update.reset();
-    if (can_start) app.shutdown();
-    MainQueue::shared().set_waker(nullptr);
-    log::line("nbtv-gui：結束，開了 " + std::to_string(seconds) + " 秒，畫了 " + std::to_string(loop.frames) + " 格");
-    loop.ui.reset();
-    loop.app.reset();
-    MainQueue::shared().drain();
-    ImGui_ImplSDLRenderer3_Shutdown();
-    ImGui_ImplSDL3_Shutdown();
-    ImGui::DestroyContext();
-    SDL_DestroyRenderer(loop.renderer);
-    SDL_DestroyWindow(loop.window);
-    SDL_Quit();
+    {
+        // 剩下的收尾有期限（見 ExitDeadline）：讀檔的那一邊卡在系統裡回不來的時候，不讓視窗關不掉、行程留在背景握著裝置。
+        // 更新裝好了要換新版的那一次如果走到期限，新版這一次不會自己開；下次啟動時會交給它（updates::redirect）
+        const ExitDeadline deadline(kExitSeconds, app.saving_jobs(), [] {
+            log::line("nbtv-gui：收尾的工作一直沒有回來（讀檔卡在系統裡？）。電台已經收好、設定已經存好，直接結束行程");
+        });
+        if (can_start) app.shutdown();
+        MainQueue::shared().set_waker(nullptr);
+        log::line("nbtv-gui：結束，開了 " + std::to_string(seconds) + " 秒，畫了 " + std::to_string(loop.frames) + " 格");
+        loop.ui.reset();
+        loop.app.reset();
+        MainQueue::shared().drain();
+        ImGui_ImplSDLRenderer3_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+        SDL_DestroyRenderer(loop.renderer);
+        SDL_DestroyWindow(loop.window);
+        SDL_Quit();
+    }
     return 0;
+}
+
+/// --exit-stuck-test（自我測試的 exit-stuck 項另外啟動的自己）：收尾回不來的時候，行程要在期限內自己結束。
+///   read <圖片檔>  一個不碰裝置的 app 去讀這張圖，讀的那一邊卡住不回來；然後照關視窗的順序收尾（照規矩等的話永遠等不到）。
+///   saving         有一件存檔的工作還要 1.5 秒才做完，同時別的工作回不來：存檔做完之後才開始算期限。
+/// 期限（這裡是一秒）到了行程結束，結束碼 0；萬一收尾居然做完了，結束碼是 5。
+int exit_stuck_test(const std::vector<std::string>& args) {
+    const double limit = 1.0;
+    const auto expired = [] { log::line("exit-stuck-test：期限到了，直接結束"); };
+    if (args.size() >= 2 && args[0] == "read") {
+        ImageSequence::debug_before_load = [](const std::string&) {
+            log::line("exit-stuck-test：讀圖卡住了");
+            for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
+        };
+        auto app = std::make_unique<App>(Settings::load(""), true);
+        app->set_source_kind(SourceKind::images);
+        app->open_images({args[1]}, false);
+        // 預覽去讀那張圖，讀的那一邊就此卡住
+        for (const double began = uptime_seconds(); uptime_seconds() - began < 1.0;) {
+            MainQueue::shared().drain();
+            app->tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        log::line("exit-stuck-test：開始收尾");
+        app->release_radio();
+        const ExitDeadline deadline(limit, app->saving_jobs(), expired);
+        app->shutdown();
+        app.reset();   // 等讀圖的那條執行緒：等不到
+        return 5;
+    }
+    if (!args.empty() && args[0] == "saving") {
+        const auto saving = std::make_shared<std::atomic<int>>(1);
+        std::thread([saving] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            log::line("exit-stuck-test：存檔做完了");
+            --*saving;
+        }).detach();
+        log::line("exit-stuck-test：開始收尾");
+        const ExitDeadline deadline(limit, saving, expired);
+        std::this_thread::sleep_for(std::chrono::hours(1));
+        return 5;
+    }
+    return 2;
 }
 
 /// --read-image：照圖片序列讀圖的方式讀一張圖，印出結果；out 不是空的話另外存成 PNG。
@@ -542,12 +620,14 @@ int main(int argc, char** argv) {
     const std::vector<std::string> args(argv + 1, argv + argc);
 
     // 給自己用的兩個
-    if (args.size() >= 3 && args[0] == "--ptt-watchdog") return nbtvgui::ptt_watchdog_main(args[1], args[2]);
+    if (args.size() >= 4 && args[0] == "--ptt-watchdog") return nbtvgui::ptt_watchdog_main(args[1], args[2], args[3]);
+    if (args.size() >= 3 && args[0] == "--hold-ptt") return nbtvgui::ptt_hold_main({args.begin() + 1, args.end()});
     if (args.size() >= 2 && args[0] == "--sleep") {
         std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<long>(std::atof(args[1].c_str()) * 1000)));
         return 0;
     }
     if (args.size() >= 2 && args[0] == "--read-image") return read_image(args[1], args.size() >= 3 ? args[2] : std::string());
+    if (args.size() >= 2 && args[0] == "--exit-stuck-test") return exit_stuck_test({args.begin() + 1, args.end()});
 
     Options options;
     for (std::size_t i = 0; i < args.size(); ++i) {
@@ -623,6 +703,10 @@ int main(int argc, char** argv) {
     std::set_terminate(on_terminate);
 #if defined(_WIN32)
     previous_crash_filter = SetUnhandledExceptionFilter(crash_filter);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    std::signal(SIGABRT, on_abort);
+    _set_invalid_parameter_handler(on_invalid_parameter);
+    _set_purecall_handler(on_pure_call);
 #endif
     log_environment();
     const bool check_updates = !options.demo && !options.quit_after && !nbtvgui::updates::platform().empty();

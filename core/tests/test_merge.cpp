@@ -23,6 +23,7 @@
 #include "rng.hpp"
 #include "test_images.hpp"
 #include "transmitter.hpp"
+#include "weight_file.hpp"
 
 using namespace nbtv;
 
@@ -434,9 +435,46 @@ void test_link(const MergeCase& expected, const std::shared_ptr<const LearnedCod
                 clean_merged, clean_plain, poor_merged, poor_plain, poor_merged - poor_plain, poor_pictures);
 }
 
+// 格式正確、每個張量也都不大，但合併一次要算很久的檔案不收（learned_merge.cpp 的 kMaxMergeWork，1e10 次乘加）。
+// 最花時間的可以是決定閘的小網路：每個值、每個前面的幀都要算一次（潛在通道 × 108 × 前面幾幀 × 寬度²）。
+void test_work_limit() {
+    // 權重全是 0 的檔案：估計差距的網路只有一層 3×3 與最後的 1×1；張量的名稱與形狀照 learned_merge.cpp 的 build
+    const auto blank = [](std::uint32_t latent, std::uint32_t earlier, std::uint32_t width, std::uint32_t rule_width) {
+        weight_file::Writer f;
+        f.conv("estimator.0", width, (2 * latent + 7) * earlier + latent, 3);
+        f.conv("estimator.2", earlier, width, 1);
+        f.linear("rule.0", rule_width, 4);
+        f.linear("rule.2", rule_width, rule_width);
+        f.linear("rule.4", 1, rule_width);
+        const char magic[8] = {'N', 'B', 'T', 'V', 'M', 'R', 'G', '1'};
+        return f.file(magic, 1, 1, latent, 0x12345678u);
+    };
+    std::string error;
+    // 和隨附的差不多大（72 個潛在通道、看 4 幀、寬度 128 與 32）：讀得進來
+    {
+        const auto usual = LearnedMerge::load(blank(72, 3, 128, 32), &error);
+        CHECK(usual != nullptr);
+        if (usual != nullptr) {
+            CHECK_EQ(usual->frames(), 4);
+            CHECK_EQ(usual->value_count(), 7776);
+        }
+    }
+    // 潛在通道與小網路的寬度都開到檔案格式容許的最大（1024 與 256）、只看前面一幀：7.4e9 次，還在上限裡
+    CHECK(LearnedMerge::load(blank(1024, 1, 1, 256), &error) != nullptr);
+    // 再多看一幀就是 1.5e10 次：不收，原因說的是運算量。這個檔案不到 1 MB
+    {
+        const std::vector<std::uint8_t> file = blank(1024, 2, 1, 256);
+        CHECK(file.size() < (1u << 20));
+        error.clear();
+        CHECK(LearnedMerge::load(file, &error) == nullptr);
+        CHECK(error.find("運算量") != std::string::npos);
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_work_limit();
     for (const MergeCase& c : kCases) {
         const std::string merge_path = std::string(NBTV_MODEL_DIR) + "/" + c.name + ".bin";
         const std::vector<std::uint8_t> file = read_file(merge_path);

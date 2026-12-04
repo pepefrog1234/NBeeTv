@@ -35,6 +35,15 @@ inline constexpr std::uint32_t kMaxWidth = 1024;
 inline constexpr std::uint32_t kMaxTensors = 4096;
 inline constexpr std::uint64_t kMaxTensorValues = std::uint64_t{1} << 24;
 
+// 畫面的模型一次前向計算（編一張畫面、解一張畫面）最多幾次乘加。
+// 上面那幾個數只管每個張量有多大。一層卷積要算的卻是「權重的個數 × 輸出的位置數」：各層的寬度與畫面都取到上限的檔案，
+// 格式完全合法、每個張量也都不超過上限，解一張畫面卻要算隨附模型的一百多倍（一般的電腦上一分鐘上下），接收的那條執行緒就一直卡在裡面。
+// 所以載入時照各層的形狀把乘加的次數加起來（ForwardWork），超過這個數的檔案不收。
+// 隨附的模型裡最重的是模式 4 的（192×144、寬度 64–384）：解一張畫面約 2.0e10 次；這個上限是它的五倍左右，
+// 以後訓練出更重的模型時要跟著調。特徵圖佔的記憶體也跟著有了上限（寬度受最花時間的那幾層限制）。
+// 合併最近幾幀用的小網路另有它自己的上限（learned_merge.cpp 的 kMaxMergeWork）。
+inline constexpr double kMaxForwardWork = 1.0e11;
+
 // ---------------------------------------------------------------- 權重檔
 
 struct RawTensor {
@@ -235,6 +244,28 @@ struct Linear {
 
 struct Block {
     Conv c1, c2;
+};
+
+// 照前向計算的順序把各層走一遍，記下特徵圖的大小與累計的乘加次數（載入時拿來和上限比）。
+// 只算卷積：線性層、GELU 這些和它比起來微不足道。
+struct ForwardWork {
+    int h = 0, w = 0;    // 現在的特徵圖幾列、幾行
+    double total = 0.0;  // 到這裡為止幾次乘加
+
+    void conv(const Conv& cv) {  // 和 conv2d 算輸出大小的方式相同
+        h = (h + 2 * cv.pad - cv.k) / cv.stride + 1;
+        w = (w + 2 * cv.pad - cv.k) / cv.stride + 1;
+        total += static_cast<double>(h) * static_cast<double>(w) * static_cast<double>(cv.cout) * static_cast<double>(cv.k) *
+                 static_cast<double>(cv.k) * static_cast<double>(cv.cin);
+    }
+    void block(const Block& b) {  // res_block：兩層卷積，大小不變
+        conv(b.c1);
+        conv(b.c2);
+    }
+    void shuffle2() {  // pixel_shuffle2：解析度加倍（通道數由下一層的形狀決定）
+        h *= 2;
+        w *= 2;
+    }
 };
 
 // 一次卷積切成小塊分給幾條執行緒（parallel.hpp）。一塊是「16 個輸出通道 × 幾列輸出」：

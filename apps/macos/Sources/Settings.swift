@@ -71,7 +71,10 @@ final class AppSettings: ObservableObject {
         callsign = store?.string(forKey: "callsign") ?? ""
         inputDeviceUID = store?.string(forKey: "inputDeviceUID") ?? ""
         outputDeviceUID = store?.string(forKey: "outputDeviceUID") ?? ""
-        outputLevelDb = (store?.object(forKey: "outputLevelDb") as? Double) ?? -6
+        // 存著的值不在滑桿的範圍裡（被別的程式或 defaults 指令改過）：夾回範圍；不是數字的不用。
+        // 不夾的話，正的值會讓送進電台的訊號削波，nan 會讓每一個取樣都是 nan
+        let level = (store?.object(forKey: "outputLevelDb") as? Double) ?? -6
+        outputLevelDb = level.isFinite ? min(0, max(-40, level)) : -6
         pttMode = PTTMode(rawValue: store?.string(forKey: "pttMode") ?? "") ?? .none
         serialPort = store?.string(forKey: "serialPort") ?? ""
         serialLine = SerialLine(rawValue: store?.string(forKey: "serialLine") ?? "") ?? .rts

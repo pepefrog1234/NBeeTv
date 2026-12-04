@@ -252,8 +252,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var recordingDecode: RecordingDecode?
     private let recordingQueue = DispatchQueue(label: "nbtv.recording", qos: .userInitiated)
     private var recordingStop: RecordingStopFlag?
-    /// 正在解的那一個錄音檔：這一次接收的編號（RadioEngine.beginRecording）與收到的畫面帶的 rxSession
+    /// 正在解的那一個錄音檔：這一次接收的編號（RadioEngine.beginRecording）與收到的畫面帶的 rxSession。
+    /// 還在開檔（見 startNextRecording）的時候是 nil
     private var recordingSession: (generation: Int, session: UUID)?
+    /// 第幾次開錄音檔。開檔在背景做；回來時對不上，就是這段時間已經按了停止，那一次不算
+    private var recordingOpenGeneration = 0
+    private static let recordingOpenQueue = DispatchQueue(label: "nbtv.recording.open", qos: .userInitiated, attributes: .concurrent)
     private var pendingPreview: (image: CGImage?, size: CGSize)?
     private struct TransmitDisplay {
         let tag: ContactTag?
@@ -343,6 +347,14 @@ final class AppModel: ObservableObject {
     /// 輸出裝置超過這麼多秒沒有來取取樣，就當成它壞了（被拔掉、沒有回應）：立刻停止發射、放開 PTT。
     /// 發射的每一步都是照「已經播到哪裡」在走的，裝置不來取就永遠等不到，PTT 會一直按著。（測試時改小）
     static var outputStallSeconds = 3.0
+    /// 發射中下一張一直準備不出來（讀圖卡在沒有回應的網路磁碟、雲端的檔案下載不下來），輸出佇列已經播完，
+    /// 電台按著 PTT 卻沒有東西可送：空了這麼多秒就停止發射、放開 PTT。和語音一起送的時候不算（語音還在送）。（測試時改小）
+    static var deadAirSeconds = 10.0
+    /// 按了停止之後，還在準備的那一張（本來就不會送了）最多再等這麼久；到了就直接收尾。
+    /// 不然準備的那一步卡住的時候，按一次停止永遠結束不了，只能再按一次「立刻停止」。
+    static let stopGraceSeconds = 1.0
+    /// 排進輸出佇列的都播完了、後面沒有東西接上，是從什麼時候開始的（系統開機後的秒數）；沒有這個情形時是負的
+    private var txDrySince = -1.0
     /// 「結束發射中」要過這麼久，再按一次發射鈕才算「立刻停止」（免得連按兩下就把最後一張切掉）
     static let abortGuardSeconds = 0.5
     private var txPulledFrames: Int64 = -1   // 最近一次看到輸出裝置總共取了幾格
@@ -448,8 +460,12 @@ final class AppModel: ObservableObject {
         if let driver = pttDriver {
             pttQueue.sync { try? driver.key(false) }
             pttDriver = nil
+        } else {
+            // 剛結束的那一次發射，「放開」可能還排在佇列上沒做（行程一結束，佇列裡剩下的就不會再執行了）：等它做完
+            pttQueue.sync {}
         }
         recordingStop?.set()   // 正在解錄音檔：讀檔的那條佇列不再交（接收機下面就停了）
+        recordingOpenGeneration += 1   // 還在開檔的那一個：晚一點回來也不接手
         engine?.stopReceiving()
         camera.stop()
         video.close()
@@ -912,6 +928,11 @@ final class AppModel: ObservableObject {
         recordingDecode = decode
         recordingStop?.set()
         AppModel.trace?("解錄音檔：停止（\(reason)）")
+        // 這一個還在開檔（檔案在沒有回應的磁碟上時，開檔那一步可能一直不回來）：不等它，當場結束；它晚一點回來也不算
+        if recordingSession == nil {
+            recordingOpenGeneration += 1
+            finishRecordingDecode()
+        }
     }
 
     /// 示範圖用：直接換成這樣的進度與結果（不真的解）。
@@ -923,26 +944,43 @@ final class AppModel: ObservableObject {
         recordingDecode = nil
     }
 
+    /// 下一個錄音檔。開檔在背景做，開好了回到主執行緒（recordingOpened）才開始接收：檔案在沒有回應的磁碟上
+    /// （斷了線的網路磁碟、還沒下載回來的雲端檔案）時，系統開檔那一步可能很久、甚至一直不回來，
+    /// 在主執行緒上做的話整個 app 就不動了。開檔的佇列可以同時跑好幾個：前一個卡住，不擋後面的。
     private func startNextRecording() {
-        guard var decode = recordingDecode, let engine else { return }
+        guard var decode = recordingDecode, engine != nil else { return }
         guard decode.stopped == nil, !decode.pending.isEmpty else { return finishRecordingDecode() }
         let url = decode.pending.removeFirst()
         decode.number += 1
         decode.current = url.lastPathComponent
         decode.progress = 0
+        recordingDecode = decode
+        recordingOpenGeneration += 1
+        let generation = recordingOpenGeneration
+        AppModel.recordingOpenQueue.async { [weak self] in
+            RecordingReader.debugBeforeOpen?(url)
+            let opened = Result { try RecordingReader(url: url) }
+            // 檔案最後修改的時刻也在這裡問（同一個磁碟，一樣可能回不來）
+            let modified = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date ?? Date()
+            DispatchQueue.main.async { self?.recordingOpened(url, opened, modified: modified, generation: generation) }
+        }
+    }
+
+    private func recordingOpened(_ url: URL, _ opened: Result<RecordingReader, Error>, modified: Date, generation: Int) {
+        // 對不上：開檔的時候已經按了停止（stopRecordingDecode），或 app 要結束了
+        guard generation == recordingOpenGeneration, var decode = recordingDecode, decode.running, let engine else { return }
         let reader: RecordingReader
-        do {
-            reader = try RecordingReader(url: url)
-        } catch {
+        switch opened {
+        case .success(let value):
+            reader = value
+        case .failure(let error):
             decode.results.append(.init(name: url.lastPathComponent, error: error.localizedDescription))
             recordingDecode = decode
             DebugTap.log("解錄音檔「\(url.lastPathComponent)」：讀不了（\(error.localizedDescription)）")
             return startNextRecording()
         }
-        recordingDecode = decode
         // 收到的畫面的時間照錄音的時間。錄音的開頭：檔名裡記著時刻的（電台 SD 卡、KiwiSDR）用它；
         // 沒有的話用檔案最後修改的時刻（錄完的時候）往前推錄音的長度
-        let modified = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date ?? Date()
         let epoch = RecordingReader.startTime(fromName: url.lastPathComponent) ?? modified.addingTimeInterval(-reader.duration)
         applyQueuedUpdates()   // 先前收到的先套完：下面開始新的一次之後，舊的那一次晚到的更新會被丟掉
         clearSyncState()
@@ -1742,6 +1780,7 @@ final class AppModel: ObservableObject {
         onAir.removeAll()
         txNextNumber = 1
         txPreparing = true
+        txDrySince = -1
         txTailState = 0
         txDisplay = nil
         txLastRGB = nil
@@ -2009,6 +2048,12 @@ final class AppModel: ObservableObject {
             return
         }
         let position = engine.output.playedSamples
+        // 排進去的都播完了，後面沒有東西接上（下一張還沒準備好）：從什麼時候開始的（見 deadAirSeconds、stopGraceSeconds）
+        if position >= txEnd {
+            if txDrySince < 0 { txDrySince = now }
+        } else {
+            txDrySince = -1
+        }
         if DebugTap.isEnabled, Date().timeIntervalSince(txTapLogged) >= 1 {
             txTapLogged = Date()
             let rate = Double(NBTV.sampleRate)
@@ -2056,6 +2101,12 @@ final class AppModel: ObservableObject {
         while onAir.count > 1, let first = onAir.first, first.end <= position { onAir.removeFirst() }
 
         if txPhase == .transmitting {
+            // 來源一直不給下一張，電台空著發射太久了：不等了，停止並放開 PTT。
+            // 和語音一起送、語音還在送的時候不算（電台送的是語音，不是空的）。
+            if txDrySince >= 0, now - txDrySince > AppModel.deadAirSeconds, !(txVoiceActive && !txVoiceFinished) {
+                failTransmit(L("來源一直沒有給下一張畫面，已停止發射並放開 PTT"))
+                return
+            }
             if let style = txImageStyle, style.scale != settings.scaleMode || style.canvas != canvasVersion {
                 invalidateImageLookahead(selectionChanged: false)
             }
@@ -2070,7 +2121,15 @@ final class AppModel: ObservableObject {
                     : Double(txEnd - position) / Double(NBTV.sampleRate) < prepareLead
                 if ready { prepareNextFrame() }
             }
-        } else if !txPreparing {
+        } else if txPreparing {
+            // 已經按了停止，還在準備的那一張本來就不會送。目前這張播完之後它還是沒有回來：不等了，直接收尾
+            // （它之後才回來的話，看到已經不在發射就自己放棄，見 prepareNextFrame）
+            if txDrySince >= 0, now - txDrySince > AppModel.stopGraceSeconds {
+                DebugTap.log("停止時下一張一直沒有準備好：不等了，直接收尾")
+                AppModel.trace?("停止時下一張一直沒有準備好：不等了，直接收尾")
+                txPreparing = false
+            }
+        } else {
             if txTailState == 0 {
                 queueTail()
             } else if txTailState == 2 {
@@ -2310,6 +2369,7 @@ final class AppModel: ObservableObject {
         txTimer?.invalidate()
         txTimer = nil
         txPreparing = false
+        txDrySince = -1
         txLastRGB = nil
         txDisplay = nil
         queuedMonitorRows.removeAll()

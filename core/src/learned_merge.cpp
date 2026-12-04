@@ -27,6 +27,9 @@ constexpr int kRuleInputs = 4;
 constexpr int kMaxFrames = 16;
 constexpr int kMaxLayers = 16;
 constexpr int kMaxRuleWidth = 256;
+// 合併一次最多幾次乘加（道理和 learned_nn.hpp 的 kMaxForwardWork 相同：每個張量都不大的檔案，整個算起來也可以很久）。
+// 隨附的幾份最多約 1.1e8 次；這個上限是它的一百倍左右，也比它配的畫面模型解一張畫面還多，再大就不合理了。
+constexpr double kMaxMergeWork = 1.0e10;
 
 // 把大小差很多的數壓到差不多的範圍，保留正負
 inline float squash(float v) { return std::asinh(v / 0.02f) / 4.0f; }
@@ -115,6 +118,16 @@ bool build(std::span<const std::uint8_t> file, LearnedMerge::Impl& m, std::strin
     if (!ok) return false;
     if (b.used != tensors.size()) {
         error = "權重檔裡有用不到的張量";
+        return false;
+    }
+    // 合併一次要幾次乘加（照 merge 的順序）：估計差距的那幾層卷積，加上決定閘的小網路——每個值、每個前面的幀各算一次。
+    ForwardWork work{kGridH, kGridW};
+    for (const Conv& layer : m.layers) work.conv(layer);
+    work.conv(m.last);
+    const double rule_width = static_cast<double>(m.rule1.out);
+    work.total += static_cast<double>(m.latent) * kGrid * earlier * (rule_width * kRuleInputs + rule_width * rule_width + rule_width);
+    if (work.total > kMaxMergeWork) {
+        error = "權重檔的網路太大：合併一次的運算量超過這個版本的上限";
         return false;
     }
     return true;

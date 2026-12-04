@@ -41,6 +41,29 @@ std::optional<AudioDevice> resolve_audio_device(const std::string& name, bool in
     return std::nullopt;
 }
 
+std::string physical_audio_device_name(const std::string& name, bool input) {
+    if (!name.empty()) return name;
+    // SDL 對「預設裝置」的編號回答的是現在那一個實體裝置的名稱
+    const char* current = SDL_GetAudioDeviceName(input ? SDL_AUDIO_DEVICE_DEFAULT_RECORDING : SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+    return current != nullptr ? std::string(current) : std::string();
+}
+
+bool same_audio_device(const std::string& a, const std::string& b, bool input) {
+    if (a == b) return true;   // 同一個名稱，或兩邊都是系統預設
+    const std::string first = physical_audio_device_name(a, input), second = physical_audio_device_name(b, input);
+    if (first.empty() || second.empty()) return true;
+    return first == second;
+}
+
+std::optional<AudioDevice> current_default_audio_device(bool input) {
+    const std::string name = physical_audio_device_name("", input);
+    if (name.empty()) return std::nullopt;
+    for (const AudioDevice& device : list_devices(input)) {
+        if (device.name == name) return device;
+    }
+    return std::nullopt;
+}
+
 // ---------------------------------------------------------------- 輸入
 
 AudioInput::~AudioInput() { stop(); }

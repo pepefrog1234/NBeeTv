@@ -22,6 +22,8 @@ struct PTTError: LocalizedError {
     /// 指令可能已經到了電台、PTT 也許還按著：按下的指令送到了卻沒有得到確認，之後補送的放開也沒有成功；或是放開的指令失敗了。
     /// 外殼看到這個要提醒使用者去看電台。
     var mayBeKeyed = false
+    /// 指令已經送出去了（連上了、也寫進連線了）：就算之後沒有回覆，它也可能已經到了電台。連不上、送不出去的是 false。
+    var sent = false
     var errorDescription: String? { message }
 }
 
@@ -54,7 +56,8 @@ final class SerialPTT: PTTDriver {
         }
         guard !path.isEmpty else { throw PTTError(message: L("還沒選擇序列埠")) }
         if fd < 0 {
-            fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
+            // O_CLOEXEC：不讓之後啟動的別的程式也拿到這個序列埠（它們手上要是也有一份，這個 app 當掉時序列埠就不算關掉，PTT 放不開）
+            fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC)
             if fd < 0 { throw PTTError(message: L("無法開啟 %@：%@", path, String(cString: strerror(errno)))) }
         }
         // 剛開啟時驅動程式通常會把兩條線都拉高，先把不用的那條放掉
@@ -82,11 +85,68 @@ final class SerialPTT: PTTDriver {
     }
 }
 
+/// 看門的程序：用指令按下的 PTT（CAT、rigctld）不會因為這個 app 不在了就放開，所以按下之前先啟動它。
+/// 它的標準輸入接著這個 app 手上的管線，app 不管怎麼結束（當掉、被強制結束），管線一斷它就替我們對 rigctld 送「T 0」，
+/// 再把指定的行程結束（HamlibPTT 自己開的那個 rigctld；沒有要結束的給 0）。
+enum PTTWatchdog {
+    typealias Handle = (process: Process, pipe: FileHandle)
+
+    /// 測試用：開著的時候一律啟動不了
+    static var debugUnavailable = false
+
+    /// 回傳的 pipe 是管線的另一頭；握著它，看門的就一直等著。啟動不了時回傳 nil。
+    static func start(host: String, port: String, pid: Int32) -> Handle? {
+        if debugUnavailable { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // 從終端機啟動 app 的時候，這裡和 app 在同一個行程群組，關掉終端機、按 Ctrl-C 的訊號是整組一起收到的：
+        // app 因此結束的話這裡要活著把 PTT 放開，所以這些訊號都不理（正常收尾時用 SIGKILL 結束它，見 dismiss）。
+        // cat 一直讀到管線斷掉；之後 nc 送出指令（「q」讓 rigctld 馬上掛斷這條連線；連不上的話 nc 立刻結束）。
+        // 沒有得到「RPRT 0」就再試，一共三次（剛啟動的 rigctld 偶爾會把頭一條連線直接掛斷）。
+        let script = """
+            trap '' HUP INT TERM QUIT PIPE
+            /bin/cat >/dev/null
+            n=0
+            while [ "$n" -lt 3 ]; do
+              r=$(printf 'T 0\\nq\\n' | /usr/bin/nc -w 2 -- "$1" "$2" 2>/dev/null)
+              case "$r" in *"RPRT 0"*) break ;; esac
+              n=$((n + 1))
+              /bin/sleep 0.2
+            done
+            if [ "$3" -gt 0 ]; then kill "$3" 2>/dev/null; fi
+            """
+        process.arguments = ["-c", script, "nbtv-ptt-watchdog", host, port, String(pid)]
+        let pipe = Pipe()
+        process.standardInput = pipe
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        try? pipe.fileHandleForReading.close()   // 讀的那一頭只給看門的程序用
+        return (process, pipe.fileHandleForWriting)
+    }
+
+    /// 正常收尾：先讓它結束，再放掉管線——它不會去動 rigctld。
+    static func dismiss(_ dog: Handle) {
+        kill(dog.process.processIdentifier, SIGKILL)
+        try? dog.pipe.close()
+    }
+
+    /// 放手：只把管線放掉。它送「T 0」（並結束指定的行程），然後自己結束。
+    static func release(_ dog: Handle) {
+        try? dog.pipe.close()
+    }
+}
+
 /// Hamlib rigctld：每次連線送一個指令，「T 1」按下、「T 0」放開，回覆「RPRT 0」表示成功。
+///
+/// rigctld 是使用者另外開著的，它不知道這個 app 還在不在：按下之後 app 當掉或被強制結束的話，電台會一直發射下去。
+/// 所以按下之前先啟動看門的程序（PTTWatchdog），成功放開之後把它收掉；它啟動不了的話不按 PTT。
 final class RigctldPTT: PTTDriver {
     private let host: String
     private let port: String
     private let timeoutSeconds: Int
+    private let lock = NSLock()
+    private var watchdog: PTTWatchdog.Handle?
 
     /// timeoutSeconds：連線、等回覆各最多等幾秒
     init(host: String, port: String, timeoutSeconds: Int = 2) {
@@ -95,11 +155,64 @@ final class RigctldPTT: PTTDriver {
         self.timeoutSeconds = timeoutSeconds
     }
 
+    /// 看門的程序還在（按下之後沒有成功放開過）的話，放掉它的管線，讓它再送一次「T 0」。
+    deinit { debugAbandon() }
+
+    /// 看門的程序現在在不在（測試用）
+    var isGuarded: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return watchdog != nil
+    }
+
     func key(_ on: Bool) throws {
-        let reply = try send(command: "T \(on ? 1 : 0)\n")
-        guard reply.contains("RPRT 0") else {
-            throw PTTError(message: L("rigctld 回覆「%@」", reply.trimmingCharacters(in: .whitespacesAndNewlines)))
+        if on {
+            // 先有看門的程序才按：按下去之後才啟動的話，中間那一小段 app 不在了就沒有人放開
+            guard guardPTT() else { throw PTTError(message: L("看守 PTT 的程序啟動不了，為了安全沒有按下 PTT")) }
+            let reply: String
+            do {
+                reply = try send(command: "T 1\n")
+            } catch {
+                // 指令沒有送到的，不可能按著；可能送到了的，看門的留著，外殼接著會叫我們放開
+                if (error as? PTTError)?.sent != true { unguard() }
+                throw error
+            }
+            guard reply.contains("RPRT 0") else {
+                throw PTTError(message: L("rigctld 回覆「%@」", reply.trimmingCharacters(in: .whitespacesAndNewlines)), sent: true)
+            }
+            return
         }
+        // 沒有放開成功的話看門的程序留著：這個物件不用了的時候（見 deinit）由它再送一次
+        let reply = try send(command: "T 0\n")
+        guard reply.contains("RPRT 0") else {
+            throw PTTError(message: L("rigctld 回覆「%@」", reply.trimmingCharacters(in: .whitespacesAndNewlines)), sent: true)
+        }
+        unguard()
+    }
+
+    private func guardPTT() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if let dog = watchdog, dog.process.isRunning { return true }
+        watchdog = PTTWatchdog.start(host: host, port: port, pid: 0)
+        return watchdog != nil
+    }
+
+    private func unguard() {
+        lock.lock()
+        let dog = watchdog
+        watchdog = nil
+        lock.unlock()
+        if let dog { PTTWatchdog.dismiss(dog) }
+    }
+
+    /// 測試用：模擬 app 突然不在了——不送「T 0」，只把看門程序的管線放掉。
+    func debugAbandon() {
+        lock.lock()
+        let dog = watchdog
+        watchdog = nil
+        lock.unlock()
+        if let dog { PTTWatchdog.release(dog) }
     }
 
     /// 送出一行指令並讀回覆（測試時也用來查詢狀態）。
@@ -163,7 +276,7 @@ final class RigctldPTT: PTTDriver {
                 }
                 reply += String(decoding: buffer[0..<n], as: UTF8.self)
             }
-            if reply.isEmpty { throw PTTError(message: L("rigctld（%@）沒有回覆", where_), timedOut: timedOut) }
+            if reply.isEmpty { throw PTTError(message: L("rigctld（%@）沒有回覆", where_), timedOut: timedOut, sent: true) }
             return reply
         }
         throw PTTError(message: L("無法連線到 rigctld（%@）：%@", where_, lastError))
@@ -303,15 +416,16 @@ enum Hamlib {
 /// 電台的 CAT 指令，經序列埠。各廠牌的指令都不一樣，交給 Hamlib 翻譯：按下 PTT 時在背景啟動一個只給自己用的 rigctld
 /// （只聽本機的一個臨時連接埠），對它送「T 1」；放開時送「T 0」再把它結束，序列埠也跟著還回去。
 ///
-/// 用指令按下的 PTT 不會因為序列埠關了就放開，所以另外有一個看門的小程序：它的標準輸入接著這個 app 手上的管線，
+/// 用指令按下的 PTT 不會因為序列埠關了就放開，所以另外有一個看門的小程序（PTTWatchdog）：它的標準輸入接著這個 app 手上的管線，
 /// app 不管怎麼結束（當掉、被強制結束），管線一斷它就替我們送「T 0」、把 rigctld 結束，電台才不會一直發射下去。
+/// 它啟動不了的話不按 PTT。
 final class HamlibPTT: PTTDriver {
     private let model: Int
     private let port: String
     private let baud: Int
     private let lock = NSLock()
     private var daemon: Process?
-    private var watchdog: (process: Process, pipe: FileHandle)?
+    private var watchdog: PTTWatchdog.Handle?
     private var errorOutput = Data()   // rigctld 印到標準錯誤的訊息
     private var listening: Int?
 
@@ -401,21 +515,10 @@ final class HamlibPTT: PTTDriver {
         return arguments
     }
 
-    /// 看門的程序：標準輸入一斷（握著另一頭的行程不在了），就對 rigctld 送「T 0」，再把它結束。
+    /// 看門的程序：標準輸入一斷（握著另一頭的行程不在了），就對本機的 rigctld 送「T 0」，再把它結束。
     /// 回傳的 pipe 是另一頭；握著它，看門的就一直等著。
-    static func makeWatchdog(tcpPort: Int, pid: Int32) -> (process: Process, pipe: FileHandle)? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        // cat 一直讀到管線斷掉；之後 nc 送出指令（「q」讓 rigctld 馬上掛斷這條連線；連不上的話 nc 立刻結束）
-        let script = "cat >/dev/null; printf 'T 0\\nq\\n' | /usr/bin/nc -w 2 127.0.0.1 \"$1\" >/dev/null 2>&1; kill \"$2\" 2>/dev/null"
-        process.arguments = ["-c", script, "nbtv-ptt-watchdog", String(tcpPort), String(pid)]
-        let pipe = Pipe()
-        process.standardInput = pipe
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        try? pipe.fileHandleForReading.close()   // 讀的那一頭只給看門的程序用
-        return (process, pipe.fileHandleForWriting)
+    static func makeWatchdog(tcpPort: Int, pid: Int32) -> PTTWatchdog.Handle? {
+        PTTWatchdog.start(host: "127.0.0.1", port: String(tcpPort), pid: pid)
     }
 
     /// 測試用：模擬 app 突然不在了——不送「T 0」、不結束 rigctld，只把看門程序的管線放掉。
@@ -472,6 +575,11 @@ final class HamlibPTT: PTTDriver {
         errorOutput = Data()
         lock.unlock()
         DebugTap.log("啟動 rigctld（行程 \(process.processIdentifier)）：" + (process.arguments ?? []).joined(separator: " "))
+        // 看門的程序啟動不了：不按 PTT（rigctld 收掉）。沒有它的話，這個 app 當掉之後電台會一直發射下去
+        if dog == nil {
+            stop()
+            throw PTTError(message: L("看守 PTT 的程序啟動不了，為了安全沒有按下 PTT"))
+        }
 
         // rigctld 先試著把電台開起來（序列埠打不開時它自己會重試兩三秒），然後才開始聽連線：等到連得上為止。
         // 連得上不代表電台開起來了——開不起來它也照樣聽連線，要送了指令才知道（見 key）。
@@ -553,10 +661,7 @@ final class HamlibPTT: PTTDriver {
         listening = nil
         lock.unlock()
         // 先讓看門的程序結束，再放掉管線：正常收尾時不需要它再去動 rigctld
-        if let dog {
-            dog.process.terminate()
-            try? dog.pipe.close()
-        }
+        if let dog { PTTWatchdog.dismiss(dog) }
         guard let process else { return }
         let errors = (process.standardError as? Pipe)?.fileHandleForReading
         errors?.readabilityHandler = nil

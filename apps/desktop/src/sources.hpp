@@ -108,6 +108,10 @@ public:
     /// 換了一批圖片：之前讀進來的都丟掉（同一個檔名可能已經是不同的內容）。
     void forget() { recent_.clear(); }
 
+    /// 測試用：有設定時，load 讀每一張圖之前先呼叫它（在讀圖的那條執行緒上）。用來重現「讀取卡住不回來」：
+    /// 檔案放在斷線的網路磁碟、壞掉的隨身碟上時，讀的那一邊會停在系統裡很久，這段時間 app 不可以跟著卡住。
+    static std::function<void(const std::string& path)> debug_before_load;
+
 private:
     static constexpr std::size_t kKeep = 3;
     std::vector<std::pair<std::string, SourceFramePtr>> recent_;   // 最新的在最後

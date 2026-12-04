@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <new>
 #include <system_error>
 
 #include "i18n.hpp"
@@ -203,7 +204,23 @@ std::shared_ptr<SourceFrame> oriented(std::shared_ptr<SourceFrame> frame, int or
     return upright;
 }
 
-SourceFramePtr load_image_file(const std::string& path) {
+namespace {
+
+/// 是不是一般的檔案。具名管線、裝置這一類東西不讀：打開它們會一直等到另一頭有人寫，讀檔的那條執行緒就回不來了，
+/// 之後換檔案、關 app 都跟著等。
+bool is_regular_file(const std::string& path) {
+    SDL_PathInfo info{};
+    return SDL_GetPathInfo(path.c_str(), &info) && info.type == SDL_PATHTYPE_FILE;
+}
+
+/// 圖片最多幾個像素：16384×16384（兩億六千八百萬）。兩億像素的手機相片讀得進來；再大的，整張解開要好幾 GB 的記憶體
+/// （解開的一份、轉正的一份），記憶體不夠的電腦上整個程式會跟著倒。
+constexpr std::int64_t kMaxImagePixels = 16384LL * 16384LL;
+
+}  // namespace
+
+SourceFramePtr load_image_file(const std::string& path) try {
+    if (!is_regular_file(path)) return nullptr;
     // 記載的方向在檔案開頭附近（JPEG 的 EXIF 那一段，在影像資料之前）：先讀開頭一小段看有沒有。
     // 不整個檔案讀進來：這個函式也用來試「這個檔案是不是圖片」，對方可能是幾 GB 的影片
     int orientation = 1;
@@ -214,14 +231,20 @@ SourceFramePtr load_image_file(const std::string& path) {
         orientation = jpeg_orientation(head.data(), got);
     }
     int width = 0, height = 0, channels = 0;
+    // 先只看檔頭寫的大小：太大的不解
+    if (!stbi_info(path.c_str(), &width, &height, &channels) || width <= 0 || height <= 0) return nullptr;
+    if (static_cast<std::int64_t>(width) * height > kMaxImagePixels) return nullptr;
     unsigned char* pixels = stbi_load(path.c_str(), &width, &height, &channels, 3);
     if (pixels == nullptr) return nullptr;
+    // 解出來的那一塊記憶體一定要還回去：下面配置記憶體失敗的話也一樣
+    const std::unique_ptr<unsigned char, void (*)(void*)> owned(pixels, stbi_image_free);
     auto frame = std::make_shared<SourceFrame>();
     frame->width = width;
     frame->height = height;
     frame->rgb.assign(pixels, pixels + static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3);
-    stbi_image_free(pixels);
     return oriented(std::move(frame), orientation);
+} catch (const std::bad_alloc&) {
+    return nullptr;   // 記憶體不夠放這張圖：當成讀不了
 }
 
 // ---------------------------------------------------------------- 圖片序列
@@ -373,7 +396,10 @@ std::vector<std::string> collect_files(const std::vector<std::string>& selection
 
 std::vector<std::string> ImageSequence::files(const std::vector<std::string>& selection) { return collect_files(selection, is_image); }
 
-SourceFramePtr ImageSequence::load(const std::string& path) {
+std::function<void(const std::string& path)> ImageSequence::debug_before_load;
+
+SourceFramePtr ImageSequence::load(const std::string& path) try {
+    if (debug_before_load) debug_before_load(path);
     const SourceFramePtr full = load_image_file(path);
     if (!full || full->width <= 0 || full->height <= 0) return nullptr;
     // 很扁或很長的圖（全景）：照短邊算，長邊跟著放大；不超過原圖，也不超過 8192
@@ -388,6 +414,8 @@ SourceFramePtr ImageSequence::load(const std::string& path) {
     small->native_width = full->shown_width();   // 畫面上寫的「來源 4032×3024」是原圖的大小
     small->native_height = full->shown_height();
     return small;
+} catch (const std::bad_alloc&) {
+    return nullptr;   // 記憶體不夠縮這張圖：當成讀不了
 }
 
 SourceFramePtr ImageSequence::picture(const std::string& path) {
@@ -584,6 +612,7 @@ std::shared_ptr<SourceFrame> read_ppm(SDL_IOStream* stream) {
         } while (c == ' ' || c == '\n' || c == '\r' || c == '\t');
         while (c >= '0' && c <= '9') {
             number = number * 10 + (c - '0');
+            if (number > 100000) return nullptr;   // 不合理的數字：不再往下乘（會溢位）
             if (!read_exact(stream, &c, 1)) return nullptr;
         }
     }
@@ -616,6 +645,8 @@ bool FileSource::ffmpeg_available() { return !ffmpeg_path().empty(); }
 
 std::optional<std::string> FileSource::open(const std::string& path) {
     close();
+    // 只開一般的檔案（見 is_regular_file）：ffprobe、ffmpeg 開具名管線也是一樣一直等
+    if (!is_regular_file(path)) return L("無法播放這個影片檔");
     if (SourceFramePtr image = load_image_file(path)) {
         std::lock_guard<std::mutex> lock(mutex_);
         path_ = path;

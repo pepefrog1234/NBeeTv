@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <numbers>
 #include <cstdint>
 #include <cstdio>
@@ -45,6 +46,12 @@
 #include "tasks.hpp"
 #include "voice.hpp"
 #include "waterfall.hpp"
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace nbtvgui::selftest {
 
@@ -361,6 +368,40 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(fixed.callsign == "BX4ACP/P", "呼號要整理成大寫、去掉不能用的字元，得到「" + fixed.callsign + "」");
     c.expect(fixed.output_level_db == 0 && fixed.serial_baud == 0 && fixed.tx_mode_id == modes::default_id() && fixed.schedule_interval_minutes == schedule::kDefaultInterval && fixed.language.empty(),
              "不合理的值要改回預設");
+    // 壞掉的設定檔（寫到一半、被別的程式蓋掉、被人改過）裡什麼都有可能：不是數字的、大到放不進整數的、不像話的視窗大小
+    // 都不用，照預設；不可以讓 nan 變成輸出音量（送出去的每一個取樣都會是 nan）
+    const auto corrupt = [&path](const std::string& text) {
+        if (std::FILE* file = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(text.data(), 1, text.size(), file);
+            std::fclose(file);
+        }
+        return Settings::load(path);
+    };
+    const Settings wild = corrupt("outputLevelDb=nan\nrigModel=1e300\nserialBaud=-1e300\ntxModeID=1e99\nhqGroups=inf\nscheduleIntervalMinutes=nan\n"
+                                  "windowWidth=1e300\nwindowHeight=-1e300\nhfSplitGroups=nan\n");
+    c.expect(wild.output_level_db == -6 && std::isfinite(wild.output_gain()), "設定檔裡的輸出音量是 nan：要照預設（−6 dB），得到 " + std::to_string(wild.output_level_db));
+    c.expect(wild.rig_model == 0 && wild.serial_baud == 0 && wild.tx_mode_id == modes::default_id() && wild.hq_groups == 11 &&
+                 wild.schedule_interval_minutes == schedule::kDefaultInterval && wild.hf_split_groups == 2,
+             "設定檔裡放不進整數的數字（1e300、inf、nan）要照預設");
+    c.expect(wild.window_width == 0 && wild.window_height == 0, "設定檔裡的視窗大小放不進整數：照預設的大小開");
+    const Settings loud = corrupt("outputLevelDb=inf\n");
+    c.expect(loud.output_level_db == -6, "設定檔裡的輸出音量是 inf：要照預設，得到 " + std::to_string(loud.output_level_db));
+    for (const char* size : {"windowWidth=1\nwindowHeight=1\n", "windowWidth=2147483647\nwindowHeight=2147483647\n", "windowWidth=-5\nwindowHeight=900\n", "windowWidth=1400\n"}) {
+        const Settings odd = corrupt(size);
+        c.expect(odd.window_width == 0 && odd.window_height == 0, std::string("不像話的視窗大小要照預設的大小開：") + size);
+    }
+    const Settings sane = corrupt("windowWidth=672\nwindowHeight=480\n");
+    c.expect(sane.window_width == 672 && sane.window_height == 480, "小螢幕上存下來的視窗大小（672×480）要留著");
+    // 整個檔案是亂的：空的、全是 0、沒有換行的一長串、亂數——都當成沒有設定
+    std::string noise(200000, '\0');
+    demo::Random random(20261204);
+    for (char& byte : noise) byte = static_cast<char>(random.next() >> 24);
+    for (const std::string& text : {std::string(), std::string(100000, '\0'), "callsign" + std::string(100000, '='), noise}) {
+        const Settings junk = corrupt(text);
+        c.expect(std::isfinite(junk.output_level_db) && junk.output_level_db <= 0 && junk.output_level_db >= -40 && modes::find(junk.tx_mode_id) != nullptr &&
+                     junk.window_width == 0 && junk.ptt_mode == PTTMode::none,
+                 "整個設定檔是亂的時候要當成沒有設定（" + std::to_string(text.size()) + " 個位元組）");
+    }
 }
 
 void test_schedule(Check& c) {
@@ -917,6 +958,57 @@ void test_rigctld(Check& c) {
     RigctldPTT nobody("127.0.0.1", std::to_string(net::free_local_port()), 1);
     const PTTResult error = nobody.key(true);
     c.expect(error.has_value() && !error->timed_out && !error->may_be_keyed, "連不上 rigctld：失敗，指令沒有送到所以不可能按著");
+    c.expect(!nobody.guarded(), "指令沒有送到的時候，看門的程序不必留著");
+
+    // 看門的程序（這個 app 當掉或被強制結束時替我們放開 PTT）：按下之前啟動，成功放開之後收掉
+    const auto always_ok = [](const std::string&) { return std::string("RPRT 0\n"); };
+    {
+        net::LineServer server(always_ok);
+        RigctldPTT ptt("127.0.0.1", std::to_string(server.port()));
+        c.expect(!ptt.guarded(), "還沒按下的時候沒有看門的程序");
+        c.expect(!ptt.key(true) && ptt.guarded(), "按下之後要有看門的程序看著");
+        c.expect(!ptt.key(false) && !ptt.guarded(), "成功放開之後看門的程序要收掉");
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        c.expect(server.received() == std::vector<std::string>({"T 1", "T 0"}), "正常收尾的時候，看門的程序不可以自己再送指令");
+    }
+    // app 突然不在了（用放掉管線來代替）：看門的程序要替我們對 rigctld 送「T 0」
+    {
+        net::LineServer server(always_ok);
+        RigctldPTT ptt("127.0.0.1", std::to_string(server.port()));
+        c.expect(!ptt.key(true), "再按一次");
+        ptt.debug_abandon();
+        c.expect(demo::wait_until(nullptr, 8, [&] { return server.received().size() >= 2; }) && server.received()[1] == "T 0", "app 不在之後，看門的程序要對 rigctld 送「T 0」");
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        c.expect(server.received().size() == 2, "rigctld 回了 RPRT 0，看門的程序不必再送");
+    }
+    // 放開沒有成功：看門的程序留著，這個驅動不用了的時候由它再送（頭一次又失敗的話它會再試）
+    {
+        net::LineServer server([failures = 2](const std::string& command) mutable {
+            if (command == "T 0" && failures > 0) {
+                --failures;
+                return std::string("RPRT -5\n");
+            }
+            return std::string("RPRT 0\n");
+        });
+        {
+            RigctldPTT ptt("127.0.0.1", std::to_string(server.port()));
+            c.expect(!ptt.key(true), "按下");
+            c.expect(ptt.key(false).has_value() && ptt.guarded(), "放開失敗的時候，看門的程序要留著");
+        }
+        c.expect(demo::wait_until(nullptr, 10, [&] { return server.received().size() >= 4; }), "驅動不用了之後，看門的程序要接著送「T 0」，送到 rigctld 回報成功為止（最多三次）");
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        const std::vector<std::string> lines = server.received();
+        c.expect(lines == std::vector<std::string>({"T 1", "T 0", "T 0", "T 0"}), "應該是按下、app 放開（失敗）、看門的放開（失敗）、看門的放開（成功）；實際 " + std::to_string(lines.size()) + " 行");
+    }
+    // 看門的程序啟動不了：不按 PTT（指令不可以送出去）
+    {
+        net::LineServer server(always_ok);
+        RigctldPTT ptt("127.0.0.1", std::to_string(server.port()));
+        debug_ptt_watchdog_unavailable = true;
+        const PTTResult refused = ptt.key(true);
+        debug_ptt_watchdog_unavailable = false;
+        c.expect(refused.has_value() && !refused->may_be_keyed && server.received().empty(), "看門的程序啟動不了的時候不可以按 PTT");
+    }
     // 設定裡的四種 PTT 各做得出驅動
     Settings settings = Settings::load("");
     for (const PTTMode mode : {PTTMode::none, PTTMode::serial, PTTMode::cat, PTTMode::rigctld}) {
@@ -981,7 +1073,7 @@ void test_process(Check& c, const Options& options) {
     std::unique_ptr<Process> victim = Process::spawn(victim_options, &error);
     if (!victim) return c.expect(false, "啟動不了另一個自己：" + error);
     Process::Options dog_options;
-    dog_options.args = {options.executable, "--ptt-watchdog", std::to_string(server.port()), std::to_string(victim->pid())};
+    dog_options.args = {options.executable, "--ptt-watchdog", "127.0.0.1", std::to_string(server.port()), std::to_string(victim->pid())};
     dog_options.pipe_stdin = true;
     std::unique_ptr<Process> dog = Process::spawn(dog_options, &error);
     if (!dog) return c.expect(false, "啟動不了看門的程序：" + error);
@@ -993,6 +1085,32 @@ void test_process(Check& c, const Options& options) {
     const std::vector<std::string> lines = server.received();
     c.expect(!lines.empty() && lines[0] == "T 0", "看門的程序要對 rigctld 送「T 0」");
     c.expect(victim->wait(5), "看門的程序要把那個行程結束掉");
+    // 真的把「按著 PTT 的 app」強制結束：另外啟動一個自己，讓它用「自己另外開的 rigctld」那一種驅動按下 PTT 之後停著
+    // （--hold-ptt），再把它強制結束（POSIX 是 SIGKILL，Windows 是 TerminateProcess）。它帶著的看門程序要替它送「T 0」。
+    // 那一個自己按下之後還啟動了一個會多活十幾秒的行程（像發射中的 ffmpeg）：「T 0」要在那個行程還活著的時候就送出來，
+    // 也就是後來啟動的行程沒有連帶握著看門程序的管線。
+    {
+        net::LineServer rig([](const std::string&) { return std::string("RPRT 0\n"); });
+        Process::Options holder_options;
+        holder_options.args = {options.executable, "--hold-ptt", "rigctld", "127.0.0.1", std::to_string(rig.port())};
+        holder_options.pipe_stdout = true;
+        std::unique_ptr<Process> holder = Process::spawn(holder_options, &error);
+        if (!holder) {
+            c.expect(false, "啟動不了按著 PTT 的那一個自己：" + error);
+        } else {
+            c.expect(demo::wait_until(nullptr, 15, [&] { return !rig.received().empty(); }) && rig.received()[0] == "T 1", "另一個自己要對 rigctld 按下 PTT");
+            char line[6] = {};
+            c.expect(read_exact(holder->out(), line, sizeof line), "另一個自己按下之後要再啟動一個行程，然後印一行");
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            c.expect(!holder->exited() && rig.received().size() == 1, "按著的時候看門的程序什麼都不做");
+            holder->kill(true);
+            c.expect(holder->wait(5), "把按著 PTT 的那一個強制結束");
+            c.expect(demo::wait_until(nullptr, 8, [&] { return rig.received().size() >= 2; }) && rig.received()[1] == "T 0",
+                     "按著 PTT 的 app 被強制結束之後，看門的程序要對 rigctld 送「T 0」");
+            std::this_thread::sleep_for(std::chrono::milliseconds(700));
+            c.expect(rig.received().size() == 2, "rigctld 回了 RPRT 0，看門的程序不必再送");
+        }
+    }
     // 等不到的行程：時間到了回傳 false，然後強制結束
     Process::Options sleeper_options;
     sleeper_options.args = {options.executable, "--sleep", "60"};
@@ -1004,7 +1122,7 @@ void test_process(Check& c, const Options& options) {
     }
 }
 
-void test_hamlib_ptt(Check& c) {
+void test_hamlib_ptt(Check& c, const Options& options) {
     if (!hamlib::installed()) return c.skip("這台電腦沒有裝 Hamlib（rigctld、rigctl）", "hamlib");
     const std::vector<hamlib::Model> models = hamlib::models();
     c.expect(models.size() > 100, "「rigctl -l」應該列出幾百個型號，得到 " + std::to_string(models.size()));
@@ -1033,6 +1151,35 @@ void test_hamlib_ptt(Check& c) {
             ptt.debug_abandon();
             c.expect(demo::wait_until(nullptr, 8, [&] { return !net::can_connect_local(*port); }), "app 不在之後，看門的程序要把 rigctld 結束掉");
         }
+    }
+    // 真的把按著 PTT 的 app 強制結束（另外啟動一個自己，--hold-ptt cat 1；見 test_process 裡 rigctld 的那一種）：
+    // 強制結束之前問得到「按著」，之後它開的 rigctld 要被看門的程序結束掉
+    {
+        Process::Options holder_options;
+        holder_options.args = {options.executable, "--hold-ptt", "cat", "1"};
+        holder_options.pipe_stdout = true;
+        std::string error;
+        std::unique_ptr<Process> holder = Process::spawn(holder_options, &error);
+        char line[6] = {};
+        if (!holder || !read_exact(holder->out(), line, sizeof line)) {
+            c.expect(false, "另一個自己用假電台按不下 PTT：" + error);
+        } else {
+            const int port = std::atoi(std::string(line, 5).c_str());
+            std::string reply;
+            RigctldPTT query("127.0.0.1", std::to_string(port));
+            c.expect(port > 0 && !query.send("t\n", reply) && reply.rfind("1", 0) == 0, "另一個自己按著 PTT：問它開的 rigctld，回「" + reply + "」");
+            holder->kill(true);
+            c.expect(holder->wait(5), "把按著 PTT 的那一個強制結束");
+            c.expect(demo::wait_until(nullptr, 10, [&] { return !net::can_connect_local(port); }), "按著 PTT 的 app 被強制結束之後，看門的程序要把它開的 rigctld 結束掉");
+        }
+    }
+    // 看門的程序啟動不了：不按 PTT，rigctld 也不留著
+    {
+        HamlibPTT ptt(1, "", 0);
+        debug_ptt_watchdog_unavailable = true;
+        const PTTResult refused = ptt.key(true);
+        debug_ptt_watchdog_unavailable = false;
+        c.expect(refused.has_value() && !refused->may_be_keyed && !ptt.tcp_port().has_value(), "看門的程序啟動不了的時候不可以按 PTT，rigctld 要收掉");
     }
     c.info("Hamlib 的型號 " + std::to_string(models.size()) + " 個");
 }
@@ -1082,6 +1229,12 @@ void test_cat_pulse(Check& c) {
         c.expect(demo::wait_until(&app, 3, [&] { return !app.ptt_testing; }), "短測應該結束");
         std::vector<std::string> commands{"T 1", "T 0"};
         if (scenario == "release-error" || scenario == "retry") commands.emplace_back("T 0");
+        // 放開兩次都失敗：看門的程序留著，驅動不用了之後由它接著送，最多再三次（見 RigctldPTT）
+        if (scenario == "release-error") {
+            commands.insert(commands.end(), 3, "T 0");
+            c.expect(demo::wait_until(&app, 10, [&] { return server.received().size() >= commands.size(); }), "放開失敗之後，看門的程序要接著再送「T 0」");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(scenario == "release-error" ? 700 : 300));
         c.expect(server.received() == commands, scenario + "：按下及放開的順序");
         if (scenario == "success" || scenario == "retry") {
             c.expect(app.ptt_test_status == L("CAT PTT 測試成功，已放開") && uptime_seconds() - began >= 0.49, "半秒後放開並回報成功");
@@ -4405,6 +4558,8 @@ void test_recordings(Check& c, const std::string& work) {
     c.expect(app.decoding_recording(), "給了兩個錄音檔，沒有開始解");
     app.start_transmit();
     c.expect(app.tx_phase == App::TxPhase::idle && app.notice == L("正在解碼錄音檔，解完或按停止之後才能發射"), "解錄音檔的時候按下發射，應該說明不能發射");
+    // 等第一個真的開始讀了再按停止（還在開檔時按停止是當場結束、這個檔案不算，見 extreme-recordings）
+    c.expect(rig.wait(30, [&] { return app.recording_decode && app.recording_decode->progress > 0; }), "第一個錄音檔一直沒有開始讀");
     app.stop_recording_decode();
     c.expect(rig.wait(60, [&] { return !app.decoding_recording(); }), "按了停止之後一直沒有停下來");
     if (app.recording_decode) {
@@ -4886,7 +5041,1074 @@ void test_sdl_audio(Check& c) {
         c.expect(!app.notice.has_value(), "正常結束不應該有訊息：" + app.notice.value_or(""));
         app.shutdown();
     }
+    // 喇叭和送去電台的輸出是不是同一個，比的是系統上實際的裝置，不是設定裡的名稱
+    {
+        const std::string system_default = physical_audio_device_name("", false);
+        c.expect(!system_default.empty() && !audio_outputs().empty() && system_default == audio_outputs().front().name, "系統預設的輸出裝置要問得到名稱：「" + system_default + "」");
+        c.expect(same_audio_device("", "", false) && same_audio_device("", system_default, false) && same_audio_device(system_default, "", false),
+                 "「系統預設」和指名的那一個是同一個裝置時，要算同一個");
+        c.expect(!same_audio_device("", "別的裝置", false) && !same_audio_device("甲", "乙", false) && same_audio_device("甲", "甲", false), "名稱不同的裝置不算同一個");
+        c.expect(same_audio_device("", physical_audio_device_name("", true), true) && !same_audio_device("", "別的裝置", true), "輸入裝置也一樣");
+        const std::optional<AudioDevice> pinned = current_default_audio_device(false);
+        c.expect(pinned && pinned->id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && pinned->name == system_default, "系統預設的裝置要在清單裡找得到（開的是它，不是「預設」）");
+        if (std::getenv("NBTV_NO_DEVICES") != nullptr) {
+            c.info("設了 NBTV_NO_DEVICES（app 啟動後不開始接收，喇叭也就不會開），喇叭的檢查沒有跑");
+        } else if (voice::available()) {
+            struct Route {
+                const char* what;
+                std::string speaker, radio;
+                bool plays;
+            };
+            const std::vector<Route> routes = {
+                {"喇叭選系統預設、電台的輸出指名同一個裝置", "", system_default, false},
+                {"喇叭指名、電台的輸出選系統預設，而且是同一個裝置", system_default, "", false},
+                {"喇叭與電台的輸出都是系統預設", "", "", false},
+                {"喇叭是系統預設、電台的輸出是另一個裝置", "", "另一個裝置（測試）", true},
+            };
+            for (const Route& route : routes) {
+                Settings settings = Settings::load("");
+                settings.callsign = "BX4ACP";
+                settings.speaker = route.speaker;
+                settings.output_device = route.radio;
+                App app(std::move(settings), true);
+                app.start();
+                c.expect(demo::wait_until(&app, 5, [&] { return app.input_level_db < 0 && !app.input_devices.empty(); }), std::string(route.what) + "：啟動後應該開始接收");
+                demo::spin(&app, 0.3);
+                c.expect(app.debug_speaker_on() == route.plays, std::string(route.what) + (route.plays ? "：收到的語音應該播得出來" : "：收到的語音不可以播（會送進電台）"));
+                if (route.plays) {
+                    // 之後「系統預設」變成送去電台的那個裝置（這裡用改設定來代替：走的是同一條「每 0.1 秒重新看一次」的路，沒有呼叫 devices_changed）
+                    app.settings.output_device = system_default;
+                    c.expect(demo::wait_until(&app, 2, [&] { return !app.debug_speaker_on(); }), "喇叭和電台的輸出變成同一個裝置之後，要自己停播");
+                    app.settings.output_device = route.radio;
+                    c.expect(demo::wait_until(&app, 2, [&] { return app.debug_speaker_on(); }), "不再是同一個裝置之後，要自己恢復播放");
+                }
+                app.shutdown();
+            }
+        } else {
+            c.info("這一份沒有編進語音，喇叭的檢查沒有跑");
+        }
+    }
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
+}
+
+// ---------------------------------------------------------------- 極端的操作：來源出狀況、輸入是亂值、亂按
+//
+// 使用者各種極端的操作之下不可以當掉、不可以卡住，PTT 更不可以留著不放：發射到一半來源的檔案不見了、
+// 讀檔卡在系統裡不回來、音效卡送來不是數字的取樣、什麼都亂按一通。這幾項要抓的正是「卡住不回來」，
+// 所以每一步都有人看著（StallGuard）：真的卡住時說得出停在哪裡，而不是整輪測試跟著等到天荒地老。
+
+/// PTT 的紀錄對不對：一定是按下、放開、按下、放開…（finished：而且最後是放開的）。有問題回傳說明，沒有問題是空字串。
+std::string ptt_problem(const std::vector<bool>& keys, bool finished = true) {
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (keys[i] == (i % 2 == 0)) continue;
+        return std::string(keys[i] ? "PTT 還按著的時候又按了一次" : "PTT 沒有按著的時候放開了一次") + "（第 " + std::to_string(i + 1) + " 個動作）";
+    }
+    return finished && keys.size() % 2 != 0 ? "PTT 最後還按著" : "";
+}
+
+const char* phase_name(App::TxPhase phase) {
+    switch (phase) {
+    case App::TxPhase::idle: return "待機";
+    case App::TxPhase::starting: return "準備中";
+    case App::TxPhase::transmitting: return "發射中";
+    case App::TxPhase::stopping: return "結束發射中";
+    }
+    return "?";
+}
+
+/// 看著主執行緒有沒有卡住：每一步開始前說一聲在做什麼（step）；超過 limit 秒沒有下一步，就印出停在哪一步，
+/// 整個程式直接結束（結束碼 3）。
+class StallGuard {
+public:
+    explicit StallGuard(double limit) : limit_(limit), at_(uptime_seconds()), thread_([this] { watch(); }) {}
+    ~StallGuard() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            done_ = true;
+        }
+        wake_.notify_all();
+        thread_.join();
+    }
+    void step(std::string what) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        what_ = std::move(what);
+        at_ = uptime_seconds();
+    }
+
+private:
+    void watch() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (!done_) {
+            wake_.wait_for(lock, std::chrono::milliseconds(200));
+            if (done_ || uptime_seconds() - at_ <= limit_) continue;
+            log::line("[selftest] ✗ 卡住了：超過 " + number(limit_, 0) + " 秒沒有回來，停在「" + what_ + "」");
+            std::fflush(nullptr);
+            std::_Exit(3);
+        }
+    }
+    const double limit_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::string what_ = "開始";
+    double at_;
+    bool done_ = false;
+    std::thread thread_;   // 宣告在最後：上面的都準備好了才開始看
+};
+
+/// 讀圖的那一邊的閘門：關上（block(true)）之後，還沒讀過的圖片一讀就停在那裡，到打開為止——
+/// 像檔案放在斷了線的網路磁碟、還沒下載回來的雲端資料夾上那樣。
+struct ReadGate {
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool hold = false;
+    int waiting = 0;
+    void block(bool on) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            hold = on;
+        }
+        wake.notify_all();
+    }
+    /// 現在有幾個讀取停在閘門前
+    int stuck() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return waiting;
+    }
+    void pass() {
+        std::unique_lock<std::mutex> lock(mutex);
+        ++waiting;
+        wake.wait(lock, [this] { return !hold; });
+        --waiting;
+    }
+};
+
+/// 在 directory 底下做 count 張測試用的圖片（p1.png、p2.png…）。做不出來回傳空的。
+std::vector<std::string> make_test_images(const std::string& directory, int count) {
+    SDL_CreateDirectory(directory.c_str());
+    std::vector<std::string> paths;
+    for (int i = 0; i < count; ++i) {
+        const std::string path = directory + "/p" + std::to_string(i + 1) + ".png";
+        if (!demo::write_picture_png(picture_or_gray(i % 3 == 0 ? "coffee" : i % 3 == 1 ? "rocket" : "cat"), path, 2)) return {};
+        paths.push_back(path);
+    }
+    return paths;
+}
+
+/// 等這一次發射結束（最多 timeout 秒）。沒有結束就記一筆，然後立刻停止，讓後面的檢查能繼續。回傳這段時間 PTT 的紀錄。
+std::vector<bool> wait_transmit_end(Check& c, Rig& rig, double timeout, const std::string& label) {
+    App& app = *rig.app;
+    const auto idle = [&app] { return app.tx_phase == App::TxPhase::idle; };
+    if (!rig.wait(timeout, idle)) {
+        c.expect(false, label + "：發射沒有結束（停在「" + phase_name(app.tx_phase) + "」）");
+        app.abort_transmit();   // 發射中、結束發射中
+        app.stop_transmit();    // 準備中
+        rig.wait(5, idle);
+    }
+    rig.wait(3, [&rig] { return rig.ptt->keys().size() % 2 == 0; });   // 放開是在另一條執行緒上做的
+    return rig.ptt->take();
+}
+
+void test_extreme_images(Check& c, const std::string& work) {
+    StallGuard guard(60);
+    const std::string folder = work + "/extreme-images";
+    SDL_CreateDirectory(folder.c_str());
+    const std::vector<bool> once = {true, false};
+    /// 選好那一批圖片、等到可以發射
+    const auto ready = [&c](Rig& rig, const std::string& directory, bool loop) {
+        App& app = *rig.app;
+        app.settings.loop_images = loop;
+        app.set_source_kind(SourceKind::images);
+        app.open_images({directory}, false);
+        const bool ok = rig.wait(10, [&app] { return app.can_transmit() && app.source_preview != nullptr; });
+        c.expect(ok, "選了圖片之後一直沒有來源畫面");
+        return ok;
+    };
+    /// 開始發射、等第一張開始送
+    const auto on_air = [&c](Rig& rig, const std::string& label) {
+        App& app = *rig.app;
+        app.start_transmit();
+        const bool ok = rig.wait(15, [&app] { return app.tx_phase == App::TxPhase::transmitting && app.tx_frame_number >= 1; });
+        c.expect(ok, label + "：沒有開始發射");
+        return ok;
+    };
+
+    // 一、發射到一半，圖片檔全部不見了（隨身碟被拔掉、資料夾被搬走）
+    {
+        guard.step("發射中圖片檔被刪掉");
+        const std::vector<std::string> paths = make_test_images(folder + "/gone", 6);
+        if (paths.empty()) return c.expect(false, "測試用的圖片檔做不出來");
+        Rig rig(12);   // 每張 1.04 秒
+        App& app = *rig.app;
+        if (!ready(rig, folder + "/gone", true) || !on_air(rig, "發射中圖片檔被刪掉")) return;
+        for (const std::string& path : paths) SDL_RemovePath(path.c_str());
+        // 讀過的那幾張留在記憶體裡，繼續輪著送；還沒讀過的讀不到了：從序列裡拿掉，底列說明。發射不可以卡住
+        const bool removed = rig.wait(15, [&] { return app.image_files.size() < paths.size() || app.tx_phase == App::TxPhase::idle; });
+        c.expect(removed && app.image_files.size() < paths.size() && app.notice.has_value(), "發射中圖片檔不見了：讀不到的那幾張沒有從序列裡拿掉（還有 " + std::to_string(app.image_files.size()) + " 張）");
+        const int sent = app.tx_frames_sent;
+        c.expect(rig.wait(10, [&] { return app.tx_frames_sent > sent; }) && app.tx_phase == App::TxPhase::transmitting, "圖片檔不見之後，沒有接著送手上讀過的那幾張");
+        app.stop_transmit();
+        c.expect(wait_transmit_end(c, rig, 15, "發射中圖片檔被刪掉") == once, "發射中圖片檔被刪掉：PTT 不是按下一次、放開一次");
+        c.info("發射中六張圖片檔全部刪掉：序列剩下讀過的 " + std::to_string(app.image_files.size()) + " 張繼續輪著送，按停止正常結束，一共送出 " + std::to_string(app.tx_frames_sent) + " 張");
+    }
+
+    // 二到四：讀圖卡在系統裡不回來。閘門接在讀圖的最前面，在沒有任何 app 開著的時候裝上、拿掉
+    const std::shared_ptr<ReadGate> gate = std::make_shared<ReadGate>();
+    struct HookGuard {
+        explicit HookGuard(std::shared_ptr<ReadGate> gate_) : gate(std::move(gate_)) {
+            ImageSequence::debug_before_load = [held = gate](const std::string&) { held->pass(); };
+        }
+        ~HookGuard() {
+            gate->block(false);
+            ImageSequence::debug_before_load = nullptr;
+        }
+        std::shared_ptr<ReadGate> gate;
+    } hook(gate);
+    /// 離開這一段之前一定把閘門打開：app 結束時要等讀圖的那條執行緒
+    struct Unblock {
+        ReadGate& gate;
+        ~Unblock() { gate.block(false); }
+    };
+    const double normal_dead_air = App::dead_air_seconds;
+    struct RestoreDeadAir {
+        double value;
+        ~RestoreDeadAir() { App::dead_air_seconds = value; }
+    } restore_dead_air{normal_dead_air};
+
+    // 二、發射中讀下一張圖卡住：手上的送完之後沒有畫面可送，電台空著發射。超過上限要自己停下來、放開 PTT
+    {
+        guard.step("發射中讀圖卡住：沒有畫面可送時要自己停");
+        if (make_test_images(folder + "/stuck", 6).empty()) return c.expect(false, "測試用的圖片檔做不出來");
+        Rig rig(12);
+        Unblock unblock{*gate};
+        App& app = *rig.app;
+        App::dead_air_seconds = 1.5;
+        if (!ready(rig, folder + "/stuck", true) || !on_air(rig, "發射中讀圖卡住")) return;
+        gate->block(true);
+        const double began = uptime_seconds();
+        const bool stopped = rig.wait(20, [&] { return app.tx_phase == App::TxPhase::idle; });
+        const double took = uptime_seconds() - began;
+        c.expect(gate->stuck() > 0, "測試沒有成立：沒有哪一次讀圖停在閘門前");
+        c.expect(stopped, "讀圖卡住、沒有畫面可送的時候，發射沒有自己停下來：電台一直空著發射（PTT 按著、沒有訊號）");
+        if (stopped) {
+            c.expect(app.notice == std::optional<std::string>(L("來源一直沒有給下一張畫面，已停止發射並放開 PTT")), "自己停下來的時候底列要說明原因，卻是「" + app.notice.value_or("") + "」");
+            c.info("發射中讀圖卡住：手上的送完之後空著 " + number(App::dead_air_seconds, 1) + " 秒就自己停止發射、放開 PTT（從卡住算起 " + number(took, 1) + " 秒；平常的上限是 " + number(normal_dead_air, 0) + " 秒）");
+        }
+        c.expect(wait_transmit_end(c, rig, 1, "發射中讀圖卡住") == once, "發射中讀圖卡住：PTT 不是按下一次、放開一次");
+        App::dead_air_seconds = normal_dead_air;
+    }
+
+    // 三、同樣卡住的時候使用者按停止：按一次就要結束（不必再按一次「立刻停止」）
+    {
+        guard.step("讀圖卡住的時候按停止");
+        if (make_test_images(folder + "/stuck2", 6).empty()) return c.expect(false, "測試用的圖片檔做不出來");
+        Rig rig(12);
+        Unblock unblock{*gate};
+        App& app = *rig.app;
+        if (!ready(rig, folder + "/stuck2", true) || !on_air(rig, "讀圖卡住的時候按停止")) return;
+        gate->block(true);
+        c.expect(rig.wait(15, [&] { return gate->stuck() > 0; }), "測試沒有成立：沒有哪一次讀圖停在閘門前");
+        demo::spin(&app, 0.3);
+        app.stop_transmit();
+        c.expect(app.tx_phase == App::TxPhase::stopping, "按了停止卻不是「結束發射中」");
+        const double pressed = uptime_seconds();
+        const bool finished = rig.wait(8, [&] { return app.tx_phase == App::TxPhase::idle; });
+        c.expect(finished, "讀圖卡住的時候按一次停止，發射沒有結束（要再按一次「立刻停止」才停得下來）");
+        if (finished) c.info("讀圖卡住的時候按一次停止：" + number(uptime_seconds() - pressed, 1) + " 秒後結束、放開 PTT");
+        c.expect(wait_transmit_end(c, rig, 1, "讀圖卡住的時候按停止") == once, "讀圖卡住的時候按停止：PTT 不是按下一次、放開一次");
+    }
+
+    // 四、按下發射的時候第一張就讀不回來：停在準備中，PTT 不可以按下；再按一次取消；之後讀得到了照常發射
+    {
+        guard.step("按下發射的時候讀圖卡住");
+        if (make_test_images(folder + "/stuck3", 6).empty()) return c.expect(false, "測試用的圖片檔做不出來");
+        Rig rig(12);
+        Unblock unblock{*gate};
+        App& app = *rig.app;
+        if (!ready(rig, folder + "/stuck3", false)) return;
+        gate->block(true);
+        app.select_image(4);   // 還沒讀過的一張：預覽去讀它，就停在閘門前
+        c.expect(rig.wait(10, [&] { return gate->stuck() > 0; }), "測試沒有成立：沒有哪一次讀圖停在閘門前");
+        app.start_transmit();
+        demo::spin(&app, 1.5);
+        c.expect(app.tx_phase == App::TxPhase::starting && rig.ptt->keys().empty(), std::string("第一張還沒讀到：要停在準備中、PTT 不可以按下（現在是「") + phase_name(app.tx_phase) + "」，PTT 動了 " + std::to_string(rig.ptt->keys().size()) + " 次）");
+        app.toggle_transmit();
+        c.expect(app.tx_phase == App::TxPhase::idle && rig.ptt->keys().empty(), "準備中再按一次要能取消");
+        gate->block(false);
+        c.expect(rig.wait(10, [&] { return gate->stuck() == 0 && app.can_transmit(); }), "讀取回來之後應該可以發射");
+        demo::spin(&app, 0.3);
+        app.notice.reset();
+        if (on_air(rig, "讀取回來之後再發射")) {
+            c.expect(rig.wait(10, [&] { return app.tx_frames_sent >= 1; }), "讀取回來之後再發射：沒有送出畫面");
+            app.stop_transmit();
+        }
+        c.expect(wait_transmit_end(c, rig, 15, "讀取回來之後再發射") == once, "讀取回來之後再發射：PTT 不是按下一次、放開一次");
+    }
+}
+
+void test_extreme_video(Check& c, const std::string& work) {
+    StallGuard guard(90);
+    const std::string folder = work + "/extreme-video";
+    SDL_CreateDirectory(folder.c_str());
+    const std::vector<bool> once = {true, false};
+    /// 開一個檔案當影片來源，等開完；回傳開成了沒有。等超過 timeout 秒回傳空的（卡住了）
+    const auto open_file = [](Rig& rig, const std::string& path, double timeout) -> std::optional<bool> {
+        std::optional<bool> result;
+        rig.app->open_video(path, false, std::nullopt, [&result](bool ok) { result = ok; });
+        if (!rig.wait(timeout, [&result] { return result.has_value(); })) return std::nullopt;
+        return result;
+    };
+
+    // 一、不是影片的東西當成影片檔開：空的檔案、亂的內容、資料夾、不存在的路徑。都要馬上說開不了，之後按發射不會出事
+    {
+        guard.step("不是影片的東西當成影片檔開");
+        demo::Random random(77);
+        const auto write_bytes = [&](const std::string& path, std::size_t size) {
+            std::string bytes(size, '\0');
+            for (char& byte : bytes) byte = static_cast<char>(random.next() & 0xFF);
+            write_text(path, bytes);
+        };
+        write_text(folder + "/empty.mp4", "");
+        write_bytes(folder + "/noise.mp4", 64 * 1024);
+        write_bytes(folder + "/noise.png", 4096);
+        write_text(folder + "/header-only.png", std::string("\x89PNG\r\n\x1a\n", 8));
+        write_text(folder + "/text.mov", "這不是影片\n");
+        SDL_CreateDirectory((folder + "/directory.mp4").c_str());
+        Rig rig(12);
+        App& app = *rig.app;
+        const std::vector<std::string> bad = {folder + "/empty.mp4", folder + "/noise.mp4", folder + "/noise.png", folder + "/header-only.png", folder + "/text.mov",
+                                              folder + "/directory.mp4", folder + "/不存在.mp4", "", std::string(3000, 'x') + ".mp4"};
+        for (const std::string& path : bad) {
+            const std::string name = path.size() > 80 ? "很長的路徑" : path.empty() ? "空的路徑" : file_part(path);
+            guard.step("當成影片檔開：" + name);
+            const std::optional<bool> opened = open_file(rig, path, 30);
+            c.expect(opened.has_value(), "開「" + name + "」一直沒有結果");
+            c.expect(opened != std::optional<bool>(true), "「" + name + "」不是影片，卻開成了");
+            if (!opened) return;   // 還卡在裡面：後面的沒辦法測
+            c.expect(app.source_message.has_value() && !app.can_transmit(), "「" + name + "」開不了的時候，預覽的地方要有說明、不能發射");
+            app.start_transmit();   // 硬按發射：沒有來源畫面，不可以按下 PTT
+            rig.wait(5, [&] { return app.tx_phase == App::TxPhase::idle; });
+            c.expect(app.tx_phase == App::TxPhase::idle && rig.ptt->keys().empty(), "「" + name + "」開不了之後按發射：不可以按下 PTT");
+        }
+    }
+
+    if (!FileSource::ffmpeg_available()) return c.skip("這台電腦沒有 ffmpeg：影片的部分沒有測", "ffmpeg");
+    const std::string clip = folder + "/clip.mp4";
+    if (!demo::make_video(clip, picture_or_gray("coffee"), 3, 5, 320, 240)) return c.skip("做不出測試用的影片", "ffmpeg");
+
+    // 二、發射中亂拖影片的位置、亂按播放與暫停
+    {
+        guard.step("發射中亂拖影片的位置");
+        Rig rig(12);
+        App& app = *rig.app;
+        app.settings.loop_video = true;
+        if (open_file(rig, clip, 30) != std::optional<bool>(true)) return c.expect(false, "測試用的影片開不起來");
+        if (!rig.wait(10, [&] { return app.can_transmit(); })) return c.expect(false, "開了影片之後一直沒有來源畫面");
+        app.start_transmit();
+        c.expect(rig.wait(15, [&] { return app.tx_phase == App::TxPhase::transmitting; }), "影片來源沒有開始發射");
+        demo::Random random(5);
+        const std::vector<double> places = {-100.0, 0.0, 1.5, 2.99, 3.0, 3.01, 1e9, -1e9, 0.001};
+        for (int i = 0; i < 60; ++i) {
+            guard.step("發射中亂拖影片的位置：第 " + std::to_string(i + 1) + " 下");
+            const std::uint64_t pick = random.next() % 4;
+            if (pick == 0) app.toggle_video_playback();
+            else app.scrub_video(places[random.next() % places.size()], pick == 1);
+            demo::spin(&app, 0.02 + 0.05 * random.uniform());
+        }
+        c.expect(app.tx_phase == App::TxPhase::transmitting, std::string("亂拖影片的位置之後應該還在發射，卻是「") + phase_name(app.tx_phase) + "」" + (app.notice ? "：" + *app.notice : ""));
+        c.expect(std::isfinite(app.video_position) && app.video_duration > 0, "影片的位置或長度變成不是數字");
+        app.stop_transmit();
+        c.expect(wait_transmit_end(c, rig, 15, "發射中亂拖影片的位置") == once, "發射中亂拖影片的位置：PTT 不是按下一次、放開一次");
+    }
+
+    // 三、發射到一半影片檔不見了（或只剩半個）：播到結尾要從頭再來的時候已經讀不到。之後沒有新的畫面，重送最後一格；
+    // 發射不可以卡住，按停止正常結束
+    {
+        guard.step("發射中影片檔不見了");
+        Rig rig(12);
+        App& app = *rig.app;
+        app.settings.loop_video = true;
+        if (open_file(rig, clip, 30) != std::optional<bool>(true)) return c.expect(false, "測試用的影片開不起來");
+        if (!rig.wait(10, [&] { return app.can_transmit(); })) return c.expect(false, "開了影片之後一直沒有來源畫面");
+        app.start_transmit();
+        c.expect(rig.wait(15, [&] { return app.tx_phase == App::TxPhase::transmitting && app.tx_frame_number >= 1; }), "影片來源沒有開始發射");
+        std::string how = "刪掉";
+        if (!SDL_RemovePath(clip.c_str()) || file_size(clip, nullptr)) {
+            // Windows：正在被 ffmpeg 讀的檔案刪不掉。改成把它截短（也不行的話就只是照常播）
+            std::error_code error;
+            std::filesystem::resize_file(std::filesystem::path(std::u8string(clip.begin(), clip.end())), 4096, error);
+            how = error ? "刪不掉也截不短（照常播）" : "截短成 4 KB";
+        }
+        demo::spin(&app, 4.5);   // 過了影片的結尾（3 秒）
+        c.expect(app.tx_phase == App::TxPhase::transmitting, std::string("影片檔不見之後應該還在發射（重送最後一格），卻是「") + phase_name(app.tx_phase) + "」" + (app.notice ? "：" + *app.notice : ""));
+        const int sent = app.tx_frames_sent;
+        c.expect(rig.wait(10, [&] { return app.tx_frames_sent > sent; }), "影片檔不見之後沒有繼續送畫面");
+        app.toggle_video_playback();   // 這時候再按播放：讀不到，不可以卡住
+        demo::spin(&app, 0.5);
+        app.scrub_video(1.0, false);
+        demo::spin(&app, 0.5);
+        app.stop_transmit();
+        c.expect(wait_transmit_end(c, rig, 15, "發射中影片檔不見了") == once, "發射中影片檔不見了：PTT 不是按下一次、放開一次");
+        c.info("發射中把影片檔" + how + "：繼續送最後一格，按停止正常結束，一共送出 " + std::to_string(app.tx_frames_sent) + " 張");
+        // 檔案不在了，再開一次要馬上說開不了
+        if (!file_size(clip, nullptr)) c.expect(open_file(rig, clip, 30) == std::optional<bool>(false), "影片檔不在了，再開一次要說開不了");
+    }
+
+#if !defined(_WIN32)
+    // 四、不是一般檔案的東西（具名管線、裝置）被當成影片檔：打開它會一直等到另一頭有人寫，讀檔的那條執行緒就回不來，
+    // 之後換檔案、關 app 都跟著卡住。要馬上說開不了
+    {
+        guard.step("把具名管線當成影片檔開（開它會一直等另一頭）");
+        const std::string pipe = folder + "/pipe.mp4";
+        ::unlink(pipe.c_str());   // 上一次留下來的（同一個工作資料夾再跑一次）
+        if (mkfifo(pipe.c_str(), 0600) != 0) return c.expect(false, "做不出測試用的具名管線");
+        Rig rig(12);
+        const std::optional<bool> opened = open_file(rig, pipe, 5);
+        c.expect(opened.has_value(), "把具名管線當成影片檔開：五秒了還沒有結果（讀檔的那條執行緒卡在裡面）");
+        c.expect(opened != std::optional<bool>(true), "具名管線不是影片，卻開成了");
+        if (!opened) {
+            // 還沒修好的時候：放一個寫的人進去再關掉，讓卡在裡面的讀取看到結尾，app 才結束得了
+            for (int i = 0; i < 100 && !rig.wait(0.1, [] { return false; }); ++i) {
+                const int writer = ::open(pipe.c_str(), O_WRONLY | O_NONBLOCK);
+                if (writer >= 0) ::close(writer);
+            }
+        }
+    }
+#endif
+}
+
+/// 收尾回不來的時候（讀檔的那一邊卡在系統裡），行程也要在期限內自己結束；有存檔的工作在做的時候要等它做完才算時間。
+/// 另外啟動一個自己來試（期限到了是整個行程直接結束）。
+void test_exit_stuck(Check& c, const Options& options, const std::string& work) {
+    StallGuard guard(60);
+    const std::string image = work + "/exit-stuck.png";
+    if (!demo::write_picture_png(picture_or_gray("coffee"), image, 2)) return c.expect(false, "測試用的圖片檔做不出來");
+    /// 啟動一個自己、等它結束。回傳它印的字；took：從它印出「開始收尾」到結束隔了多久（看不出來時是負的）
+    const auto run = [&](const std::vector<std::string>& arguments, const std::string& label, double* took) {
+        Process::Options child;
+        child.args = {options.executable, "--exit-stuck-test"};
+        child.args.insert(child.args.end(), arguments.begin(), arguments.end());
+        child.pipe_stdout = true;
+        std::string printed;
+        *took = -1;
+        const std::unique_ptr<Process> process = Process::spawn(child, nullptr);
+        if (!process) {
+            c.expect(false, label + "：另一個自己啟動不了");
+            return printed;
+        }
+        // 一邊讀它印的字一邊記時間：讀到結尾就是它結束了（它的子行程沒有，不會有人還握著管線）
+        double closing = -1;
+        std::string line;
+        char byte = 0;
+        std::thread killer([&process] {
+            if (!process->wait(30)) process->kill(true);   // 三十秒了還沒結束：這就是要抓的毛病
+        });
+        while (read_exact(process->out(), &byte, 1)) {
+            printed += byte;
+            if (byte != '\n') {
+                line += byte;
+                continue;
+            }
+            if (contains(line, "開始收尾")) closing = uptime_seconds();
+            line.clear();
+        }
+        const double ended = uptime_seconds();
+        killer.join();
+        int code = 0;
+        process->exited(&code);
+        if (closing >= 0) *took = ended - closing;
+#if !defined(_WIN32)
+        c.expect(code == 0, label + "：結束碼應該是 0（期限到了直接結束），卻是 " + std::to_string(code));
+#endif
+        return printed;
+    };
+
+    guard.step("讀圖卡住的時候收尾");
+    double took = 0;
+    std::string printed = run({"read", image}, "讀圖卡住的時候收尾", &took);
+    c.expect(contains(printed, "讀圖卡住了"), "測試沒有成立：另一個自己沒有卡在讀圖上（印的是：" + printed + "）");
+    c.expect(contains(printed, "期限到了") && took >= 0.8 && took < 10, "讀圖卡住的時候收尾：行程沒有在期限（1 秒）前後自己結束，隔了 " + number(took, 1) + " 秒（印的是：" + printed + "）");
+    c.info("讀圖卡住不回來的時候收尾：電台先收好、設定先存好，期限（測試裡 1 秒，app 是 6 秒）一到行程自己結束，實際 " + number(took, 1) + " 秒");
+
+    guard.step("有存檔在做的時候收尾");
+    printed = run({"saving"}, "有存檔在做的時候收尾", &took);
+    c.expect(contains(printed, "存檔做完了") && contains(printed, "期限到了") && printed.find("存檔做完了") < printed.find("期限到了"), "有存檔在做的時候收尾：應該等存檔做完才到期限（印的是：" + printed + "）");
+    c.expect(took >= 2.2 && took < 12, "有存檔在做的時候收尾：存檔 1.5 秒、之後期限 1 秒，行程卻隔了 " + number(took, 1) + " 秒結束");
+    c.info("有存檔的工作在做（1.5 秒）的時候收尾：等它做完才開始算期限，實際 " + number(took, 1) + " 秒結束");
+}
+
+/// 音效卡送來的不是聲音：不是數字（NaN）、無限大、大得離譜的值、極小的非正規數、空的、一次一個取樣、一次一大包。
+/// 介面照樣要畫得出來（瀑布圖、音量、訊雜比都是正常的數字），之後正常的訊號進來照樣解得出畫面。
+/// 使用者手上會遇到的極端情況（解錄音檔）：選到的不是聲音（空的、亂數、文字、具名管線、指到裝置的連結），
+/// 以及錄音檔一開就回不來（在沒有回應的磁碟上）。app 不能跟著不動；按停止要當場結束；之後照常發射、照常解碼。
+void test_extreme_recordings(Check& c, const std::string& work) {
+    StallGuard guard(60);
+    const std::string folder = work + "/extreme-recordings";
+    SDL_CreateDirectory(folder.c_str());
+    const std::string mixed = folder + "/mixed";
+    SDL_CreateDirectory(mixed.c_str());
+    const std::vector<bool> once = {true, false};
+
+    // 一段短的錄音：模式 12（每張 1.04 秒）三張，前後各留一點只有雜訊的時間
+    guard.step("做測試用的錄音");
+    std::vector<float> audio = demo::silence(1.3);
+    {
+        const ModeInfo* mode = modes::find(12);
+        CoreTransmitter tx;
+        if (mode == nullptr || !tx.set_mode(12)) return c.expect(false, "做不出測試用的錄音");
+        tx.set_callsign("N0CALL");
+        const Picture pictures[2] = {picture_or_gray("coffee", mode->picture), picture_or_gray("rocket", mode->picture)};
+        for (int i = 0; i < 3; ++i) {
+            const std::optional<EncodedFrame> frame = tx.encode(pictures[i % 2]);
+            if (!frame) return c.expect(false, "做不出測試用的錄音");
+            audio.insert(audio.end(), frame->samples.begin(), frame->samples.end());
+        }
+        const std::vector<float> tail = tx.finish(), trail = demo::silence(1.0);
+        audio.insert(audio.end(), tail.begin(), tail.end());
+        audio.insert(audio.end(), trail.begin(), trail.end());
+    }
+    std::uint32_t seed = 4242;
+    for (float& x : audio) {
+        seed = seed * 1664525u + 1013904223u;
+        x += (static_cast<float>(seed >> 8) / static_cast<float>(1 << 24) - 0.5f) * 0.01f;
+    }
+    std::string noise(300000, '\0');
+    for (char& byte : noise) {
+        seed = seed * 1664525u + 1013904223u;
+        byte = static_cast<char>(seed >> 24);
+    }
+    const std::string good = folder + "/good.wav", stuck = folder + "/1 stuck.wav", after = folder + "/2 after.wav";
+    const auto write_file = [](const std::string& path, const std::string& content) {
+        SDL_IOStream* out = SDL_IOFromFile(path.c_str(), "wb");
+        if (out == nullptr) return false;
+        const bool ok = content.empty() || SDL_WriteIO(out, content.data(), content.size()) == content.size();
+        return SDL_CloseIO(out) && ok;
+    };
+    bool written = write_test_wav(audio, good, 48000, 1, 16) && write_test_wav(audio, stuck, 48000, 1, 16) && write_test_wav(audio, after, 48000, 1, 16) &&
+                   write_test_wav(audio, mixed + "/3 good.wav", 48000, 1, 16) && write_file(mixed + "/1 empty.wav", "") && write_file(mixed + "/2 noise.wav", noise) &&
+                   write_file(mixed + "/4 text.wav", "this is not audio\n");
+    if (!written) return c.expect(false, "寫不出測試用的檔案：" + std::string(SDL_GetError()));
+    std::vector<std::string> bad = {"1 empty.wav", "2 noise.wav", "4 text.wav"};
+    int skipped = 0;
+#if !defined(_WIN32)
+    // 不是一般檔案的東西：具名管線（打開它會一直等另一頭有人寫）、指到裝置的連結。名字像聲音檔也不算錄音檔，不去開它
+    const std::string pipe = mixed + "/0 pipe.wav", link = mixed + "/5 zero.wav";
+    ::unlink(pipe.c_str());   // 上一次留下來的（同一個工作資料夾再跑一次）
+    ::unlink(link.c_str());
+    if (mkfifo(pipe.c_str(), 0600) != 0) return c.expect(false, "做不出測試用的具名管線");
+    skipped = 1;
+    if (symlink("/dev/zero", link.c_str()) == 0) ++skipped;
+#endif
+
+    // 開檔的閘門：在沒有任何 app 開著的時候裝上、拿掉
+    const std::shared_ptr<ReadGate> gate = std::make_shared<ReadGate>();
+    struct HookGuard {
+        explicit HookGuard(std::shared_ptr<ReadGate> gate_) : gate(std::move(gate_)) {
+            RecordingReader::debug_before_open = [held = gate](const std::string& path) {
+                if (path.size() >= 11 && path.compare(path.size() - 11, 11, "1 stuck.wav") == 0) held->pass();
+            };
+        }
+        ~HookGuard() {
+            gate->block(false);
+            RecordingReader::debug_before_open = nullptr;
+        }
+        std::shared_ptr<ReadGate> gate;
+    };
+    const HookGuard hook(gate);
+
+    Rig rig(12);
+    App& app = *rig.app;
+    // 這個 app 結束之前閘門一定要打開：讀檔的那條執行緒還卡著的話，app 收不掉
+    struct Release {
+        std::shared_ptr<ReadGate> gate;
+        ~Release() { gate->block(false); }
+    } release{gate};
+
+    // 一、資料夾裡混著不是聲音的東西：好的那一個照常解出來，其餘的沒有畫面，app 不會停在哪一個上面
+    {
+        guard.step("資料夾裡混著不是聲音的檔案");
+        const double began = uptime_seconds();
+        app.decode_recordings({mixed});
+        const int total = app.recording_decode ? app.recording_decode->total : 0;
+        c.expect(total == static_cast<int>(bad.size()) + 1, "資料夾裡應該有 " + std::to_string(bad.size() + 1) + " 個要解（具名管線、指到裝置的連結不算），實際是 " + std::to_string(total) + " 個");
+        if (rig.wait(120, [&] { return !app.decoding_recording(); })) {
+            int pictures = -1;
+            for (const App::RecordingResult& result : app.recording_decode ? app.recording_decode->results : std::vector<App::RecordingResult>()) {
+                if (result.name == "3 good.wav") pictures = result.pictures;
+                else c.expect(result.pictures == 0, "「" + result.name + "」不是聲音，卻解出了畫面");
+            }
+            c.expect(pictures == 3, "混在裡面的那個好的錄音應該解出 3 張，實際 " + std::to_string(pictures) + " 張");
+            c.info(std::to_string(bad.size()) + " 個不是聲音的檔案（空的、亂數、文字）沒有解出東西" +
+                   (skipped > 0 ? "，具名管線與指到裝置的連結（" + std::to_string(skipped) + " 個）不當成錄音檔" : "") + "，混在裡面的錄音照常解出 " + std::to_string(pictures) +
+                   " 張（一共 " + number(uptime_seconds() - began) + " 秒）");
+        } else {
+            c.expect(false, "資料夾裡混著不是聲音的檔案：兩分鐘還沒解完（停在「" + (app.recording_decode && app.recording_decode->current ? *app.recording_decode->current : std::string("無")) + "」）");
+            app.stop_recording_decode();
+            rig.wait(30, [&] { return !app.decoding_recording(); });
+        }
+        app.dismiss_recording_decode();
+#if !defined(_WIN32)
+        app.notice.reset();
+        app.decode_recordings({pipe});
+        c.expect(!app.recording_decode && app.notice == L("沒有可以解碼的錄音檔（WAV、AIFF、M4A、MP3、FLAC 等聲音檔）"), "只給一條具名管線時應該說明沒有錄音檔，而且不開始解");
+        app.notice.reset();
+#endif
+    }
+
+    // 二、錄音檔一開就回不來：開檔卡在讀檔的那條執行緒上。app 不能跟著卡住；這時候不能發射（還算在解）；
+    //     按停止當場結束，排在後面的不解；之後照常發射
+    {
+        guard.step("錄音檔開檔卡住");
+        gate->block(true);
+        app.decode_recordings({stuck, after});
+        c.expect(rig.wait(10, [&] { return gate->stuck() == 1; }), "測試沒有成立：開檔沒有停在閘門前");
+        // 開檔卡著的這一秒，主迴圈照常在轉（真的跟著卡住的話這裡回不來，由上面的 StallGuard 抓到）
+        const double began = uptime_seconds();
+        rig.wait(1.0, [] { return false; });
+        c.expect(uptime_seconds() - began < 10, "錄音檔開不回來：主執行緒卡了 " + number(uptime_seconds() - began) + " 秒");
+        c.expect(app.decoding_recording() && app.recording_decode->current == std::optional<std::string>("1 stuck.wav"), "錄音檔開不回來：應該還停在開那個檔案");
+        app.notice.reset();
+        app.start_transmit();
+        c.expect(app.tx_phase == App::TxPhase::idle && app.notice == L("正在解碼錄音檔，解完或按停止之後才能發射"), "錄音檔還在開的時候按下發射，應該說明不能發射");
+        app.stop_recording_decode();
+        c.expect(!app.decoding_recording(), "錄音檔開不回來：按了停止沒有當場結束");
+        c.expect(app.recording_decode && app.recording_decode->results.empty() && app.recording_decode->stopped == L("按了停止"),
+                 "錄音檔開不回來時按停止：不應該有結果，而且要說明是按了停止");
+        rig.wait(5, [&] { return !app.decoding_recording(); });
+        app.dismiss_recording_decode();
+        app.notice.reset();
+
+        // 開檔還卡著：照常發射
+        guard.step("開檔還卡著的時候發射");
+        const std::vector<std::string> images = make_test_images(folder + "/images", 2);
+        if (images.empty()) return c.expect(false, "測試用的圖片檔做不出來");
+        rig.ptt->take();
+        app.settings.loop_images = true;
+        app.set_source_kind(SourceKind::images);
+        app.open_images({folder + "/images"}, false);
+        if (rig.wait(10, [&app] { return app.can_transmit() && app.source_preview != nullptr; })) {
+            app.start_transmit();
+            c.expect(rig.wait(15, [&app] { return app.tx_phase == App::TxPhase::transmitting && app.tx_frames_sent >= 1; }),
+                     std::string("開檔還卡著的時候發射不了（停在「") + phase_name(app.tx_phase) + "」" + (app.notice ? "：" + *app.notice : "") + "）");
+            app.stop_transmit();
+            c.expect(wait_transmit_end(c, rig, 15, "開檔還卡著的時候發射") == once, "開檔還卡著的時候發射：PTT 不是按下一次、放開一次");
+        } else {
+            c.expect(false, "選了圖片之後一直沒有來源畫面");
+        }
+        c.expect(gate->stuck() == 1, "測試沒有成立：發射完的時候開檔應該還卡著");
+
+        // 卡住的那一次這時候才回來：不算數。之後別的錄音檔照常解
+        guard.step("卡住的開檔回來之後");
+        const std::size_t before = app.history.size();
+        gate->block(false);
+        rig.wait(1.0, [] { return false; });
+        c.expect(!app.decoding_recording() && !app.recording_decode && app.history.size() == before, "卡住的那一次後來才回來，卻又解了起來");
+        app.decode_recordings({good});
+        const bool finished = rig.wait(60, [&] { return !app.decoding_recording(); });
+        const int pictures = app.recording_decode && !app.recording_decode->results.empty() ? app.recording_decode->results.front().pictures : -1;
+        c.expect(finished && pictures == 3, "之後別的錄音檔應該照常解出 3 張（實際 " + std::to_string(pictures) + " 張" + (finished ? "" : "，60 秒還沒解完") + "）");
+        if (!finished) {
+            app.stop_recording_decode();
+            rig.wait(30, [&] { return !app.decoding_recording(); });
+        }
+        app.dismiss_recording_decode();
+        c.info("錄音檔開檔卡住：app 沒有跟著卡住，按停止當場結束，開檔還卡著的時候照常發射（送出 " + std::to_string(app.tx_frames_sent) +
+               " 張），卡住的那一次後來才回來也不算數，之後別的錄音檔照常解出 " + std::to_string(pictures) + " 張");
+    }
+}
+
+void test_extreme_input(Check& c) {
+    StallGuard guard(90);
+    const ModeInfo* mode = modes::find(12);
+    if (mode == nullptr) return c.expect(false, "app 裡沒有模式 12");
+    Settings settings = Settings::load("");
+    settings.callsign = "BX4ACP";
+    App app(std::move(settings), true);
+    OffscreenUI screen(app, 1280, 840, 1.0f);
+    if (!screen.ok()) return c.expect(false, "離屏繪圖起不來：" + screen.error());
+    app.debug_begin_receiving();
+    demo::Random random(11);
+    const std::size_t chunk = kSampleRate / 50;
+    const auto noise = [&random](double seconds, double level) {
+        std::vector<float> out(static_cast<std::size_t>(seconds * kSampleRate));
+        for (float& x : out) x = static_cast<float>(random.gauss() * level);
+        return out;
+    };
+    /// 照接收機消化的速度交進去，一邊畫介面
+    const auto feed = [&](const std::vector<float>& audio, std::size_t block) {
+        for (std::size_t at = 0; at < audio.size(); at += block) {
+            demo::wait_until(&app, 20, [&] { return app.debug_receive_backlog() < 0.2; });
+            app.debug_feed_input(std::vector<float>(audio.begin() + static_cast<std::ptrdiff_t>(at), audio.begin() + static_cast<std::ptrdiff_t>(std::min(audio.size(), at + block))));
+            if (at / block % 25 == 0) screen.frames(1);
+        }
+    };
+    const auto shown_ok = [&](const std::string& label) {
+        screen.frames(2);
+        c.expect(std::isfinite(app.input_level_db), label + "：顯示的輸入音量不是數字");
+        c.expect(!app.snr_db || std::isfinite(*app.snr_db), label + "：顯示的訊雜比不是數字");
+        c.expect(!app.offset_hz || std::isfinite(*app.offset_hz), label + "：顯示的頻率偏移不是數字");
+        c.expect(screen.distinct_colors() > 8, label + "：介面畫不出來");
+    };
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    const std::size_t fifth = kSampleRate / 5;
+    std::vector<std::pair<std::string, std::vector<float>>> kinds;
+    kinds.emplace_back("不是數字（NaN）", std::vector<float>(fifth, nan));
+    kinds.emplace_back("正無限大", std::vector<float>(fifth, inf));
+    kinds.emplace_back("負無限大", std::vector<float>(fifth, -inf));
+    {
+        std::vector<float> huge(fifth);
+        for (std::size_t i = 0; i < huge.size(); ++i) huge[i] = (i & 1) ? 3.0e38f : -3.0e38f;
+        kinds.emplace_back("正負 3e38 交替", huge);
+    }
+    kinds.emplace_back("極小的非正規數", std::vector<float>(fifth, 1e-42f));
+    {
+        std::vector<float> mixed(fifth);
+        const float values[] = {nan, inf, -inf, 0.0f, 1.0f, -1.0f, 1e30f, -1e-40f};
+        for (float& x : mixed) x = values[random.next() % 8];
+        kinds.emplace_back("各種壞值混在一起", mixed);
+    }
+    feed(noise(0.5, 0.003), chunk);
+    for (const auto& kind : kinds) {
+        guard.step("輸入是亂值：" + kind.first);
+        feed(kind.second, chunk);
+        feed(noise(0.2, 0.003), chunk);
+        shown_ok(kind.first);
+    }
+    // 大小很極端的一包一包：空的、一次一個取樣、一次十秒
+    guard.step("輸入的一包大小很極端");
+    for (int i = 0; i < 200; ++i) app.debug_feed_input({});
+    const std::vector<float> dribble = noise(0.05, 0.003);
+    feed(dribble, 1);
+    app.debug_feed_input(noise(10.0, 0.003));
+    c.expect(demo::wait_until(&app, 60, [&] { return app.debug_receive_backlog() == 0; }), "一次交進十秒的音訊之後，接收機一直沒有消化完");
+    shown_ok("一包大小很極端");
+
+    // 之後正常的訊號：三張畫面都要解得出來（亂值過去兩秒之後才來）
+    guard.step("亂值之後收正常的訊號");
+    const int before = static_cast<int>(app.history.size());
+    CoreTransmitter tx;
+    tx.set_mode(mode->id);
+    tx.set_callsign("BX4ACP");
+    std::vector<float> signal = noise(2.0, 0.003);
+    const Picture pictures[] = {picture_or_gray("coffee"), picture_or_gray("rocket"), picture_or_gray("cat")};
+    for (const Picture& picture : pictures) {
+        if (const std::optional<EncodedFrame> frame = tx.encode(picture)) {
+            for (const float x : frame->samples) signal.push_back(x * 0.3f + static_cast<float>(random.gauss() * 0.003));
+        }
+    }
+    const std::vector<float> tail = tx.finish(), pad = noise(1.0, 0.003);
+    signal.insert(signal.end(), tail.begin(), tail.end());
+    signal.insert(signal.end(), pad.begin(), pad.end());
+    feed(signal, chunk);
+    demo::spin(&app, 0.12);
+    app.debug_feed_input(demo::silence(0.02));
+    demo::wait_until(&app, 20, [&] { return app.debug_receive_backlog() == 0 && static_cast<int>(app.history.size()) - before >= 3; });
+    const int decoded = static_cast<int>(app.history.size()) - before;
+    c.expect(decoded == 3, "亂值之後正常的三張畫面只解出 " + std::to_string(decoded) + " 張");
+    shown_ok("亂值之後收正常的訊號");
+    c.info("輸入是 NaN、無限大、±3e38、非正規數、空的、一次一個取樣、一次十秒：介面照常，之後的三張畫面解出 " + std::to_string(decoded) + " 張");
+    app.debug_stop_receiving();
+}
+
+/// 亂按：照固定的亂數種子，把 app 上能做的事（發射、停止、立刻停止、換模式、換來源、開各種檔案、拖影片、
+/// 解錄音檔、定時發射、測 PTT、改設定，還有在介面上亂點亂打字）隨機地一件接一件做，中間隔的時間也是亂的。
+/// 每做一件就檢查：PTT 的紀錄一定是按下、放開交替；待機超過兩秒 PTT 不可以還按著；圖片序列的位置在範圍裡。
+/// 最後用三種方式之一收場（按停止、立刻停止、發射到一半直接關 app），PTT 都要放開。
+/// NBTV_MONKEY_SECONDS：一共按多久（預設 24 秒）；NBTV_MONKEY_SEED：亂數種子（預設固定，失敗時會印出來）。
+void test_monkey(Check& c, const std::string& work) {
+    StallGuard guard(180);
+    const char* seconds_text = std::getenv("NBTV_MONKEY_SECONDS");
+    const char* seed_text = std::getenv("NBTV_MONKEY_SEED");
+    const double budget = seconds_text != nullptr && std::atof(seconds_text) > 0 ? std::atof(seconds_text) : 24.0;
+    const std::uint64_t base_seed = seed_text != nullptr ? std::strtoull(seed_text, nullptr, 10) : 20261204;
+    const std::string folder = work + "/monkey";
+    SDL_CreateDirectory(folder.c_str());
+
+    // 給它亂開的東西：好的圖片、影片、錄音，還有各種壞的
+    const std::vector<std::string> images = make_test_images(folder + "/images", 6);
+    if (images.empty()) return c.expect(false, "測試用的圖片檔做不出來");
+    demo::Random bytes(3);
+    const auto write_bytes = [&](const std::string& path, std::size_t size) {
+        std::string data(size, '\0');
+        for (char& byte : data) byte = static_cast<char>(bytes.next() & 0xFF);
+        write_text(path, data);
+        return path;
+    };
+    SDL_CreateDirectory((folder + "/bad").c_str());
+    SDL_CreateDirectory((folder + "/empty-folder").c_str());
+    std::vector<std::string> paths = images;
+    paths.push_back(folder + "/images");
+    paths.push_back(folder + "/empty-folder");
+    paths.push_back(folder + "/bad");
+    paths.push_back(write_bytes(folder + "/bad/noise.png", 4096));
+    paths.push_back(write_bytes(folder + "/bad/noise.jpg", 20000));
+    paths.push_back(write_bytes(folder + "/bad/noise.mp4", 50000));
+    paths.push_back(write_bytes(folder + "/bad/noise.wav", 30000));
+    paths.push_back(write_bytes(folder + "/bad/empty.png", 0));
+    paths.push_back(write_bytes(folder + "/bad/empty.wav", 0));
+    paths.push_back(folder + "/不存在.png");
+    paths.push_back("");
+    const bool has_ffmpeg = FileSource::ffmpeg_available();
+    const std::string clip = folder + "/clip.mp4";
+    if (has_ffmpeg && demo::make_video(clip, picture_or_gray("rocket"), 3, 5, 320, 240)) paths.push_back(clip);
+    {
+        // 一段錄音：一張模式 12 的畫面
+        CoreTransmitter tx;
+        tx.set_mode(12);
+        tx.set_callsign("BX4ACP");
+        std::vector<float> audio = demo::silence(0.3);
+        if (const std::optional<EncodedFrame> frame = tx.encode(picture_or_gray("cat"))) audio.insert(audio.end(), frame->samples.begin(), frame->samples.end());
+        const std::vector<float> tail = tx.finish(), pad = demo::silence(0.5);
+        audio.insert(audio.end(), tail.begin(), tail.end());
+        audio.insert(audio.end(), pad.begin(), pad.end());
+        for (float& x : audio) x *= 0.3f;
+        if (write_test_wav(audio, folder + "/recording.wav", 48000, 1, 16)) paths.push_back(folder + "/recording.wav");
+    }
+    std::vector<int> mode_ids;
+    for (const ModeInfo& mode : modes::all()) mode_ids.push_back(mode.id);
+    if (mode_ids.empty()) return c.expect(false, "app 裡一個模式都沒有");
+    const bool camera_ready = SDL_WasInit(SDL_INIT_CAMERA) != 0;   // 自我測試不開鏡頭的子系統：是開著的話就不去碰鏡頭
+
+    const int rounds = std::max(4, static_cast<int>(budget / 6));
+    const double round_seconds = budget / rounds;
+    int operations = 0, transmissions = 0, clicks = 0;
+    const double normal_dead_air = App::dead_air_seconds;
+    for (int round = 0; round < rounds && c.failures().empty(); ++round) {
+        const std::uint64_t seed = base_seed + static_cast<std::uint64_t>(round) * 7919;
+        demo::Random random(seed);
+        const auto pick = [&random](std::size_t count) { return static_cast<std::size_t>(random.next() % count); };
+        const auto chance = [&random](double p) { return random.uniform() < p; };
+        const bool with_screen = round % 2 == 1;
+        const std::string label = "第 " + std::to_string(round + 1) + " 輪（種子 " + std::to_string(seed) + (with_screen ? "，有介面" : "") + "）";
+        guard.step(label + "：準備");
+        std::vector<std::string> recent;   // 最近做的幾件事，出問題時印出來
+        const auto remember = [&](const std::string& what) {
+            recent.push_back(what);
+            if (recent.size() > 14) recent.erase(recent.begin());
+            guard.step(label + "：" + what);
+        };
+        const auto trail = [&recent] {
+            std::string text;
+            for (const std::string& item : recent) text += (text.empty() ? "" : " → ") + item;
+            return text;
+        };
+        // 大部分用送得快的模式（才有機會一輪裡發射很多次），偶爾用別的
+        const int mode_id = chance(0.7) ? (chance(0.5) ? 12 : 14) : mode_ids[pick(mode_ids.size())];
+        double fake_now = 1796000000.0 + static_cast<double>(pick(100000));
+        const double clock_base = uptime_seconds();
+        Rig rig(modes::find(mode_id) != nullptr ? mode_id : mode_ids.front());
+        App& app = *rig.app;
+        app.clock = [&fake_now, clock_base] { return fake_now + (uptime_seconds() - clock_base); };
+        app.settings.ptt_mode = PTTMode::rigctld;   // 「測試 PTT」才按得下去；實際用的是只做紀錄的那一個
+        rig.set_still(picture_or_gray("coffee"));
+        std::unique_ptr<OffscreenUI> screen;
+        if (with_screen) {
+            const int sizes[][2] = {{1280, 840}, {1040, 700}, {1920, 1200}, {640, 480}};
+            const std::size_t size = pick(4);
+            screen = std::make_unique<OffscreenUI>(app, sizes[size][0], sizes[size][1], size == 3 ? 2.0f : 1.0f);
+            if (!screen->ok()) screen.reset();
+        }
+        const auto any_path = [&] { return paths[pick(paths.size())]; };
+        const auto some_paths = [&] {
+            std::vector<std::string> chosen;
+            const std::size_t count = pick(4);
+            for (std::size_t i = 0; i < count; ++i) chosen.push_back(any_path());
+            return chosen;
+        };
+        const auto name_of = [](const std::string& path) { return path.empty() ? std::string("空的路徑") : file_part(path); };
+        double idle_since = uptime_seconds();
+        const auto check = [&] {
+            const std::string problem = ptt_problem(rig.ptt->keys(), false);
+            if (!problem.empty()) c.expect(false, label + "：" + problem + "。最近做的：" + trail());
+            const double now = uptime_seconds();
+            if (app.tx_phase != App::TxPhase::idle || app.ptt_testing) idle_since = now;
+            else if (now - idle_since > 2.0 && rig.ptt->keys().size() % 2 != 0) c.expect(false, label + "：待機超過兩秒，PTT 還按著。最近做的：" + trail());
+            if (!app.image_files.empty() && (app.image_index < 0 || app.image_index >= static_cast<int>(app.image_files.size())))
+                c.expect(false, label + "：圖片序列的位置 " + std::to_string(app.image_index) + " 超出範圍（共 " + std::to_string(app.image_files.size()) + " 張）。最近做的：" + trail());
+            if (!std::isfinite(app.tx_frame_progress) || !std::isfinite(app.tx_elapsed) || !std::isfinite(app.video_position))
+                c.expect(false, label + "：顯示的進度不是數字。最近做的：" + trail());
+        };
+        const auto rest = [&](double seconds) {
+            const double deadline = uptime_seconds() + seconds;
+            do {
+                if (screen) screen->frames(1);
+                else demo::spin(&app, 0.004);
+                check();
+            } while (uptime_seconds() < deadline && c.failures().empty());
+        };
+
+        const double deadline = uptime_seconds() + round_seconds;
+        while (uptime_seconds() < deadline && c.failures().empty()) {
+            ++operations;
+            const std::size_t what = pick(100);
+            if (what < 16) {
+                remember("按發射鈕");
+                if (app.tx_phase == App::TxPhase::idle) ++transmissions;
+                app.toggle_transmit();
+            } else if (what < 20) {
+                remember("開始發射");
+                if (app.tx_phase == App::TxPhase::idle) ++transmissions;
+                app.start_transmit(chance(0.3));
+            } else if (what < 24) {
+                remember("停止");
+                app.stop_transmit();
+            } else if (what < 27) {
+                remember("立刻停止");
+                app.abort_transmit();
+            } else if (what < 32) {
+                const int id = chance(0.2) ? static_cast<int>(pick(40)) - 5 : mode_ids[pick(mode_ids.size())];
+                remember("選模式 " + std::to_string(id));
+                app.choose_mode(id);
+            } else if (what < 36) {
+                remember("換縮放方式或畫布");
+                if (chance(0.5)) app.settings.scale_mode = app.settings.scale_mode == ScaleMode::fill ? ScaleMode::fit : ScaleMode::fill;
+                else {
+                    app.settings.canvas_text = chance(0.3) ? std::string(pick(400), 'W') : chance(0.5) ? "BX4ACP 測試 テスト ñ" : "";
+                    app.set_canvas_enabled(chance(0.6));
+                }
+            } else if (what < 42) {
+                const std::size_t kind = pick(camera_ready ? 2 : 3);
+                remember(kind == 0 ? "來源換成影片檔" : kind == 1 ? "來源換成圖片序列" : "來源換成鏡頭");
+                app.set_source_kind(kind == 0 ? SourceKind::video : kind == 1 ? SourceKind::images : SourceKind::camera);
+            } else if (what < 48) {
+                const std::string path = any_path();
+                remember("開影片檔「" + name_of(path) + "」");
+                app.open_video(path, false);
+            } else if (what < 53) {
+                remember("影片播放／暫停或拖位置");
+                if (chance(0.4)) app.toggle_video_playback();
+                else app.scrub_video(chance(0.2) ? (chance(0.5) ? -50.0 : 1e7) : random.uniform() * 3.2, chance(0.5));
+            } else if (what < 59) {
+                const std::vector<std::string> chosen = chance(0.5) ? std::vector<std::string>{folder + "/images"} : some_paths();
+                remember("選圖片序列（" + std::to_string(chosen.size()) + " 項）");
+                app.open_images(chosen, false);
+            } else if (what < 64) {
+                remember("圖片序列換位置或循環");
+                if (chance(0.3)) app.settings.loop_images = !app.settings.loop_images;
+                else if (chance(0.2)) app.settings.loop_video = !app.settings.loop_video;
+                else app.select_image(static_cast<int>(pick(12)) - 3);
+            } else if (what < 68) {
+                const std::vector<std::string> chosen = some_paths();
+                remember("拖進 " + std::to_string(chosen.size()) + " 個檔案");
+                app.open_dropped(chosen);
+            } else if (what < 72) {
+                const std::vector<std::string> chosen = chance(0.5) ? std::vector<std::string>{folder + "/recording.wav"} : some_paths();
+                remember("解錄音檔（" + std::to_string(chosen.size()) + " 項）");
+                app.decode_recordings(chosen);
+            } else if (what < 75) {
+                remember("停止解錄音檔或收掉結果");
+                if (chance(0.5)) app.stop_recording_decode();
+                else app.dismiss_recording_decode();
+            } else if (what < 79) {
+                remember("定時發射的開關或間隔");
+                if (chance(0.6)) app.set_schedule_armed(!app.schedule_armed);
+                else {
+                    app.settings.schedule_interval_minutes = schedule::intervals()[pick(schedule::intervals().size())];
+                    app.schedule_interval_changed();
+                }
+            } else if (what < 83) {
+                // 時鐘跳動：往後跳到下一次定時發射前後、往回調、跳很遠（電腦睡了一覺）
+                const std::size_t jump = pick(4);
+                remember(jump == 0 ? "時鐘跳到定時發射的時刻" : jump == 1 ? "時鐘往回調" : jump == 2 ? "時鐘跳很遠" : "時鐘往前一點");
+                if (jump == 0 && app.schedule_next_fire) fake_now += *app.schedule_next_fire - app.clock() - 0.05;
+                else if (jump == 1) fake_now -= 3600.0 * static_cast<double>(1 + pick(30));
+                else if (jump == 2) fake_now += 86400.0 * static_cast<double>(1 + pick(400));
+                else fake_now += static_cast<double>(pick(120));
+            } else if (what < 86) {
+                remember("測試 PTT 或取消");
+                if (chance(0.6)) app.test_ptt();
+                else app.cancel_ptt_test();
+            } else if (what < 89) {
+                remember("裝置清單重新整理");
+                if (chance(0.5)) app.refresh_devices();
+                else app.devices_changed();
+            } else if (what < 93) {
+                remember("語音的開關、版面或來源");
+                const std::size_t kind = pick(4);
+                if (kind == 0) app.settings.voice_enabled = !app.settings.voice_enabled;
+                else if (kind == 1) app.settings.voice_layout = voice::kLayouts[pick(voice::kLayouts.size())];
+                else if (kind == 2) app.settings.voice_source = app.settings.voice_source == VoiceSource::video ? VoiceSource::microphone : VoiceSource::video;
+                else app.debug_speak(speech_like(0.2));
+            } else if (what < 97) {
+                remember("接收：交一段音訊進去");
+                if (chance(0.15)) app.debug_begin_receiving();
+                else if (chance(0.1)) app.debug_stop_receiving();
+                std::vector<float> audio(pick(4800));
+                const float bad[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 1e30f, 0.0f};
+                const bool garbage = chance(0.3);
+                for (float& x : audio) x = garbage ? bad[random.next() % 4] : static_cast<float>(random.gauss() * 0.05);
+                app.debug_feed_input(std::move(audio));
+            } else {
+                remember("選一張收到的畫面、存影片的選取");
+                if (!app.history.empty()) app.select(app.history[pick(app.history.size())]);
+                app.selecting_video_frames = chance(0.5);
+            }
+            // 介面上亂點、亂打字
+            if (screen && chance(0.5)) {
+                const std::size_t kind = pick(10);
+                ++clicks;
+                if (kind < 5) {
+                    const std::vector<std::string> ids = screen->ui().hit_ids();
+                    if (!ids.empty()) {
+                        const std::string id = ids[pick(ids.size())];
+                        remember("點「" + id + "」");
+                        if (id.find("transmit") != std::string::npos && app.tx_phase == App::TxPhase::idle) ++transmissions;
+                        screen->click(id);
+                    }
+                } else if (kind < 7) {
+                    const float x = static_cast<float>(random.uniform() * 2000.0 - 40.0), y = static_cast<float>(random.uniform() * 1300.0 - 40.0);
+                    remember("點畫面上的 (" + std::to_string(static_cast<int>(x)) + ", " + std::to_string(static_cast<int>(y)) + ")");
+                    screen->click(x, y);
+                } else if (kind == 7) {
+                    remember("打字");
+                    screen->type_text(chance(0.5) ? "BX4ACP/P 7.171" : chance(0.5) ? "測試テスト ñ 🙂" : std::string(300, '9'));
+                } else if (kind == 8) {
+                    remember("按 Esc");
+                    screen->press_escape();
+                } else {
+                    remember("捲動");
+                    screen->scroll(static_cast<float>(random.uniform() * 20.0 - 10.0));
+                }
+            }
+            check();
+            // 兩件事之間隔多久：多半很短（連按），有時候長一點（讓畫面真的送出去）
+            rest(chance(0.85) ? random.uniform() * 0.06 : chance(0.75) ? 0.2 + random.uniform() * 0.5 : 1.0 + random.uniform() * 1.2);
+        }
+
+        // 收場。一張要送很久的模式（HQ）不等它送完：改成立刻停止
+        const ModeInfo* sending = modes::find(app.tx_mode_id);
+        const double picture_seconds = sending != nullptr ? sending->picture_seconds(app.settings.hq_groups) : 10.0;
+        std::size_t ending = pick(3);
+        if (ending == 0 && picture_seconds > 5) ending = 1;
+        if (ending == 2) {
+            remember("直接關 app（" + std::string(phase_name(app.tx_phase)) + "）");
+            app.shutdown();
+            c.expect(ptt_problem(rig.ptt->keys()).empty(), label + "：關 app 回來的時候 PTT 的紀錄不對——" + ptt_problem(rig.ptt->keys()) + "。最近做的：" + trail());
+        } else {
+            remember(ending == 0 ? "收場：按停止" : "收場：立刻停止");
+            app.set_schedule_armed(false);
+            app.cancel_ptt_test();
+            if (ending == 0) {
+                app.stop_transmit();
+                const double longest = 2 * picture_seconds + App::dead_air_seconds + 12;
+                if (!rig.wait(longest, [&] { return app.tx_phase == App::TxPhase::idle; })) {
+                    c.expect(false, label + "：按了停止，" + number(longest, 0) + " 秒了還沒有結束（停在「" + phase_name(app.tx_phase) + "」）。最近做的：" + trail());
+                    app.abort_transmit();
+                }
+            } else {
+                app.abort_transmit();
+                app.stop_transmit();   // 還在準備中的話：取消
+            }
+            rig.wait(5, [&] { return app.tx_phase == App::TxPhase::idle && !app.ptt_testing && rig.ptt->keys().size() % 2 == 0; });
+            c.expect(app.tx_phase == App::TxPhase::idle, label + "：收場之後不是待機，是「" + phase_name(app.tx_phase) + "」。最近做的：" + trail());
+            c.expect(ptt_problem(rig.ptt->keys()).empty(), label + "：收場之後 PTT 的紀錄不對——" + ptt_problem(rig.ptt->keys()) + "。最近做的：" + trail());
+        }
+        guard.step(label + "：關掉這一輪的 app");
+        screen.reset();
+    }
+    App::dead_air_seconds = normal_dead_air;
+    i18n::use("zh-Hant");   // 亂點的時候可能換過介面的語言
+    c.info("亂按 " + number(budget, 0) + " 秒、" + std::to_string(rounds) + " 輪（種子從 " + std::to_string(base_seed) + " 起）：做了 " + std::to_string(operations) + " 件事、在介面上點了 " + std::to_string(clicks) +
+           " 下、開始發射 " + std::to_string(transmissions) + " 次，PTT 每次都有放開");
 }
 
 }  // namespace
@@ -4926,7 +6148,7 @@ int run(const Options& options) {
         {"cat-pulse", "設定裡測試 CAT PTT", test_cat_pulse},
         {"hamlib-parse", "Hamlib 的型號清單與參數", test_hamlib_parse},
         {"process", "啟動別的程式、看門的程序", [&options](Check& c) { test_process(c, options); }},
-        {"hamlib-ptt", "用 Hamlib 的假電台按 PTT", test_hamlib_ptt},
+        {"hamlib-ptt", "用 Hamlib 的假電台按 PTT", [&options](Check& c) { test_hamlib_ptt(c, options); }},
         {"serial", "序列埠", test_serial},
         {"transmit", "發射的流程", test_transmit},
         {"transmit-canvas", "畫布的字跟著畫面送出去", test_transmit_canvas},
@@ -4955,6 +6177,12 @@ int run(const Options& options) {
         {"ui-recording", "介面：解碼錄音檔的按鈕與進度那一條", test_ui_recording},
         {"rx-threads", "接收：解畫面不擋瀑布圖、來不及時略過不堆積、停止不必等", test_receive_threads},
         {"sdl-audio", "SDL 的音訊裝置（假的驅動）", test_sdl_audio},
+        {"extreme-images", "極端：發射中圖片檔不見了、讀圖卡住不回來", [&work](Check& c) { test_extreme_images(c, work); }},
+        {"extreme-video", "極端：不是影片的東西當影片開、發射中亂拖影片、影片檔不見了", [&work](Check& c) { test_extreme_video(c, work); }},
+        {"extreme-recordings", "極端：不是聲音的東西當錄音檔、錄音檔開檔卡住不回來", [&work](Check& c) { test_extreme_recordings(c, work); }},
+        {"extreme-input", "極端：音訊輸入送來不是數字、無限大、大小很極端的一包一包", test_extreme_input},
+        {"exit-stuck", "極端：收尾回不來的時候，行程在期限內自己結束", [&options, &work](Check& c) { test_exit_stuck(c, options, work); }},
+        {"monkey", "極端：照亂數把能做的事亂按一通，PTT 每次都要放開", [&work](Check& c) { test_monkey(c, work); }},
     };
 
     int passed = 0, failed = 0, skipped = 0;

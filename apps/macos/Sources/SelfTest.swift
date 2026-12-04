@@ -267,9 +267,13 @@ enum SelfTest {
         run("schedule") { testScheduleTimes() }
         run("schedule-transmit") { testScheduledTransmit(rocket) }
         run("safety") { testTransmitSafety(rocket) }
+        run("extreme-images") { testExtremeImages([coffee, rocket, Demo.testImage("cat") ?? coffee, colorBars()]) }
+        run("extreme-video") { testExtremeVideo(rocket) }
+        run("extreme-recordings") { testExtremeRecordings(coffee, rocket) }
         run("cat-pulse") { testCATPulse() }
         run("voice") { testVoice(rocket) }
         run("split-preferences") { testSplitPreferences() }
+        run("stored-level") { testStoredLevel() }
         for modeID in 8...14 {
             run("voice-hf-split\(modeID)") { testVoice(rocket, modeID: modeID, split: true, simulateHF: arguments.contains("--hf-channel")) }
         }
@@ -3621,6 +3625,8 @@ enum SelfTest {
         if model.txPhase != .idle || model.notice != L("正在解碼錄音檔，解完或按停止之後才能發射") {
             problems.append("解錄音檔的時候按下發射，應該說明不能發射（實際：\(model.notice ?? "沒有說明")）")
         }
+        // 等第一個真的開始讀了再按停止（開檔在背景做；還在開檔時按停止是當場結束，見 extreme-recordings）
+        if !Demo.wait(timeout: 30, until: { (model.recordingDecode?.progress ?? 0) > 0 }) { problems.append("第一個錄音檔一直沒有開始讀") }
         model.stopRecordingDecode()
         if !Demo.wait(timeout: 60, until: { !model.decodingRecording }) { problems.append("按了停止之後一直沒有停下來") }
         if let decode = model.recordingDecode {
@@ -3767,6 +3773,26 @@ enum SelfTest {
         if results.count != urls.count { problems.append("給了 \(urls.count) 個錄音檔，結果只有 \(results.count) 個") }
         let summary = String(format: "%d 個錄音檔、共 %.0f 分鐘，經過 app 解出 %d 張（%.0f 秒解完）；每個檔案「經過 app／直接解」：", urls.count, audio / 60, total, appSeconds)
         report(name, problems.isEmpty, problems.isEmpty ? summary + details.joined(separator: "，") : problems.joined(separator: "；"))
+    }
+
+    /// 存著的輸出音量被別的程式或 defaults 指令改成範圍外的值、不是數字的值：讀進來要夾回 −40 到 0 dB，不是數字的用預設的 −6。
+    /// 照單全收的話，正的值會讓送進電台的訊號削波，nan 會讓每一個取樣都是 nan。
+    private static func testStoredLevel() {
+        let name = "設定：存著的輸出音量不在範圍裡、不是數字"
+        let suite = "nbtv-selftest-level-\(UUID().uuidString)"
+        guard let store = UserDefaults(suiteName: suite) else { return report(name, false, "無法建立測試設定") }
+        defer { store.removePersistentDomain(forName: suite) }
+        var problems: [String] = []
+        let cases: [(Any, Double)] = [(Double.nan, -6), (Double.infinity, -6), (-Double.infinity, -6), (1.0e300, 0), (-1.0e300, -40),
+                                      (12.0, 0), (-90.0, -40), (-12.5, -12.5), (0.0, 0), (-40.0, -40), ("很大聲", -6)]
+        for (stored, expected) in cases {
+            store.set(stored, forKey: "outputLevelDb")
+            let level = AppSettings(store: store).outputLevelDb
+            if level != expected { problems.append("存著 \(stored)，讀進來是 \(level)，應該是 \(expected)") }
+        }
+        store.removeObject(forKey: "outputLevelDb")
+        if AppSettings(store: store).outputLevelDb != -6 { problems.append("沒有存的時候不是 −6") }
+        report(name, problems.isEmpty, problems.isEmpty ? "\(cases.count) 種值：範圍外的夾回 −40 到 0 dB，不是數字的用 −6" : problems.joined(separator: "；"))
     }
 
     private static func testSplitPreferences() {
@@ -4609,6 +4635,682 @@ enum SelfTest {
         report(name, problems.isEmpty, problems.isEmpty ? details.joined(separator: "；") : problems.joined(separator: "；"))
     }
 
+    // MARK: 極端情況
+
+    /// 讀圖的閘門：關著的時候，去讀圖的那一條佇列就停在這裡不回來
+    /// （模擬檔案在斷了線的網路磁碟、還沒下載回來的雲端資料夾上，讀檔卡在系統裡）。
+    private final class ReadGate {
+        private let condition = NSCondition()
+        private var closed = false
+        private var waiting = 0
+        func close() {
+            condition.lock()
+            closed = true
+            condition.unlock()
+        }
+        func open() {
+            condition.lock()
+            closed = false
+            condition.broadcast()
+            condition.unlock()
+        }
+        /// 有人卡在閘門前面了嗎
+        var stuck: Bool {
+            condition.lock()
+            defer { condition.unlock() }
+            return waiting > 0
+        }
+        func pass() {
+            condition.lock()
+            waiting += 1
+            while closed { condition.wait() }
+            waiting -= 1
+            condition.unlock()
+        }
+    }
+
+    /// 使用者手上會遇到的極端情況（解錄音檔）：選到的不是聲音檔（空的、亂數、具名管線、指到裝置的連結、斷掉的連結），
+    /// 以及錄音檔一碰就回不來（在沒有回應的磁碟上）。app 不能跟著不動；按停止要當場結束；之後照常解碼、照常發射。
+    private static func testExtremeRecordings(_ coffee: Data, _ rocket: Data) {
+        let name = "極端情況：不是聲音的檔案當錄音檔、錄音檔讀不回來"
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent("nbtv-selftest-extreme-recordings-\(getpid())", isDirectory: true)
+        try? manager.removeItem(at: root)
+        let folder = root.appendingPathComponent("mixed", isDirectory: true)
+        try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+
+        // 一段短的錄音：模式 12（每張 1.04 秒）三張，前後各留一點只有雜訊的時間
+        guard let mode = Modes.find(12) else { return report(name, false, "找不到模式 12") }
+        let tx = CoreTransmitter()
+        let images = [coffee, rocket].compactMap { Demo.enlarge($0, to: mode.pictureSize) }
+        guard tx.setMode(12), images.count == 2 else { return report(name, false, "做不出測試用的錄音") }
+        tx.setCallsign("N0CALL")
+        var signal: [Float] = []
+        for index in 0..<3 {
+            guard let frame = tx.encode(rgb: images[index % 2]) else { return report(name, false, "做不出測試用的錄音") }
+            signal += frame.samples
+        }
+        signal += tx.finish()
+        var seed: UInt32 = 4242
+        let audio = (Demo.silence(seconds: 1.3) + signal + Demo.silence(seconds: 1)).map { sample -> Float in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return sample + (Float(seed >> 8) / Float(1 << 24) - 0.5) * 0.01
+        }
+        var noise = Data(count: 300_000)
+        for index in noise.indices {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            noise[index] = UInt8(truncatingIfNeeded: seed >> 24)
+        }
+        let good = root.appendingPathComponent("good.wav")
+        let stuck = root.appendingPathComponent("1 stuck.wav"), after = root.appendingPathComponent("2 after.wav")
+        let clip = root.appendingPathComponent("clip.mp4")
+        var bad: [String] = []
+        do {
+            try writeTestWAV(audio, to: good, rate: 48000, channels: 1, bits: 16)
+            try manager.copyItem(at: good, to: stuck)
+            try manager.copyItem(at: good, to: after)
+            try manager.copyItem(at: good, to: folder.appendingPathComponent("3 good.wav"))
+            try Data().write(to: folder.appendingPathComponent("1 empty.wav"))
+            try noise.write(to: folder.appendingPathComponent("2 noise.wav"))
+            try Data("這不是聲音\n".utf8).write(to: folder.appendingPathComponent("4 text.mp3"))
+            bad = ["1 empty.wav", "2 noise.wav", "4 text.mp3"]
+        } catch {
+            return report(name, false, "寫不出測試用的檔案：\(error.localizedDescription)")
+        }
+        // 具名管線：系統開檔那一步會一直等另一頭有人寫。名字排在好的那一個前面：卡住的話後面的都解不到
+        if mkfifo(folder.appendingPathComponent("0 pipe.wav").path, 0o600) == 0 { bad.insert("0 pipe.wav", at: 0) }
+        // 指到裝置的連結、斷掉的連結
+        if (try? manager.createSymbolicLink(atPath: folder.appendingPathComponent("5 zero.wav").path, withDestinationPath: "/dev/zero")) != nil { bad.append("5 zero.wav") }
+        if (try? manager.createSymbolicLink(atPath: folder.appendingPathComponent("6 gone.wav").path,
+                                            withDestinationPath: root.appendingPathComponent("nothing-here.wav").path)) != nil { bad.append("6 gone.wav") }
+        guard let cg = NBTV.image(fromRGB: rocket), Demo.makeVideo(at: clip, from: cg, seconds: 4, fps: 10) else {
+            return report(name, false, "示範影片做不出來")
+        }
+        // 一碰就回不來的錄音檔：內容是好的，開它的時候在閘門前等著
+        let gate = ReadGate()
+        RecordingReader.debugBeforeOpen = { url in if url.lastPathComponent == "1 stuck.wav" { gate.pass() } }
+        defer {
+            gate.open()
+            RecordingReader.debugBeforeOpen = nil
+        }
+
+        setenv("NBTV_NO_DEVICES", "1", 1)   // 狀態物件啟動時不開輸入裝置與鏡頭
+        let settings = AppSettings(store: nil)
+        settings.callsign = "N0CALL"
+        settings.sourceKind = .video
+        settings.loopVideo = true
+        settings.txModeID = 12
+        let ptt = RecordingPTT()
+        settings.debugPTTDriver = { ptt }
+        let model = AppModel(settings: settings, live: true)
+        let sent = SampleCollector()
+        model.debugUseSimulatedOutput { sent.append($0) }
+        model.start()
+        var shutDown = false
+        defer { if !shutDown { model.shutdown() } }
+        var problems: [String] = [], details: [String] = []
+
+        // 1. 資料夾裡混著不是聲音的東西：每一個都說讀不了，好的那一個照常解出來，app 不會停在哪一個上面
+        do {
+            let began = Date()
+            model.decodeRecordings([folder])
+            let total = model.recordingDecode?.total ?? 0
+            if total != bad.count + 1 { problems.append("資料夾裡應該有 \(bad.count + 1) 個要解，實際是 \(total) 個") }
+            if Demo.wait(timeout: 90, until: { !model.decodingRecording }) {
+                let results = model.recordingDecode?.results ?? []
+                for file in bad {
+                    guard let result = results.first(where: { $0.name == file }) else {
+                        problems.append("「\(file)」沒有結果")
+                        continue
+                    }
+                    if result.error == nil || result.pictures != 0 { problems.append("「\(file)」應該說明讀不了") }
+                }
+                let pictures = results.first(where: { $0.name == "3 good.wav" })?.pictures ?? -1
+                if pictures != 3 { problems.append("混在裡面的那個好的錄音應該解出 3 張，實際 \(pictures) 張") }
+                details.append("\(bad.count) 種不是聲音的檔案（" + bad.map { String($0.dropFirst(2)) }.joined(separator: "、")
+                               + "）都說讀不了，混在裡面的錄音照常解出 \(pictures) 張（一共 "
+                               + String(format: "%.1f", Date().timeIntervalSince(began)) + " 秒）")
+            } else {
+                problems.append("資料夾裡混著不是聲音的檔案：90 秒還沒解完（停在「\(model.recordingDecode?.current ?? "無")」）")
+                model.stopRecordingDecode()
+                _ = Demo.wait(timeout: 30, until: { !model.decodingRecording })
+            }
+            model.dismissRecordingDecode()
+        }
+
+        // 2. 錄音檔一碰就回不來：開檔卡在背景。app 不能跟著卡住；這時候不能發射（還算在解）；
+        //    按停止當場結束，排在後面的不解；之後別的錄音檔照常解；卡住的那一次後來才回來也不算數
+        do {
+            gate.close()
+            let began = Date()
+            model.decodeRecordings([stuck, after])
+            Demo.spin(1.5)
+            let spent = Date().timeIntervalSince(began)
+            if spent > 3 { problems.append(String(format: "錄音檔讀不回來：主執行緒卡了 %.1f 秒", spent)) }
+            if !gate.stuck { problems.append("測試沒有成立：開檔沒有停在閘門前") }
+            if !model.decodingRecording || model.recordingDecode?.current != stuck.lastPathComponent {
+                problems.append("錄音檔讀不回來：應該還停在開那個檔案")
+            }
+            model.notice = nil
+            model.startTransmit()
+            if model.txPhase != .idle || model.notice != L("正在解碼錄音檔，解完或按停止之後才能發射") {
+                problems.append("錄音檔還在開的時候按下發射，應該說明不能發射（實際：\(model.notice ?? "沒有說明")）")
+            }
+            model.stopRecordingDecode()
+            if model.decodingRecording { problems.append("錄音檔讀不回來：按了停止沒有當場結束") }
+            if let decode = model.recordingDecode {
+                if !decode.results.isEmpty || decode.stopped != L("按了停止") {
+                    problems.append("錄音檔讀不回來時按停止：不應該有結果（實際 \(decode.results.count) 個），而且要說明是按了停止")
+                }
+            } else {
+                problems.append("錄音檔讀不回來時按停止：沒有留下說明")
+            }
+            _ = Demo.wait(timeout: 5, until: { !model.decodingRecording })
+            model.dismissRecordingDecode()
+            // 卡住的那一個還卡著：別的錄音檔照常解
+            model.decodeRecordings([good])
+            let finished = Demo.wait(timeout: 60, until: { !model.decodingRecording })
+            let pictures = model.recordingDecode?.results.first?.pictures ?? -1
+            if !finished || pictures != 3 { problems.append("前一個錄音檔還卡著的時候，別的錄音檔應該照常解出 3 張（實際 \(pictures) 張\(finished ? "" : "，60 秒還沒解完")）") }
+            if !finished {
+                model.stopRecordingDecode()
+                _ = Demo.wait(timeout: 30, until: { !model.decodingRecording })
+            }
+            let before = model.history.count
+            gate.open()   // 卡住的那一次這時候才回來
+            Demo.spin(1.0)
+            if model.decodingRecording || model.recordingDecode?.results.count != 1 || model.history.count != before {
+                problems.append("卡住的那一次後來才回來，卻又解了起來")
+            } else if finished && pictures == 3 {
+                details.append("錄音檔一碰就回不來：app 沒有跟著卡住，按停止當場結束，別的錄音檔照常解出 3 張，卡住的那一次後來才回來也不算數")
+            }
+            model.dismissRecordingDecode()
+        }
+
+        // 3. 之後照常發射
+        do {
+            _ = ptt.take()
+            _ = sent.take()
+            var opened: Bool?
+            model.openVideo(clip) { opened = $0 }
+            if Demo.wait(timeout: 10, until: { opened != nil }), opened == true, Demo.wait(timeout: 10, until: { model.canTransmit }) {
+                model.startTransmit()
+                if Demo.wait(timeout: 10, until: { model.txFramesSent >= 1 }) {
+                    model.stopTransmit()
+                    if !Demo.wait(timeout: 10, until: { model.txPhase == .idle }) {
+                        problems.append("之後的發射：按停止後沒有結束")
+                        model.abortTransmit()
+                        _ = Demo.wait(timeout: 5) { model.txPhase == .idle }
+                    }
+                    Demo.spin(0.3)   // PTT 的放開在背景佇列上做
+                    if ptt.take() != [true, false] { problems.append("之後的發射：PTT 不是「按下一次、放開一次」") }
+                    let frames = Demo.receive(sent.take() + Demo.silence(seconds: 0.5)).flatMap(\.frames)
+                    let decoded = frames.filter { $0.decoded && $0.headerOK && $0.callsign == "N0CALL" }.count
+                    if decoded != frames.count || decoded == 0 {
+                        problems.append("之後的發射：送出的 \(frames.count) 張裡解得回來的只有 \(decoded) 張")
+                    } else {
+                        details.append("之後照常發射（\(decoded) 張都解得回來）")
+                    }
+                } else {
+                    problems.append("之後的發射沒有開始（\(model.notice ?? "沒有訊息")）")
+                    if model.txPhase == .starting { model.stopTransmit() } else { model.abortTransmit() }
+                    _ = Demo.wait(timeout: 5) { model.txPhase == .idle }
+                }
+            } else {
+                problems.append("之後開影片開不起來")
+            }
+        }
+
+        // 4. 還在開檔的時候結束 app：卡住的那一次後來回來，不會再去動已經收掉的東西
+        do {
+            gate.close()
+            model.decodeRecordings([stuck])
+            Demo.spin(0.5)
+            if !gate.stuck { problems.append("測試沒有成立：結束之前開檔沒有停在閘門前") }
+            model.shutdown()
+            shutDown = true
+            let before = model.history.count
+            gate.open()
+            Demo.spin(1.0)
+            if model.history.count != before || (model.recordingDecode?.progress ?? 0) > 0 || !(model.recordingDecode?.results.isEmpty ?? true) {
+                problems.append("app 結束之後，卡住的那一次回來卻又解了起來")
+            } else {
+                details.append("還在開檔時結束 app：晚回來的那一次沒有再動")
+            }
+        }
+
+        report(name, problems.isEmpty, problems.isEmpty ? details.joined(separator: "；") : problems.joined(separator: "；"))
+    }
+
+    /// 使用者手上會遇到的極端情況（來源是圖片序列）：發射中圖片檔被刪掉、讀圖卡在系統裡回不來。
+    /// 每一種之後 PTT 都要放開，app 還能照常發射。
+    private static func testExtremeImages(_ pictures: [Data]) {
+        let name = "極端情況：發射中圖片檔被刪掉、讀圖卡住回不來"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("nbtv-selftest-extreme-\(getpid())", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        /// 做一個放了 count 張圖片的資料夾
+        func makeFolder(_ label: String, count: Int) -> URL? {
+            let folder = root.appendingPathComponent(label, isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for index in 0..<count {
+                guard let image = NBTV.image(fromRGB: pictures[index % pictures.count]),
+                      Demo.writeImage(image, to: folder.appendingPathComponent("p\(index + 1).png"), scale: 4) else { return nil }
+            }
+            return folder
+        }
+
+        setenv("NBTV_NO_DEVICES", "1", 1)   // 狀態物件啟動時不開輸入裝置與鏡頭
+        let settings = AppSettings(store: nil)
+        settings.callsign = "N0CALL"
+        settings.sourceKind = .images
+        settings.loopImages = true   // 不會自己送完，要按停止
+        settings.txModeID = 12       // 模式 12：每張 1.04 秒
+        let ptt = RecordingPTT()
+        settings.debugPTTDriver = { ptt }
+        let model = AppModel(settings: settings, live: true)
+        let sent = SampleCollector()
+        model.debugUseSimulatedOutput { sent.append($0) }
+        let gate = ReadGate()
+        ImageSequenceSource.debugBeforeLoad = { _ in gate.pass() }
+        let normalDeadAir = AppModel.deadAirSeconds
+        model.start()
+        defer {
+            gate.open()   // 先放行，卡著的那一條佇列才回得來
+            ImageSequenceSource.debugBeforeLoad = nil
+            AppModel.deadAirSeconds = normalDeadAir
+            model.shutdown()
+        }
+        var problems: [String] = [], details: [String] = []
+        let deadAirNotice = L("來源一直沒有給下一張畫面，已停止發射並放開 PTT")
+
+        /// 換一批圖片，等到預覽出來
+        func choose(_ folder: URL?, count: Int) -> Bool {
+            guard let folder, model.openImages([folder]) == count else { return false }
+            return Demo.wait(timeout: 10) { model.canTransmit && model.sourcePreview != nil }
+        }
+        /// 這一次發射沒有照預期結束：硬把它停下來，後面的項目才測得下去
+        func forceStop() {
+            if model.txPhase == .starting { model.stopTransmit() } else { model.abortTransmit() }
+            _ = Demo.wait(timeout: 5) { model.txPhase == .idle }
+            Demo.spin(0.3)
+            _ = ptt.take()
+        }
+        /// 這一次送出去的音訊解回來：完整的幾張、總共幾張
+        func decodedFrames() -> (good: Int, all: Int) {
+            let frames = Demo.receive(sent.take() + Demo.silence(seconds: 0.5)).flatMap(\.frames)
+            return (frames.filter { $0.decoded && $0.headerOK && $0.callsign == "N0CALL" }.count, frames.count)
+        }
+
+        // 1. 發射中把圖片檔全部刪掉（循環播放開著）：讀不到的從序列裡拿掉，已經讀進來的幾張繼續輪流送；按停止照常結束
+        if choose(makeFolder("deleted", count: 6), count: 6) {
+            _ = ptt.take()
+            _ = sent.take()
+            model.startTransmit()
+            if Demo.wait(timeout: 10, until: { model.txFramesSent >= 1 }) {
+                let files = model.imageFiles
+                for file in files { try? FileManager.default.removeItem(at: file) }
+                let before = model.txFramesSent
+                // 再送幾張：這段時間裡輪到的檔案都已經不在了
+                let moved = Demo.wait(timeout: 12) { model.txFramesSent >= before + 4 || model.txPhase == .idle }
+                let left = model.imageFiles.count
+                if !moved { problems.append("圖片檔被刪掉之後發射停在那裡不動（送了 \(model.txFramesSent) 張）") }
+                if left >= files.count { problems.append("圖片檔被刪掉之後，讀不到的沒有從序列裡拿掉") }
+                let endedByItself = model.txPhase == .idle
+                if !endedByItself { model.stopTransmit() }
+                if Demo.wait(timeout: 10, until: { model.txPhase == .idle }) {
+                    Demo.spin(0.3)   // PTT 的放開在背景佇列上做
+                    if ptt.take() != [true, false] { problems.append("圖片檔被刪掉：PTT 不是「按下一次、放開一次」") }
+                    let (good, all) = decodedFrames()
+                    if good != all || good == 0 { problems.append("圖片檔被刪掉：送出的 \(all) 張裡解得回來的只有 \(good) 張") }
+                    details.append("發射中刪掉 \(files.count) 個圖片檔：讀不到的 \(files.count - left) 張從序列拿掉，"
+                        + (endedByItself ? "沒有圖可送就自己收尾" : "已經讀進來的 \(left) 張繼續輪流送、按停止正常結束") + "（\(good) 張都解得回來）")
+                } else {
+                    problems.append("圖片檔被刪掉之後按停止，發射沒有結束")
+                    forceStop()
+                }
+            } else {
+                problems.append("第一次發射沒有開始")
+                forceStop()
+            }
+        } else {
+            problems.append("第一批測試用的圖片做不出來，或一直沒有預覽")
+        }
+
+        // 2. 發射中讀圖卡住回不來，沒有人按停止：手上的送完之後電台空著發射，過了時限自己停止、放開 PTT
+        AppModel.deadAirSeconds = 1.5   // 測試時不必真的等十秒
+        if choose(makeFolder("stuck", count: 8), count: 8) {
+            _ = ptt.take()
+            model.startTransmit()
+            if Demo.wait(timeout: 10, until: { model.txPhase == .transmitting }) {
+                gate.close()
+                let began = Date()
+                if Demo.wait(timeout: 20, until: { model.txPhase == .idle }) {
+                    let took = Date().timeIntervalSince(began)
+                    Demo.spin(0.3)
+                    if ptt.take() != [true, false] { problems.append("讀圖卡住：PTT 不是「按下一次、放開一次」") }
+                    if model.notice != deadAirNotice { problems.append("讀圖卡住：底列的訊息是「\(model.notice ?? "無")」") }
+                    if !gate.stuck { problems.append("讀圖卡住：其實沒有哪一次讀圖卡在閘門上（這一段沒有測到東西）") }
+                    details.append(String(format: "發射中讀圖卡住：%.1f 秒後自己停止並放開 PTT（空著發射的時限設成 1.5 秒）", took))
+                } else {
+                    problems.append("讀圖卡住之後發射沒有自己停止（PTT 一直按著，電台空著發射）")
+                    forceStop()
+                }
+            } else {
+                problems.append("第二次發射沒有開始")
+                forceStop()
+            }
+            gate.open()
+            Demo.spin(0.5)   // 卡著的那一次讀圖回來（它的結果已經沒有人要了）
+        } else {
+            problems.append("第二批測試用的圖片做不出來，或一直沒有預覽")
+        }
+
+        // 3. 讀圖卡住、電台已經空著發射的時候按一次停止：要結束得了（不必再按一次「立刻停止」）
+        AppModel.deadAirSeconds = 60   // 這一段看的是「按停止」，不讓它自己先停
+        if choose(makeFolder("stop", count: 8), count: 8) {
+            _ = ptt.take()
+            model.startTransmit()
+            if Demo.wait(timeout: 10, until: { model.txPhase == .transmitting }) {
+                gate.close()
+                _ = Demo.wait(timeout: 10) { gate.stuck }
+                Demo.spin(3.5)   // 手上的（最多兩張）都送完，下一張一直沒有回來
+                if model.txPhase != .transmitting { problems.append("讀圖卡住、還沒按停止，就已經不是「發射中」了") }
+                let began = Date()
+                model.stopTransmit()
+                if Demo.wait(timeout: 8, until: { model.txPhase == .idle }) {
+                    let took = Date().timeIntervalSince(began)
+                    Demo.spin(0.3)
+                    if ptt.take() != [true, false] { problems.append("讀圖卡住時按停止：PTT 不是「按下一次、放開一次」") }
+                    details.append(String(format: "讀圖卡住時按一次停止：%.1f 秒後結束並放開 PTT", took))
+                } else {
+                    problems.append("讀圖卡住時按一次停止，一直停在「結束發射中」（PTT 一直按著）")
+                    forceStop()
+                }
+            } else {
+                problems.append("第三次發射沒有開始")
+                forceStop()
+            }
+            gate.open()
+            Demo.spin(0.5)
+        } else {
+            problems.append("第三批測試用的圖片做不出來，或一直沒有預覽")
+        }
+
+        // 4. 讀圖卡住的時候按發射：停在「準備中」，PTT 不會按下去，再按一次就取消。讀圖恢復之後照常發射
+        AppModel.deadAirSeconds = normalDeadAir
+        if choose(makeFolder("start", count: 8), count: 8) {
+            _ = ptt.take()
+            _ = sent.take()
+            gate.close()
+            model.selectImage(5)   // 還沒讀過的一張：預覽要去讀它，就卡在那裡
+            if !Demo.wait(timeout: 5, until: { gate.stuck }) { problems.append("選了還沒讀過的圖片，卻沒有哪一次讀圖卡在閘門上") }
+            model.startTransmit()
+            Demo.spin(1.5)
+            if model.txPhase != .starting { problems.append("讀圖卡住時按發射：不是停在「準備中」（是 \(model.txPhase)）") }
+            if !ptt.take().isEmpty { problems.append("讀圖卡住時按發射：第一張還沒有準備好，PTT 就動了") }
+            model.toggleTransmit()
+            if model.txPhase != .idle { problems.append("「準備中」再按一次沒有取消") }
+            gate.open()
+            Demo.spin(0.8)
+            if ptt.take().contains(true) { problems.append("取消之後讀圖才回來：PTT 還是按下去了") }
+            model.startTransmit()
+            if Demo.wait(timeout: 10, until: { model.txFramesSent >= 2 }) {
+                model.stopTransmit()
+                if Demo.wait(timeout: 10, until: { model.txPhase == .idle }) {
+                    Demo.spin(0.3)
+                    if ptt.take() != [true, false] { problems.append("讀圖恢復之後的發射：PTT 不是「按下一次、放開一次」") }
+                    let (good, all) = decodedFrames()
+                    if good != all || good < 2 { problems.append("讀圖恢復之後的發射：送出的 \(all) 張裡解得回來的只有 \(good) 張") }
+                    details.append("讀圖卡住時按發射：停在「準備中」、PTT 沒有按下，再按一次就取消；恢復之後照常發射（\(good) 張都解得回來）")
+                } else {
+                    problems.append("讀圖恢復之後的發射：按停止後沒有結束")
+                    forceStop()
+                }
+            } else {
+                problems.append("讀圖恢復之後發射不了")
+                forceStop()
+            }
+        } else {
+            problems.append("第四批測試用的圖片做不出來，或一直沒有預覽")
+        }
+
+        report(name, problems.isEmpty, problems.isEmpty ? details.joined(separator: "；") : problems.joined(separator: "；"))
+    }
+
+    /// 使用者手上會遇到的極端情況（來源是影片檔）：選到不是影片的東西、發射中亂拖位置亂按播放、發射中換來源、
+    /// 發射中影片檔被截斷又刪掉。每一種之後 PTT 都要放開，app 還能照常發射。
+    private static func testExtremeVideo(_ image: Data) {
+        let name = "極端情況：不是影片的檔案、發射中亂拖影片、發射中影片檔壞掉"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("nbtv-selftest-extreme-video-\(getpid())", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let good = root.appendingPathComponent("clip.mp4"), victim = root.appendingPathComponent("victim.mp4")
+        guard let cg = NBTV.image(fromRGB: image), Demo.makeVideo(at: good, from: cg, seconds: 4, fps: 10),
+              (try? FileManager.default.copyItem(at: good, to: victim)) != nil else {
+            report(name, false, "示範影片做不出來")
+            return
+        }
+        // 各種不是影片的東西，副檔名都取成影片的
+        var bad: [(label: String, url: URL)] = []
+        func file(_ label: String, _ fileName: String, _ data: Data) {
+            let url = root.appendingPathComponent(fileName)
+            if (try? data.write(to: url)) != nil { bad.append((label, url)) }
+        }
+        var state: UInt32 = 20261204
+        var noise = Data(count: 300_000)
+        for index in noise.indices {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            noise[index] = UInt8(truncatingIfNeeded: state >> 24)
+        }
+        file("空的檔案", "empty.mp4", Data())
+        file("亂數", "noise.mp4", noise)
+        file("文字檔", "text.mov", Data("這不是影片\n".utf8))
+        if let whole = try? Data(contentsOf: good) { file("只有開頭的影片", "head.mp4", Data(whole.prefix(2000))) }
+        let directory = root.appendingPathComponent("folder.mp4", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        bad.append(("資料夾", directory))
+        bad.append(("不存在的檔案", root.appendingPathComponent("missing.mp4")))
+        // 具名管線：一打開就等在那裡的東西。交給 AVFoundation 的話它會一直等，還可能連帶讓之後的影片都開不起來，
+        // 所以 app 要在那之前就說開不了（VideoFileSource.open 的試讀）
+        let pipe = root.appendingPathComponent("pipe.mp4")
+        if mkfifo(pipe.path, 0o600) == 0 { bad.append(("具名管線", pipe)) }
+        // 一碰就回不來的檔案（在沒有回應的磁碟上）：內容是好的影片，試讀它的時候在閘門前等著
+        let stuck = root.appendingPathComponent("stuck.mp4")
+        try? FileManager.default.copyItem(at: good, to: stuck)
+        let gate = ReadGate()
+        VideoFileSource.debugBeforeProbe = { url in if url.lastPathComponent == "stuck.mp4" { gate.pass() } }
+        defer {
+            gate.open()
+            VideoFileSource.debugBeforeProbe = nil
+        }
+
+        setenv("NBTV_NO_DEVICES", "1", 1)   // 狀態物件啟動時不開輸入裝置與鏡頭
+        let settings = AppSettings(store: nil)
+        settings.callsign = "N0CALL"
+        settings.sourceKind = .video
+        settings.loopVideo = true    // 不會自己播完，要按停止
+        settings.txModeID = 12       // 模式 12：每張 1.04 秒
+        let ptt = RecordingPTT()
+        settings.debugPTTDriver = { ptt }
+        let model = AppModel(settings: settings, live: true)
+        let sent = SampleCollector()
+        model.debugUseSimulatedOutput { sent.append($0) }
+        model.start()
+        defer { model.shutdown() }
+        var problems: [String] = [], details: [String] = []
+
+        func forceStop() {
+            if model.txPhase == .starting { model.stopTransmit() } else { model.abortTransmit() }
+            _ = Demo.wait(timeout: 5) { model.txPhase == .idle }
+            Demo.spin(0.3)
+            _ = ptt.take()
+        }
+        func decodedFrames() -> (good: Int, all: Int) {
+            let frames = Demo.receive(sent.take() + Demo.silence(seconds: 0.5)).flatMap(\.frames)
+            return (frames.filter { $0.decoded && $0.headerOK && $0.callsign == "N0CALL" }.count, frames.count)
+        }
+        /// 開一個好的影片，等到有來源畫面
+        func openGood(_ url: URL) -> Bool {
+            var opened: Bool?
+            model.openVideo(url) { opened = $0 }
+            return Demo.wait(timeout: 10, until: { opened != nil }) && opened == true && Demo.wait(timeout: 10, until: { model.canTransmit })
+        }
+        /// 按停止，等它結束；看 PTT 與送出去的幀
+        func stopAndCheck(_ label: String) -> Int? {
+            if model.txPhase != .idle { model.stopTransmit() }
+            guard Demo.wait(timeout: 10, until: { model.txPhase == .idle }) else {
+                problems.append("\(label)：按停止後沒有結束")
+                forceStop()
+                return nil
+            }
+            Demo.spin(0.3)   // PTT 的放開在背景佇列上做
+            if ptt.take() != [true, false] { problems.append("\(label)：PTT 不是「按下一次、放開一次」") }
+            let (good, all) = decodedFrames()
+            if good != all || good == 0 { problems.append("\(label)：送出的 \(all) 張裡解得回來的只有 \(good) 張") }
+            return good
+        }
+
+        // 1. 不是影片的東西當影片開：說開不了；硬按發射也沒有畫面可以送，PTT 不會按下去
+        var refused = 0
+        for (label, url) in bad {
+            var opened: Bool?
+            model.openVideo(url) { opened = $0 }
+            guard Demo.wait(timeout: 8, until: { opened != nil }) else {
+                problems.append("\(label)：開了之後一直沒有回應")
+                continue
+            }
+            if opened == true { problems.append("\(label)：居然開得起來") }
+            if model.sourceMessage != L("無法播放這個影片檔") { problems.append("\(label)：預覽那一格的訊息是「\(model.sourceMessage ?? "無")」") }
+            model.startTransmit()
+            if !Demo.wait(timeout: 5, until: { model.txPhase == .idle }) {
+                problems.append("\(label)：硬按發射之後沒有回到待命")
+                forceStop()
+            }
+            Demo.spin(0.2)
+            if ptt.take().contains(true) { problems.append("\(label)：沒有畫面可以送，PTT 還是按下去了") }
+            if opened == false { refused += 1 }
+        }
+        details.append("\(refused)／\(bad.count) 種不是影片的檔案都說開不了，硬按發射也不會按下 PTT")
+
+        // 2. 影片檔一碰就回不來：試讀卡在背景，不會有回應。app 不能跟著卡住、硬按發射不會按下 PTT；
+        //    換一個影片照樣開得起來；卡住的那一次後來才回來的話不算數（不會把現在開著的影片換掉）
+        do {
+            gate.close()
+            var opened: Bool?
+            let began = Date()
+            model.openVideo(stuck) { opened = $0 }
+            Demo.spin(1.5)
+            let spent = Date().timeIntervalSince(began)
+            if spent > 3 { problems.append(String(format: "影片檔讀不回來：主執行緒卡了 %.1f 秒", spent)) }
+            if !gate.stuck { problems.append("測試沒有成立：試讀沒有停在閘門前") }
+            if opened != nil { problems.append("影片檔讀不回來：試讀還卡著，卻已經回報開檔的結果") }
+            model.startTransmit()
+            if !Demo.wait(timeout: 5, until: { model.txPhase == .idle }) {
+                problems.append("影片檔讀不回來：硬按發射之後沒有回到待命")
+                forceStop()
+            }
+            Demo.spin(0.2)
+            if ptt.take().contains(true) { problems.append("影片檔讀不回來：沒有畫面可以送，PTT 還是按下去了") }
+            if openGood(good) {
+                gate.open()   // 卡住的那一次這時候才回來
+                Demo.spin(0.5)
+                if opened != nil || model.videoName != good.lastPathComponent || !model.canTransmit {
+                    problems.append("卡住的那一次後來才回來，卻把現在開著的影片換掉了（開著的是「\(model.videoName ?? "無")」）")
+                } else {
+                    details.append("影片檔一碰就回不來：app 沒有跟著卡住，換一個影片照樣開得起來，卡住的那一次後來才回來也不算數")
+                }
+            } else {
+                problems.append("影片檔讀不回來的時候，別的影片開不起來")
+                gate.open()
+            }
+        }
+
+        // 3. 發射中亂拖影片的位置、亂按播放與暫停、換到別的來源又換回來
+        if openGood(good) {
+            _ = ptt.take()
+            _ = sent.take()
+            model.startTransmit()
+            if Demo.wait(timeout: 10, until: { model.txPhase == .transmitting }) {
+                let length = max(model.videoDuration, 1)
+                var moves = 0
+                for step in 0..<80 {
+                    state = state &* 1_664_525 &+ 1_013_904_223
+                    let pick = Int(state >> 16) % 100, fraction = Double(state >> 8 & 0xFFFF) / 65535
+                    if pick < 55 {
+                        // 範圍外的位置也給（負的、超過結尾的）
+                        model.scrubVideo(to: fraction * (length + 2) - 1, editing: pick % 2 == 0)
+                    } else if pick < 85 {
+                        model.toggleVideoPlayback()
+                    } else if pick < 93 {
+                        model.setSourceKind(.camera)   // 沒有開鏡頭：沒有新的畫面，重送上一格
+                    } else {
+                        model.setSourceKind(.video)
+                    }
+                    moves += 1
+                    Demo.spin(step % 7 == 0 ? 0.12 : 0.03)
+                    if model.txPhase != .transmitting { break }
+                }
+                model.setSourceKind(.video)
+                model.scrubVideo(to: 0.5, editing: false)
+                if model.txPhase != .transmitting { problems.append("亂拖影片的時候發射自己停了（\(model.notice ?? "沒有訊息")）") }
+                if let good = stopAndCheck("發射中亂拖影片") {
+                    details.append("發射中亂拖位置、亂按播放與暫停、換來源 \(moves) 次：照常送（\(good) 張都解得回來），按停止正常結束")
+                }
+            } else {
+                problems.append("亂拖影片的那一次發射沒有開始")
+                forceStop()
+            }
+        } else {
+            problems.append("好的影片開不起來，或一直沒有來源畫面")
+        }
+
+        // 4. 發射中影片檔被截斷、再被刪掉：播不下去就重送最後那一格，不會當掉；按停止照常結束，之後開別的影片照常發射
+        if openGood(victim) {
+            _ = ptt.take()
+            _ = sent.take()
+            model.startTransmit()
+            if Demo.wait(timeout: 10, until: { model.txFramesSent >= 1 }) {
+                if let handle = try? FileHandle(forWritingTo: victim) {
+                    try? handle.truncate(atOffset: 3000)
+                    try? handle.close()
+                }
+                Demo.spin(1.0)
+                try? FileManager.default.removeItem(at: victim)
+                let before = model.txFramesSent
+                let moved = Demo.wait(timeout: 12) { model.txFramesSent >= before + 3 || model.txPhase == .idle }
+                if !moved { problems.append("影片檔壞掉之後發射停在那裡不動") }
+                let endedByItself = model.txPhase == .idle
+                if let good = stopAndCheck("發射中影片檔壞掉") {
+                    details.append("發射中影片檔被截斷又刪掉：" + (endedByItself ? "發射自己停了（\(model.notice ?? "沒有訊息")）" : "繼續送（重送最後那一格），按停止正常結束") + "，\(good) 張都解得回來")
+                }
+            } else {
+                problems.append("影片檔壞掉的那一次發射沒有開始")
+                forceStop()
+            }
+            // 之後開別的影片照常發射
+            if openGood(good) {
+                _ = ptt.take()
+                _ = sent.take()
+                model.startTransmit()
+                if Demo.wait(timeout: 10, until: { model.txFramesSent >= 1 }) {
+                    if stopAndCheck("之後的發射") != nil { details.append("之後換一個影片照常發射") }
+                } else {
+                    problems.append("影片檔壞掉之後，換一個影片也發射不了")
+                    forceStop()
+                }
+            } else {
+                problems.append("影片檔壞掉之後，別的影片開不起來")
+            }
+        } else {
+            problems.append("第二個影片開不起來，或一直沒有來源畫面")
+        }
+
+        report(name, problems.isEmpty, problems.isEmpty ? details.joined(separator: "；") : problems.joined(separator: "；"))
+    }
+
     // MARK: 定時發射
 
     /// 定時發射的時刻怎麼算：對齊整點的固定間隔。
@@ -5330,7 +6032,14 @@ enum SelfTest {
                 if fake.commands.last != "T 0" { problems.append("結束時沒有等放開") }
             }
             if !Demo.wait(timeout: 3, until: { !model.pttTesting }) { problems.append("測試沒有結束") }
-            let commands = scenario == "release-error" || scenario == "retry" ? ["T 1", "T 0", "T 0"] : ["T 1", "T 0"]
+            var commands = scenario == "release-error" || scenario == "retry" ? ["T 1", "T 0", "T 0"] : ["T 1", "T 0"]
+            if scenario == "release-error" {
+                // 放開兩次都失敗：看門的程序留著，驅動不用了之後由它接著送（它送的是「T 0」加上掛斷用的「q」，見 PTTWatchdog；
+                // 假電台對這一筆回 RPRT 0，所以它送一次就停）
+                commands.append("T 0\nq")
+                if !Demo.wait(timeout: 6, until: { fake.commands.count >= commands.count }) { problems.append("放開失敗之後，看門的程序沒有接著送「T 0」") }
+            }
+            Demo.spin(0.3)
             if fake.commands != commands { problems.append("\(scenario) 的指令為 \(fake.commands)") }
             switch scenario {
             case "success", "retry":
@@ -5637,7 +6346,7 @@ enum SelfTest {
                 }
                 // rigctld 剛起來的頭一瞬間偶爾會把連線掛斷（app 自己的 HamlibPTT 也因此會重試）：按到成功為止
                 guard Demo.wait(timeout: 5, until: { HamlibPTT.canConnect(port) }),
-                      Demo.wait(timeout: 3, until: { (try? RigctldPTT(host: "127.0.0.1", port: String(port)).key(true)) != nil }) else {
+                      Demo.wait(timeout: 3, until: { (try? RigctldPTT(host: "127.0.0.1", port: String(port)).send(command: "T 1\n"))?.contains("RPRT 0") == true }) else {
                     throw PTTError(message: "自己開的 rigctld 沒有起來")
                 }
                 guard let dog = HamlibPTT.makeWatchdog(tcpPort: port, pid: sleeper.processIdentifier) else { throw PTTError(message: "看門的程序啟動不了") }
@@ -5646,6 +6355,26 @@ enum SelfTest {
                 try? dog.pipe.close()
                 if !Demo.wait(timeout: 6, until: { !sleeper.isRunning }) { problems.append("管線斷了之後看門的程序沒有結束指定的行程") }
                 if query(port) != "0" { problems.append("管線斷了之後看門的程序沒有放開 PTT（查詢得到 \(query(port))）") }
+
+                // 看門的程序（三）：使用者自己開著的 rigctld 那一種 PTT 也有它——按下之前啟動，成功放開之後收掉；
+                // app 不在了由它放開 PTT，但 rigctld 是別人的，不可以結束
+                let external = RigctldPTT(host: "127.0.0.1", port: String(port))
+                try external.key(true)
+                if !external.isGuarded || query(port) != "1" { problems.append("rigctld 模式按下之後：看門的程序\(external.isGuarded ? "在" : "不在")，查詢得到 \(query(port))") }
+                try external.key(false)
+                if external.isGuarded || query(port) != "0" { problems.append("rigctld 模式放開之後：看門的程序\(external.isGuarded ? "還在" : "收掉了")，查詢得到 \(query(port))") }
+                try external.key(true)
+                external.debugAbandon()
+                if !Demo.wait(timeout: 6, until: { query(port) == "0" }) { problems.append("rigctld 模式：app 不在了之後，看門的程序沒有放開 PTT") }
+                if !daemon.isRunning { problems.append("rigctld 模式：看門的程序把使用者的 rigctld 結束掉了") }
+                // 看門的程序啟動不了：兩種用指令的 PTT 都不可以按
+                PTTWatchdog.debugUnavailable = true
+                let refused = (try? external.key(true)) == nil
+                let refusedCAT = (try? HamlibPTT(model: 1, port: "", baud: 0).key(true)) == nil
+                PTTWatchdog.debugUnavailable = false
+                if !refused || !refusedCAT || query(port) != "0" {
+                    problems.append("看門的程序啟動不了的時候：rigctld 模式\(refused ? "沒有按" : "按了")、CAT 模式\(refusedCAT ? "沒有按" : "按了")，查詢得到 \(query(port))")
+                }
             } catch {
                 problems.append("看門程序的測試沒有跑起來：\(error.localizedDescription)")
             }
@@ -5653,7 +6382,8 @@ enum SelfTest {
         report(name, problems.isEmpty, problems.isEmpty
                ? String(format: "Hamlib 有 %d 個型號、%d 個廠牌，設定裡的選單每個廠牌一個子選單；按下花了 %.2f 秒，查詢得到 1，放開之後 rigctld 結束；"
                             + "連續按下、放開 %d 次都成功（其中 %d 次第一個指令被剛啟動的 rigctld 掛斷、重試後成功）；序列埠不存在時回報「%@」；"
-                            + "app 不在了，看門的程序會放開 PTT 並結束 rigctld", models.count, groups.count, startup, cycles, retried, failureText)
+                            + "app 不在了，看門的程序會放開 PTT 並結束 rigctld；使用者自己開的 rigctld 那一種也有看門的程序（只放開，不結束它）；"
+                            + "看門的程序啟動不了時不按 PTT", models.count, groups.count, startup, cycles, retried, failureText)
                : problems.joined(separator: "；"))
     }
 

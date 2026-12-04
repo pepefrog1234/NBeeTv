@@ -59,6 +59,8 @@ public:
         float x = 0, y = 0, w = 0, h = 0;
     };
     std::optional<HitRect> rect_of(const std::string& id) const;
+    /// 測試用：這一圈記下來的元件的代號（record_hits 開著才有）。亂按的測試從裡面挑一個來按。
+    std::vector<std::string> hit_ids() const;
 
 private:
     struct Rect {

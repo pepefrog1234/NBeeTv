@@ -168,6 +168,10 @@ public:
     // 目前已經處理到的輸入取樣數
     std::int64_t samples_received() const { return total_in_; }
 
+    // 沒有散佈導頻的幀（FM 用的模式）：接收機目前估計兩邊的取樣時脈差多少，百萬分之幾；正的是訊號一幀比一幀晚到
+    // （對方的時脈比較慢）。這次發射還沒有量到時是 0。診斷與測試用；它有上限（receiver.cpp 的 kDriftSlack）。
+    double clock_drift_ppm() const { return free_.drift / kSymbolSamples * 1.0e6; }
+
     // 把同步與解碼的過程印到 stderr（除錯與命令列工具用）
     void set_trace(bool on) { trace_ = on; }
 

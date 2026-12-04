@@ -55,11 +55,16 @@ final class ImageSequenceSource {
     /// 畫面是 192×144 的模式（4–7 與 15）也夠用：短邊是畫面高度的 2.7 倍，還是往小的縮。
     private static let shortSidePixels = 4 * max(NBTV.imageWidth, NBTV.imageHeight)
 
+    /// 測試用：每次真的要去讀檔之前先呼叫（在讀圖的那條佇列上）。自測拿它模擬「讀檔卡在系統裡回不來」
+    /// （檔案在斷了線的網路磁碟、還沒下載回來的雲端資料夾上）。平常是 nil。
+    static var debugBeforeLoad: ((URL) -> Void)?
+
     /// 把一張圖讀進來。讀不到（檔案不見了、壞了、其實不是圖片）回傳 nil。
     /// 手機直拍的相片存的是橫的像素加上「要轉 90 度」的記號，這裡照記號轉正；
     /// 幾千萬像素的相片不整張解開，直接縮到夠用的大小（JPEG 在解碼時就縮，快得多，也不佔記憶體）。
     /// 有很多格的檔案（GIF 動畫、多頁的 TIFF）只取第一格。
     static func load(_ url: URL) -> Picture? {
+        debugBeforeLoad?(url)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) > 0,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,

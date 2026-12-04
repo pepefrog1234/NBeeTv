@@ -43,11 +43,15 @@ public:
     bool wait(double seconds, int* exit_code = nullptr);
     /// 請它結束（POSIX 是 SIGTERM；Windows 沒有溫和的辦法，一律直接結束）。force：SIGKILL。
     void kill(bool force);
+    /// 放手：我們這一頭的管線關掉（對方讀到結尾），但不結束它，之後也不再管它——讓它自己把事情做完再結束。
+    /// 看門的程序用：管線一斷它就去放開 PTT；這時候把它結束掉的話，就沒有人去放了。
+    static void let_go(std::unique_ptr<Process> process);
 
 private:
     explicit Process(SDL_Process* handle) : handle_(handle) {}
     SDL_Process* handle_;
     bool stdin_closed_ = false;
+    bool let_go_ = false;
 };
 
 /// 把一條管線讀到結尾（對方關掉或結束）為止。

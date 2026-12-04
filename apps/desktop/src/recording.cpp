@@ -162,7 +162,10 @@ void RecordingReader::close() {
     process_.reset();   // 還在跑的 ffmpeg 一起結束
 }
 
+std::function<void(const std::string& path)> RecordingReader::debug_before_open;
+
 bool RecordingReader::open(const std::string& path, std::string* error) {
+    if (debug_before_open) debug_before_open(path);
     close();
     ended_ = false;
     frames_read_ = samples_out_ = 0;

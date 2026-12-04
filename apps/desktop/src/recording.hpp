@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -44,6 +45,10 @@ public:
     /// 讀到哪裡了（0–1；不知道長度時是 0）
     double progress() const;
     bool through_ffmpeg() const { return process_ != nullptr; }
+
+    /// 測試用：有設定時，open 一開始先呼叫它（在讀檔的那條執行緒上）。用來重現「開檔卡在系統裡不回來」
+    /// （檔案放在斷線的網路磁碟上）：這段時間 app 不可以跟著卡住，按停止要結束得了。
+    static std::function<void(const std::string& path)> debug_before_open;
 
 private:
     bool open_wav(const std::string& path, std::string* error);

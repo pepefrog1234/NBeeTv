@@ -118,6 +118,12 @@ std::optional<UI::HitRect> UI::rect_of(const std::string& id) const {
     return HitRect{found->second.x, found->second.y, found->second.w, found->second.h};
 }
 
+std::vector<std::string> UI::hit_ids() const {
+    std::vector<std::string> ids;
+    for (const auto& hit : hits_) ids.push_back(hit.first);
+    return ids;
+}
+
 void UI::load_fonts() {
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();

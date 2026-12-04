@@ -9,6 +9,8 @@
 #include <iterator>
 
 #include "check.hpp"
+#include "frame_header.hpp"
+#include "learned_frame.hpp"
 #include "link_util.hpp"
 #include "ofdm_tx.hpp"
 #include "rng.hpp"
@@ -1227,6 +1229,91 @@ void test_free_clean_after_noisy_start() {
                 noisy_frames, compared, recovered.psnr, steady.psnr);
 }
 
+// 故意帶著接收機走的訊號：每一幀結尾的參考符號都比接收機預測的位置再早 13 個取樣（循環移位，標頭照樣正確），
+// 下一幀就放在接收機照它量到的時脈差會去找的地方。量到的時脈差沒有上限的話，估計值一幀比一幀大
+// （12 幀之後是每個符號 1.9 個取樣，約 6000 ppm，還在繼續加），幀與幀的間隔跟著一路縮短。
+// 兩台音效卡的時脈不會差到「一幀之內頭尾差 14 個取樣」以上：超過的量測不採用，估計值從頭到尾都要在這個範圍裡。
+// 兩種送法：照「沒有上限」的接收機算下一幀的位置（修正之前的接收機會一路跟下去），以及每一幀都把結尾放在上限邊上。
+void test_free_hostile_drift() {
+    const Mode& m = *find_mode(3);
+    const auto& all = models();
+    std::shared_ptr<const LearnedCodec> model;
+    for (std::size_t i = 0; i < kModes.size(); ++i) {
+        if (kModes[i].id == m.id) model = all[i];
+    }
+    CHECK(model != nullptr);
+    if (model == nullptr) return;
+    const int rows = m.frame_symbols(), span = rows - 2;
+    const double limit_ppm = 14.5 / span / kSymbolSamples * 1.0e6;  // receiver.cpp 的 kDriftRange + kDriftSlack
+    for (const bool at_the_limit : {false, true}) {
+        Rng rng(at_the_limit ? 77 : 76);
+        // 一幀：標頭正確、酬載是亂數；結尾的參考符號（最後一個符號）的本體循環往前移 advance 個取樣，循環字首照著補
+        const auto make = [&](int sequence, long advance) {
+            FrameHeader header;
+            header.callsign = "N0CALL";
+            header.format = kLearnedFrameFormat;
+            header.sequence = sequence & 255;
+            header.model_tag = static_cast<int>(model->model_id() & 0xffu);
+            std::vector<float> values(static_cast<std::size_t>(m.group_values()));
+            for (float& v : values) v = static_cast<float>(rng.gauss() * 0.7);
+            std::vector<float> sound = ofdm_modulate(m, learned_pack_group(m, header, values), 7.0f);
+            const std::size_t symbol = sound.size() - kSymbolSamples, body = symbol + kCyclicPrefix;
+            const long shift = ((advance % kFftSize) + kFftSize) % kFftSize;
+            const std::vector<float> original(sound.begin() + static_cast<std::ptrdiff_t>(body), sound.end());
+            for (int i = 0; i < kFftSize; ++i) sound[body + static_cast<std::size_t>(i)] = original[static_cast<std::size_t>((i + shift) % kFftSize)];
+            for (int i = 0; i < kCyclicPrefix; ++i) {
+                sound[symbol + static_cast<std::size_t>(i)] = sound[body + static_cast<std::size_t>(kFftSize - kCyclicPrefix + i)];
+            }
+            return sound;
+        };
+        // 照接收機的算法（process_frame_free）排每一幀的位置：drift 是它估計的每個符號晚幾個取樣（最近四幀的平均）
+        constexpr int kFrames = 12;
+        std::vector<float> audio(6000, 0.0f);
+        double drift = 0.0, fraction = 0.0;
+        int count = 0;
+        std::int64_t start = 6000;
+        for (int n = 0; n < kFrames; ++n) {
+            // 結尾比開頭早幾個取樣：預測的位置再早 13 個；或是剛好在上限裡面（14 個）
+            const long advance = at_the_limit ? 14 : std::lround(13.0 - drift * span);
+            const std::vector<float> sound = make(n, advance);
+            if (audio.size() < static_cast<std::size_t>(start) + sound.size()) audio.resize(static_cast<std::size_t>(start) + sound.size(), 0.0f);
+            for (std::size_t i = 0; i < sound.size(); ++i) audio[static_cast<std::size_t>(start) + i] += sound[i];
+            const double slope = -static_cast<double>(advance) / span;
+            count = std::min(count + 1, 4);
+            drift += (slope - drift) / count;
+            fraction += slope * rows;
+            const std::int64_t drifted = std::llround(fraction);
+            fraction -= static_cast<double>(drifted);
+            start += m.frame_samples() + drifted;
+        }
+        audio.insert(audio.end(), 12000, 0.0f);
+
+        Receiver rx;
+        attach_models(rx);
+        double worst = 0.0;
+        int frames = 0, headers = 0;
+        RxFrame f;
+        for (std::size_t pos = 0; pos < audio.size(); pos += 1024) {
+            rx.push(std::span<const float>(audio).subspan(pos, std::min<std::size_t>(1024, audio.size() - pos)));
+            worst = std::max(worst, std::fabs(rx.clock_drift_ppm()));
+            while (rx.poll(f)) {
+                ++frames;
+                headers += f.header_ok ? 1 : 0;
+            }
+        }
+        rx.finish();
+        while (rx.poll(f)) {
+            ++frames;
+            headers += f.header_ok ? 1 : 0;
+        }
+        CHECK(worst <= limit_ppm * 1.001);
+        CHECK(frames >= 1);  // 第一幀是照規矩送的（結尾早 13 或 14 個取樣，在範圍裡），收得到
+        std::printf("  模式 3、%d 幀故意把結尾提早的訊號（%s）：接收機估計的時脈差最多 %.0f ppm（上限 %.0f ppm；送的人想帶到 %.0f ppm），交出 %d 幀、標頭正確 %d 幀\n",
+                    kFrames, at_the_limit ? "每一幀都在上限邊上" : "照沒有上限的算法一路加", worst, limit_ppm,
+                    std::fabs(drift) / kSymbolSamples * 1.0e6, frames, headers);
+    }
+}
+
 // 連續兩幀的前導符號都被雜訊打壞，而且其中第一幀的尾端附近還有幾個很像 S0 的符號（別人按了一下發射，或雜訊剛好像）。
 // 第一幀照節拍收下來之後，它結尾的參考符號對得上，就是完整送到最後的一幀：下一幀也要照節拍接著收，
 // 不能因為幀尾那幾個符號還來不及判定就停下來。六幀都要收到。
@@ -1515,6 +1602,7 @@ int main(int argc, char** argv) {
         {"free_snr_follows", test_free_snr_follows, 1.1, true},
         {"free_clean_after_noisy_start", test_free_clean_after_noisy_start, 1.1, true},
         {"free_follow_through_damage", test_free_follow_through_damage, 1.7, true},
+        {"free_hostile_drift", test_free_hostile_drift, 1.0, true},
         {"audio_break", test_audio_break, 10.7, true},
         {"late_next_frame", test_late_next_frame, 10.3, true},
         {"tail_candidate", test_tail_candidate, 7.1, true},

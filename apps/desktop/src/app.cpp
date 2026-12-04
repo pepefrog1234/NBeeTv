@@ -18,6 +18,7 @@ namespace nbtvgui {
 
 std::function<void(const std::string&)> App::trace;
 double App::output_stall_seconds = 3.0;
+double App::dead_air_seconds = 10.0;
 double App::schedule_margin_seconds = 5.0;
 double App::still_schedule_seconds = 30.0;
 
@@ -475,11 +476,8 @@ void App::start() {
     started_ = true;
 }
 
-void App::shutdown() {
-    if (ptt_testing) {
-        cancel_ptt_test();
-        ptt_worker_->sync([] {});
-    }
+void App::release_radio() {
+    if (ptt_testing) cancel_ptt_test();
     ++tx_session_;
     video_.set_audio_sink({});
     if (engine_) engine_->voice_path.stop();
@@ -487,18 +485,25 @@ void App::shutdown() {
     if (ptt_driver_) {
         const std::shared_ptr<PTTDriver> driver = ptt_driver_;
         ptt_driver_.reset();
-        ptt_worker_->sync([driver] { driver->key(false); });
+        ptt_worker_->post([driver] { driver->key(false); });
     }
+    // 等 PTT 那條執行緒把排著的都做完：上面這個放開、測試 PTT 的放開、剛按停止時排進去的放開
+    ptt_worker_->sync([] {});
+}
+
+void App::shutdown() {
+    release_radio();
+    // 設定先存：下面等檔案的那幾步萬一回不來（讀檔卡在系統裡），電台已經收好、設定也已經存好了
+    settings.save();
     if (recording_stop_) recording_stop_->store(true);   // 正在解錄音檔：讀檔的那一邊不再交（接收機下面就停了）
     if (engine_) engine_->stop_receiving();
-    io_worker_->sync([] {});   // 正在開的檔案等它開完
+    io_worker_->sync([] {});   // 正在開的檔案等它開完、正在存的檔案等它存完
     camera_.stop();
     video_.close();
     if (sleep_inhibited_) {
         SDL_EnableScreenSaver();
         sleep_inhibited_ = false;
     }
-    settings.save();
 }
 
 void App::tick() {
@@ -554,9 +559,12 @@ void App::refresh_devices() {
     microphone_name = microphone ? microphone->name : L("沒有輸入裝置");
     const std::optional<AudioDevice> speaker = resolve_audio_device(settings.speaker, false);
     const std::string new_speaker = speaker ? speaker->name : L("沒有輸出裝置");
-    const bool speaker_route_changed = new_output != output_device_name || new_speaker != speaker_name;
+    // 喇叭那條路要不要重新看：設定裡的名稱變了，或是名稱沒變、但「系統預設」現在指的是另一個裝置了
+    const std::string route = speaker_route();
+    const bool speaker_route_changed = new_output != output_device_name || new_speaker != speaker_name || route != speaker_route_;
     output_device_name = new_output;
     speaker_name = new_speaker;
+    speaker_route_ = route;
 
     // 該用的輸入裝置和正在用的不一樣了（改了設定、裝置被拔掉或插回來，或是先前沒開成功）：改從現在該用的那一個接收。
     // 正在解錄音檔時不動（解完會重新開始接收）。
@@ -620,24 +628,37 @@ std::optional<std::string> App::video_voice_problem() const {
     return std::nullopt;
 }
 
+/// 喇叭與送去電台的輸出，現在各是系統上的哪一個裝置。和上一次看的不一樣（設定改了、系統預設換了）就要重新決定喇叭能不能播。
+std::string App::speaker_route() const {
+    return physical_audio_device_name(settings.speaker, false) + "\n" + physical_audio_device_name(settings.output_device, false);
+}
+
 /// 解出來的語音從設定的喇叭播。開不了只是聽不到語音，接收照常。
 void App::start_speaker() {
     pending_speaker_notice_.reset();
+    speaker_route_ = speaker_route();
     if (!engine_ || !voice::available()) return;
     const std::optional<AudioDevice> device = resolve_audio_device(settings.speaker, false);
     if (!device) {
         pending_speaker_notice_ = L("找不到播放語音的喇叭");
         return;
     }
-    // 喇叭不可以是送去電台的那個輸出裝置：收到的語音會被送進電台的音訊輸入，電台開著 VOX 的話還會自己發射出去
-    const std::optional<AudioDevice> radio = resolve_audio_device(settings.output_device, false);
-    if (radio && radio->name == device->name) {
+    // 喇叭不可以是送去電台的那個輸出裝置：收到的語音會被送進電台的音訊輸入，電台開著 VOX 的話還會自己發射出去。
+    // 比的是系統上實際的裝置，不是設定裡的名稱：一邊選「系統預設」、另一邊指名的正好就是現在的系統預設時，
+    // 名稱不一樣，聲音卻從同一個裝置出去（Windows 插上電台的 USB 音效之後，常常就把它當成預設的輸出）。
+    if (same_audio_device(settings.speaker, settings.output_device, false)) {
         pending_speaker_notice_ = L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭");
-        note("語音的喇叭和電台的輸出裝置是同一個（「" + device->name + "」）：不播");
+        note("語音的喇叭和電台的輸出裝置是同一個（「" + physical_audio_device_name(settings.speaker, false) + "」）：不播");
         return;
     }
+    // 喇叭選的是「系統預設」時，開現在的那一個實體裝置，不照「預設」開：照預設開的話，系統預設一換，
+    // SDL 會自己把聲音搬到新的預設裝置去，等於沒有經過上面的檢查。預設換了由 ui_tick 發現，回到這裡重新決定。
+    SDL_AudioDeviceID id = device->id;
+    if (settings.speaker.empty()) {
+        if (const std::optional<AudioDevice> pinned = current_default_audio_device(false)) id = pinned->id;
+    }
     std::string error;
-    if (engine_->start_speaker(device->id, &error)) {
+    if (engine_->start_speaker(id, &error)) {
         speaker_name = device->name;
         note("語音從「" + device->name + "」播出");
     } else {
@@ -675,11 +696,11 @@ void App::start_voice_path(VoiceLayout layout) {
             notice = L("找不到麥克風，這次發射沒有語音");
             return;
         }
-        // 麥克風不可以是接電台的那個輸入裝置：送出去的會是電台收到的聲音，不是自己講的話
-        const std::optional<AudioDevice> radio = resolve_audio_device(settings.input_device, true);
-        if (radio && radio->name == device->name) {
+        // 麥克風不可以是接電台的那個輸入裝置：送出去的會是電台收到的聲音，不是自己講的話。
+        // 和喇叭一樣，比的是系統上實際的裝置（見 start_speaker）
+        if (same_audio_device(settings.microphone, settings.input_device, true)) {
             notice = L("麥克風和接電台的輸入裝置是同一個，這次發射沒有語音：請到設定裡另外選麥克風");
-            note("語音的麥克風和電台的輸入裝置是同一個（「" + device->name + "」）：這次沒有語音");
+            note("語音的麥克風和電台的輸入裝置是同一個（「" + physical_audio_device_name(settings.microphone, true) + "」）：這次沒有語音");
             return;
         }
     }
@@ -971,7 +992,10 @@ void App::export_sequence(const std::vector<ReceivedFrame>& frames, const std::s
     exporting_video = true;
     const VideoTimeline timeline = video_timeline(frames, settings.stamp_video_snr, selected_only);
     const bool wanted = settings.stamp_video_snr;
-    io_worker_->post([this, timeline, wanted, path, ffmpeg, completion] {
+    ++*saving_jobs_;
+    io_worker_->post([this, timeline, wanted, path, ffmpeg, completion, saving = saving_jobs_] {
+        // 這件存檔的工作做完（不論成不成功）就少一件
+        const std::shared_ptr<void> saved(nullptr, [saving](void*) { --*saving; });
         const double fps = sequence_video::kFrameRate;
         const std::vector<VideoPicture>& pictures = timeline.pictures;
         // 送給 ffmpeg 的畫面多大：這一段裡最大的那一種
@@ -1414,6 +1438,13 @@ void App::stop_recording_decode(const std::string& reason) {
     recording_decode->stopped = reason.empty() ? L("按了停止") : reason;
     if (recording_stop_) recording_stop_->store(true);
     note("解錄音檔：停止（" + *recording_decode->stopped + "）");
+    // 這一個還在開檔（檔案在沒有回應的磁碟上時，開檔那一步可能很久、甚至一直不回來）：不等它，當場結束；
+    // 它晚一點回來也不算。不這樣的話 app 會一直停在「解碼錄音檔」，不能發射、也回不到接收。
+    // 讀檔的那條執行緒這時候還卡在開檔上：它回來之前，之後再選的錄音檔排在它後面等。
+    if (!recording_stop_) {
+        ++recording_ticket_;
+        finish_recording_decode();
+    }
 }
 
 void App::dismiss_recording_decode() {
@@ -1561,7 +1592,9 @@ void App::save_recording_voice(const std::string& path, std::function<void(std::
         }
     }
     if (items.empty()) return;
-    io_worker_->post([this, items, completion] {
+    ++*saving_jobs_;
+    io_worker_->post([this, items, completion, saving = saving_jobs_] {
+        const std::shared_ptr<void> saved(nullptr, [saving](void*) { --*saving; });
         std::optional<std::string> failure;
         for (const auto& [voice, target] : items) {
             std::string error;
@@ -1701,6 +1734,9 @@ void App::put_back_image(const std::optional<std::string>& path) {
 /// 每 0.1 秒一次：把這段時間累積的結果一起反映到畫面上。
 void App::ui_tick() {
     schedule_tick();   // 定時發射：到時間了嗎
+    // 系統預設的輸出裝置換了（設定沒有動）：喇叭那條路馬上重新看，不等五秒一次的檢查——
+    // 換過去的要是送去電台的那個輸出裝置，收到的語音就不可以再播
+    if (started_ && speaker_route() != speaker_route_) refresh_devices();
     // 發射：送出去的訊號的頻譜，以及目前這張的進度
     if (!queued_monitor_rows_.empty()) {
         if (is_on_air()) append_spectrum(queued_monitor_rows_, WaterfallStore::Reference::transmit);
@@ -1956,6 +1992,7 @@ void App::start_transmit(bool from_start) {
     on_air_.clear();
     tx_next_number_ = 1;
     tx_preparing_ = true;
+    tx_dry_since_ = -1;
     tx_tail_state_ = 0;
     tx_display_.reset();
     tx_last_rgb_.reset();
@@ -2075,6 +2112,8 @@ void App::debug_hold_decoder(bool hold) {
 }
 
 bool App::debug_decoder_held() const { return engine_ && engine_->test_held.load(); }
+
+bool App::debug_speaker_on() const { return engine_ && engine_->speaker_on.load(); }
 
 double App::debug_receive_backlog() const { return engine_ ? static_cast<double>(engine_->rx_waiting.load()) / kSampleRate : 0.0; }
 
@@ -2241,6 +2280,16 @@ void App::tx_tick() {
     }
     const std::int64_t position = engine_->output.played_samples();
 
+    // 手上的畫面都送完了，後面沒有東西接上：電台空著發射（PTT 按著、沒有訊號）。平常不會有——下一張在這一張
+    // 送完之前就排進去了；會有的是讀圖的那一邊卡在系統裡回不來（檔案在斷了線的網路磁碟、還沒下載回來的雲端資料夾上）。
+    // 不管是為什麼空的（還在準備、或每一次準備都沒有東西可送），記下從什麼時候開始，下面兩處用：
+    // 發射中空太久就自己停，按了停止之後不再等還在準備的那一張
+    if (position >= tx_end_) {
+        if (tx_dry_since_ < 0) tx_dry_since_ = now;
+    } else {
+        tx_dry_since_ = -1;
+    }
+
     // 定時發射：超過上限還沒結束（影片卡住、中途被換成別的來源）就自己停下來，和按下停止一樣收尾
     if (scheduled_run && tx_phase == TxPhase::transmitting && schedule_limit_ && static_cast<double>(position - tx_lead_) / kSampleRate > *schedule_limit_) {
         schedule_limit_.reset();
@@ -2301,7 +2350,19 @@ void App::tx_tick() {
                 : static_cast<double>(tx_end_ - position) / kSampleRate < prepare_lead();
             if (ready) prepare_next_frame();
         }
-    } else if (!tx_preparing_) {
+        // 空著發射太久：停止發射、放開 PTT。和語音一起送的時候語音還在送，不算空著
+        if (tx_dry_since_ >= 0 && now - tx_dry_since_ > dead_air_seconds && !(tx_voice_active_ && !tx_voice_finished_)) {
+            fail_transmit(L("來源一直沒有給下一張畫面，已停止發射並放開 PTT"));
+            return;
+        }
+    } else if (tx_preparing_) {
+        // 按了停止，手上的也都送完了，還在準備的那一張反正不會送出去：不等它，直接收尾
+        // （它晚一點回來的時候會發現已經在收尾了，自己作罷）
+        if (tx_dry_since_ >= 0 && now - tx_dry_since_ > kStopGraceSeconds) {
+            note("停止時下一張一直沒有準備好：不等了，直接收尾");
+            tx_preparing_ = false;
+        }
+    } else {
         if (tx_tail_state_ == 0) {
             queue_tail();
         } else if (tx_tail_state_ == 2) {
@@ -2519,6 +2580,7 @@ void App::end_transmit(const std::optional<std::string>& failure) {
     tx_pending_image_.reset();
     ++tx_session_;
     tx_preparing_ = false;
+    tx_dry_since_ = -1;
     tx_last_rgb_.reset();
     tx_display_.reset();
     queued_monitor_rows_.clear();

@@ -70,6 +70,31 @@ struct LearnedCodec::Impl {
 
 namespace {
 
+// 編一張畫面、解一張畫面各要幾次乘加：照 encode、decode 的順序把各層走一遍（那兩個函式改了，這裡要跟著改）
+double work_to_encode(const LearnedCodec::Impl& m) {
+    ForwardWork work{m.image_h, m.image_w};
+    work.conv(m.enc_stem);
+    for (int s = 0; s < kStages; ++s) {
+        work.conv(m.enc_down[s]);
+        for (int j = 0; j < kBlocksPerStage; ++j) work.block(m.enc_block[s][j]);
+    }
+    work.conv(m.enc_head);
+    return work.total;
+}
+
+double work_to_decode(const LearnedCodec::Impl& m) {
+    ForwardWork work{m.grid_h(), m.grid_w()};
+    work.conv(m.dec_inp);
+    for (int s = 0; s < kStages; ++s) {
+        for (int j = 0; j < kBlocksPerStage; ++j) work.block(m.dec_block[s][j]);
+        work.conv(m.dec_up[s]);
+        work.shuffle2();
+    }
+    for (int j = 0; j < kBlocksPerStage; ++j) work.block(m.dec_tail[j]);
+    work.conv(m.dec_out);
+    return work.total;
+}
+
 // 從解析好的張量組出模型：逐一核對名稱與形狀（Builder 在 learned_nn.hpp）
 bool build(std::span<const std::uint8_t> file, LearnedCodec::Impl& m, std::string& error) {
     std::map<std::string, RawTensor> tensors;
@@ -140,6 +165,11 @@ bool build(std::span<const std::uint8_t> file, LearnedCodec::Impl& m, std::strin
         error = "權重檔裡有這個模型用不到的張量";
         return false;
     }
+    // 每個張量都不大，整個模型算起來卻可以很久（見 kMaxForwardWork）
+    if (std::max(work_to_encode(m), work_to_decode(m)) > kMaxForwardWork) {
+        error = "權重檔的模型太大：一張畫面的運算量超過這個版本的上限";
+        return false;
+    }
     return true;
 }
 
@@ -174,6 +204,10 @@ std::array<int, 4> LearnedCodec::widths() const {
 }
 
 int LearnedCodec::architecture() const { return impl_->architecture; }
+
+double LearnedCodec::encode_work() const { return work_to_encode(*impl_); }
+
+double LearnedCodec::decode_work() const { return work_to_decode(*impl_); }
 
 const Mode* LearnedCodec::hq_mode() const {
     const Mode* mode = nullptr;

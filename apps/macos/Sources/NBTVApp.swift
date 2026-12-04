@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var signalSources: [DispatchSourceSignal] = []
     /// 整個執行期間都握著，系統才不會把 app 當成閒置
     private var activity: NSObjectProtocol?
+    private var mainWindowObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 視窗被蓋住、隱藏或縮進 Dock 時，系統會讓沒在出聲的 app 打盹（App Nap），計時器跟著被拖慢；
@@ -36,6 +37,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             source.setEventHandler { NSApp.terminate(nil) }
             source.resume()
             signalSources.append(source)
+        }
+
+        // 主視窗關掉就是結束 app，設定視窗還開著也一樣。只靠下面「最後一個視窗關掉就結束」的話，設定視窗開著時關掉主視窗，
+        // app 會留在背景繼續發射（PTT 按著）、定時發射也照樣會開始，畫面上卻沒有發射鈕、也看不到狀態。
+        // 結束的路上會放開 PTT（applicationWillTerminate）。
+        mainWindowObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil,
+                                                                    queue: .main) { notification in
+            guard let window = notification.object as? NSWindow,
+                  window.identifier?.rawValue.hasPrefix("main") == true else { return }
+            DispatchQueue.main.async { NSApp.terminate(nil) }   // 等這個視窗關完
         }
     }
 
@@ -149,6 +160,10 @@ private struct OpenSettingsCommand: View {
 ///       type=<文字>                   用鍵盤打這些字（送給目前接鍵盤輸入的視圖；先用 click 點進輸入框）。「\n」是 Return
 ///       volume=<dB>                  改輸出音量
 ///       willsleep                    送出「電腦即將睡眠」的通知（和系統真的要睡眠時送的是同一個；電腦不會真的睡）
+///       close[=settings]             關掉主視窗（和按視窗左上角的紅色按鈕一樣：app 跟著結束）；close=settings 是關掉設定視窗
+///       miniaturize、deminiaturize    把主視窗縮到 Dock、拿回來
+///       fullscreen                   主視窗進入、離開全螢幕
+///       hide、unhide                 隱藏 app、取消隱藏
 ///       dump                         印出狀態，並把每個視窗的內容存成 PNG
 ///       quit                         結束 app（走正常的結束流程，會放開 PTT）
 ///   例：NBTV_DEBUG_SCRIPT="2:tx;9.5:stop;12:dump;13:quit"
@@ -405,6 +420,36 @@ enum DebugOptions {
             log("送出「電腦即將睡眠」的通知")
             NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: NSWorkspace.shared)
             log("通知處理完了：\(model.txPhase == .idle ? "已經回到待機" : "還在發射")")
+        case "close":
+            // 和按視窗左上角的紅色按鈕一樣（主視窗關掉，app 就結束）
+            let prefix = value.isEmpty ? "main" : value
+            if let window = NSApp.windows.first(where: { $0.isVisible && $0.identifier?.rawValue.hasPrefix(prefix) == true }) {
+                log(prefix == "main" ? "關掉主視窗" : "關掉視窗「\(window.title)」")
+                window.performClose(nil)
+            } else {
+                log("沒有開著的 \(prefix) 視窗可以關")
+            }
+        case "miniaturize", "deminiaturize":
+            guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) else { return }
+            // 這個呼叫馬上回來；之後系統做動畫的那一段主執行緒回不來（卡在系統裡等 Dock），發射是靠主執行緒上的計時器
+            // 在排下一張的，所以要看的是之後那一行「第 N 張編好排入」晚了多久、前一張還剩幾秒
+            if parts[0] == "miniaturize" {
+                log("把主視窗縮到 Dock")
+                window.miniaturize(nil)
+            } else {
+                log("把主視窗從 Dock 拿回來")
+                window.deminiaturize(nil)
+            }
+        case "fullscreen":
+            guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) else { return }
+            log(window.styleMask.contains(.fullScreen) ? "離開全螢幕" : "進入全螢幕")
+            window.toggleFullScreen(nil)
+        case "hide":
+            log("隱藏 app")
+            NSApp.hide(nil)
+        case "unhide":
+            log("取消隱藏 app")
+            NSApp.unhideWithoutActivation()
         case "dump":
             dump(model)
         case "quit":

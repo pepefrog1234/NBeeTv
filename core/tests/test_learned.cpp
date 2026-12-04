@@ -21,6 +21,7 @@
 #include "learned_codec.hpp"
 #include "learned_frame.hpp"
 #include "learned_kernels.hpp"
+#include "learned_nn.hpp"
 #include "parallel.hpp"
 #include "link_util.hpp"
 #include "modes.hpp"
@@ -28,6 +29,7 @@
 #include "rng.hpp"
 #include "test_images.hpp"
 #include "transmitter.hpp"
+#include "weight_file.hpp"
 
 using namespace nbtv;
 
@@ -117,6 +119,109 @@ std::shared_ptr<const LearnedCodec> altered_model(const std::vector<std::uint8_t
 // 這個模式的測試圖
 std::vector<std::uint8_t> picture(const Mode& mode, const char* name) { return test_images::load(name, mode.image_width, mode.image_height); }
 
+// 編一張、解一張畫面要幾次乘加：照 tools/learned/model.py 的結構直接寫出來的（不經過 C++ 載入的各層），
+// 用來核對 LearnedCodec::encode_work、decode_work——載入時就是拿那兩個數和上限比。
+// w 是四個寬度；像素數是 寬 × 高，每一級解析度減半（像素數除以 4），潛在張量的格子是畫面的 1/64。
+double model_work(const std::array<int, 4>& w, int latent, int width, int height, bool decoding) {
+    const double pixels = static_cast<double>(width) * height, grid = pixels / 64.0;
+    if (!decoding) {
+        double total = pixels * 25.0 * 3.0 * w[0];  // 開頭 5×5 的卷積
+        for (int s = 0; s < 3; ++s) {
+            const double at = pixels / static_cast<double>(1 << (2 * (s + 1)));
+            total += at * 9.0 * w[s] * w[s + 1];             // 縮小的卷積
+            total += at * 9.0 * w[s + 1] * w[s + 1] * 4.0;   // 兩個殘差塊，各兩層
+        }
+        return total + grid * w[3] * latent;  // 最後 1×1 的卷積
+    }
+    double total = grid * (2.0 * latent) * w[3];  // 結構 2：輸入是值接上可靠程度
+    for (int s = 0; s < 3; ++s) {
+        const double at = grid * static_cast<double>(1 << (2 * s));
+        const double channels = w[3 - s], next = w[2 - s];
+        total += at * 9.0 * channels * channels * 4.0;  // 兩個殘差塊
+        total += at * 9.0 * channels * 4.0 * next;      // 放大之前的卷積：輸出 4 × 下一級的通道
+    }
+    return total + pixels * 9.0 * w[0] * w[0] * 4.0 + pixels * 25.0 * w[0] * 3.0;  // 最後兩個殘差塊與 5×5 的卷積
+}
+
+// 隨附的模型：運算量和照結構算的一樣，而且離上限還有兩倍以上（訓練出更重的模型時，上限要跟著調：learned_nn.hpp）
+void check_work(const LearnedCodec& codec) {
+    const auto w = codec.widths();
+    CHECK_NEAR(codec.encode_work(), model_work(w, codec.latent_channels(), codec.image_width(), codec.image_height(), false), 0.5);
+    CHECK_NEAR(codec.decode_work(), model_work(w, codec.latent_channels(), codec.image_width(), codec.image_height(), true), 0.5);
+    CHECK(codec.encode_work() <= codec.decode_work());
+    CHECK(codec.decode_work() * 2.0 <= nn::kMaxForwardWork);
+}
+
+// 一個格式正確的畫面模型（結構 2，權重全是 0）：寬度、潛在通道數與畫面大小任意給。張量的名稱與形狀照 learned_codec.cpp 的 build。
+std::vector<std::uint8_t> blank_model(const std::array<std::uint32_t, 4>& w, std::uint32_t latent, std::uint32_t width, std::uint32_t height) {
+    weight_file::Writer f;
+    f.conv("enc.stem", w[0], 3, 5);
+    for (std::uint32_t s = 0; s < 3; ++s) {
+        f.conv("enc.stages." + std::to_string(3 * s), w[s + 1], w[s], 3);
+        for (std::uint32_t j = 0; j < 2; ++j) {
+            const std::string block = "enc.stages." + std::to_string(3 * s + 1 + j);
+            f.conv(block + ".c1", w[s + 1], w[s + 1], 3);
+            f.conv(block + ".c2", w[s + 1], w[s + 1], 3);
+        }
+    }
+    f.conv("enc.head", latent, w[3], 1);
+    f.linear("dec.snr_embed.0", 64, 1);
+    f.linear("dec.snr_embed.2", 64, 64);
+    f.conv("dec.inp", w[3], 2 * latent, 1);
+    for (std::uint32_t s = 0; s < 3; ++s) {
+        const std::uint32_t channels = w[3 - s], next = w[2 - s];
+        for (std::uint32_t j = 0; j < 2; ++j) {
+            const std::string which = std::to_string(s) + "." + std::to_string(j);
+            f.conv("dec.blocks." + which + ".c1", channels, channels, 3);
+            f.conv("dec.blocks." + which + ".c2", channels, channels, 3);
+            f.linear("dec.films." + which, 2 * channels, 64);
+        }
+        f.conv("dec.ups." + std::to_string(s) + ".0", 4 * next, channels, 3);
+    }
+    for (std::uint32_t j = 0; j < 2; ++j) {
+        f.conv("dec.tail." + std::to_string(j) + ".c1", w[0], w[0], 3);
+        f.conv("dec.tail." + std::to_string(j) + ".c2", w[0], w[0], 3);
+    }
+    f.conv("dec.out", 3, w[0], 5);
+    const char magic[8] = {'N', 'B', 'T', 'V', 'L', 'R', 'N', '1'};
+    return f.file(magic, 1, 2, latent, width == 96 && height == 72 ? 0u : (width << 16 | height));
+}
+
+// 格式完全合法、每個張量也都不大，但整個模型算一張畫面要很久的檔案不收（learned_nn.hpp 的 kMaxForwardWork）。
+// 最花時間的是解碼器最後在整張畫面上算的那兩個殘差塊：像素數 × 9 × 寬度² × 4。
+void test_work_limit() {
+    std::string error;
+    // 和隨附的一樣的形狀（模式 11：96×72、寬度 32–192）：組出來的檔案讀得進來，運算量和隨附的那一份相同
+    {
+        const auto small = LearnedCodec::load(blank_model({32, 64, 128, 192}, 72, 96, 72), &error);
+        CHECK(small != nullptr);
+        if (small != nullptr) {
+            CHECK_EQ(small->value_count(), 7776);
+            CHECK_NEAR(small->decode_work(), model_work({32, 64, 128, 192}, 72, 96, 72, true), 0.5);
+        }
+    }
+    // 最大的畫面（288×216）、第一級開到 192 個通道：解一張 8.4e10 次，還在上限裡
+    {
+        const auto heavy = LearnedCodec::load(blank_model({192, 8, 8, 8}, 4, 288, 216), &error);
+        CHECK(heavy != nullptr);
+        if (heavy != nullptr) {
+            CHECK(heavy->decode_work() > 0.8 * nn::kMaxForwardWork && heavy->decode_work() <= nn::kMaxForwardWork);
+            CHECK_NEAR(heavy->decode_work(), model_work({192, 8, 8, 8}, 4, 288, 216, true), 0.5);
+        }
+    }
+    // 開到 224 個通道就超過了（1.1e11 次）：不收，原因說的是運算量。這個檔案只有 4 MB，每個張量都遠小於上限
+    {
+        const std::vector<std::uint8_t> file = blank_model({224, 8, 8, 8}, 4, 288, 216);
+        CHECK(file.size() < (5u << 20));
+        CHECK(model_work({224, 8, 8, 8}, 4, 288, 216, true) > nn::kMaxForwardWork);
+        error.clear();
+        CHECK(LearnedCodec::load(file, &error) == nullptr);
+        CHECK(error.find("運算量") != std::string::npos);
+    }
+    // 同樣的寬度放在小畫面上沒有問題：看的是整個模型的運算量，不是哪一個數
+    CHECK(LearnedCodec::load(blank_model({224, 8, 8, 8}, 4, 96, 72), &error) != nullptr);
+}
+
 void test_loader(const ModelCase& model, const std::vector<std::uint8_t>& file) {
     std::string error;
     const auto codec = LearnedCodec::load(file, &error);
@@ -138,6 +243,7 @@ void test_loader(const ModelCase& model, const std::vector<std::uint8_t>& file) 
     CHECK(codec->widths() == (std::array<int, 4>{width, 2 * width, 4 * width, 6 * width}));
     CHECK_EQ(codec->base_width(), width);
     CHECK_NEAR(codec->min_snr_db(), -6.0, 1e-6);
+    check_work(*codec);
 
     // 不是權重檔
     CHECK(LearnedCodec::load({}, &error) == nullptr);
@@ -998,6 +1104,7 @@ void test_hq_codec(const Mode& mode, const char* model_name, std::uint32_t crc, 
     CHECK_EQ(codec->architecture(), 2);
     CHECK_EQ(codec->value_count(), mode.learned_values);
     for (const auto& other : kModes) CHECK(learned_model_fits(other, *codec) == (other.id == mode.id));
+    check_work(*codec);
     test_against_pytorch(*codec, read_file(std::string(NBTV_TEST_DATA_DIR) + "/" + model_name + "_ref.bin"), reference_images);
 
     // 即使張量形狀相同，這個格式也沒有記分塊規則；只有已知識別碼能配到 HQ 模式。
@@ -1045,6 +1152,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "用法：test_learned [kernels]\n");
         return 2;
     }
+    test_work_limit();
     test_hq_codec(kHqMode, "261201-3", 0x7E69D57Fu, 3);
     test_hq_codec(kHq10sMode, "261201-2", 0xB5481D19u, 1);
     test_hq_codec(kHq5sMode, "261201-1", 0xBC85E816u, 1);
