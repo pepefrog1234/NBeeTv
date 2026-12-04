@@ -534,7 +534,7 @@ UndefinedBehaviorSanitizer 的版本跑 `voice` 沒有任何報告；在 macOS �
 - 對方還用舊版的疊加發射時：見 [macOS 版的說明](../macos/README.md)同一天的那一條（用命令列工具做的檔案；
   平常的接收機照樣收到每一張，分頻版面的語音與畫面那兩路都收不到東西）。
 
-來源讀不回來時的保險、壞掉的設定檔、極端的操作（2026-12-04；下面都是推上 GitHub 之前在開發的那台電腦上做的，Windows 與 MSVC 交給 CI）：
+來源讀不回來時的保險、壞掉的設定檔、極端的操作（2026-12-04，v0.6.2；下面除了最後一點都是推上 GitHub 之前在開發的那台電腦上做的，Windows、MSVC 與 Linux 是推上去之後 CI 跑的）：
 
 - 整套自我測試在 macOS（Clang）上、不開任何裝置（SDL 的假驅動）：通過 53 項、失敗 0 項、略過 3 項（找得到權重檔時略過的 `ui-no-models`、沒有給錄音的 `recordings-real`；`video-voice` 從建置目錄執行找不到測試影片，另外從 repo 的根目錄跑過，通過）。
 - 新的幾項裡量到的：發射中六個圖片檔全部刪掉，還沒讀的從序列裡拿掉、已經讀進來的 2 張繼續輪著送，按停止正常結束；
@@ -563,6 +563,10 @@ UndefinedBehaviorSanitizer 的版本跑 `voice` 沒有任何報告；在 macOS �
   最高用到 1.5 GB。只有 35 個位元組、檔頭卻寫著很大尺寸的 GIF（審查時量到這種檔案會佔掉 2.7 GB）：寫 16385×16384 以上的當場拒絕；
   剛好 16384×16384 的 0.8 秒讀完，最高用到 1.8 GB——上限以內最糟就是這樣。
 - 改過的原始檔用 MinGW 做了語法與型別的檢查（Windows 的那幾行），沒有錯誤與警告。
+- 推上 GitHub 之後 CI 的結果（同一天，提交 f79d200）：Windows x86_64 與 arm64（MSVC）整套自我測試通過 53 項、失敗 0 項、略過 3 項
+  （CI 的 Windows 上沒有裝 Hamlib 的 `hamlib-ptt`、`ui-no-models`、`recordings-real`）；Linux x86_64 與 arm64 通過 54 項、失敗 0 項、
+  略過 2 項。新的六項（`extreme-images`、`extreme-video`、`extreme-recordings`、`extreme-input`、`exit-stuck`、`monkey`）在這四個平台上
+  都通過；`exit-stuck` 在 Windows 上的紀錄：期限（測試裡 1 秒）一到行程自己結束，實際 1.0 秒。核心的 ctest 在這四個平台上 18 項全過。
 
 **還沒驗證的**：
 
@@ -579,8 +583,9 @@ UndefinedBehaviorSanitizer 的版本跑 `voice` 沒有任何報告；在 macOS �
   錄音檔開檔卡住時按停止當場結束，但之後再選的錄音檔要等卡住的那一個回來；已經開始解、讀到一半才回不來的情形沒有試過
   （照程式的寫法，按了停止要等系統回報才會結束，這段時間不能發射）。
   鏡頭在發射中被拔掉、音效卡在發射中被拔掉，都沒有用真的裝置試過（音訊只用模擬的輸出）。
-  Windows 上這幾項只有 CI 會執行：`extreme-video` 在 Windows 上把刪檔改成截斷、沒有具名管線那一步；`exit-stuck` 另外開的那個行程、
-  「過了期限直接結束行程」在 Windows 上是第一次跑。整個程式卡住不動（不是結束）的時候，放開 PTT 只能靠看門的程序與強制結束，
+  Windows 上這幾項只有 CI 執行過（2026-12-04，x86_64 與 arm64 都通過），沒有人在真的 Windows 桌面上試過：`extreme-video` 在 Windows 上
+  把刪檔改成截斷、沒有具名管線那一步，`extreme-recordings` 沒有具名管線與指到裝置的連結那兩步；`exit-stuck` 另外開的那個行程、
+  「過了期限直接結束行程」在 Windows 上也照預期結束。整個程式卡住不動（不是結束）的時候，放開 PTT 只能靠看門的程序與強制結束，
   這次沒有動那一塊。設定檔是直接覆寫的（不是先寫到別的檔再換過去）：寫到一半斷電的話，下次讀到的是寫到一半的檔，
   照上面的規則讀得懂的部分照用、其餘用預設值。
 - **真的音效裝置**：Windows（WASAPI）、Linux（PipeWire、PulseAudio、ALSA）上實際從電台收音、把聲音送給電台，都還沒有人試過。

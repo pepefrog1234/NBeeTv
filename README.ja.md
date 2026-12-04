@@ -4,7 +4,7 @@
 
 NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウェアです。無線機の音声入出力でカラー画像を送受信し、同時に話すこともできます。短波の SSB では最短 0.67 秒ごとに 1 枚、VHF・UHF の FM では約 1 秒ごとに 192×144 の画像を 1 枚送れます。鮮明な写真が欲しいときは、288×216 の画像を 10 秒かけて段階的に受け取ることもできます。macOS、Windows、Linux 用の GUI アプリがあります。
 
-[最新版をダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.6.1 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.6.1)
+[最新版をダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.6.2 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.6.2)
 
 ![macOS 版 NBeeTV の受信画面：受信した画像、信号の情報、最近の受信、音声のウォーターフォール](docs/images/app-receiving.ja.png)
 
@@ -104,7 +104,7 @@ NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウ
 展開したコマンドラインツールのフォルダーで実行します（以下は macOS・Linux のターミナルの例）。プロジェクトの 96×72 のテスト画像をダウンロードし、モード 14 で 3 枚送り、再現可能な短波のマルチパスフェージングを加えてから、復号した PPM 画像を `received/` に保存します。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.6.1/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.6.2/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received
