@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
+    @State private var showSetup = false
     var placeholderControls = false
     /// 整個設定視窗的高度：版面稿是 700，後來多了「顯示」一組，PTT 多了用 CAT 指令的那一種（電台型號、序列速率兩列）。
     /// app 裡有語音的編解碼器時，「音訊」多一列（語音用的麥克風與喇叭）。
@@ -34,6 +35,9 @@ struct SettingsView: View {
         .environment(\.colorScheme, .dark)
         .onAppear { model.refreshDevices() }
         .onDisappear { model.cancelPTTTest() }
+        .sheet(isPresented: $showSetup, onDismiss: { model.setupWizardOpen = false }) {
+            SetupWizard(settings: model.settings, invitation: false)
+        }
     }
 
     /// 頂列的高度
@@ -100,11 +104,19 @@ struct SettingsView: View {
 
     // MARK: 電台
 
-    private var station: some View {
+    @ViewBuilder private var station: some View {
         let settings = model.settings
-        return row(L("我的呼號"), L("寫進每張畫面的標頭，最多 9 個字元"), first: true) {
+        row(L("我的呼號"), L("寫進每張畫面的標頭，最多 9 個字元"), first: true) {
             field(Binding(get: { settings.callsign }, set: { settings.callsign = NBTV.normalizeCallsign($0) }),
                   width: 150, font: Theme.mono(13, .semibold), tracking: 0.52, label: L("我的呼號"))
+        }
+        row(L("設定精靈")) {
+            Button(L("開始設定")) {
+                model.setupWizardOpen = true
+                showSetup = true
+            }
+            .buttonStyle(SmallButtonStyle(enabled: model.canOpenSetup))
+            .disabled(!model.canOpenSetup)
         }
     }
 

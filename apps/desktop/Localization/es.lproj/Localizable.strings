@@ -61,3 +61,10 @@
 
 // 解錄音檔（2026-12-02）
 "這種聲音檔要有 ffmpeg 才讀得了（WAV 不必）" = "Este tipo de archivo de audio necesita ffmpeg (WAV no)";
+
+// 設定精靈
+"有裝置同名。請先拔掉其他同名裝置，再按「重新尋找」。" = "Varios dispositivos tienen el mismo nombre. Desconecta los demás y pulsa «Volver a buscar».";
+"先前選的音效卡已移除。請回上一步重新選擇。" = "La tarjeta de sonido seleccionada se ha desconectado. Vuelve al paso anterior y elige de nuevo.";
+"長按 BAND（MODE）選 DATA，把選單 08-12「DATA BFO」設為 USB，再看螢幕有沒有顯示 D-U。" = "Mantén pulsado BAND (MODE) y selecciona DATA. En el menú 08-12, ajusta DATA BFO a USB y comprueba que aparezca D-U.";
+"有裝置同名。請拔掉其他同名裝置，再重新比對。" = "Varios dispositivos tienen el mismo nombre. Desconecta los demás y vuelve a compararlos.";
+"正在讀取型號清單…" = "Cargando modelos de radio…";

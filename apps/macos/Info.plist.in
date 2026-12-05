@@ -26,6 +26,8 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>NBeeTV connects to the radio control service you choose to read the frequency and, when requested, change mode or control transmit and receive.</string>
     <key>NSCameraUsageDescription</key>
     <string>When the camera is selected as the transmit source, NBTV captures each picture and scales it to the resolution of the selected mode.</string>
     <key>NSMicrophoneUsageDescription</key>

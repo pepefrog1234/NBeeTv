@@ -14,6 +14,7 @@
 
 #include "app.hpp"
 #include "fonts.hpp"
+#include "setup_wizard.hpp"
 
 struct ImFont;
 struct ImDrawList;
@@ -34,6 +35,11 @@ public:
     void set_scale(float scale);
     /// 畫整個視窗。width、height 是 ImGui 的顯示大小。
     void draw(float width, float height);
+    void open_setup_wizard() { setup_wizard_.open(app_.settings); }
+    void set_setup_test_models(const std::vector<hamlib::Model>& models) { setup_wizard_.setTestModels(models); }
+    void set_setup_test_network_port(const std::string& port) { setup_wizard_.setTestNetworkPort(port); }
+    void set_setup_test_icom_port(const std::string& port) { setup_wizard_.setTestIcomPort(port); }
+    bool setup_wizard_active() const { return setup_wizard_.active(); }
 
     // 示範圖用：直接指定要不要顯示這幾個面板
     bool show_settings = false;
@@ -134,6 +140,7 @@ private:
     void update_waterfall_texture();
 
     App& app_;
+    SetupWizard setup_wizard_;
     std::string qsy_khz_;
     SDL_Renderer* renderer_;
     SDL_Window* window_;

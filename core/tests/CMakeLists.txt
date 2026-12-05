@@ -36,6 +36,16 @@ nbtv_add_test(link PARTS 4)
 nbtv_add_test(duplex)
 nbtv_add_test(c_api)
 
+if(TARGET nbtv_icom_lan)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_executable(test_icom_lan_client test_icom_lan_client.cpp)
+    target_link_libraries(test_icom_lan_client PRIVATE nbtv_icom_lan)
+    add_test(NAME icom_lan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_icom_lan.py"
+             --client $<TARGET_FILE:test_icom_lan_client>)
+  endif()
+endif()
+
 # 在有專用卷積核心的平台也驗證通用路徑。零件測試用單執行緒，PyTorch 對照則用預設執行緒數。
 # learned_generic 只做和卷積核心有關的那幾項（每個模型都和 PyTorch 對照；見 test_learned.cpp 的 main），
 # 收發、幀、兩個模型一起用……那些和用哪一種核心無關，learned 已經用這個平台自己的核心跑過了。

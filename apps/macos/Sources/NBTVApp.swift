@@ -65,10 +65,19 @@ struct NBTVApp: App {
     @StateObject private var updater = AppUpdater()
     @StateObject private var model: AppModel
 
+    @State private var checkedInvitation = false
+    @State private var firstSetup = false
+
     init() {
         let model = AppModel(settings: DebugOptions.settings() ?? AppSettings(), live: true)
         AppDelegate.model = model
         _model = StateObject(wrappedValue: model)
+    }
+
+    @MainActor private func startMain() {
+        model.start()
+        DebugOptions.run(model)
+        updater.start(model)
     }
 
     var body: some Scene {
@@ -82,9 +91,21 @@ struct NBTVApp: App {
                 .background(TitlebarButtons(barHeight: HeaderBar.height, holdsInitialFocus: true))
                 .preferredColorScheme(.dark)
                 .onAppear {
-                    model.start()
-                    DebugOptions.run(model)
-                    updater.start(model)
+                    guard !checkedInvitation else { return }
+                    checkedInvitation = true
+                    if model.settings.shouldOfferSetup && !ProcessInfo.processInfo.environment.keys.contains(where: { $0.hasPrefix("NBTV_DEBUG_") }) {
+                        model.settings.acknowledgeSetup()
+                        model.setupWizardOpen = true
+                        firstSetup = true
+                    } else {
+                        startMain()
+                    }
+                }
+                .sheet(isPresented: $firstSetup, onDismiss: {
+                    model.setupWizardOpen = false
+                    startMain()
+                }) {
+                    SetupWizard(settings: model.settings, invitation: true)
                 }
         }
         .windowStyle(.hiddenTitleBar)

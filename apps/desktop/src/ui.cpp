@@ -113,6 +113,11 @@ void UI::note_hit(const std::string& id, const Rect& rect) {
 }
 
 std::optional<UI::HitRect> UI::rect_of(const std::string& id) const {
+    if (id.starts_with("##wizard/")) {
+        if (const auto hit = setup_wizard_.hit(id.c_str() + 9))
+            return HitRect{hit->x, hit->y, hit->z, hit->w};
+        return std::nullopt;
+    }
     const auto found = hits_.find(id);
     if (found == hits_.end()) return std::nullopt;
     return HitRect{found->second.x, found->second.y, found->second.w, found->second.h};
@@ -641,8 +646,22 @@ void UI::draw(float width, float height) {
     draw_schedule_menu();
     draw_save_video_menu();
     draw_settings();
+    if (setup_wizard_.active()) {
+        const auto result = setup_wizard_.draw(app_, scale_, bold_);
+        if (result != SetupWizard::Result::None) {
+            app_.settings.setup_prompt_handled = true;
+            if (result == SetupWizard::Result::Finished) {
+                const auto old_input = app_.settings.input_device;
+                const auto old_output = app_.settings.output_device;
+                setup_wizard_.apply(app_.settings);
+                if (app_.live && (app_.settings.input_device != old_input || app_.settings.output_device != old_output))
+                    app_.devices_changed();
+            }
+            app_.settings.save();
+        }
+    }
     ImGui::End();
-    if (!update_offer.empty() && !show_settings) draw_update_offer(width, height);
+    if (!update_offer.empty() && !show_settings && !setup_wizard_.active()) draw_update_offer(width, height);
 }
 
 void UI::draw_update_offer(float width, float height) {
@@ -2003,6 +2022,13 @@ void UI::draw_settings() {
         }
     }
     const Rect close{origin.x + w - S(40), y + S(8), S(28), S(28)};
+    const std::string wizard_label = L("設定精靈");
+    const float wizard_w = text_width(regular_, 12.5f, wizard_label) + S(22);
+    const bool radio_idle = app_.tx_phase == App::TxPhase::idle && !app_.ptt_testing && !app_.schedule_armed && !app_.scheduled_run && !app_.ptt_warning;
+    if (button("##setupwizard", Rect{close.x - S(8) - wizard_w, y + S(7), wizard_w, S(30)}, wizard_label, radio_idle)) {
+        show_settings = false;
+        open_setup_wizard();
+    }
     note_hit("##closesettings", close);
     ImGui::SetCursorScreenPos(ImVec2(close.x, close.y));
     if (ImGui::InvisibleButton("##closesettings", ImVec2(close.w, close.h))) show_settings = false;

@@ -30,6 +30,7 @@
 #include "demo.hpp"
 #include "fonts.hpp"
 #include "i18n.hpp"
+#include "imgui.h"
 #include "log.hpp"
 #include "model_file.hpp"
 #include "net.hpp"
@@ -41,6 +42,7 @@
 #include "recording.hpp"
 #include "serial.hpp"
 #include "settings.hpp"
+#include "setup_discovery.hpp"
 #include "snapshot.hpp"
 #include "sources.hpp"
 #include "tasks.hpp"
@@ -284,6 +286,17 @@ void test_settings(Check& c, const std::string& work) {
     const std::string path = work + "/settings 設定.txt";
     SDL_RemovePath(path.c_str());
     Settings fresh = Settings::load(path);
+    c.expect(!fresh.setup_prompt_handled && fresh.setup_model == -1, "首次啟動要邀請使用者設定無線電");
+    fresh.setup_prompt_handled = true;
+    fresh.setup_model = 3073;
+    fresh.setup_network = true;
+    fresh.setup_network_host = "wfview.local";
+    fresh.setup_network_port = "4580";
+    fresh.setup_icom_network = true;
+    fresh.setup_icom_model = 3085;
+    fresh.setup_icom_host = "radio-705.local";
+    fresh.setup_icom_port = "50001";
+    fresh.setup_icom_user = "station";
     c.expect(fresh.callsign.empty() && fresh.source_kind == SourceKind::video && fresh.ptt_mode == PTTMode::none && fresh.tx_mode_id == modes::default_id(), "沒有設定檔時的預設值");
     fresh.callsign = "BX4ACP";
     fresh.input_device = "USB Audio CODEC";
@@ -325,6 +338,10 @@ void test_settings(Check& c, const std::string& work) {
     std::uint64_t size = 0;
     c.expect(file_size(path, &size) && size > 100, "設定檔沒有寫出來：" + path);
     const Settings back = Settings::load(path);
+    c.expect(back.setup_icom_network && back.setup_icom_model == 3085 && back.setup_icom_host == "radio-705.local" && back.setup_icom_port == "50001" &&
+             back.setup_icom_user == "station", "記住 Icom 電台地址及帳號，與轉接服務的設定分開");
+    c.expect(back.setup_prompt_handled && back.setup_model == 3073 && back.setup_network &&
+             back.setup_network_host == "wfview.local" && back.setup_network_port == "4580", "重新開啟時保留精靈的網路電台選擇");
     c.expect(back.callsign == "BX4ACP" && back.input_device == "USB Audio CODEC" && back.output_device == "喇叭 (USB Audio)", "呼號、裝置");
     c.expect(back.output_level_db == -12 && back.ptt_mode == PTTMode::cat && back.serial_port == "COM7" && back.serial_line == SerialLine::dtr, "音量、PTT、序列埠");
     c.expect(back.rig_host == "radio.local" && back.rig_port == "4533" && back.rig_model == 3073 && back.rig_model_name == "Icom IC-7300" && back.serial_baud == 19200, "電台");
@@ -355,6 +372,8 @@ void test_settings(Check& c, const std::string& work) {
         std::fclose(file);
     }
     Settings fixed = Settings::load(path);
+    c.expect(fixed.setup_prompt_handled && fixed.setup_model == -1 && !fixed.setup_network &&
+             fixed.setup_network_host.empty() && fixed.setup_network_port.empty(), "舊版設定應沿用，仍可從設定開啟網路電台精靈");
     c.expect(fixed.voice_layout == VoiceLayout::hf_split_v2, "舊設定檔的短波疊加（overlay）要換成短波分頻 V2");
     c.expect(voice::layout_from_key("overlay-v2") == VoiceLayout::hf_split_v2 && voice::layout_from_key("沒有這種") == VoiceLayout::standard,
              "舊設定檔的短波疊加 V2 要換成短波分頻 V2，不認得的版面用標準");
@@ -390,6 +409,11 @@ void test_settings(Check& c, const std::string& work) {
         const Settings odd = corrupt(size);
         c.expect(odd.window_width == 0 && odd.window_height == 0, std::string("不像話的視窗大小要照預設的大小開：") + size);
     }
+    const Settings legacyNetwork = corrupt("callsign=BX4ACP\npttMode=rigctld\nrigHost=receiver.local\nrigPort=4533\n");
+    c.expect(legacyNetwork.setup_network && !legacyNetwork.setup_icom_network && legacyNetwork.setup_icom_model == 0 && legacyNetwork.setup_icom_host.empty() &&
+             legacyNetwork.rig_host == "receiver.local" && legacyNetwork.rig_port == "4533",
+             "舊版使用 rigctld 的電台應預選網路連線並保留控制地址");
+    c.expect(!corrupt("pttMode=rigctld\nsetupNetwork=0\n").setup_network, "明確儲存 USB 接線時沿用使用者的選擇");
     const Settings sane = corrupt("windowWidth=672\nwindowHeight=480\n");
     c.expect(sane.window_width == 672 && sane.window_height == 480, "小螢幕上存下來的視窗大小（672×480）要留著");
     // 整個檔案是亂的：空的、全是 0、沒有換行的一長串、亂數——都當成沒有設定
@@ -3478,6 +3502,398 @@ void test_ui_no_models(Check& c) {
     i18n::use(original);
 }
 
+void test_setup_wizard(Check& c) {
+    App app(Settings::load(""), false);
+    app.input_devices = {{"USB Audio CODEC", 1}, {"Microphone", 2}};
+    app.output_devices = {{"Speakers", 3}, {"USB Audio CODEC", 4}};
+    OffscreenUI screen(app, 1160, 740, 1.5f);
+    if (!screen.ok()) { c.expect(false, screen.error()); return; }
+    auto capture = [&](const char* name) {
+        screen.move_mouse(8, 8);
+        screen.frames();
+        keep_screen(screen, name);
+    };
+    auto click = [&](const char* action) {
+        c.expect(screen.click(std::string("##wizard/") + action), std::string("找不到精靈按鈕 ") + action);
+    };
+    screen.ui().open_setup_wizard();
+    capture("01-welcome");
+    click("later");
+    c.expect(app.settings.setup_prompt_handled && app.settings.setup_model == -1 && !screen.ui().setup_wizard_active(), "略過精靈只記住已詢問");
+
+    c.expect(screen.click("##settings") && screen.click("##setupwizard"), "從設定重新開啟精靈");
+    if (screen.ui().rect_of("##wizard/start")) click("start");
+    click("model0");
+    capture("02-model");
+    click("next");
+    capture("03-connect");
+    click("manual");
+    capture("04-audio");
+    click("next");
+    capture("06-manual-mode");
+    c.expect(!screen.ui().rect_of("##wizard/switch"), "沒有電台回覆時，應顯示用機身操作的指引");
+    c.expect(app.settings.input_device.empty() && app.settings.output_device.empty(), "音效卡選擇要到確認儲存後才套用");
+    click("finish");
+    c.expect(!screen.ui().setup_wizard_active() && app.settings.setup_model == 3073, "完成後記住 IC-7300");
+    c.expect(app.settings.input_device == "USB Audio CODEC" && app.settings.output_device == "USB Audio CODEC", "自動選擇唯一相符的收音與送音裝置");
+    c.expect(app.settings.serial_port.empty() && app.settings.serial_baud == 0, "略過 CAT 時不能寫入猜測的埠或速率");
+
+    screen.ui().open_setup_wizard();
+    screen.frames();
+    if (screen.ui().rect_of("##wizard/start")) click("start");
+    click("model2");
+    click("next");
+    capture("07-interface");
+    // 同名的接收裝置保留原設定；唯一的送音裝置仍可儲存。
+    app.input_devices.push_back({"USB Audio CODEC", 5});
+    app.output_devices = {{"Speakers", 3}, {"SignaLink USB", 6}};
+    click("manual");
+    click("next");
+    click("finish");
+    c.expect(app.settings.setup_model == 1036 && app.settings.input_device == "USB Audio CODEC" &&
+             app.settings.output_device == "SignaLink USB", "外接介面盒可保留重名裝置的原設定，並儲存明確的送音裝置");
+}
+
+void test_setup_other(Check& c) {
+    App app(Settings::load(""), false);
+    OffscreenUI screen(app, 1160, 740, 1.5f);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    screen.ui().set_setup_test_models({{1042, "Yaesu", "FTDX-10"}, {1040, "Yaesu", "FTDX-101D"}});
+    auto hit = [&](const std::string& id) { return screen.ui().rect_of("##wizard/" + id).has_value(); };
+    auto click = [&](const std::string& id) {
+        const bool found = screen.click("##wizard/" + id);
+        c.expect(found, "找不到精靈按鈕 " + id);
+        return found;
+    };
+    auto openOther = [&] {
+        screen.ui().open_setup_wizard();
+        screen.frames();
+        if (hit("start") && !click("start")) return false;
+        return hit("search") || click("model3");
+    };
+    auto inventory = [&](const setup::DeviceInventory& devices) {
+        app.serial_ports = devices.ports;
+        app.input_devices = devices.inputs;
+        app.output_devices = devices.outputs;
+    };
+    auto capture = [&](const char* name) {
+        screen.move_mouse(8, 8);
+        screen.frames();
+        keep_screen(screen, name);
+    };
+
+    // 內建資料和 Hamlib 清單都要能搜到；前者不必安裝 Hamlib。
+    if (!openOther() || !click("search")) return;
+    screen.type_text("ft891");
+    c.expect(hit("rig1036") && !hit("rig1042"), "只列出符合搜尋的內建型號");
+    if (!click("rig1036")) return;
+    if (!openOther() || !click("search")) return;
+    screen.type_text("ftdx10");
+    c.expect(hit("rig1042") && !hit("rig1036"), "忽略大小寫及連字號找 Hamlib 型號");
+    capture("01-model-search");
+    if (!click("rig1042")) return;
+    c.expect(hit("builtin") && hit("external") && hit("unsure"), "自訂型號可選三種接線情況");
+    capture("02-connection-type");
+    if (!click("unsure") || !click("next")) return;
+
+    const setup::DeviceInventory connected{{"/dev/ttyUSB0", "/dev/ttyS0"}, {{"USB Audio CODEC", 1}, {"Microphone", 2}},
+                                           {{"Speakers", 3}, {"USB Audio CODEC", 4}}};
+    const setup::DeviceInventory unplugged{{"/dev/ttyS0"}, {{"Microphone", 2}}, {{"Speakers", 3}}};
+    const setup::DeviceInventory replugged{{"/dev/ttyS0", "/dev/ttyUSB0", "/dev/ttyUSB1"},
+                                           {{"Webcam Mic", 5}, {"Microphone", 2}, {"USB Audio CODEC", 6}},
+                                           {{"USB Audio CODEC", 7}, {"HDMI", 8}, {"Speakers", 3}}};
+    inventory(connected);
+    capture("03-connect-first");
+    if (!click("identify-start")) return;
+    capture("04-unplug");
+    if (!click("identify-unplug")) return;
+    c.expect(hit("identify-unplug") && !hit("identify-replug"), "裝置沒減少時可再比一次");
+    inventory(unplugged);
+    if (!click("identify-unplug")) return;
+    capture("05-reconnect");
+    if (!click("identify-replug")) return;
+    c.expect(hit("identify-replug") && !hit("identify-confirm"), "裝置尚未回來時可再比一次");
+    inventory(replugged);
+    if (!click("identify-replug")) return;
+    capture("06-matched-devices");
+    const auto candidates = setup::returnedDevices(connected, unplugged, replugged);
+    c.expect(candidates.ports == std::vector<std::string>{"/dev/ttyUSB0"} &&
+             candidates.inputs == std::vector<std::string>{"USB Audio CODEC"} &&
+             candidates.outputs == std::vector<std::string>{"USB Audio CODEC"}, "排除插回時才出現的序列埠、麥克風與 HDMI");
+    const setup::DeviceInventory oldPort{{"/dev/ttyUSB0"}, {}, {}, {{"/dev/ttyUSB0", "serial-A"}}};
+    const setup::DeviceInventory newPort{{"/dev/ttyUSB0", "/dev/ttyUSB1"}, {}, {},
+                                         {{"/dev/ttyUSB0", "serial-B"}, {"/dev/ttyUSB1", "serial-A"}}};
+    c.expect(setup::returnedDevices(oldPort, {}, newPort).ports == std::vector<std::string>{"/dev/ttyUSB1"},
+             "依 USB 身分找回換了埠號的設備，排除接手舊埠號的另一台裝置");
+    if (!click("identify-confirm") || !click("manual") || !click("next")) return;
+    c.expect(app.settings.input_device.empty() && app.settings.output_device.empty(), "比對結果在儲存前不改設定");
+    if (!click("finish")) return;
+    c.expect(app.settings.setup_model == 1042 && app.settings.setup_model_name == "Yaesu FTDX-10" &&
+             app.settings.setup_other_unsure && app.settings.setup_device_port == "/dev/ttyUSB0" &&
+             app.settings.input_device == "USB Audio CODEC" &&
+             app.settings.output_device == "USB Audio CODEC", "確認後記住自訂型號及比對到的聲音裝置");
+    c.expect(app.settings.serial_port.empty() && app.settings.serial_baud == 0, "尚未收到 CAT 回覆時不能把比對到的埠和速率當作已驗證");
+
+    // 一個同名輸入仍在，另一個拔掉後插回。名字無法讓 SDL 在下次啟動時區分兩個裝置。
+    const setup::DeviceInventory duplicates{{}, {{"Line In", 10}, {"Line In", 11}}, {{"Monitor Out", 12}, {"Radio Out", 13}}};
+    const setup::DeviceInventory oneLeft{{}, {{"Line In", 11}}, {}};
+    const setup::DeviceInventory returned{{}, {{"Line In", 11}, {"Line In", 15}}, {{"Radio Out", 16}, {"Monitor Out", 17}}};
+    const auto difference = setup::returnedDevices(duplicates, oneLeft, returned);
+    c.expect(difference.inputs == std::vector<std::string>{"Line In"}, "同名收音裝置只少了又回來一個");
+    if (!openOther() || !click("search")) return;
+    screen.type_text("IC-202S");
+    if (!click("unknown") || !click("manual-name")) return;
+    capture("02-manual-model");
+    if (!click("unsure") || !click("next")) return;
+    inventory(duplicates);
+    if (!click("identify-start")) return;
+    inventory(oneLeft);
+    if (!click("identify-unplug")) return;
+    inventory(returned);
+    if (!click("identify-replug") || !click("identify-retry")) return;
+    if (!click("identify-start")) return;
+    inventory(oneLeft);
+    if (!click("identify-unplug")) return;
+    inventory(returned);
+    if (!click("identify-replug")) return;
+    c.expect(!hit("identify-confirm"), "數個候選裝置不能自行猜一個");
+    if (!click("identify-output") || !click("pick-output-1") || !click("identify-confirm") ||
+        !click("manual") || !click("next") || !click("finish")) return;
+    c.expect(app.settings.setup_model == 0 && app.settings.setup_model_name == "IC-202S" &&
+             app.settings.input_device == "USB Audio CODEC" &&
+             app.settings.output_device == "Radio Out", "未知型號只儲存可確定的送音裝置，保留先前的接收設定");
+}
+
+struct WizardActions {
+    OffscreenUI& screen;
+    Check& check;
+
+    bool has(const std::string& id) const { return screen.ui().rect_of("##wizard/" + id).has_value(); }
+    bool click(const std::string& id) {
+        const bool found = screen.click("##wizard/" + id);
+        check.expect(found, "找不到精靈按鈕 " + id);
+        return found;
+    }
+    bool field(const std::string& id, const std::string& text) {
+        if (!click(id)) return false;
+        auto& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_A, true);
+        screen.frames(1);
+        io.AddKeyEvent(ImGuiKey_A, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        screen.frames(1);
+        screen.type_text(text);
+        return true;
+    }
+    void capture(const char* name) {
+        if (!std::getenv("NBTV_SELFTEST_SCREENS")) return;
+        screen.move_mouse(8, 8);
+        screen.frames();
+        keep_screen(screen, name);
+    }
+    bool waitFor(const std::string& id) {
+        const bool ready = demo::wait_until(nullptr, 15, [&] { screen.frames(1); return has(id); });
+        check.expect(ready, "等待精靈的連線結果時未到達預期畫面 " + id);
+        return ready;
+    }
+    bool open() {
+        screen.ui().open_setup_wizard();
+        screen.frames();
+        return !has("start") || click("start");
+    }
+    bool nextAudio() { return click(has("audio-later") ? "audio-later" : "next"); }
+};
+
+void test_setup_network(Check& c) {
+    // 每條 TCP 連線照 rigctld 的 extended response protocol 回覆。測試可以讓遠端電台下線或改變能力。
+    std::atomic<bool> online = false, dataModeSupported = true, modeWritten = false;
+    net::LineServer server([&](const std::string& command) -> std::string {
+        if (!online) return "RPRT -8\n";
+        if (command == "+f") return "get_freq:\nFrequency: 14074000\nRPRT 0\n";
+        if (command == "+1") {
+            std::string modes = dataModeSupported ? "USB PKTUSB" : "USB LSB";
+            return "dump_caps:\nCaps dump for model: 3085\nMode list: " + modes + "\nCan get Mode:\tY\nCan set Mode:\tY\nRPRT 0\n";
+        }
+        if (command == "+M PKTUSB 0" && dataModeSupported) {
+            modeWritten = true;
+            return "set_mode: PKTUSB 0\nRPRT 0\n";
+        }
+        if (command == "+m") return std::string("get_mode:\nMode: ") + (modeWritten ? "PKTUSB" : "USB") + "\nPassband: 2400\nRPRT 0\n";
+        return "RPRT -1\n";
+    });
+    if (!server.port()) return c.expect(false, "測試電台伺服器開不起來");
+
+    auto original = Settings::load("");
+    original.ptt_mode = PTTMode::serial;
+    original.serial_port = "COM7";
+    original.serial_baud = 19200;
+    original.rig_host = "previous.example";
+    original.rig_port = "4529";
+    original.setup_network_host = "saved-radio.example";
+    original.setup_network_port = "4581";
+    original.input_device = "Old input";
+    original.output_device = "Old output";
+    App app(original, false);
+    app.input_devices = {{"wfview RX", 1}, {"Microphone", 2}};
+    app.output_devices = {{"Speakers", 3}, {"wfview TX", 4}};
+    const bool screenshots = std::getenv("NBTV_SELFTEST_SCREENS") != nullptr;
+    OffscreenUI screen(app, 1160, 740, screenshots ? 1.5f : 1.f);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    const auto port = std::to_string(server.port());
+    screen.ui().set_setup_test_network_port(port);
+    WizardActions wizard{screen, c};
+    auto networkRoute = [&] {
+        if (!wizard.click(wizard.has("network") ? "network" : "next")) return false;
+        return wizard.has("network-wfview") || wizard.click("network-bridge");
+    };
+    if (!wizard.open() || !wizard.click("model1")) return;
+    wizard.capture("01-radio");
+    if (!networkRoute() || !wizard.click("network-wfview")) return;
+    wizard.capture("02-wfview");
+    if (!wizard.field("network-port", port) || !wizard.click("network-test") || !wizard.waitFor("network-test")) return;
+    const auto failedCommands = server.received();
+    c.expect(!wizard.has("network-ptt") && !failedCommands.empty() && failedCommands.front() == "+f", "電台無回覆不能確認連線");
+    wizard.capture("03-retry");
+    online = true;
+    if (!wizard.click("network-test") || !wizard.waitFor("network-ptt")) return;
+    wizard.capture("04-connected");
+    // 確認成功之後又改地址，舊電台的回覆不能授權寫入這個新地址。
+    if (!wizard.field("network-port", "65536")) return;
+    c.expect(!wizard.has("network-ptt"), "改連接埠要清除上次成功的狀態");
+    if (!wizard.click("network-skip")) return;
+    if (!wizard.nextAudio() || !wizard.click("finish")) return;
+    c.expect(app.settings.rig_port == original.rig_port && app.settings.rig_host == original.rig_host &&
+             app.settings.setup_network_host == original.setup_network_host && app.settings.setup_network_port == original.setup_network_port &&
+             app.settings.ptt_mode == original.ptt_mode && app.settings.input_device == original.input_device &&
+             app.settings.output_device == original.output_device, "略過連線和聲音時保留先前的控制和音效設定");
+
+    if (!wizard.open() || !wizard.click("model1") || !networkRoute() || !wizard.click("network-wfview") ||
+        !wizard.field("network-port", port) || !wizard.click("network-test") || !wizard.waitFor("network-ptt") || !wizard.click("next")) return;
+    if (!wizard.click("input") || !wizard.click("pick-input-0") || !wizard.click("output") || !wizard.click("pick-output-1")) return;
+    wizard.capture("05-audio");
+    if (!wizard.click("next") || !wizard.click("switch") || !wizard.waitFor("finish")) return;
+    c.expect(!wizard.has("switch"), "無線電回報成功後不能再顯示切換按鈕");
+    wizard.capture("06-mode");
+    if (!wizard.click("finish")) return;
+    const auto accepted = server.received();
+    const auto write = std::find(accepted.begin(), accepted.end(), "+M PKTUSB 0");
+    c.expect(write != accepted.end() && std::find(write, accepted.end(), "+m") != accepted.end(), "切換數據模式後要讀回無線電的模式");
+    c.expect(app.settings.setup_network && app.settings.rig_port == port && app.settings.rig_host == "127.0.0.1" &&
+             app.settings.ptt_mode == PTTMode::serial && app.settings.serial_port == original.serial_port &&
+             app.settings.serial_baud == original.serial_baud, "已確認的網路連線可儲存，未勾選網路 PTT 時保留原序列埠設定");
+    c.expect(app.settings.input_device == "wfview RX" && app.settings.output_device == "wfview TX",
+             "儲存網路電台的接收與送音裝置");
+
+    // 沒有對應指引的機種也可用網路控制。遠端沒列出 PKTUSB 時留給使用者在機身上調整。
+    dataModeSupported = false;
+    app.output_devices[1].name = "Radio bridge TX";
+    if (!wizard.open() || !wizard.click("model3") || !wizard.click("unknown") || !networkRoute() || !wizard.click("network-wfview") ||
+        !wizard.field("network-port", port) || !wizard.click("network-test") || !wizard.waitFor("network-ptt") || !wizard.click("network-ptt") || !wizard.click("next")) return;
+    if (!wizard.click("input") || !wizard.click("pick-input-1") || !wizard.click("input") || !wizard.click("pick-input-skip") ||
+        !wizard.click("output") || !wizard.click("pick-output-1") || !wizard.click("next")) return;
+    c.expect(!wizard.has("switch"), "伺服器沒有數據模式時不顯示 CAT 切換按鈕");
+    if (!wizard.click("finish")) return;
+    c.expect(app.settings.ptt_mode == PTTMode::rigctld && app.settings.rig_port == port && app.settings.rig_host == "127.0.0.1" &&
+             app.settings.input_device == "wfview RX" && app.settings.output_device == "Radio bridge TX",
+             "明確勾選後儲存網路 PTT，取消新選的收音裝置時保留原路徑，仍可獨立儲存送音");
+    // 已有另一台電台負責 PTT。只驗證新的網路端點不會劫走發射控制。
+    app.settings.rig_host = "active-radio.example";
+    app.settings.rig_port = "4532";
+    if (!wizard.open() || !networkRoute() || !wizard.click("network-wfview") || !wizard.field("network-port", port) ||
+        !wizard.click("network-test") || !wizard.waitFor("network-ptt") || !wizard.click("next")) return;
+    if (!wizard.nextAudio() || !wizard.click("finish")) return;
+    c.expect(app.settings.ptt_mode == PTTMode::rigctld && app.settings.rig_host == "active-radio.example" &&
+             app.settings.rig_port == "4532" && app.settings.setup_network_host == "127.0.0.1" &&
+             app.settings.setup_network_port == port, "新端點可以留在精靈，但不可取代另一個已在使用的 PTT 端點");
+    for (const auto& command : server.received())
+        c.expect(command == "+f" || command == "f" || command == "+1" || command == "+m" || command == "+M PKTUSB 0", "設定精靈不應發送這個命令：" + command);
+}
+
+// 可搭配 core/tests/test_icom_lan.py --serve 的本機模擬電台，實際登入並經 CI-V 切換模式。
+// 沒有指定測試埠時一樣走驗證與手動完成的路徑，完全不使用網路。
+void test_setup_direct(Check& c, const std::string& work) {
+    const char* environmentPort = std::getenv("NBTV_SELFTEST_ICOM_PORT");
+    const bool withPeer = environmentPort && *environmentPort;
+    const std::string port = withPeer ? environmentPort : "50001";
+    const std::string path = work + "/direct-radio-settings.txt";
+    SDL_RemovePath(path.c_str());
+    Settings original = Settings::load(path);
+    original.serial_port = "COM7";
+    original.ptt_mode = PTTMode::serial;
+    original.serial_baud = 19200;
+    original.rig_host = "existing-bridge.local";
+    original.rig_port = "4533";
+    original.setup_network_host = original.rig_host;
+    original.setup_network_port = original.rig_port;
+    original.input_device = "Station input";
+    original.output_device = "Station output";
+    App app(original, false);
+    app.input_devices = {{"Local input", 1}};
+    app.output_devices = {{"Local output", 2}};
+    OffscreenUI screen(app, 1160, 740, std::getenv("NBTV_SELFTEST_SCREENS") ? 1.5f : 1.f);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    WizardActions wizard{screen, c};
+    if (withPeer) screen.ui().set_setup_test_icom_port(port);
+    screen.ui().set_setup_test_models({{3078, "Icom", "IC-7610"}});
+    if (!wizard.open() || !wizard.click("model1")) return;
+    wizard.capture("01-select-icom");
+    if (!wizard.click("network")) return;
+    c.expect(wizard.has("icom-host") && !wizard.has("network-wfview") && !wizard.has("icom-test"),
+             "初次選 IC-705 的網路連線應直接顯示電台登入，資料不足時不送出");
+    if (!wizard.click("network-bridge") || !wizard.click("network-native")) return;
+    wizard.capture("02-connect-to-radio");
+    if (!wizard.field("icom-host", "127.0.0.1") || !wizard.field("icom-port", "65536") ||
+        !wizard.field("icom-user", "wizard") || !wizard.field("icom-password", "WrongLogin1")) return;
+    c.expect(!wizard.has("icom-test"), "無效的 UDP 連接埠不能送出登入");
+    if (!wizard.field("icom-port", port) || !wizard.click("icom-test") || !wizard.waitFor("icom-test")) return;
+    c.expect(!wizard.has("next") && !wizard.has("network-ptt"), "登入未確認時不能取得控制或 PTT 選項");
+    if (withPeer) {
+        wizard.capture("03-login-retry");
+        if (!wizard.field("icom-password", "RadioTest1") || !wizard.click("icom-test") || !wizard.waitFor("next")) return;
+        wizard.capture("04-radio-connected");
+        if (!wizard.field("icom-port", "65536")) return;
+        c.expect(!wizard.has("next"), "修改已驗證的電台地址要重新連線");
+        if (!wizard.field("icom-port", port) || !wizard.click("icom-test") || !wizard.waitFor("next") || !wizard.click("next")) return;
+    } else if (!wizard.click("network-skip")) return;
+    wizard.capture("05-station-audio");
+    if (!wizard.nextAudio()) return;
+    if (withPeer) {
+        if (!wizard.click("switch") || !wizard.waitFor("finish")) return;
+        c.expect(!wizard.has("switch"), "要讀回 USB-D 才能顯示電台確認");
+        wizard.capture("06-mode-confirmed");
+    } else c.expect(!wizard.has("switch"), "未連上電台時留給玩家在機身上操作");
+    if (!wizard.click("finish")) return;
+    const Settings saved = Settings::load(path);
+    c.expect(saved.ptt_mode == original.ptt_mode && saved.serial_port == original.serial_port && saved.serial_baud == original.serial_baud &&
+             saved.rig_host == original.rig_host && saved.rig_port == original.rig_port && saved.setup_network_host == original.setup_network_host &&
+             saved.setup_network_port == original.setup_network_port && saved.input_device == original.input_device && saved.output_device == original.output_device,
+             "直接連線只控制電台，不改動既有的 PTT、轉接服務或略過的音效設定");
+    if (withPeer) c.expect(saved.setup_icom_network && saved.setup_icom_model == 3085 && saved.setup_icom_host == "127.0.0.1" && saved.setup_icom_port == port && saved.setup_icom_user == "wizard",
+                           "儲存已驗證的電台位址、控制埠與使用者名稱");
+    else c.expect(saved.setup_icom_host.empty() && saved.setup_icom_user.empty(), "連線未成功時不能儲存猜測的登入資訊");
+    std::vector<std::uint8_t> bytes;
+    c.expect(nbtv::tools::read_file(path, bytes), "可以讀回精靈儲存的設定");
+    const std::string stored(bytes.begin(), bytes.end());
+    c.expect(!contains(stored, "RadioTest1") && !contains(stored, "WrongLogin1"), "成功與失敗時輸入的密碼都不能存到設定檔");
+
+    if (!wizard.open() || !wizard.click("model1") || !wizard.click(wizard.has("network") ? "network" : "next")) return;
+    if (wizard.has("network-native") && !wizard.has("icom-host") && !wizard.click("network-native")) return;
+    if (!withPeer && (!wizard.field("icom-host", "127.0.0.1") || !wizard.field("icom-port", port) || !wizard.field("icom-user", "wizard"))) return;
+    c.expect(!wizard.has("icom-test"), "重開精靈需重新輸入密碼，即使前次登入資料都已填好");
+    if (!wizard.field("icom-password", "RadioTest1")) return;
+    c.expect(wizard.has("icom-test"), "同一台電台只需要再輸入密碼");
+    if (!wizard.click("network-bridge") || !wizard.click("network-native")) return;
+    c.expect(!wizard.has("icom-test"), "離開直接連線應清除這次填寫的密碼");
+    if (withPeer) {
+        if (!wizard.open() || !wizard.click("model3") || !wizard.field("search", "ic7610") ||
+            !wizard.click("rig3078") || !wizard.click("network") || !wizard.field("icom-password", "RadioTest1")) return;
+        c.expect(!wizard.has("icom-test"), "換另一款電台時不能沿用上一台的帳號和網址");
+    }
+    if (!wizard.open() || !wizard.click("model0") || !wizard.click(wizard.has("network") ? "network" : "next")) return;
+    c.expect(wizard.has("network-wfview") && !wizard.has("icom-host"), "IC-7300 的網路流程使用轉接服務");
+}
+
 void test_ui_click(Check& c) {
     const std::unique_ptr<App> app = snapshot::make_receiving_app(true);
     OffscreenUI screen(*app, 1280, 840, 1.0f);
@@ -6164,6 +6580,10 @@ int run(const Options& options) {
         {"ui-render", "介面：各語言、各面板、各種視窗大小", [&work](Check& c) { test_ui_render(c, work); }},
         {"ui-pictures", "介面：主畫面與預覽照原樣放大（96×72 與 192×144）", test_ui_pictures},
         {"ui-click", "介面：按鈕、選單、輸入框", test_ui_click},
+        {"setup-direct", "Icom 原生連線：登入、CI-V 與密碼保存", [&work](Check& c) { test_setup_direct(c, work); }},
+        {"setup-network", "網路電台：連線、選擇音效與確認 CAT 模式", test_setup_network},
+        {"setup-other", "其他型號：搜尋、拔插比對與部分裝置", test_setup_other},
+        {"setup-wizard", "設定精靈：邀請、接線、音效卡與手動設定", test_setup_wizard},
         {"ui-no-models", "介面：找不到權重檔時要說清楚", test_ui_no_models},
         {"ui-scale", "介面：Windows 的顯示放大倍率與小螢幕（用滑鼠開選單、選模式、開設定）", test_ui_scale},
         {"ui-images", "介面：圖片序列的上一張、下一張、滑桿，從按鈕發射", [&work](Check& c) { test_ui_images(c, work); }},

@@ -114,6 +114,11 @@ set(NBTV_DESKTOP_SOURCES
   src/recording.cpp
   src/canvas.cpp
   src/settings.cpp
+  src/setup_radio.cpp
+  src/setup_icom.cpp
+  src/setup_discovery.cpp
+  src/setup_port_ids.cpp
+  src/setup_wizard.cpp
   src/png.cpp
   src/voice.cpp
   src/app.cpp
@@ -140,6 +145,10 @@ set(NBTV_DESKTOP_HEADERS
   src/recording.hpp
   src/canvas.hpp
   src/settings.hpp
+  src/setup_radio.hpp
+  src/setup_discovery.hpp
+  src/setup_port_ids.hpp
+  src/setup_wizard.hpp
   src/png.hpp
   src/voice.hpp
   src/app.hpp
@@ -180,11 +189,11 @@ target_compile_features(nbtv-gui PRIVATE cxx_std_20)
 # 權重檔：執行檔旁邊沒有的時候從這裡找（tools/model_file.hpp，和命令列工具同一套規則）
 target_compile_definitions(nbtv-gui PRIVATE NBTV_MODEL_DIR="${PROJECT_SOURCE_DIR}/models")
 # 語音的編解碼器（voice/）是選用的：沒有打開 -DNBTV_VOICE=ON 時連結到的是空殼，介面上不會出現「同時送語音」
-target_link_libraries(nbtv-gui PRIVATE nbtvvoice nbtvcore nbtv_imgui SDL3::SDL3)
+target_link_libraries(nbtv-gui PRIVATE nbtvvoice nbtvcore nbtv_icom_lan nbtv_imgui SDL3::SDL3)
 find_package(Threads REQUIRED)
 target_link_libraries(nbtv-gui PRIVATE Threads::Threads)
 if(WIN32)
-  target_link_libraries(nbtv-gui PRIVATE ws2_32)
+  target_link_libraries(nbtv-gui PRIVATE ws2_32 setupapi uuid)
   # <windows.h> 的 min／max 巨集會和 std::min、std::max 打架；少引入一些用不到的東西
   target_compile_definitions(nbtv-gui PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()

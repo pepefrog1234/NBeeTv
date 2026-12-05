@@ -3,3 +3,4 @@
 "CFBundleDisplayName" = "NBeeTV";
 "NSCameraUsageDescription" = "选择摄像头作为发射来源时，会采集当前画面，并调整为所选模式的分辨率。";
 "NSMicrophoneUsageDescription" = "NBTV 使用电台输入的音频解码接收信号。开启「同时送语音」时，也会通过麦克风录入你的声音，随画面一起发射。";
+"NSLocalNetworkUsageDescription" = "NBeeTV 会连接你指定的电台控制服务，读取频率，并按你的设置切换模式或控制收发。";

@@ -16,6 +16,23 @@
 namespace nbtvgui {
 
 struct Settings {
+    bool setup_prompt_handled = false;
+    /// 上回在精靈選的型號（Hamlib ID）。0 是其他型號，-1 表示還沒選過。
+    int setup_model = -1;
+    std::string setup_model_name;
+    bool setup_other_builtin = false;
+    bool setup_other_unsure = false;
+    bool setup_network = false;
+    /// 精靈讀到頻率的網路位址，可和正在控制 PTT 的電台不同。
+    std::string setup_network_host;
+    std::string setup_network_port;
+    bool setup_icom_network = false;
+    int setup_icom_model = 0;
+    std::string setup_icom_host;
+    std::string setup_icom_port;
+    std::string setup_icom_user;
+    /// 玩家透過拔插辨認的埠。CAT 還沒讀到電台回覆時，不套用到 PTT 的 serial_port。
+    std::string setup_device_port;
     /// 我的呼號（寫進每張畫面的標頭）
     std::string callsign;
     /// 音訊裝置的名稱；空字串表示用系統預設

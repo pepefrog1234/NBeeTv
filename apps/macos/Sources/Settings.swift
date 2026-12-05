@@ -2,8 +2,34 @@
 import Combine
 import Foundation
 
+enum SetupNetworkKind: String { case icom, rigctld }
+enum SetupNetworkPTT { case keep, enable, disableMatching }
+
 final class AppSettings: ObservableObject {
     private let store: UserDefaults?
+
+    /// 測試或示範使用記憶體設定時不顯示邀請；舊版本的使用者可從設定重新開啟。
+    private(set) var shouldOfferSetup: Bool
+    var setupOtherRigID: Int { didSet { store?.set(setupOtherRigID, forKey: "setupOtherRigID") } }
+    var setupOtherRigName: String { didSet { store?.set(setupOtherRigName, forKey: "setupOtherRigName") } }
+    var setupOtherWiring: String { didSet { store?.set(setupOtherWiring, forKey: "setupOtherWiring") } }
+    var setupViaNetwork: Bool { didSet { store?.set(setupViaNetwork, forKey: "setupViaNetwork") } }
+    var setupNetworkKindModel: Int { didSet { store?.set(setupNetworkKindModel, forKey: "setupNetworkKindModel") } }
+    var setupNetworkKind: SetupNetworkKind? { didSet { store?.set(setupNetworkKind?.rawValue, forKey: "setupNetworkKind") } }
+    var setupIcomModel: Int { didSet { store?.set(setupIcomModel, forKey: "setupIcomModel") } }
+    var setupIcomHost: String { didSet { store?.set(setupIcomHost, forKey: "setupIcomHost") } }
+    var setupIcomPort: String { didSet { store?.set(setupIcomPort, forKey: "setupIcomPort") } }
+    var setupIcomUser: String { didSet { store?.set(setupIcomUser, forKey: "setupIcomUser") } }
+    // 精靈上次驗證的網路服務可以和真正控制 PTT 的服務不同。
+    var setupNetworkHost: String { didSet { store?.set(setupNetworkHost, forKey: "setupNetworkHost") } }
+    var setupNetworkPort: String { didSet { store?.set(setupNetworkPort, forKey: "setupNetworkPort") } }
+    var setupObservedPort: String { didSet { store?.set(setupObservedPort, forKey: "setupObservedPort") } }
+    var setupProfile: String { didSet { store?.set(setupProfile, forKey: "setupProfile") } }
+
+    func acknowledgeSetup() {
+        shouldOfferSetup = false
+        store?.set(true, forKey: "setupInvitationSeen")
+    }
 
     /// 我的呼號（寫進每張畫面的標頭）
     @Published var callsign: String { didSet { store?.set(callsign, forKey: "callsign") } }
@@ -68,6 +94,25 @@ final class AppSettings: ObservableObject {
     /// store 傳 nil 時只存在記憶體裡（示範與測試用）。
     init(store: UserDefaults? = .standard) {
         self.store = store
+        setupOtherRigID = store?.integer(forKey: "setupOtherRigID") ?? 0
+        setupOtherRigName = store?.string(forKey: "setupOtherRigName") ?? ""
+        let legacyWiring = (store?.object(forKey: "setupOtherBuiltin") as? Bool).map { $0 ? "builtin" : "external" }
+        setupOtherWiring = store?.string(forKey: "setupOtherWiring") ?? legacyWiring ?? "unsure"
+        setupViaNetwork = (store?.object(forKey: "setupViaNetwork") as? Bool) ?? (store?.string(forKey: "pttMode") == PTTMode.rigctld.rawValue)
+        setupNetworkKindModel = store?.integer(forKey: "setupNetworkKindModel") ?? 0
+        setupNetworkKind = SetupNetworkKind(rawValue: store?.string(forKey: "setupNetworkKind") ?? "")
+        setupIcomModel = store?.integer(forKey: "setupIcomModel") ?? 0
+        setupIcomHost = store?.string(forKey: "setupIcomHost") ?? ""
+        setupIcomPort = store?.string(forKey: "setupIcomPort") ?? "50001"
+        setupIcomUser = store?.string(forKey: "setupIcomUser") ?? ""
+        setupNetworkHost = store?.string(forKey: "setupNetworkHost") ?? ""
+        setupNetworkPort = store?.string(forKey: "setupNetworkPort") ?? "4532"
+        setupObservedPort = store?.string(forKey: "setupObservedPort") ?? ""
+        setupProfile = store?.string(forKey: "setupProfile") ?? ""
+        // 這個 App 的偏好鍵用小寫字母開頭。排除系統自己在 domain 寫的 NS…、Apple… 視窗偏好。
+        let domain = Bundle.main.bundleIdentifier.flatMap { store?.persistentDomain(forName: $0) }
+        let existingSettings = domain?.keys.contains { $0.first?.isLowercase == true } ?? false
+        shouldOfferSetup = store != nil && store?.bool(forKey: "setupInvitationSeen") != true && !existingSettings
         callsign = store?.string(forKey: "callsign") ?? ""
         inputDeviceUID = store?.string(forKey: "inputDeviceUID") ?? ""
         outputDeviceUID = store?.string(forKey: "outputDeviceUID") ?? ""
@@ -112,6 +157,44 @@ final class AppSettings: ObservableObject {
         voiceSource = VoiceSource(rawValue: store?.string(forKey: "voiceSource") ?? "") ?? .microphone
         microphoneUID = store?.string(forKey: "microphoneUID") ?? ""
         speakerUID = store?.string(forKey: "speakerUID") ?? ""
+    }
+
+    func preferredNetworkKind(for model: Int?) -> SetupNetworkKind {
+        guard SetupRadio.supportsIcomLAN(modelID: model) else { return .rigctld }
+        let saved = SetupRadioModel(rawValue: setupProfile)
+        let savedID = saved == .other ? setupOtherRigID : saved?.hamlibID
+        if let setupNetworkKind, setupNetworkKindModel == model { return setupNetworkKind }
+        // 已使用舊版網路精靈或手動設定 rigctld 的使用者可以繼續使用原本的控制服務。
+        if setupNetworkKind == nil && savedID == model && (setupViaNetwork || pttMode == .rigctld) { return .rigctld }
+        if saved == nil && pttMode == .rigctld && (rigModel == 0 || rigModel == model) { return .rigctld }
+        return .icom
+    }
+
+    func saveVerifiedIcom(_ link: SetupIcomLANLink, username: String) {
+        setupIcomModel = link.modelID
+        setupIcomHost = link.host
+        setupIcomPort = String(link.port)
+        setupIcomUser = username
+    }
+
+    func networkPTTMatches(host: String, port: Int) -> Bool {
+        func canonical(_ text: String) -> String {
+            text.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        }
+        return pttMode == .rigctld && canonical(rigHost) == canonical(host) && Int(rigPort) == port
+    }
+
+    /// 精靈已經讀回頻率，且使用者按下儲存。原先用另一個 rigctld 的 PTT 時，勾選後才切到新服務。
+    func saveVerifiedNetwork(host: String, port: Int, ptt: SetupNetworkPTT) {
+        setupNetworkHost = host
+        setupNetworkPort = String(port)
+        let matching = networkPTTMatches(host: host, port: port)
+        if pttMode != .rigctld || ptt == .enable || matching {
+            rigHost = host
+            rigPort = String(port)
+        }
+        if ptt == .enable { pttMode = .rigctld }
+        if ptt == .disableMatching && matching { pttMode = .none }
     }
 
     /// 底列與設定視窗顯示的 PTT 說明

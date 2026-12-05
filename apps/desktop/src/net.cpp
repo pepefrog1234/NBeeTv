@@ -1,8 +1,13 @@
 #include "net.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <charconv>
+#include <chrono>
 #include <cstring>
+#include <future>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 #if defined(_WIN32)
@@ -50,24 +55,23 @@ namespace nbtvgui::net {
 
 void startup() {
 #if defined(_WIN32)
-    static bool started = false;
-    if (!started) {
+    static std::once_flag started;
+    std::call_once(started, [] {
         WSADATA data;
         WSAStartup(MAKEWORD(2, 2), &data);
-        started = true;
-    }
+    });
 #endif
 }
 
 namespace {
 
-void set_blocking(socket_t s, bool blocking) {
+bool set_blocking(socket_t s, bool blocking) {
 #if defined(_WIN32)
     u_long mode = blocking ? 0 : 1;
-    ioctlsocket(s, FIONBIO, &mode);
+    return ioctlsocket(s, FIONBIO, &mode) == 0;
 #else
     const int flags = fcntl(s, F_GETFL, 0);
-    fcntl(s, F_SETFL, blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK));
+    return flags >= 0 && fcntl(s, F_SETFL, blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK)) == 0;
 #endif
 }
 
@@ -89,39 +93,88 @@ void set_timeouts(socket_t s, int seconds) {
 #endif
 }
 
-/// 非阻塞連線，最多等 timeout_seconds 秒。失敗時 reason 是原因。
-bool connect_with_timeout(socket_t s, const sockaddr* address, int length, int timeout_seconds, std::string& reason) {
-    set_blocking(s, false);
-    bool ok = connect(s, address, static_cast<socklen_t>(length)) == 0;
-    if (!ok) {
-        const int error = last_error();
-        if (in_progress(error)) {
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+bool wait_socket(socket_t fd, short events, Clock::time_point deadline, const std::atomic<bool>* cancel) {
+    while (!cancel || !cancel->load()) {
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+        if (left <= 0ms) return false;
+        const int ms = static_cast<int>((cancel ? std::min(left, 30ms) : left).count());
 #if defined(_WIN32)
-            WSAPOLLFD pfd{};
-            pfd.fd = s;
-            pfd.events = POLLOUT;
-            const int ready = WSAPoll(&pfd, 1, timeout_seconds * 1000);
+        WSAPOLLFD pollfd{fd, events, 0};
+        const int ready = WSAPoll(&pollfd, 1, ms);
 #else
-            pollfd pfd{};
-            pfd.fd = s;
-            pfd.events = POLLOUT;
-            const int ready = poll(&pfd, 1, timeout_seconds * 1000);
+        pollfd pfd{fd, events, 0};
+        const int ready = poll(&pfd, 1, ms);
+        if (ready < 0 && errno == EINTR) continue;
 #endif
-            if (ready > 0) {
-                int so_error = 0;
-                socklen_t size = sizeof so_error;
-                getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_error), &size);
-                ok = so_error == 0;
-                if (!ok) reason = error_text(so_error);
-            } else {
-                reason = "timeout";
-            }
-        } else {
-            reason = error_text(error);
-        }
+        if (ready != 0) return ready > 0;
     }
-    set_blocking(s, true);
-    return ok;
+    return false;
+}
+
+// 成功時維持非阻塞；連線和後續讀寫共用同一個截止時間。
+bool connect_until(socket_t s, const sockaddr* address, int length, Clock::time_point deadline,
+                   const std::atomic<bool>* cancel, std::string& reason) {
+    if (!set_blocking(s, false)) return false;
+    if (connect(s, address, static_cast<socklen_t>(length)) == 0) return true;
+    int error = last_error();
+    if (in_progress(error)) {
+        if (!wait_socket(s, POLLOUT, deadline, cancel)) { reason = "timeout"; return false; }
+        socklen_t size = sizeof error;
+        if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size) != 0) error = last_error();
+        if (error == 0) return true;
+    }
+    reason = error_text(error);
+    return false;
+}
+
+bool connect_with_timeout(socket_t s, const sockaddr* address, int length, int timeout_seconds, std::string& reason) {
+    const bool ok = connect_until(s, address, length, Clock::now() + std::chrono::seconds(timeout_seconds), nullptr, reason);
+    return set_blocking(s, true) && ok;
+}
+
+bool ascii_alnum(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+}
+
+std::string unbracket(const std::string& host) {
+    return host.size() > 2 && host.front() == '[' && host.back() == ']' ? host.substr(1, host.size()-2) : host;
+}
+
+using AddressList = std::shared_ptr<addrinfo>;
+AddressList addresses(const std::string& host, const std::string& port, int flags) {
+    addrinfo hints{};
+    hints.ai_flags = flags | AI_NUMERICSERV;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* list = nullptr;
+    if (getaddrinfo(host.c_str(), port.c_str(), &hints, &list) != 0 || !list) return {};
+    return AddressList(list, freeaddrinfo);
+}
+
+AddressList resolve_until(const std::string& host, const std::string& port, Clock::time_point deadline, const std::atomic<bool>& cancel) {
+    if (auto numeric = addresses(host, port, AI_NUMERICHOST)) return numeric;
+    // 作業系統的同步 DNS 有時要等數十秒。只將名稱解析交給獨立工作，逾時或取消後不會連線。
+    // 限制尚未返回的查詢數量，反覆重試同樣無法解析的名稱也不會累積執行緒。
+    static std::atomic<int> pending{0};
+    if (pending.fetch_add(1) >= 4) { --pending; return {}; }
+    std::promise<AddressList> done;
+    auto result = done.get_future();
+    try {
+        std::thread([host, port, done = std::move(done)]() mutable {
+            done.set_value(addresses(host, port, 0));
+            --pending;
+        }).detach();
+    } catch (const std::system_error&) {
+        --pending;
+        return {};
+    }
+    while (!cancel.load() && Clock::now() < deadline) {
+        if (result.wait_for(20ms) == std::future_status::ready) return result.get();
+    }
+    return {};
 }
 
 sockaddr_in loopback(int port) {
@@ -181,6 +234,125 @@ Reply request(const std::string& host, const std::string& port, const std::strin
     }
     freeaddrinfo(list);
     return reply;
+}
+
+std::pair<std::string, std::string> normalized_endpoint(const std::string& host, const std::string& port) {
+    if (host.empty() || host.size() > 255 || host.find('\0') != std::string::npos || port.empty() || port.size() > 5) return {};
+    unsigned number = 0;
+    const auto parsed = std::from_chars(port.data(), port.data()+port.size(), number);
+    if (parsed.ec != std::errc{} || parsed.ptr != port.data()+port.size() || !number || number > 65535) return {};
+    auto name = unbracket(host);
+    if (name.find(':') != std::string::npos) {
+        const auto zone = name.find('%');
+        if (zone != std::string::npos) {
+            const auto id = name.substr(zone+1);
+            if (id.empty() || id.size() > 64 || !std::all_of(id.begin(), id.end(), [](char c) { return ascii_alnum(c) || c == '-' || c == '_' || c == '.'; })) return {};
+            name.resize(zone);
+        }
+        in6_addr v6{};
+        if (inet_pton(AF_INET6, name.c_str(), &v6) != 1) return {};
+        char canonical[INET6_ADDRSTRLEN] = {};
+        if (!inet_ntop(AF_INET6, &v6, canonical, sizeof canonical)) return {};
+        const auto scope = unbracket(host);
+        return {std::string(canonical) + (zone == std::string::npos ? "" : scope.substr(zone)), std::to_string(number)};
+    }
+    if (name != host) return {};
+    if (name.find_first_not_of(".0123456789") == std::string::npos) {
+        in_addr v4{};
+        if (inet_pton(AF_INET, name.c_str(), &v4) != 1) return {};
+        return {name, std::to_string(number)};
+    }
+    if (name.ends_with('.')) name.pop_back();
+    if (name.empty() || name.size() > 253) return {};
+    std::string_view rest(name);
+    for (;;) {
+        const auto dot = rest.find('.');
+        const auto label = rest.substr(0,dot);
+        if (label.empty() || label.size() > 63 || !ascii_alnum(label.front()) || !ascii_alnum(label.back())) return {};
+        if (!std::all_of(label.begin(), label.end(), [](char c) { return ascii_alnum(c) || c == '-'; })) return {};
+        if (dot == std::string_view::npos) break;
+        rest.remove_prefix(dot+1);
+    }
+    std::string dns = host;  // 完整網域名末尾的點保留，避免被加上本機 DNS 搜尋尾碼。
+    for (auto& c : dns) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    return {dns, std::to_string(number)};
+}
+
+namespace {
+
+std::optional<RigReply> exchange(const AddressList& list, const std::string& command, Clock::time_point deadline,
+                                 const std::atomic<bool>& cancel, bool& disconnected) {
+    disconnected = false;
+    struct Socket {
+        socket_t fd;
+        ~Socket() { if (fd != kNoSocket) close_socket(fd); }
+    };
+    for (auto* addr = list.get(); addr && !cancel.load() && Clock::now() < deadline; addr = addr->ai_next) {
+        Socket socket{::socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol)};
+        if (socket.fd == kNoSocket) continue;
+        std::string error;
+        if (!connect_until(socket.fd, addr->ai_addr, static_cast<int>(addr->ai_addrlen), deadline, &cancel, error)) continue;
+        char peer[NI_MAXHOST] = {};
+        if (getnameinfo(addr->ai_addr, static_cast<socklen_t>(addr->ai_addrlen), peer, sizeof peer, nullptr, 0, NI_NUMERICHOST) != 0) return std::nullopt;
+        set_timeouts(socket.fd, 3);  // 同時在支援的平台設定 SO_NOSIGPIPE。
+#if defined(MSG_NOSIGNAL)
+        const int flags = MSG_NOSIGNAL;
+#else
+        const int flags = 0;
+#endif
+        const std::string line = command + "\n";
+        size_t sent = 0;
+        while (sent < line.size()) {
+            if (!wait_socket(socket.fd, POLLOUT, deadline, &cancel) || cancel.load()) return std::nullopt;
+            const int n = static_cast<int>(send(socket.fd, line.data()+sent, static_cast<int>(line.size()-sent), flags));
+            if (n < 0 && would_block(last_error())) continue;
+            if (n <= 0) { disconnected = true; return std::nullopt; }
+            sent += static_cast<size_t>(n);
+        }
+        std::string output;
+        size_t start = 0, scan = 0;
+        while (wait_socket(socket.fd, POLLIN, deadline, &cancel)) {
+            char chunk[4096];
+            const int n = static_cast<int>(recv(socket.fd, chunk, sizeof chunk, 0));
+            if (n < 0 && would_block(last_error())) continue;
+            if (n <= 0) { disconnected = true; return std::nullopt; }
+            if (output.size()+static_cast<size_t>(n) > 512*1024) return std::nullopt;
+            output.append(chunk, static_cast<size_t>(n));
+            for (auto end = output.find('\n', scan); end != std::string::npos; end = output.find('\n', start)) {
+                auto field = std::string_view(output).substr(start, end-start);
+                if (field.ends_with('\r')) field.remove_suffix(1);
+                if (command == "f") return RigReply{std::string(field), peer};
+                if (field.starts_with("RPRT ")) {
+                    if (field != "RPRT 0" || cancel.load()) return std::nullopt;
+                    output.resize(start);
+                    return RigReply{std::move(output), peer};
+                }
+                start = end+1;
+            }
+            scan = output.size();
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<RigReply> rigctld_request(const std::string& host, const std::string& port, const std::string& command,
+                                       const std::atomic<bool>& cancel, Clock::time_point deadline) {
+    const auto [name, service] = normalized_endpoint(host, port);
+    const bool query = command == "f" || command == "+f" || command == "+1" || command == "+m";
+    if (cancel.load() || name.empty() || (!query && command != "+M PKTUSB 0")) return std::nullopt;
+    startup();
+    const auto list = resolve_until(name, service, deadline, cancel);
+    bool disconnected = false;
+    auto reply = exchange(list, command, deadline, cancel, disconnected);
+    if (!query || !disconnected || cancel.load()) return reply;
+    // 某些 rigctld 在前一條連線剛關閉時會立刻重設下一條連線。只重送查詢，共用原截止時間。
+    const auto retry = Clock::now() + 100ms;
+    if (retry >= deadline) return std::nullopt;
+    while (!cancel.load() && Clock::now() < retry) std::this_thread::sleep_for(10ms);
+    return exchange(list, command, deadline, cancel, disconnected);
 }
 
 int free_local_port() {

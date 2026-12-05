@@ -3,3 +3,4 @@
 "CFBundleDisplayName" = "NBeeTV";
 "NSCameraUsageDescription" = "送信元にカメラを選ぶと、1 枚送るたびにその時点の映像を取り込み、選択したモードの解像度に合わせます。";
 "NSMicrophoneUsageDescription" = "NBTV は無線機から入力される音声を使って受信信号を復号します。音声の同時送信を有効にすると、マイクから取り込んだ音声を画像と一緒に送信します。";
+"NSLocalNetworkUsageDescription" = "NBeeTV は指定された無線機の制御サービスに接続して周波数を読み取ります。設定に応じて、モードの変更や送受信の切り替えにも使います。";

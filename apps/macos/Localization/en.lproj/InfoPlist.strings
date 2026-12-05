@@ -3,3 +3,4 @@
 "CFBundleDisplayName" = "NBeeTV";
 "NSCameraUsageDescription" = "When the camera is selected as the transmit source, NBTV captures each picture and scales it to the resolution of the selected mode.";
 "NSMicrophoneUsageDescription" = "NBTV uses audio from your radio to decode received signals. When you enable simultaneous voice, it uses your microphone to transmit your voice with the pictures.";
+"NSLocalNetworkUsageDescription" = "NBeeTV connects to the radio control service you choose to read the frequency and, when requested, change mode or control transmit and receive.";

@@ -274,6 +274,8 @@ enum SelfTest {
         run("voice") { testVoice(rocket) }
         run("split-preferences") { testSplitPreferences() }
         run("stored-level") { testStoredLevel() }
+        run("setup-network-ptt") { testSetupNetworkPTT() }
+        run("setup-icom") { testIcomSetupPreferences() }
         for modeID in 8...14 {
             run("voice-hf-split\(modeID)") { testVoice(rocket, modeID: modeID, split: true, simulateHF: arguments.contains("--hf-channel")) }
         }
@@ -3795,6 +3797,53 @@ enum SelfTest {
         report(name, problems.isEmpty, problems.isEmpty ? "\(cases.count) 種值：範圍外的夾回 −40 到 0 dB，不是數字的用 −6" : problems.joined(separator: "；"))
     }
 
+    private static func testSetupNetworkPTT() {
+        let settings = AppSettings(store: nil)
+        settings.pttMode = .rigctld
+        settings.rigHost = "radio-a.local"
+        settings.rigPort = "4532"
+        settings.saveVerifiedNetwork(host: "radio-b.local", port: 4533, ptt: .keep)
+        var ok = settings.networkPTTMatches(host: "RADIO-A.LOCAL", port: 4532) &&
+            settings.setupNetworkHost == "radio-b.local" && settings.setupNetworkPort == "4533"
+        settings.saveVerifiedNetwork(host: "radio-b.local", port: 4533, ptt: .disableMatching)
+        ok = ok && settings.networkPTTMatches(host: "radio-a.local", port: 4532)
+        settings.saveVerifiedNetwork(host: "radio-b.local", port: 4533, ptt: .enable)
+        ok = ok && settings.networkPTTMatches(host: "radio-b.local", port: 4533)
+        settings.saveVerifiedNetwork(host: "radio-b.local", port: 4533, ptt: .disableMatching)
+        ok = ok && settings.pttMode == .none
+        settings.pttMode = .cat
+        settings.saveVerifiedNetwork(host: "::1", port: 4532, ptt: .keep)
+        ok = ok && settings.pttMode == .cat && settings.rigHost == "::1"
+        report("設定精靈的網路 PTT", ok, "保留原連線、啟用新位址、明確解除相同位址與保留序列 CAT")
+    }
+
+    private static func testIcomSetupPreferences() {
+        let suite = "nbtv-selftest-icom-\(UUID().uuidString)"
+        guard let store = UserDefaults(suiteName: suite) else { return report("Icom 網路設定", false, "無法建立測試設定") }
+        defer { store.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(store: store)
+        var ok = settings.preferredNetworkKind(for: 3085) == .icom && settings.preferredNetworkKind(for: 1036) == .rigctld
+        settings.setupProfile = SetupRadioModel.ic705.rawValue
+        settings.setupViaNetwork = true
+        settings.pttMode = .rigctld
+        settings.rigHost = "existing.local"
+        settings.rigPort = "4533"
+        settings.inputDeviceUID = "radio-input"
+        ok = ok && settings.preferredNetworkKind(for: 3085) == .rigctld
+        let link = SetupIcomLANLink(host: "192.0.2.42", port: 50001, modelID: 3085, frequency: 14_074_000, isUSBData: true)
+        settings.setupNetworkKindModel = 3085
+        settings.setupNetworkKind = .icom
+        settings.saveVerifiedIcom(link, username: "station")
+        let restored = AppSettings(store: store)
+        ok = ok && restored.preferredNetworkKind(for: 3085) == .icom &&
+            restored.setupIcomModel == link.modelID && restored.setupIcomHost == link.host &&
+            restored.setupIcomPort == "50001" && restored.setupIcomUser == "station" &&
+            restored.networkPTTMatches(host: "existing.local", port: 4533) && restored.inputDeviceUID == "radio-input"
+        restored.setupNetworkKind = .rigctld
+        ok = ok && restored.preferredNetworkKind(for: 3078) == .icom
+        report("Icom 網路設定", ok, "保留既有 rigctld、分別記憶機型與直接連線位址，沿用原來的 PTT 與音效裝置")
+    }
+
     private static func testSplitPreferences() {
         let name = "分頻單組的模式選擇與舊設定移轉"
         let suite = "nbtv-selftest-split-\(UUID().uuidString)"
@@ -5875,14 +5924,15 @@ enum SelfTest {
             let got = [L("開始發射"), L("第 %d 張", 3), L("%d 張", 1), L("%d 張", 2), L("無法控制 %@ 的 %@：%@", "/dev/x", "RTS", "原因"), L("模式 %d", 11)]
             if got != expected { problems.append("\(language)：查出來的是 \(got)") }
             if language != "fr", L10n.language != language { problems.append("改用 \(language) 之後目前的語言是 \(L10n.language)") }
-            // 每個語言都有 app 的名稱與兩句權限的說明
+            // 每個語言都有 app 的名稱與系統權限的說明
             let info = Bundle.main.url(forResource: "InfoPlist", withExtension: "strings", subdirectory: nil, localization: L10n.language)
                 .flatMap { NSDictionary(contentsOf: $0) as? [String: String] } ?? [:]
             let expectedName = AppIdentity.instance.map { "NBeeTV \($0)" } ?? "NBeeTV"
             if L10n.appName != expectedName || AppIdentity.windowTitle != expectedName + " " + NBTV.version {
                 problems.append("\(language) 的主視窗名稱或版號不符：\(AppIdentity.windowTitle)")
             }
-            if (L10n.appName ?? "").isEmpty || (info["NSCameraUsageDescription"] ?? "").isEmpty || (info["NSMicrophoneUsageDescription"] ?? "").isEmpty {
+            if (L10n.appName ?? "").isEmpty || (info["NSCameraUsageDescription"] ?? "").isEmpty ||
+                (info["NSMicrophoneUsageDescription"] ?? "").isEmpty || (info["NSLocalNetworkUsageDescription"] ?? "").isEmpty {
                 problems.append("\(L10n.language) 的 InfoPlist.strings 少了名稱或權限的說明")
             }
         }

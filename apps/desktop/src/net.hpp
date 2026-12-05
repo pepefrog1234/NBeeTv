@@ -2,9 +2,13 @@
 // Windows 用 Winsock，其他用 BSD sockets。
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nbtvgui::net {
@@ -29,6 +33,16 @@ void startup();
 
 /// 連到 host:port，送出 text，讀到回覆裡出現換行為止。連線、等回覆各最多等 timeout_seconds 秒。
 Reply request(const std::string& host, const std::string& port, const std::string& text, int timeout_seconds);
+
+std::pair<std::string, std::string> normalized_endpoint(const std::string& host, const std::string& port);
+struct RigReply {
+    std::string text;         // extended 回覆已核對結尾的 RPRT 0；普通 f 的回覆只有一行。
+    std::string numeric_host; // 實際連到的 IP，用來讓後續指令連回同一個端點。
+};
+/// 連線、名稱查詢及完整回覆一共最多三秒。取消時不再傳送命令。
+std::optional<RigReply> rigctld_request(const std::string& host, const std::string& port, const std::string& command,
+                                       const std::atomic<bool>& cancel, std::chrono::steady_clock::time_point deadline =
+                                           std::chrono::steady_clock::now() + std::chrono::seconds(3));
 
 /// 向系統要一個目前沒有人用的本機連接埠；要不到時回傳 0。
 int free_local_port();

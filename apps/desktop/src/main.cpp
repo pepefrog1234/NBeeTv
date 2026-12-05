@@ -412,6 +412,7 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
     ImGui_ImplSDL3_InitForSDLRenderer(loop.window, loop.renderer);
     ImGui_ImplSDLRenderer3_Init(loop.renderer);
     loop.ui = std::make_unique<UI>(app, loop.renderer, loop.window);
+    if (!options.demo && !app.settings.setup_prompt_handled) loop.ui->open_setup_wizard();
     loop.ui->set_scale(loop.scale);
     loop.apply_language();
 
@@ -427,6 +428,7 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
     // The original launcher has released the devices. Claim its request before opening any
     // devices, so a slow child whose launch timed out cannot interrupt the fallback GUI.
     const bool can_start = options.update_handoff.empty() || updates::acknowledge(options.update_handoff);
+    bool start_after_setup = loop.ui->setup_wizard_active();
     if (can_start) {
         devices_started = !options.demo;
 #if defined(_WIN32)
@@ -434,8 +436,9 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
         // 之後啟動的別的程式（rigctld、ffmpeg）也跟著這個設定：它們當掉時同樣不會停在那個視窗上、握著序列埠不放
         if (devices_started) SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 #endif
-        stage("開始接收（開音訊裝置）", "start");
-        app.start();
+        stage(start_after_setup ? "設定精靈：先列出裝置" : "開始接收（開音訊裝置）", "start");
+        if (start_after_setup) app.refresh_devices();
+        else app.start();
         if (!audio_problem.empty()) app.notice = LF("音訊的子系統起不來：%@", {audio_problem});
         SDL_ShowWindow(loop.window);
         // 找不到模型：視窗裡有一條說明（UI::draw_models_missing），另外跳一個訊息——模式鈕是灰的、按不開，
@@ -492,7 +495,11 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
         }
         if (options.quit_after && now - loop.started > *options.quit_after) loop.running = false;
         loop.step();
-        const bool idle = !app.synced && app.tx_phase == App::TxPhase::idle && !app.ptt_testing && !app.ptt_warning &&
+        if (start_after_setup && !loop.ui->setup_wizard_active() && loop.running) {
+            start_after_setup = false;
+            app.start();
+        }
+        const bool idle = !loop.ui->setup_wizard_active() && !app.synced && app.tx_phase == App::TxPhase::idle && !app.ptt_testing && !app.ptt_warning &&
                           !app.schedule_armed && !app.scheduled_run && !app.exporting_video && !app.decoding_recording();
         if (loop.ui->want_update_check) {
             loop.ui->want_update_check = false;

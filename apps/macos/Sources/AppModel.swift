@@ -127,6 +127,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    @Published var setupWizardOpen = false
+    var canOpenSetup: Bool {
+        !setupWizardOpen && txPhase == .idle && !pttTesting && !scheduleArmed && !scheduledRun && pttWarning == nil
+    }
+
     let settings: AppSettings
     /// false 時不碰任何裝置（算示範圖用）。
     let live: Bool
@@ -494,7 +499,7 @@ final class AppModel: ObservableObject {
 
     var canTestPTT: Bool {
         live && (settings.pttMode == .cat || settings.pttMode == .rigctld)
-            && txPhase == .idle && !scheduleArmed && !pttTesting
+            && txPhase == .idle && !scheduleArmed && !pttTesting && !setupWizardOpen
     }
 
     func testPTT() {
@@ -1723,7 +1728,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 有來源畫面可以發射嗎？
-    var canTransmit: Bool { live && !pttTesting && txPhase == .idle && (lastSourceRGB != nil || latestFrame.get().buffer != nil) }
+    var canTransmit: Bool { live && !setupWizardOpen && !pttTesting && txPhase == .idle && (lastSourceRGB != nil || latestFrame.get().buffer != nil) }
 
     // MARK: - 發射
     //
@@ -1752,7 +1757,7 @@ final class AppModel: ObservableObject {
 
     /// fromStart：來源是影片檔時先回到開頭再開始（定時發射用）；平常是從影片目前的位置接著播。
     func startTransmit(fromStart: Bool = false) {
-        guard live, !pttTesting, txPhase == .idle, let mode = Modes.find(settings.txModeID) else { return }
+        guard live, !setupWizardOpen, !pttTesting, txPhase == .idle, let mode = Modes.find(settings.txModeID) else { return }
         guard !settings.callsign.isEmpty else {
             notice = L("還沒設定呼號，不能發射")
             return
@@ -2419,7 +2424,7 @@ final class AppModel: ObservableObject {
     // 就知道那一次該不該發，醒來之後不會補發。
 
     func setScheduleArmed(_ on: Bool) {
-        guard on != scheduleArmed else { return }
+        guard on != scheduleArmed, !on || !setupWizardOpen else { return }
         scheduleArmed = on
         scheduleCountdown = nil
         scheduleNextFire = on ? TransmitSchedule.nextFire(after: clock(), intervalMinutes: settings.scheduleIntervalMinutes) : nil
