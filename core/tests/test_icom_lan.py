@@ -36,6 +36,8 @@ class Channel:
     opened: bool = False
     seq: int = 0
     inner: int = 0
+    previous_ids: bytes = b""
+    pending_owner_reply: bytes = b""
 
     def reply(self, length, kind=0, seq=None):
         if seq is None:
@@ -119,6 +121,12 @@ class Radio:
             sock.sendto(self.sessions[key].reply(16, 4, 0), peer)
             return
         ch = self.sessions[key]
+        if data[8:16] == ch.previous_ids and (kind, size) in ((0, 16), (7, 21)):
+            # An idle or ping can be in flight while the client learns the new IDs.
+            if ch.pending_owner_reply:
+                sock.sendto(ch.pending_owner_reply, peer)
+                ch.pending_owner_reply = b""
+            return
         assert data[8:16] == ch.client + ch.radio, "invalid or cross-stream session IDs"
         if kind == 6 and size == 16:
             ch.ready = True
@@ -216,6 +224,7 @@ class Radio:
         if self.behavior == "rotate-owner":
             # On a subsequent login the IC-705 can reassign session identifiers
             # in its ownership reply. The request tag still binds that login.
+            ch.previous_ids = ch.client + ch.radio
             ch.radio = b"new!"
             ch.client = b"sid!"
             ch.token = ch.token[:2] + b"abcd"
@@ -227,7 +236,11 @@ class Radio:
         info[96] = 1
         info[100:116] = ch.app
         info[134:138] = socket.inet_aton("127.0.0.1")
-        self.control.sendto(info, peer)
+        if self.behavior == "rotate-owner":
+            # Wait for an old-ID keepalive so every run exercises the transition.
+            ch.pending_owner_reply = bytes(info)
+        else:
+            self.control.sendto(info, peer)
 
     def serial_packet(self, ch, data, peer):
         # Control and serial UDP sockets can deliver teardown in either order.
