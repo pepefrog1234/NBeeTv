@@ -4,7 +4,7 @@
 
 NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウェアです。無線機の音声入出力でカラー画像を送受信し、同時に話すこともできます。短波の SSB では最短 0.67 秒ごとに 1 枚、VHF・UHF の FM では約 1 秒ごとに 192×144 の画像を 1 枚送れます。鮮明な写真が欲しいときは、288×216 の画像を 10 秒かけて段階的に受け取ることもできます。macOS、Windows、Linux 用の GUI アプリがあります。
 
-[最新版をダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.6.2 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.6.2)
+[最新版をダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.7.0 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.7.0)
 
 ![macOS 版 NBeeTV の受信画面：受信した画像、信号の情報、最近の受信、音声のウォーターフォール](docs/images/app-receiving.ja.png)
 
@@ -34,6 +34,8 @@ NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウ
 - Windows・Linux 版でモードのメニューが開けず「使用できるモードがありません」と表示される場合は、同じフォルダーに `models/` が見つかっていません。圧縮ファイルをすべて展開し、展開したフォルダーから起動してください。
 
 ## 初めての送受信
+
+新規インストール後に初めて起動すると、「設定ウィザード」が開きます。無線機の機種に合わせて、配線、送受信用のオーディオデバイスの選択、無線機のモード設定を順に案内します。あとから「設定」でも開けます。
 
 1. **無線機の音声を接続します。** 設定でコールサインを入力します。「オーディオ」の入力デバイスで無線機からの音声を受け、出力デバイスで無線機へ音声を送ります。macOS で初めて受信するときは、マイクへのアクセスを許可してください。短波では上側波帯（USB）または対応するデータモードを使い、フィルターの通過帯域に 352～2648 Hz を含め、スピーチコンプレッサーとノイズリダクションをオフにします。送信音量は無線機の ALC が動作しないレベルに調整します。
 2. **まず受信します。** 無線機からの音声入力を選ぶと、短波・FM の画像と RADE V2 音声を自動検出します。受信画像はメイン画面と「最近の受信」に表示されます。
@@ -104,7 +106,7 @@ NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウ
 展開したコマンドラインツールのフォルダーで実行します（以下は macOS・Linux のターミナルの例）。プロジェクトの 96×72 のテスト画像をダウンロードし、モード 14 で 3 枚送り、再現可能な短波のマルチパスフェージングを加えてから、復号した PPM 画像を `received/` に保存します。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.6.2/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.7.0/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

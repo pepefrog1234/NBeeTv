@@ -4,7 +4,7 @@
 
 NBeeTV 是给业余无线电用的窄带电视（NBTV）软件：通过电台的音频收发彩色图像，还能同时讲话。短波 SSB 上最快每 0.67 秒一张图像，VHF／UHF FM 上约每秒一张 192×144；想要清楚的照片，也能用 10 秒逐步收齐一张 288×216。macOS、Windows、Linux 都有图形界面。
 
-[下载最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.6.2 更新说明](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.6.2)
+[下载最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.7.0 更新说明](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.7.0)
 
 ![NBeeTV 的 macOS 接收界面：收到的图像、信号信息、最近收到与音频瀑布图](docs/images/app-receiving.zh-Hans.png)
 
@@ -34,6 +34,8 @@ NBeeTV 是给业余无线电用的窄带电视（NBTV）软件：通过电台的
 - Windows 或 Linux 的 App 如果模式菜单打不开、显示“没有可用的模式”，说明它旁边找不到 `models/`：请把压缩包整个解压，从解压出来的文件夹启动。
 
 ## 第一次收发
+
+首次安装后打开 App 时会看到“设置向导”。它会根据电台型号引导你接线、选择收发用的音频设备，并设置电台模式。之后也可以从“设置”打开向导。
 
 1. **连接电台音频。** 在设置中填写呼号；“音频”的输入设备接收电台的声音，输出设备把声音送往电台。macOS 首次接收时须允许使用麦克风。短波使用上边带（USB）或对应的数据模式，滤波器应覆盖 352–2648 Hz，并关闭语音压缩和降噪；调整发射音量，使电台的 ALC 不动作。
 2. **先接收。** 选好电台音频输入后，App 会自动识别短波、FM、纯图以及带 RADE V2 语音的信号，收到的图像出现在主画面与“最近收到”中。
@@ -104,7 +106,7 @@ NBeeTV 是给业余无线电用的窄带电视（NBTV）软件：通过电台的
 在解压后的命令行工具目录中运行（以下为 macOS／Linux 终端）。这几行会下载项目的 96×72 测试图，用模式 14 发送三张，加上可复现的短波多径衰落，再把解出的 PPM 图像保存到 `received/`。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.6.2/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.7.0/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received
