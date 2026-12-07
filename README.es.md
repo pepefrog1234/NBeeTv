@@ -13,8 +13,8 @@ NBeeTV es un programa de televisión de banda estrecha (NBTV) para radioaficiona
 - **Cuando la señal se debilita, la imagen se vuelve borrosa, pero no desaparece.** Una red neuronal codifica la imagen directamente como valores sobre las portadoras OFDM, sin cuantificación y sin un código de corrección de errores que descarte la imagen entera cuando no se puede decodificar. Cuanto menor es la relación señal/ruido, menos detalle hay, pero normalmente se sigue reconociendo el contenido. Cuando la escena no se mueve, el receptor combina las últimas tramas, lo que da una imagen más clara con señales débiles.
 - **Probado con radios reales.** Ocho grabaciones en HF de 7 y 14 MHz, recibidas con SDR web públicos (KiwiSDR) y de 13 minutos en total, dieron 734 imágenes. Dos horas de grabaciones en FM entre un par de equipos, con la estación receptora en movimiento, dieron más de 1200.
 - **Rapidez o nitidez, tú eliges.** En HF puede llegar una imagen de 96×72 cada 0,67 segundos, ideal para cámaras y vídeo. Los modos 8, 9 y 10 envían una foto de 192×144 o 288×216 por grupos: el primer grupo ya da una vista previa, cada grupo siguiente añade detalle y, si se pierden algunos, la imagen se reconstruye con los que llegan.
-- **Voz e imagen a la vez.** Con «Enviar voz a la vez» activado, la voz digital RADE V2 de FreeDV y la imagen comparten un mismo canal de voz, cada una en su parte de la banda. El diálogo de un vídeo también puede ser la fuente de voz.
-- **Decodifica grabaciones directamente (v0.6.0).** Arrastra a la ventana un archivo de audio grabado en la tarjeta SD de tu equipo o con un SDR web y la decodificación empieza. No hace falta elegir el modo ni convertir antes la frecuencia de muestreo.
+- **Voz e imagen a la vez.** Al seleccionar «Activar voz», la voz digital RADE V2 de FreeDV y la imagen comparten un mismo canal de voz, cada una en su parte de la banda. El diálogo de un vídeo también puede ser la fuente de voz. Para hablar sin imágenes, puedes elegir RADE V1 o V2.
+- **Decodifica grabaciones directamente (v0.6.0).** Arrastra a la ventana un archivo de audio grabado en la tarjeta SD de tu equipo o con un SDR web y la decodificación empieza. La app detecta el modo de imagen y convierte la frecuencia de muestreo.
 - **Todo lo necesario para salir al aire está en la app.** Puedes transmitir desde una cámara, un vídeo o una secuencia de imágenes. «Lienzo» pone tu indicativo en la imagen y «TX programada» fija las horas de emisión. El PTT funciona con el VOX del equipo, las líneas RTS/DTR del puerto serie, órdenes CAT enviadas con Hamlib o un `rigctld` que ya esté en marcha. Con CAT o `rigctld`, si la app se cierra inesperadamente, un proceso vigilante libera el PTT por ti.
 - **Tres plataformas, cinco idiomas.** La app para macOS está notarizada por Apple. Windows (x64, Arm64) y Linux (x86_64, arm64) tienen una app de escritorio con la misma disposición, además de las herramientas de línea de comandos. La interfaz está disponible en cinco idiomas: 繁體中文, 简体中文, 日本語, Español, English. La app avisa de las versiones nuevas y, si aceptas, las descarga y comprueba su SHA-256.
 - **Totalmente abierto.** El código es GPL-3.0, y los pesos de los modelos de imagen y el código de entrenamiento están en el repositorio.
@@ -37,7 +37,7 @@ En la [página de versiones](https://github.com/pepefrog1234/NBeeTv/releases/lat
 
 Al abrir la app por primera vez tras una instalación nueva, el **Asistente de radio** te guía para conectar tu equipo, elegir la entrada y la salida de audio y ajustar el modo de funcionamiento según el modelo. También puedes abrirlo desde **Ajustes**.
 
-1. **Conecta el audio del equipo.** Introduce tu indicativo en «Ajustes». En «Audio», el dispositivo de entrada recibe el sonido de la radio y el de salida lo envía al equipo. En macOS, concede acceso al micrófono la primera vez que recibas. En HF, usa banda lateral superior (USB) o el modo de datos correspondiente, ajusta el filtro para que deje pasar de 352 a 2648 Hz y desactiva la compresión de voz y la reducción de ruido. Ajusta el nivel de transmisión para que no actúe el ALC del equipo.
+1. **Conecta el audio del equipo.** Introduce tu indicativo en «Ajustes». En «Audio», el dispositivo de entrada recibe el sonido de la radio y el de salida lo envía al equipo. En macOS, concede acceso al micrófono la primera vez que recibas. En HF, usa banda lateral superior (USB) o el modo de datos correspondiente, ajusta el filtro para que deje pasar de 352 a 2648 Hz y desactiva la compresión de voz y la reducción de ruido. Ajusta el nivel de transmisión para que no actúe el ALC del equipo. En **Ajustes → Audio** puedes elegir por separado la entrada y la salida de la radio, el micrófono con el que hablas y el altavoz donde escuchas la voz recibida. Elige **Predeterminado del sistema** solo para los dispositivos que deban seguir la configuración de la computadora. [Ver los cuatro dispositivos en Ajustes → Audio](docs/images/audio-settings.es.png).
 2. **Recibe primero.** Selecciona la entrada de audio de la radio. La app reconoce automáticamente las imágenes de HF y FM y la voz RADE V2. Las imágenes aparecen en la vista principal y en «Recibidas».
 3. **Configura el PTT.** Si usas el VOX del equipo, elige «Sin control (VOX)». También puedes usar las líneas RTS/DTR del puerto serie, enviar órdenes CAT con Hamlib o conectarte a un `rigctld` que ya esté en marcha. Con CAT, pulsa «Probar PTT por CAT»: el equipo transmite un momento y vuelve a recepción, lo que confirma que la conexión funciona.
 4. **Transmite una imagen.** A la derecha, elige una cámara, un vídeo o una secuencia de imágenes, comprueba la vista previa y pulsa «Transmitir». Con una secuencia, la app prepara la imagen siguiente por adelantado para que la señal no se corte al cambiar de imagen. «Lienzo» añade texto a la imagen (el texto largo se ajusta solo) y «TX programada» fija la hora de emisión.
@@ -67,24 +67,30 @@ Ambas estaciones necesitan los mismos modelos de imagen (todos los paquetes los 
 
 ## Voz e imagen a la vez
 
-Para transmitir voz, activa «Enviar voz a la vez» y elige la disposición en la estación transmisora. Si la fuente de transmisión es un vídeo, puedes cambiar «Fuente de voz» de «Micrófono» a «Audio del vídeo» para enviar también su diálogo. Al cambiar la fuente de transmisión a una cámara o a una secuencia de imágenes, «Fuente de voz» vuelve sola a «Micrófono».
+Para transmitir imagen y voz a la vez, marca «Activar voz» y elige la disposición en la estación transmisora. Si la fuente de transmisión es un vídeo, puedes cambiar «Fuente de voz» de «Micrófono» a «Audio del vídeo» para enviar también su diálogo. Al cambiar la fuente de transmisión a una cámara o a una secuencia de imágenes, «Fuente de voz» vuelve sola a «Micrófono».
 
 | Canal | Disposición | Reparto de frecuencias | Tiempo por imagen |
 | --- | --- | --- | --- |
 | Modos de HF 8–14 | «Separada HF V2» | Voz en 360–1220 Hz, imagen en 1335–2611 Hz | Modos 11–14: 4,896, 1,872, 4,896 y 1,200 s, respectivamente; modos 8, 9 y 10: un solo grupo (4,896, 4,608 y 4,896 s) o los grupos múltiples originales |
 | FM | «Estándar» o «Estrecha» | La voz y la imagen ocupan cada una su propia banda | 1,5 veces (Estándar) o 1,8 veces (Estrecha) los tiempos de la tabla anterior |
 
-- La voz es RADE V2 de FreeDV. El receptor reconstruye voz a 16 kHz, adecuada para diálogos. La forma de onda de RADE V2 todavía es experimental, así que usa versiones compatibles en ambas estaciones.
-- Cuando la app para macOS guarda como vídeo las imágenes recibidas, añade la voz decodificada durante ese mismo intervalo (AAC).
+- Estas disposiciones usan RADE V2 de FreeDV para la voz. El receptor reconstruye voz a 16 kHz, adecuada para diálogos. La forma de onda de RADE V2 todavía es experimental, así que usa versiones compatibles en ambas estaciones.
+- En macOS, Windows y Linux puedes exportar las imágenes recibidas en formato MP4. Si se decodificó voz durante los intervalos de las imágenes seleccionadas, el vídeo incluye una pista de audio AAC.
 - v0.6.0 eliminó «Superpuesta V1» y «Superpuesta V2» para HF, que dieron malos resultados en pruebas reales. Los ajustes que las usaban pasan automáticamente a «Separada HF V2». Si la otra estación todavía transmite con la opción superpuesta de una versión anterior, recibirás la imagen, pero no la voz.
 
+## Llamadas de solo voz
+
+Para hablar solo por el micrófono, marca «Activar voz» en ambas estaciones y selecciona la misma disposición en las dos, «Solo voz V1» o «Solo voz V2». Para decodificar una grabación de solo voz, activa la voz y selecciona la versión usada al grabarla. Pulsa «Transmitir» para hablar y «Detener transmisión» cuando termines.
+
 ## Decodificar grabaciones
+
+Para grabar la señal de radio, abre «Grabación de señal» sobre el espectro, elige «Grabar señal de recepción en WAV…» o «Grabar señal de transmisión en WAV…» y selecciona dónde guardar el archivo. En ambos casos obtendrás un WAV PCM mono de 48 kHz y 16 bits. Arrástralo a la ventana principal para volver a decodificarlo. Para grabar toda la transmisión, elige el archivo de destino antes de transmitir. La grabación se guarda al terminar la transmisión.
 
 Puedes decodificar señales grabadas dentro de la app: arrastra a la ventana principal un archivo de audio grabado en la tarjeta SD de tu equipo o con un SDR web, o pulsa «Decodificar grabación…» sobre el espectro. Puedes elegir varios archivos a la vez. En macOS también puedes elegir una carpeta entera; en la app para Windows y Linux, arrastra la carpeta a la ventana.
 
 - Se buscan todos los modos de HF y FM. Las frecuencias de muestreo como 8 kHz o 12 kHz no necesitan conversión, y la decodificación tarda mucho menos que la propia grabación.
 - Las imágenes decodificadas se añaden a «Recibidas» con la hora de la grabación: la del nombre del archivo, si este indica la hora de inicio (por ejemplo, `20261127_113349.wav` de un IC-705 o `…_2026-11-25T12_48_26Z_…` de KiwiSDR), o, si no, una calculada hacia atrás desde la fecha de modificación del archivo.
-- La voz RADE V2 se decodifica automáticamente. Al terminar, pulsa «Guardar voz…» para guardarla como WAV.
+- La voz RADE V2 de las señales con bandas separadas se decodifica automáticamente. Al terminar, «Guardar voz…» permite guardar la voz decodificada en un WAV aparte.
 - Formatos: en macOS, cualquier archivo de audio que admita el sistema (WAV, AIFF, M4A, MP3, FLAC…). La app para Windows y Linux lee WAV por sí misma y deja los demás formatos a FFmpeg. El FFmpeg incluido en el paquete de Windows no lee FLAC, MP3 ni AIFF, así que conviértelos antes a WAV.
 
 ## Resultados de recepción

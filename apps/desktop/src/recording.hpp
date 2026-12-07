@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <map>
+#include <span>
 #include <optional>
 #include <string>
 #include <vector>
@@ -74,34 +76,51 @@ private:
     std::vector<std::uint8_t> carry_;        // ffmpeg：還不滿一個取樣的那幾個位元組
 };
 
-/// 解錄音檔時解出來的語音：16 kHz、單聲道、16 位元，照錄音的時間放（中間沒有語音的地方是靜音）。
-/// 存在暫存檔裡，很長的錄音也不佔記憶體。只在一條執行緒上寫；寫完之後才可以在別的執行緒上讀（存檔）。
+// Each archive has a private temporary directory. Pages and exports may outlive the receiver session.
+class SpeechDirectory {
+public:
+    SpeechDirectory();
+    ~SpeechDirectory();
+    SpeechDirectory(const SpeechDirectory&) = delete;
+    SpeechDirectory& operator=(const SpeechDirectory&) = delete;
+    std::string file(const std::string& name) const;
+private:
+    std::string path_;
+};
+
+class SpeechPage;
+struct SpeechWindow {
+    std::int64_t start = 0, count = 0;  // 16 kHz receiver clock
+    std::vector<std::shared_ptr<SpeechPage>> pages;
+    bool has_audio(std::int64_t samples) const;
+    // Fill the entire buffer; gaps and samples outside this window are silent.
+    bool read(std::int64_t offset, std::span<std::int16_t> pcm_le) const;
+};
+
+/// Only the receiver writes. History keeps references to its pictures' pages; a live
+/// receiver drops older pages while an imported recording retains its whole WAV.
 class SpeechTrack {
 public:
     static constexpr int kRate = 16000;
-
-    SpeechTrack();
+    explicit SpeechTrack(bool keep_all = true) : keep_all_(keep_all) {}
     ~SpeechTrack();
-    SpeechTrack(const SpeechTrack&) = delete;
-    SpeechTrack& operator=(const SpeechTrack&) = delete;
-
-    /// 語音的解碼器這一次交出來的 decoded（48 kHz，由 16 kHz 內插而來）放上去：它結束在錄音的第 input_end 個取樣（48 kHz）
-    /// 再往前 delay 個取樣（編解碼器的延遲）的地方。接著上一段的就緊接著放，聲音不會有接縫。
+    void finish();
+    void advance(std::int64_t radio_end);
     void append(const std::vector<float>& decoded, std::int64_t input_end, int delay);
-    /// 語音的訊號斷了（不同步）：下一段照它自己的時間放，不接在上一段後面。
     void end_of_speech() { previous_end_.reset(); }
-    /// 放上去的語音一共幾秒、最後一段結束在錄音的第幾個取樣（16 kHz）
     double seconds() const { return static_cast<double>(spoken_) / kRate; }
     std::int64_t spoken_end() const { return end_; }
-    /// 從錄音的開頭到最後一段語音結束再多半秒，存成 WAV（16 kHz、單聲道、16 位元）。
+    SpeechWindow window(double start_seconds, double seconds);
     bool write_wav(const std::string& path, std::string* error) const;
 
 private:
-    SDL_IOStream* file_ = nullptr;
-    std::string path_;
+    std::shared_ptr<SpeechPage> page(std::int64_t index);
+    std::shared_ptr<SpeechDirectory> directory_;
+    std::map<std::int64_t, std::shared_ptr<SpeechPage>> pages_;
+    std::shared_ptr<SpeechPage> writing_;
+    bool keep_all_;
     std::optional<std::int64_t> previous_end_;
-    std::int64_t spoken_ = 0;
-    std::int64_t end_ = 0;
+    std::int64_t spoken_ = 0, end_ = 0;
 };
 
 }  // namespace nbtvgui

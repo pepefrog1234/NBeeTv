@@ -74,6 +74,8 @@
 --enable-filter=aresample      # 音軌轉為單聲道、對齊時間並重取樣
 
 # ---- 寫出去
+--enable-demuxer=pcm_s16le  # 影片匯出的 16 kHz 單聲道語音
+--enable-encoder=aac        # 將對應畫面的接收語音寫入 MP4
 --enable-encoder=libx264   # 存成 .mp4
 --enable-encoder=ppm       # 來源的畫面送給 app（image2pipe）、把照片轉成 PPM
 --enable-encoder=rawvideo

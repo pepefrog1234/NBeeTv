@@ -355,7 +355,6 @@
 
 
 // 同時送語音（語音與畫面共用 FM 語音通道）：右側欄的開關與說明、設定裡的麥克風與喇叭、相關的訊息
-"同時送語音" = "Send voice too";
 "語音來源" = "Voice source";
 "麥克風" = "Microphone";
 "影片音軌" = "Video soundtrack";
@@ -364,7 +363,6 @@
 "無法讀取影片音軌：%@" = "Could not read the video soundtrack: %@";
 "語音發射中 · 影片編碼輸入峰值 %.0f dBFS" = "Sending voice · soundtrack encoder input peak %.0f dBFS";
 "窄" = "Narrow";
-"和語音一起送時的版面" = "Layout when sending with voice";
 "模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。" = "Modes 8–14 can send voice and picture in separate bands with HF Split V2, which takes 1.8 times as long per picture. FM Standard and Narrow take 1.5 and 1.8 times as long per picture.";
 "%.3f 秒" = "%.3f s";
 "每張 %@ · %@ · 模型 %@" = "%@ per picture · %@ · model %@";
@@ -380,8 +378,6 @@
 "收到語音" = "Receiving voice";
 "FM 請選標準或窄版面" = "For FM, select Standard or Narrow.";
 "和語音一起送時每張 %@（畫面放慢 %@ 倍）" = "With voice, %@ per frame (picture slowed %@ times)";
-"麥克風與喇叭" = "Microphone and speaker";
-"同時送語音時用" = "Used when sending voice too";
 "語音用的麥克風：%@" = "Microphone for voice: %@";
 "語音用的喇叭：%@" = "Speaker for voice: %@";
 "找不到播放語音的喇叭" = "Speaker for voice not found";
@@ -624,3 +620,28 @@
 "先讓電腦和電台連到同一個網路。在電台選 SET → WLAN Set → Remote Settings，確認 Network Control 為 ON。若剛開啟，請重新啟動電台。" = "Connect the computer and radio to the same network. On the radio, open SET → WLAN Set → Remote Settings and check that Network Control is ON. If you just turned it on, restart the radio.";
 "先讓電腦和電台連到同一個網路。在電台選 SET → Network，確認 Network Control 為 ON。若剛開啟，請重新啟動電台。" = "Connect the computer and radio to the same network. On the radio, open SET → Network and check that Network Control is ON. If you just turned it on, restart the radio.";
 "請填電台的網路帳號（例如 Network User1）與密碼。密碼只在這次設定使用。" = "Enter the network username you set on the radio (for example, under Network User1) and its password. The password is used only during this setup.";
+"喇叭" = "Speaker";
+"用來傳送你說的話" = "Sends your voice";
+"用來聆聽收到的語音" = "Plays received speech";
+"每一項可分別選擇裝置，或選「系統預設」使用電腦的設定。" = "Choose each device here, or select “System default” to follow your computer’s settings.";
+"純語音 V1" = "Voice only V1";
+"純語音 V2" = "Voice only V2";
+"訊號錄音" = "Signal recording";
+"錄製接收訊號 WAV…" = "Record RX signal to WAV…";
+"錄製發射訊號 WAV…" = "Record TX signal to WAV…";
+"停止錄製接收訊號" = "Stop RX recording";
+"停止錄製發射訊號" = "Stop TX recording";
+"已儲存訊號錄音：%@" = "Signal recording saved: %@";
+"無法儲存訊號錄音：%@" = "Could not save the signal recording: %@";
+"錄音期間沒有收到音訊取樣" = "No audio samples were available during recording";
+"磁碟寫入太慢，錄音緩衝區已滿" = "Disk writes were too slow and the recording buffer filled up";
+"錄音已達 WAV 大小上限" = "The recording reached the WAV size limit";
+"無法寫入或完成 WAV 檔案" = "Could not write or finalize the WAV file";
+"語音來源中斷，已停止發射並放開 PTT" = "Voice input disconnected. Transmission stopped and PTT was released.";
+"訊號錄音中" = "Recording signal";
+"訊號錄音已提早結束，已保留 %@（%@）" = "Signal recording ended early. Saved %@ (%@).";
+"啟用語音" = "Enable voice";
+"用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。" = "Transmit microphone audio only. For live reception or when decoding a recording, choose the version used by the sender.";
+"語音模式" = "Voice mode";
+"純語音發射中" = "Transmitting voice only";
+"語音收尾中" = "Finishing voice transmission";

@@ -9,6 +9,7 @@
 #define NBTV_SHIM_H
 
 #include <stdlib.h>
+#include "../../shared/signal_recorder.h"
 #include <sys/ioctl.h>
 
 #include "../../../core/include/nbtv/nbtv.h"

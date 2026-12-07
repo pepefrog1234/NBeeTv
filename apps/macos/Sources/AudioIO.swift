@@ -1,5 +1,6 @@
 // 音訊裝置的輸入與輸出。直接用 AUHAL（HAL 輸出單元），才能各自指定裝置。
 // 與核心之間一律是 48 kHz、單聲道、float；裝置的取樣率不同時在這裡轉換。
+import CNBTV
 import AudioToolbox
 import AVFoundation
 import Foundation
@@ -324,6 +325,7 @@ private let outputProc: AURenderCallback = { refCon, _, _, _, frameCount, ioData
 /// 把 48 kHz 單聲道的取樣送到指定的裝置。取樣先排進佇列，裝置依自己的節奏取走，
 /// 所以幀與幀只要在播完之前排進去就不會有空隙。
 final class AudioOutput {
+    let signalRecording = SignalRecording()
     private var unit: AudioUnit?
     private let ring: FloatRing
     /// 輸出的線性增益；即時執行緒只讀取。
@@ -447,6 +449,7 @@ final class AudioOutput {
         }
         unit = nil
         isRunning = false
+        signalRecording.endStream()
     }
 
     /// 模擬的裝置：每 10 毫秒取走這段時間該播的取樣。計數的方式和真的裝置（render）相同。
@@ -473,6 +476,7 @@ final class AudioOutput {
             if g != 1.0 {
                 for index in 0..<frames { block[index] *= g }
             }
+            self.signalRecording.push(block)
             self.simulatedSink?(block)
         }
         simulationTimer = timer
@@ -499,6 +503,7 @@ final class AudioOutput {
 
     /// 語音的佇列裡還有幾個取樣沒有播。
     var voiceQueuedSamples: Int { voiceRing.available }
+    var voicePlayedSamples: Int64 { voiceRing.consumed }
 
     /// 測試用：模擬裝置已經播過語音，並在等下一段時實際播出了缺音的取樣。
     var simulatedVoiceStarved: Bool {
@@ -597,6 +602,7 @@ final class AudioOutput {
         if g != 1.0 {
             for i in 0..<frames { dest[i] *= g }
         }
+        nbtv_signal_push(signalRecording.handle, dest, frames)
         for index in 1..<buffers.count {
             if let other = buffers[index].mData { other.copyMemory(from: data, byteCount: frames * 4) }
         }

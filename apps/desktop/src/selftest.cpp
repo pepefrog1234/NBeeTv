@@ -1507,6 +1507,81 @@ void test_file_sources(Check& c, const std::string& work) {
     looping.app->shutdown();
 }
 
+std::vector<float> decoded_movie_audio(const std::string& path) {
+    const auto raw = run_and_capture({FileSource::ffmpeg_path(), "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-vn",
+                                      "-ac", "1", "-ar", "16000", "-c:a", "pcm_f32le", "-f", "f32le", "-"}, 30);
+    std::vector<float> samples(raw ? raw->size() / sizeof(float) : 0);
+    if (!samples.empty()) std::memcpy(samples.data(), raw->data(), samples.size() * sizeof(float));
+    return samples;
+}
+
+// Exercise the exported AAC itself, including a page boundary, unreceived intervals,
+// future samples written after picture delivery, and manual cuts between RX sessions.
+void test_received_soundtrack(Check& c, App& app, const App::ReceivedFrame& original, const std::string& work) {
+    SpeechTrack track(false);
+    constexpr double start = 29.6;
+    auto picture = original;
+    picture.mode_id = 14;
+    picture.hq_groups = 0;
+    picture.air_time_factor = 1.5;  // exactly one second/picture
+    picture.rx_session = 123;
+    picture.air_start = start;
+    picture.speech = std::make_shared<SpeechWindow>(track.window(start, 11));
+    auto last = picture;
+    last.id++;
+    last.air_start = start + 2;
+    last.speech = std::make_shared<SpeechWindow>(track.window(start + 2, 11));
+    auto tone = [&](double at, double hz) {
+        std::vector<float> samples(kSampleRate * 3 / 4);
+        for (std::size_t i = 0; i < samples.size(); ++i) samples[i] = static_cast<float>(0.4 * std::sin(6.283185307179586 * hz * i / kSampleRate));
+        track.end_of_speech();
+        track.append(samples, std::llround((start + at + 0.75) * kSampleRate), 0);
+    };
+    tone(0, 400); tone(1.1, 600); tone(2.1, 800);
+    track.advance(300 * kSampleRate);  // history references retain only these windows
+    track.finish();
+    auto export_audio = [&](const std::vector<App::ReceivedFrame>& frames, bool manual, const std::string& name) {
+        const auto path = work + "/" + name + ".mp4";
+        c.expect(SDL_SaveFile(path.c_str(), "old", 3), "預先建立同名影片以測試取代");
+        std::optional<bool> done;
+        app.export_sequence(frames, path, [&](bool ok) { done = ok; }, manual);
+        if (!demo::wait_until(&app, 60, [&] { return done.has_value(); }) || !done.value_or(false)) return std::vector<float>{};
+        return decoded_movie_audio(path);
+    };
+    auto level = [](const std::vector<float>& samples, double seconds, double hz) {
+        const auto begin = static_cast<std::size_t>(std::llround(seconds * SpeechTrack::kRate));
+        constexpr int n = 1600;
+        if (begin + n > samples.size()) return -1.0;
+        double re = 0, im = 0;
+        for (int i = 0; i < n; ++i) {
+            const auto phase = 6.283185307179586 * hz * i / SpeechTrack::kRate;
+            re += samples[begin + i] * std::cos(phase); im += samples[begin + i] * std::sin(phase);
+        }
+        return 2 * std::hypot(re, im) / n;
+    };
+    const auto full = export_audio({picture, last}, false, "received-continuous");
+    c.expect(level(full, .2, 400) > .2 && level(full, 1.3, 600) > .2 && level(full, 2.3, 800) > .2,
+             "自動匯出要保留兩張之間的語音，跨音訊頁也要還原");
+    c.expect(level(full, .85, 400) >= 0 && level(full, .85, 400) < .02, "語音空檔要補靜音");
+    last.rx_session++;
+    last.air_start = 0.0;
+    c.expect(App::sequence(picture.id, {last, picture}).size() == 1, "不同接收時段要分段");
+    const auto selected = export_audio({picture, last}, true, "Vídeo selección");
+    c.expect(level(selected, .2, 400) > .2 && level(selected, 1.3, 800) > .2 && level(selected, 1.3, 600) < .02,
+             "手選跨時段只匯出各自所選的一張，不帶中間那段語音");
+    auto gap = track.window(0, 1);
+    c.expect(!gap.has_audio(16000), "沒有收到語音的區間不可建立 AAC 音軌");
+    const auto previous = work + "/previous.mp4";
+    c.expect(SDL_SaveFile(previous.c_str(), "original", 8), "預先寫入原始檔案");
+    std::optional<bool> failed;
+    app.export_sequence({App::ReceivedFrame{}}, previous, [&](bool ok) { failed = !ok; });
+    c.expect(demo::wait_until(&app, 60, [&] { return failed.has_value(); }) && failed.value_or(false), "沒有畫面可寫時匯出要回報失敗");
+    std::size_t bytes = 0;
+    void* contents = SDL_LoadFile(previous.c_str(), &bytes);
+    c.expect(contents && bytes == 8 && std::memcmp(contents, "original", 8) == 0, "匯出失敗必須完整保留原檔");
+    SDL_free(contents);
+}
+
 void test_history(Check& c, const std::string& work) {
     App app(Settings::load(""), false);
     const Picture coffee = picture_or_gray("coffee");
@@ -1570,6 +1645,8 @@ void test_history(Check& c, const std::string& work) {
     c.expect(!error && std::fabs(source.duration() - expected) < 0.6, "三張的影片應該長 " + number(expected) + " 秒，得到 " + number(source.duration()) + (error ? "（" + *error + "）" : ""));
     const SourceFramePtr still = source.current_frame();
     c.expect(still && still->shown_width() == 960 && still->shown_height() == 720, "影片的大小是 960×720");
+    c.expect(!source.has_audio(), "純圖片的 MP4 不應建立音軌");
+    test_received_soundtrack(c, app, first.front(), work);
 }
 
 // ---------------------------------------------------------------- 存成影片時印上訊雜比
@@ -3902,16 +3979,28 @@ void test_ui_click(Check& c) {
     // 設定：打開、改呼號、選 PTT、關掉
     c.expect(screen.click("##settings") && screen.ui().show_settings, "按設定鈕要打開設定");
     screen.frames(2);
+    if (voice::available()) {
+        c.expect(screen.click("##microphone"), "從設定的音訊區選人聲麥克風");
+        screen.press_escape();
+        c.expect(screen.click("##speaker"), "從同一個音訊區選接收語音用的喇叭");
+        screen.press_escape();
+    }
     c.expect(screen.click("##pttmode/rigctld") && app->settings.ptt_mode == PTTMode::rigctld, "選 PTT 的方式");
     c.expect(screen.click("##callsign"), "點呼號的輸入框");
     screen.type_text("x");
     c.expect(app->settings.callsign == "BX4ACPX", "在呼號後面打一個字（自動轉大寫）：「" + app->settings.callsign + "」");
     c.expect(screen.click("##line/1") && app->settings.serial_line == SerialLine::dtr, "RTS／DTR 的切換");
+    screen.move_mouse(640, 520);
+    screen.scroll(-10);
     c.expect(screen.click("##snr") && app->settings.show_frame_snr, "勾「標示訊雜比」");
+    screen.move_mouse(640, 520);
+    screen.scroll(10);
     c.expect(screen.click("##closesettings") && !screen.ui().show_settings, "按叉叉關掉設定");
     screen.frames(2);
     c.expect(screen.click("##settings") && screen.ui().show_settings, "再打開一次");
     screen.frames(2);
+    screen.move_mouse(640, 520);
+    screen.scroll(-10);
     c.expect(screen.click("##language"), "打開語言的選單");
     screen.press_escape();
     screen.frames(2);
@@ -4708,6 +4797,7 @@ void test_voice(Check& c) {
             const int expected_hq = hf->progressive() ? groups : 0;
             c.expect(received.mode_id == hf->id && received.hq_received == expected_hq && received.callsign == "BX4ACP", label + " 應收齊畫面並解出呼號");
             c.expect(received.voice_snr_db.has_value(), label + " 即時收圖應記下這張圖的 RADE V2 SNR");
+            c.expect(received.speech && received.speech->has_audio(received.speech->count), label + " 即時接收的分頻畫面應帶著實際解出的語音");
             if (hf->progressive()) {
                 c.expect(received.hq_groups == groups && App::frame_stamp(received).find(hf->model_name_for_groups(groups)) != std::string::npos,
                          label + " 接收紀錄應顯示實際發送組數與模型");
@@ -4807,6 +4897,67 @@ bool write_test_wav(const std::vector<float>& audio, const std::string& path, in
 ///   * 選的發射模式是短波的，FM 的錄音照樣解得出來（解錄音檔時搜尋全部的模式）；資料夾裡不是聲音檔的略過、讀不了的說明原因
 ///   * 和語音一起送的錄音：開著「同時送語音」時畫面與語音都解得出來（和同一段訊號直接解的一樣多），語音存成 WAV、時間和錄音對得上
 ///   * 解的時候不能發射；按停止之後排著的不再解；只有錄音檔的資料夾拖進視窗是解碼
+void test_voice_only(Check& c, const std::string& work) {
+    if (!voice::available()) return c.skip("這份程式沒有編入語音", "voice-only");
+    for (const auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2}) {
+        Rig rig;
+        auto& app = *rig.app;
+        app.settings.voice_enabled = true;
+        app.settings.voice_layout = layout;
+        app.settings.tx_mode_id = 99;  // No image model is needed to talk.
+        app.settings.voice_source = VoiceSource::video;
+        app.update_voice_reception();
+        const auto label = voice::layout_title(layout);
+        c.expect(!app.source_preview && app.can_transmit(), label + " 應在沒有圖片時可發射");
+        const std::string path = work + "/" + voice::layout_key(layout) + ".wav";
+        app.start_signal_recording(true, path);
+        if (!app.recording_signal(true)) { c.expect(false, label + " 發射訊號錄音沒有開始"); continue; }
+        app.start_transmit();
+        if (!rig.wait(5, [&] { return app.voice_tx_on; })) { c.expect(false, label + " 麥克風未開"); continue; }
+        const auto speech = speech_like(3.2);
+        constexpr int block = kSampleRate / 10;
+        for (std::size_t pos = 0; pos < speech.size(); pos += block) {
+            app.debug_speak(std::vector<float>(speech.begin() + pos, speech.begin() + std::min(pos + block, speech.size())));
+            const double until = uptime_seconds() + 0.1;
+            rig.wait(1, [&] { return uptime_seconds() >= until; });
+        }
+        app.stop_transmit();
+        c.expect(rig.wait_idle(6) && rig.ptt->keys() == std::vector<bool>{true, false} && app.tx_frames_sent == 0,
+                 label + " 應只按放 PTT 各一次、發送 0 張圖");
+        auto signal = rig.sink->take();
+        auto decoder = VoiceReceiver::create(layout);
+        if (!decoder) { c.expect(false, label + " 接收器建立失敗"); continue; }
+        bool audible = false;
+        for (std::size_t pos = 0; pos < signal.size(); pos += block) {
+            const auto pcm = decoder->process(signal.data() + pos, static_cast<int>(std::min<std::size_t>(block, signal.size() - pos)));
+            audible |= std::any_of(pcm.begin(), pcm.end(), [](float v) { return std::abs(v) > 0.005f; });
+        }
+        c.expect(audible && decoder->status().overs_ended == 1, label + " 應有解碼語音與一個結束標記");
+        if (!rig.wait(3, [&] { return !app.recording_signal(true); })) { c.expect(false, label + " 發射訊號錄音沒有存好"); continue; }
+        std::atomic<bool> live_audible{false};
+        Rig receiving;
+        auto& rx = *receiving.app;
+        rx.settings.voice_enabled = true;
+        rx.settings.voice_layout = layout;
+        rx.update_voice_reception();
+        rx.debug_use_simulated_speaker([&](const std::vector<float>& pcm) {
+            if (std::any_of(pcm.begin(), pcm.end(), [](float v) { return std::abs(v) > 0.005f; })) live_audible.store(true);
+        });
+        rx.debug_begin_receiving();
+        for (std::size_t pos = 0; pos < signal.size(); pos += block) {
+            rx.debug_feed_input(std::vector<float>(signal.begin() + pos, signal.begin() + std::min(pos + block, signal.size())));
+        }
+        c.expect(receiving.wait(4, [&] { return live_audible.load(); }), label + " 即時接收應從模擬喇叭播出語音");
+        rx.debug_stop_receiving();
+        rx.decode_recordings({path});
+        const bool done = receiving.wait(15, [&] { return !rx.decoding_recording(); });
+        const double seconds = rx.recording_decode ? rx.recording_decode->voice_seconds() : 0;
+        c.expect(done && seconds > 1 && rx.history.empty(), label + " 收錄音：解出 " + number(seconds, 2) + " 秒語音");
+        c.info(label + "：錄音解出 " + number(seconds, 2) + " 秒語音，" + std::to_string(rx.history.size()) +
+               " 張圖片，" + std::to_string(decoder->status().overs_ended) + " 次結束標記");
+    }
+}
+
 void test_recordings(Check& c, const std::string& work) {
     const std::string folder = work + "/錄音 recordings";
     SDL_CreateDirectory(folder.c_str());
@@ -5001,7 +5152,7 @@ void test_recordings(Check& c, const std::string& work) {
         return;
     }
     const auto combined = recording(3, 4, VoiceLayout::standard);
-    const std::string voice_path = work + "/voice.wav";
+    const std::string voice_path = work + "/Grabación con voz.wav";
     if (combined.first.empty() || !write_test_wav(combined.first, voice_path, 16000, 1, 16)) return c.expect(false, "做不出和語音一起送的錄音");
     app.settings.voice_enabled = false;
     app.decode_recordings({voice_path});
@@ -5032,6 +5183,21 @@ void test_recordings(Check& c, const std::string& work) {
         }
     }
     c.expect(voice_seconds >= 2 && std::fabs(voice_seconds - direct) <= 0.4, "和語音一起送的錄音：解出 " + number(voice_seconds, 1) + " 秒的語音，同一段訊號直接解是 " + number(direct, 1) + " 秒");
+    const auto with_speech = app.displayed_sequence();
+    c.expect(with_speech.size() == 4 && std::all_of(with_speech.begin(), with_speech.end(), [](const App::ReceivedFrame& f) {
+        return f.speech != nullptr;
+    }), "同一個檔案解兩次要分成兩個時段，每一張分頻圖帶著這次的語音視窗");
+    c.expect(!with_speech.empty() && with_speech.front().speech && with_speech.front().speech->has_audio(SpeechTrack::kRate),
+             "錄音第一張分頻圖對應的時段應能匯出實收語音");
+    if (!with_speech.empty() && FileSource::ffmpeg_available()) {
+        const auto movie = work + "/Recepción con voz.mp4";
+        std::optional<bool> exported;
+        app.export_sequence(with_speech, movie, [&](bool ok) { exported = ok; });
+        c.expect(rig.wait(60, [&] { return exported.has_value(); }) && exported.value_or(false), "匯出從錄音解出的分頻畫面與語音");
+        const auto samples = decoded_movie_audio(movie);
+        c.expect(std::any_of(samples.begin(), samples.end(), [](float x) { return std::abs(x) > 0.01f; }),
+                 "從錄音匯出的 MP4 要能解回有聲的語音");
+    }
     if (!app.recording_decode || app.recording_decode->voices() != 1) return c.expect(false, "和語音一起送的錄音：結果裡沒有可以存的語音");
     const std::string saved = work + "/saved-voice.wav";
     std::optional<std::optional<std::string>> finished;
@@ -6591,6 +6757,7 @@ int run(const Options& options) {
         {"contact-tags", "CQ、QSY、73 逐幀發射與重新接收", test_contact_tags},
         {"voice", "同時送語音：發射、接收、開關", test_voice},
         {"video-voice", "影片 AAC 音軌經 RADE V2 發射與接收", [&work](Check& c) { test_video_voice(c, work); }},
+        {"voice-only", "純語音 V1/V2 收發與錄音", [&work](Check& c) { test_voice_only(c, work); }},
         {"voice-source", "切到鏡頭或圖片序列時，語音來源換成麥克風", test_voice_source_switch},
         {"recordings", "解錄音檔：各種格式、畫面與語音、停止、解的時候不能發射", [&work](Check& c) { test_recordings(c, work); }},
         {"recordings-real", "真的錄音：經過 app 解與直接解，張數一樣（要給 NBTV_SELFTEST_RECORDINGS）", test_real_recordings},

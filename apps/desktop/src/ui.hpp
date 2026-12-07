@@ -128,6 +128,7 @@ private:
     void choose_image_folder();
     /// 解錄音檔：選錄下來的訊號（可以一次選好幾個；資料夾可以直接拖進視窗）
     void choose_recordings();
+    void choose_signal_file(bool transmit);
     /// 解出來的語音存成 WAV：一個錄音檔有語音就問檔名，好幾個就問資料夾
     void save_recording_voice();
     void save_image();

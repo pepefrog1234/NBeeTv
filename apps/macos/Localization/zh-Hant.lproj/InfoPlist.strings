@@ -2,5 +2,5 @@
 
 "CFBundleDisplayName" = "NBeeTV";
 "NSCameraUsageDescription" = "選用鏡頭作為發射來源時，會擷取當下的畫面，並調整為所選模式的解析度。";
-"NSMicrophoneUsageDescription" = "NBTV 使用電台輸入的音訊解碼接收訊號。開啟「同時送語音」時，也會從麥克風收音，將你的語音與畫面一起發射。";
+"NSMicrophoneUsageDescription" = "NBeeTV 使用電台輸入的音訊解碼接收訊號。使用麥克風發射時，會收錄你的聲音，用於純語音通話或和畫面一起傳送。";
 "NSLocalNetworkUsageDescription" = "NBeeTV 會連到你指定的電台控制服務，讀取頻率，並依你的設定切換模式或控制收發。";

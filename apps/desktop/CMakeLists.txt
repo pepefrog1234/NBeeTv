@@ -189,7 +189,7 @@ target_compile_features(nbtv-gui PRIVATE cxx_std_20)
 # 權重檔：執行檔旁邊沒有的時候從這裡找（tools/model_file.hpp，和命令列工具同一套規則）
 target_compile_definitions(nbtv-gui PRIVATE NBTV_MODEL_DIR="${PROJECT_SOURCE_DIR}/models")
 # 語音的編解碼器（voice/）是選用的：沒有打開 -DNBTV_VOICE=ON 時連結到的是空殼，介面上不會出現「同時送語音」
-target_link_libraries(nbtv-gui PRIVATE nbtvvoice nbtvcore nbtv_icom_lan nbtv_imgui SDL3::SDL3)
+target_link_libraries(nbtv-gui PRIVATE nbtv_signal_recorder nbtvvoice nbtvcore nbtv_icom_lan nbtv_imgui SDL3::SDL3)
 find_package(Threads REQUIRED)
 target_link_libraries(nbtv-gui PRIVATE Threads::Threads)
 if(WIN32)

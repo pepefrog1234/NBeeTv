@@ -3,6 +3,7 @@
 #pragma once
 
 #include <SDL3/SDL.h>
+#include "signal_recorder.h"
 
 #include <atomic>
 #include <cstdint>
@@ -68,6 +69,7 @@ public:
     ~AudioOutput();
 
     /// 輸出音量（線性的倍數），隨時可以改，下一批取樣就生效。
+    nbtv_signal_recorder* signal_recorder = nullptr; // configured before start; owned by the engine
     std::atomic<float> gain{1.0f};
 
     // 測試用：不開音訊裝置，改由一條執行緒照實際的時間把取樣取走。取走的取樣交給 simulated_sink（在那條執行緒上呼叫）。
@@ -89,6 +91,7 @@ public:
     std::size_t voice_gap_step = 0;
     /// 語音中途停下來、後來又接回去的次數（除錯用）。
     int voice_gaps() const;
+    std::int64_t voice_played_samples() const;
     /// 模擬輸出已播過語音，並在等待下一段時播出了靜音。
     bool simulated_voice_starved() const;
     /// 把實際交給裝置的取樣（兩半加起來、還沒乘輸出音量）留一份，給發射時的頻譜顯示用（take_rendered）。要在 start 之前設定。
@@ -141,6 +144,7 @@ private:
     std::size_t voice_waited_ = 0;
     bool voice_begun_ = false;        // 這一次（start 之後）語音開始送過了
     std::size_t voice_gap_ = 0;       // 語音停下來到現在幾個取樣了
+    std::int64_t voice_played_ = 0;
     int voice_gaps_ = 0;
     std::vector<float> rendered_tap_; // keep_rendered：交給裝置的取樣
     SDL_AudioStream* stream_ = nullptr;

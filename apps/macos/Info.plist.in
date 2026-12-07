@@ -31,6 +31,6 @@
     <key>NSCameraUsageDescription</key>
     <string>When the camera is selected as the transmit source, NBTV captures each picture and scales it to the resolution of the selected mode.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>NBTV uses audio from your radio to decode received signals. When you enable simultaneous voice, it uses your microphone to transmit your voice with the pictures.</string>
+    <string>NBeeTV uses audio from your radio to decode received signals. When you transmit using the microphone, it captures your voice for voice-only or picture-and-voice transmissions.</string>
 </dict>
 </plist>

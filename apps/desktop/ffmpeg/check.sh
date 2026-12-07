@@ -37,7 +37,7 @@ while read -r file size _; do
     rm -f "$out"
     first_frame "$here/samples/$file" "$out" || true
     got="$(ppm_header "$out")"
-    if [ "$got" = "$size 255" ]; then ok "讀 $file（$size）"; else bad "讀 $file：要 $size 的 8 位元 PPM，得到「$got」"; fi
+    if [ "$got" = "$size 255" ]; then ok "讀 ${file}（${size}）"; else bad "讀 ${file}：要 $size 的 8 位元 PPM，得到「$got」"; fi
 done < "$here/samples/expected.txt"
 
 # 2. 把照片轉成 PPM（說明文件裡的寫法）
@@ -78,6 +78,17 @@ if soundtrack 0.4 "$work/active.f32" && soundtrack 1.4 "$work/quiet.f32" &&
     ok "從影片指定位置讀取音軌、混為單聲道並轉為 48 kHz PCM"
 else
     bad "讀取影片音軌的取樣數、聲音或位置不符"
+fi
+
+# Received-picture export: a raw mono 16 kHz PCM file is a second input.
+head -c 32000 /dev/zero > "$work/export-audio.pcm"
+if "$ffmpeg" -y -nostdin -v error -i "$movie" -f s16le -ar 16000 -ac 1 -i "$work/export-audio.pcm" \
+        -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 32k -movflags +faststart "$work/received.mp4"; then
+    audio_info="$("$ffmpeg" -hide_banner -nostdin -i "$work/received.mp4" 2>&1 || true)"
+    if echo "$audio_info" | grep -Eq 'Audio: aac .*16000 Hz, mono'; then ok "收到的語音寫進 MP4 的 16 kHz AAC 音軌"
+    else bad "AAC 音軌的格式不符：$audio_info"; fi
+else
+    bad "無法將接收語音編碼為 AAC"
 fi
 
 if [ $failed -ne 0 ]; then

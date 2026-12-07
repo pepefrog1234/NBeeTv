@@ -1,4 +1,4 @@
-// 同時送語音（實驗性）：一邊送畫面，一邊送即時的語音。
+// 即時語音：純語音以 FreeDV RADE V1 或 V2 收發麥克風語音；以下分頻版面同時送畫面。
 //   標準、窄  給 FM 用的模式。通道的音訊頻帶切成兩段，語音在低的一段（360–1220 Hz），畫面放慢之後搬到高的一段（1335 Hz 起）。
 //             語音的編解碼器是 FreeDV 的 RADE V2。
 //   短波分頻 V2  模式 8–14 的畫面沿用「窄」的頻帶與速度，低頻留給 RADE V2。
@@ -22,6 +22,10 @@ enum VoiceLayout: String, CaseIterable {
     case narrow     // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
     case hfSplitV2 = "hf-split-v2"
 
+    case voiceOnlyV1 = "voice-only-v1", voiceOnlyV2 = "voice-only-v2"
+
+    var voiceOnly: Bool { self == .voiceOnlyV1 || self == .voiceOnlyV2 }
+
     /// 設定裡存的值 → 版面。拿掉的短波疊加（overlay、overlay-v2）一樣是給短波的模式，換成短波分頻 V2；不認得的是 nil。
     static func stored(_ value: String?) -> VoiceLayout? {
         if value == "overlay" || value == "overlay-v2" { return .hfSplitV2 }
@@ -30,6 +34,8 @@ enum VoiceLayout: String, CaseIterable {
 
     var code: Int32 {
         switch self {
+        case .voiceOnlyV1: return NBTV_DUPLEX_OVERLAY
+        case .voiceOnlyV2: return NBTV_DUPLEX_OVERLAY_V2
         case .standard: return NBTV_DUPLEX_STANDARD
         case .narrow, .hfSplitV2: return NBTV_DUPLEX_NARROW
         }
@@ -37,6 +43,8 @@ enum VoiceLayout: String, CaseIterable {
     /// 介面上的名稱
     var title: String {
         switch self {
+        case .voiceOnlyV1: return L("純語音 V1")
+        case .voiceOnlyV2: return L("純語音 V2")
         case .standard: return L("標準")
         case .narrow: return L("窄")
         case .hfSplitV2: return L("短波分頻 V2")
@@ -45,10 +53,10 @@ enum VoiceLayout: String, CaseIterable {
     var receiveFamily: ReceiveFamily {
         switch self {
         case .standard, .narrow: return .fm
-        case .hfSplitV2: return .shortwave
+        case .hfSplitV2, .voiceOnlyV1, .voiceOnlyV2: return .shortwave
         }
     }
-    /// 這個版面的語音用哪一版的編解碼器（三種版面都是 NBTV_VOICE_RADE_V2）
+    /// 分頻版面使用 RADE V2，純語音使用所選版本。
     var codec: Int32 { nbtv_duplex_voice_codec(code) }
     /// 一幀在空中的時間是原來的幾倍
     var slowFactor: Double { nbtv_duplex_slow_factor(code) }
@@ -56,6 +64,7 @@ enum VoiceLayout: String, CaseIterable {
     var pictureHighHz: Double { nbtv_duplex_picture_high_hz(code) }
     /// 這個模式能不能照這個版面和語音一起送。
     func supports(_ mode: ModeInfo?) -> Bool {
+        if voiceOnly { return true }
         guard let mode else { return false }
         return mode.receiveFamily == receiveFamily
     }

@@ -40,8 +40,6 @@
 // 同時送語音：設定裡語音用的麥克風與喇叭（其餘的句子沿用 macOS 版的）
 "麥克風" = "Micrófono";
 "喇叭" = "Altavoz";
-"同時送語音時自己講話用" = "Para hablar al enviar voz a la vez";
-"同時送語音時聽對方講話用" = "Para oír al otro al enviar voz a la vez";
 
 /* Desktop updater */
 "更新未完成：%@" = "La actualización no se completó: %@";

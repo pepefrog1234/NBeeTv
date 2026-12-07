@@ -18,6 +18,7 @@ set(NBTV_APP_SOURCES
   Sources/ImageSequence.swift
   Sources/Canvas.swift
   Sources/SequenceVideo.swift
+  Sources/SignalRecording.swift
   Sources/ReceivedSpeech.swift
   Sources/RecordingDecoder.swift
   Sources/Settings.swift
@@ -103,6 +104,7 @@ endif()
 
 # Swift 匯入的 C 標頭：列進來，標頭改了才會重新編譯。
 set(NBTV_APP_HEADERS
+  ${PROJECT_SOURCE_DIR}/apps/shared/signal_recorder.h
   CNBTV/nbtv_shim.h
   CNBTV/module.modulemap
   ${PROJECT_SOURCE_DIR}/core/include/nbtv/nbtv.h
@@ -144,7 +146,7 @@ endif()
 target_include_directories(nbtv_mac PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/CNBTV")
 # 核心是 C++ 靜態函式庫；CMake 看到它的連結語言是 C++，會自動帶上 -lc++。
 # 語音的編解碼器（voice/）是選用的：沒有打開 -DNBTV_VOICE=ON 時連結到的是空殼，介面上不會出現「同時送語音」。
-target_link_libraries(nbtv_mac PRIVATE nbtvcore nbtvvoice nbtv_icom_lan)
+target_link_libraries(nbtv_mac PRIVATE nbtv_signal_recorder nbtvcore nbtvvoice nbtv_icom_lan)
 
 # ad-hoc 簽章：系統的相機／麥克風權限需要 bundle 有簽章才認得。
 # swiftc 會把相依檔（NBTV.d）寫在執行檔旁邊，也就是 bundle 的 Contents/MacOS 裡；簽章前要先拿掉。

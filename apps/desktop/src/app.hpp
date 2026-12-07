@@ -72,6 +72,9 @@ public:
         double air_time_factor = 1.0;
         /// 從哪一個錄音檔解出來的（解錄音檔時每個檔案一個編號，見 decode_recordings）；即時收到的是 0
         int recording = 0;
+        int rx_session = 0;
+        std::optional<double> air_start;  // seconds on this session’s RF input clock
+        std::shared_ptr<const SpeechWindow> speech;
         nbtv_contact_tag contact_tag{};
         std::optional<double> voice_snr_db;  // 這張圖傳送期間已同步的 RADE V2 語音訊雜比
     };
@@ -153,6 +156,8 @@ public:
     /// 現在按下發射時，模式、版面與語音來源是否相容。
     /// 定時發射一律不送語音：沒有人在的時候不開麥克風。
     bool voice_with_transmit() const;
+    bool pure_voice_selected() const;
+    void update_voice_reception();
     std::optional<std::string> video_voice_problem() const;
     void choose_mode(int mode_id);
 
@@ -206,7 +211,7 @@ public:
     // ---- 接收
     void apply(const RxUpdate& update);
     /// recording：從哪一個錄音檔解出來的（ReceivedFrame::recording）；即時收到的是 0
-    void add(const DecodedFrame& frame, double time, int recording = 0);
+    void add(const DecodedFrame& frame, double time, int recording = 0, int rx_session = 0);
     const ReceivedFrame* displayed_frame() const;
     void select(const ReceivedFrame& frame);
     bool is_displayed(const ReceivedFrame& frame) const;
@@ -225,6 +230,8 @@ public:
         PicturePtr picture;
         double start = 0;
         std::string label;
+        std::shared_ptr<const SpeechWindow> speech;
+        std::int64_t speech_limit = 0;
     };
     struct VideoTimeline {
         std::vector<VideoPicture> pictures;
@@ -295,6 +302,9 @@ public:
     void dismiss_recording_decode();
     /// 把解出來的語音存成 WAV（16 kHz、單聲道；時間和錄音檔對得上）。只有一個錄音檔有語音時 path 是要存的檔案，
     /// 好幾個時是資料夾（每個錄音檔一個 WAV，同名的不蓋掉）。completion 在主執行緒上呼叫（出錯時帶著原因）。
+    bool recording_signal(bool transmit) const;
+    void start_signal_recording(bool transmit, const std::string& path);
+    void stop_signal_recording(bool transmit);
     void save_recording_voice(const std::string& path, std::function<void(std::optional<std::string>)> completion = {});
     /// 存語音的預設檔名：錄音檔的名字加上「-voice」
     static std::string recording_voice_file_name(const std::string& recording_name);
@@ -445,7 +455,8 @@ private:
     void wait_for_video_frame(int session, std::uint64_t since, int attempts, std::function<void()> then);
     bool video_finished() const;
     void first_frame_ready(std::optional<EncodedFrame> frame, int session);
-    void go_on_air(EncodedFrame first, int session);
+    void key_transmitter(std::optional<EncodedFrame> frame, int session);
+    void go_on_air(std::optional<EncodedFrame> first, int session);
     bool enqueue(const EncodedFrame& frame);
     void schedule_transmit_preview(std::vector<float> values, int mode_id, int number);
     void decode_next_transmit_preview();
@@ -474,6 +485,8 @@ private:
     void skip_schedule(const std::string& label, const std::string& reason);
     void finish_scheduled_run(const std::optional<std::string>& failure, std::optional<int> sent = std::nullopt);
 
+    std::array<std::string, 2> signal_paths_;
+    void check_signal_recordings();
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     std::shared_ptr<std::atomic<int>> saving_jobs_ = std::make_shared<std::atomic<int>>(0);
     std::unique_ptr<Engine> engine_;
@@ -527,6 +540,9 @@ private:
     std::int64_t tx_monitored_ = 0; // 已交給頻譜分析的位置
     int tx_next_number_ = 1;
     bool tx_preparing_ = false;
+    VoiceLayout receive_voice_layout_ = VoiceLayout::standard;
+    std::int64_t tx_voice_played_ = 0;
+    double tx_voice_progress_at_ = 0;
     double tx_dry_since_ = -1;      // 手上的畫面都送完了、後面沒有東西接上：從什麼時候開始的（沒有這回事時是負的）
     // 預覽另外解（ModeInfo::preview_apart）：一次只解一張。上一張還沒解完又排進新的一張，等著的那一張就換成新的
     // （電腦慢的時候預覽跳著更新，發射不受影響）。

@@ -118,6 +118,7 @@ struct NBTVApp: App {
             CommandGroup(replacing: .newItem) {
                 Button(L("解碼錄音檔…")) { model.chooseRecordings() }
                     .keyboardShortcut("o", modifiers: .command)
+                SignalRecordingMenu(model: model)
             }
         }
 

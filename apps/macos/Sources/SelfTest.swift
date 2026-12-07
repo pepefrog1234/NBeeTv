@@ -272,6 +272,7 @@ enum SelfTest {
         run("extreme-recordings") { testExtremeRecordings(coffee, rocket) }
         run("cat-pulse") { testCATPulse() }
         run("voice") { testVoice(rocket) }
+        run("voice-only") { testVoiceOnly() }
         run("split-preferences") { testSplitPreferences() }
         run("stored-level") { testStoredLevel() }
         run("setup-network-ptt") { testSetupNetworkPTT() }
@@ -3885,6 +3886,73 @@ enum SelfTest {
     ///   * 開關關掉、或選的不是 FM 用的模式：照平常的送
     ///   * split：版面選「短波分頻 V2」、短波的模式 8–14：畫面放慢 1.8 倍，語音與畫面分開——語音解得出來，
     ///     交給 app 接收時每張畫面只進「最近收到」一次
+    private static func testVoiceOnly() {
+        guard Voice.available else { return report("純語音 V1/V2", true, "未編入語音") }
+        setenv("NBTV_NO_DEVICES", "1", 1)
+        for layout in [VoiceLayout.voiceOnlyV1, .voiceOnlyV2] {
+            let name = layout.title
+            let settings = AppSettings(store: nil)
+            settings.callsign = "N0CALL"
+            settings.sourceKind = .images
+            settings.txModeID = 99  // No image model in either voice-only mode.
+            settings.voiceSource = .video  // A previous soundtrack preference must not affect microphone-only operation.
+            settings.voiceEnabled = true
+            settings.voiceLayout = layout
+            let ptt = RecordingPTT()
+            settings.debugPTTDriver = { ptt }
+            let model = AppModel(settings: settings, live: true)
+            let sent = SampleCollector()
+            model.debugUseSimulatedOutput { sent.append($0) }
+            model.start()
+            defer { model.shutdown() }
+            guard model.canTransmit, model.sourcePreview == nil else { report(name, false, "缺少圖片時無法發射"); continue }
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("nbtv-voice-only-\(UUID()).wav")
+            defer { try? FileManager.default.removeItem(at: file) }
+            model.startSignalRecording(transmit: true, url: file)
+            guard model.signalFiles[true] == file else { report(name, false, "發射訊號錄音沒有開始"); continue }
+            model.startTransmit()
+            guard Demo.wait(timeout: 5, until: { model.voiceTxOn }), model.txVoiceSource == .microphone else {
+                report(name, false, "麥克風沒有開始"); continue
+            }
+            let speech = speechLike(seconds: 3.2)
+            let block = NBTV.sampleRate / 10
+            for start in stride(from: 0, to: speech.count, by: block) {
+                model.debugSpeak(Array(speech[start..<min(start + block, speech.count)]))
+                Demo.spin(0.1)
+            }
+            model.stopTransmit()
+            guard Demo.wait(timeout: 6, until: { model.txPhase == .idle }) else { report(name, false, "發射沒有停止"); continue }
+            Demo.spin(0.1)
+            let signal = sent.take()
+            guard let rx = VoiceReceiver(layout: layout) else { report(name, false, "語音接收器建立失敗"); continue }
+            var pcm = [Float]()
+            for start in stride(from: 0, to: signal.count, by: block) {
+                pcm += rx.process(Array(signal[start..<min(start + block, signal.count)]))
+            }
+            guard Demo.wait(timeout: 3, until: { model.signalFiles[true] == nil }), FileManager.default.fileExists(atPath: file.path) else {
+                report(name, false, "發射訊號錄音沒有存好"); continue
+            }
+            // A separate station receives the selected version before ever transmitting.
+            let receiverSettings = AppSettings(store: nil)
+            receiverSettings.voiceEnabled = true
+            receiverSettings.voiceLayout = layout
+            let receiver = AppModel(settings: receiverSettings, live: true)
+            defer { receiver.shutdown() }
+            let speaker = SampleCollector()
+            receiver.debugStartReceiving { speaker.append($0) }
+            for start in stride(from: 0, to: signal.count, by: block) {
+                receiver.debugReceive(Array(signal[start..<min(start + block, signal.count)]))
+            }
+            let liveAudible = Demo.wait(timeout: 4, until: { speaker.take().contains { abs($0) > 0.005 } })
+            receiver.decodeRecordings([file])
+            let finished = Demo.wait(timeout: 15, until: { !receiver.decodingRecording })
+            let seconds = receiver.recordingDecode?.voiceSeconds ?? 0
+            let ok = liveAudible && finished && seconds > 1 && receiver.history.isEmpty && model.txFramesSent == 0 &&
+                ptt.take() == [true, false] && rx.status.oversEnded == 1 && pcm.contains { abs($0) > 0.005 }
+            report(name, ok, String(format: "接收錄音 %.2f 秒語音、%d 張圖片、%d 個結束標記", seconds, receiver.history.count, rx.status.oversEnded))
+        }
+    }
+
     private static func testVoice(_ image: Data, modeID: Int = 3, split: Bool = false, simulateHF: Bool = false) {
         let name = split ? "模式 \(modeID) 分頻 RADE V2 的發射與接收" : "同時送語音：發射、接收、開關"
         guard Voice.available else {

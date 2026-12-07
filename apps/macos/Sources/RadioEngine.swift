@@ -88,6 +88,7 @@ final class RadioEngine {
         speaker.startLevel = Int(Voice.speakerStartSeconds * Double(NBTV.sampleRate))
         return speaker
     }()
+    let rxSignalRecording = SignalRecording()
     private let input = AudioInput()
     private let coreQueue = DispatchQueue(label: "nbtv.core", qos: .userInitiated)
     private final class PicturePath {
@@ -108,7 +109,18 @@ final class RadioEngine {
     // FM narrow and shortwave V2 share their 1.8× picture waveform. Both split
     // rates also use exactly the same voice band, filter and V2 modem.
     private let picturePaths = [PicturePath(layout: nil), PicturePath(layout: .standard), PicturePath(layout: .narrow)]
-    private lazy var voiceReceiver = VoiceReceiver(layout: .narrow)
+    private var receiveVoiceLayout = VoiceLayout.narrow
+    private lazy var voiceReceiver = VoiceReceiver(layout: receiveVoiceLayout)
+
+    func setVoiceReception(_ layout: VoiceLayout) {
+        coreQueue.async {
+            guard layout != self.receiveVoiceLayout else { return }
+            self.receiveVoiceLayout = layout
+            self.voiceReceiver = VoiceReceiver(layout: layout)
+            self.speechArchive?.endOfSpeech()
+            self.radeV2SNR = RadeV2SNRHistory()
+        }
+    }
     private struct SeenHeader {
         let sample: Int
         let rate: Double
@@ -140,6 +152,7 @@ final class RadioEngine {
     init() {
         input.onSamples = { [weak self] samples in
             guard let self else { return }
+            self.rxSignalRecording.push(samples)
             self.coreQueue.async { self.process(samples) }
         }
     }
@@ -199,11 +212,13 @@ final class RadioEngine {
 
     /// 測試用：當成輸入裝置收到了這一段音訊（處理完才回來）。
     func debugReceive(_ samples: [Float]) {
+        rxSignalRecording.push(samples)
         coreQueue.sync { process(samples) }
     }
 
     func stopReceiving() {
         input.stop()
+        rxSignalRecording.endStream()
         speaker.stop()
         coreQueue.sync {
             receiving = false
@@ -222,6 +237,7 @@ final class RadioEngine {
     /// （沒有收語音時是 nil；這一次結束、不再有人寫入之後才可以讀）。
     func beginRecording(epoch: Date) -> (generation: Int, session: UUID, voice: ReceivedSpeechArchive?) {
         input.stop()
+        rxSignalRecording.endStream()
         speaker.stop()
         generation += 1
         let current = generation
@@ -289,7 +305,9 @@ final class RadioEngine {
             let speech = voiceReceiver.process(block)
             let status = voiceReceiver.status
             let radioEnd = inputSamples - samples.count + end
-            radeV2SNR.record(synced: status.synced, snrDb: status.snrDb, samples: (radioEnd - block.count)..<radioEnd)
+            if receiveVoiceLayout.codec == NBTV_VOICE_RADE_V2 {
+                radeV2SNR.record(synced: status.synced, snrDb: status.snrDb, samples: (radioEnd - block.count)..<radioEnd)
+            }
             // Nominal RADE speech delay, measured on the 48 kHz RF input clock.
             speechArchive?.append(speech, endingAt: radioEnd - NBTV.sampleRate * 80 / 1000)
             if !status.synced { speechArchive?.endOfSpeech() }

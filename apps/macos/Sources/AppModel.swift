@@ -1,5 +1,6 @@
 // 介面的狀態與收發流程。這個物件只在主執行緒上使用；
 // 花時間的事（影像編碼、PTT、縮圖）丟到各自的背景佇列，做完再回主執行緒。
+import CNBTV
 import AppKit
 import AVFoundation
 import Combine
@@ -210,6 +211,7 @@ final class AppModel: ObservableObject {
     @Published var voiceTxOn = false         // 這一次發射正在送語音（麥克風那一條路開起來了）
     @Published var voiceTxLevelDb: Double?   // 麥克風輸入均方根或影片進編碼器的峰值（dBFS）
     /// 要讓使用者看到的訊息（裝置或 PTT 出錯等），顯示在底列。
+    @Published private(set) var signalFiles: [Bool: URL] = [:]
     @Published var notice: String?
     /// PTT 的指令沒有成功、電台可能還按著發射時的警告（主視窗疊一條顯示，要使用者自己按掉，見 PTTWarningBanner）；平常是 nil。
     @Published var pttWarning: String?
@@ -359,6 +361,8 @@ final class AppModel: ObservableObject {
     /// 不然準備的那一步卡住的時候，按一次停止永遠結束不了，只能再按一次「立刻停止」。
     static let stopGraceSeconds = 1.0
     /// 排進輸出佇列的都播完了、後面沒有東西接上，是從什麼時候開始的（系統開機後的秒數）；沒有這個情形時是負的
+    private var txVoicePlayed: Int64 = 0
+    private var txVoiceProgressAt = 0.0
     private var txDrySince = -1.0
     /// 「結束發射中」要過這麼久，再按一次發射鈕才算「立刻停止」（免得連按兩下就把最後一張切掉）
     static let abortGuardSeconds = 0.5
@@ -385,6 +389,17 @@ final class AppModel: ObservableObject {
         settings.$scheduleIntervalMinutes.dropFirst().sink { [weak self] value in self?.rescheduleNext(interval: value) }.store(in: &cancellables)
         guard live, let engine else { return }
 
+        engine.setVoiceReception(settings.voiceEnabled && settings.voiceLayout.voiceOnly ? settings.voiceLayout : .narrow)
+        settings.$voiceEnabled.combineLatest(settings.$voiceLayout)
+            .map { enabled, layout in enabled && layout.voiceOnly ? layout : VoiceLayout.narrow }
+            .removeDuplicates().dropFirst()
+            .sink { [weak self] layout in
+                engine.setVoiceReception(layout)
+                DispatchQueue.main.async {
+                    guard let self, self.settings.sourceKind == .camera, self.uiTimer != nil else { return }
+                    self.restartSource()
+                }
+            }.store(in: &cancellables)
         engine.onRxUpdate = { [weak self] update in self?.queuedUpdates.append(update) }
         engine.onMonitorRows = { [weak self] rows in self?.queuedMonitorRows += rows }
         camera.onFrame = { [latestFrame] buffer in latestFrame.setFromCamera(buffer) }
@@ -472,6 +487,10 @@ final class AppModel: ObservableObject {
         recordingStop?.set()   // 正在解錄音檔：讀檔的那條佇列不再交（接收機下面就停了）
         recordingOpenGeneration += 1   // 還在開檔的那一個：晚一點回來也不接手
         engine?.stopReceiving()
+        if let engine {
+            nbtv_signal_finish(engine.rxSignalRecording.handle)
+            nbtv_signal_finish(engine.output.signalRecording.handle)
+        }
         camera.stop()
         video.close()
         if let activity = scheduleActivity {
@@ -632,10 +651,11 @@ final class AppModel: ObservableObject {
     /// 定時發射一律不送語音：沒有人在的時候不開麥克風。
     var requestedTransmitVoiceLayout: VoiceLayout? { voiceOn && !scheduledRun && movieVoiceProblem == nil ? settings.voiceLayout : nil }
     var displayedTransmitVoiceLayout: VoiceLayout? { txPhase == .idle ? requestedTransmitVoiceLayout : txVoiceLayout }
+    var pureVoiceSelected: Bool { voiceOn && settings.voiceLayout.voiceOnly }
     var voiceWithTransmit: Bool { requestedTransmitVoiceLayout?.supports(Modes.find(settings.txModeID)) == true }
 
     var movieVoiceProblem: String? {
-        guard settings.voiceSource == .video else { return nil }
+        guard !settings.voiceLayout.voiceOnly, settings.voiceSource == .video else { return nil }
         guard settings.sourceKind == .video else {
             return L("影片音軌需要選擇影片檔作為發射來源")
         }
@@ -1286,7 +1306,7 @@ final class AppModel: ObservableObject {
         switch settings.sourceKind {
         case .camera:
             video.pause()
-            startCamera()
+            if pureVoiceSelected { camera.stop() } else { startCamera() }
         case .video:
             camera.stop()
             if video.url == nil {
@@ -1351,7 +1371,7 @@ final class AppModel: ObservableObject {
         }
         let begin = { [weak self] in
             // 等使用者回答權限的這段時間裡可能已經改選影片檔了，那就不要開鏡頭
-            guard let self, self.settings.sourceKind == .camera else { return }
+            guard let self, self.settings.sourceKind == .camera, !self.pureVoiceSelected else { return }
             self.camera.start(deviceID: self.settings.cameraID) { error in
                 DebugTap.log(error.map { "鏡頭開不起來：\($0)" } ?? "鏡頭開始擷取")
                 DispatchQueue.main.async { if self.settings.sourceKind == .camera { self.sourceMessage = error } }
@@ -1624,7 +1644,60 @@ final class AppModel: ObservableObject {
     }
 
     /// 每 0.1 秒一次：把這段時間累積的結果一起反映到畫面上。
+    func signalRecordingAction(transmit: Bool) {
+        guard live, let engine else { return }
+        let recorder = transmit ? engine.output.signalRecording : engine.rxSignalRecording
+        if signalFiles[transmit] != nil {
+            nbtv_signal_stop(recorder.handle)
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.wav]
+        panel.nameFieldStringValue = transmit ? "NBeeTV-TX.wav" : "NBeeTV-RX.wav"
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.startSignalRecording(transmit: transmit, url: url)
+        }
+    }
+
+    func startSignalRecording(transmit: Bool, url: URL) {
+        guard live, let engine, signalFiles[transmit] == nil else { return }
+        let recorder = transmit ? engine.output.signalRecording : engine.rxSignalRecording
+        guard signalFiles[!transmit]?.standardizedFileURL != url.standardizedFileURL,
+              nbtv_signal_start(recorder.handle, url.path) == NBTV_SIGNAL_RECORDING else {
+            notice = L("無法儲存訊號錄音：%@", url.path)
+            return
+        }
+        signalFiles[transmit] = url
+    }
+
+    private func checkSignalRecordings() {
+        guard let engine else { return }
+        for (tx, file) in signalFiles {
+            let state = nbtv_signal_state(tx ? engine.output.signalRecording.handle : engine.rxSignalRecording.handle)
+            if state == NBTV_SIGNAL_RECORDING || state == NBTV_SIGNAL_FINISHING { continue }
+            if state == NBTV_SIGNAL_SAVED {
+                notice = L("已儲存訊號錄音：%@", file.path)
+            } else {
+                let why: String
+                switch Int(state) {
+                case NBTV_SIGNAL_NO_SAMPLES: why = L("錄音期間沒有收到音訊取樣")
+                case NBTV_SIGNAL_OVERRUN, NBTV_SIGNAL_SAVED_OVERRUN: why = L("磁碟寫入太慢，錄音緩衝區已滿")
+                case NBTV_SIGNAL_SIZE, NBTV_SIGNAL_SAVED_LIMIT: why = L("錄音已達 WAV 大小上限")
+                default: why = L("無法寫入或完成 WAV 檔案")
+                }
+                if state == NBTV_SIGNAL_SAVED_OVERRUN || state == NBTV_SIGNAL_SAVED_LIMIT {
+                    notice = L("訊號錄音已提早結束，已保留 %@（%@）", file.path, why)
+                } else {
+                    notice = L("無法儲存訊號錄音：%@", file.path + " — " + why)
+                }
+            }
+            signalFiles.removeValue(forKey: tx)
+        }
+    }
+
     private func uiTick() {
+        checkSignalRecordings()
         applyQueuedUpdates()
         scheduleTick()   // 定時發射：到時間了嗎（排在接收的更新後面，「正在收別人的畫面」才是最新的）
         // 發射：送出去的訊號的頻譜，以及目前這張的進度
@@ -1728,7 +1801,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 有來源畫面可以發射嗎？
-    var canTransmit: Bool { live && !setupWizardOpen && !pttTesting && txPhase == .idle && (lastSourceRGB != nil || latestFrame.get().buffer != nil) }
+    var canTransmit: Bool { live && !setupWizardOpen && !pttTesting && txPhase == .idle && (pureVoiceSelected || lastSourceRGB != nil || latestFrame.get().buffer != nil) }
 
     // MARK: - 發射
     //
@@ -1757,7 +1830,8 @@ final class AppModel: ObservableObject {
 
     /// fromStart：來源是影片檔時先回到開頭再開始（定時發射用）；平常是從影片目前的位置接著播。
     func startTransmit(fromStart: Bool = false) {
-        guard live, !setupWizardOpen, !pttTesting, txPhase == .idle, let mode = Modes.find(settings.txModeID) else { return }
+        let pictureMode = Modes.find(settings.txModeID)
+        guard live, !setupWizardOpen, !pttTesting, txPhase == .idle, pictureMode != nil || (pureVoiceSelected && !scheduledRun) else { return }
         guard !settings.callsign.isEmpty else {
             notice = L("還沒設定呼號，不能發射")
             return
@@ -1775,7 +1849,7 @@ final class AppModel: ObservableObject {
         txSession += 1
         let session = txSession
         txPhase = .starting
-        txModeID = mode.id
+        txModeID = settings.txModeID
         txElapsed = 0
         txFramesSent = 0
         txFrameNumber = 0
@@ -1795,10 +1869,16 @@ final class AppModel: ObservableObject {
         // 這一次是不是和語音一起送，按下去的時候就定了：發射中改開關不影響這一次
         let duplex = voiceWithTransmit ? settings.voiceLayout : nil
         if voiceOn, !scheduledRun, let problem = movieVoiceProblem { notice = problem }
-        txVoiceSource = settings.voiceSource
+        txVoiceSource = duplex?.voiceOnly == true ? .microphone : settings.voiceSource
         txVoiceLayout = duplex
         txVoiceActive = false
         txVoiceFinished = false
+        if duplex?.voiceOnly == true {
+            txPreparing = false
+            keyTransmitter(first: nil, session: session)
+            return
+        }
+        guard let mode = pictureMode else { failTransmit(L("app 裡沒有這個模式的模型，不能發射")); return }
         let callsign = settings.callsign
         let groups = mode.transmitGroups(hqGroups: settings.hqGroups, voice: duplex, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
         DebugTap.log("按下發射：模式 \(mode.id)、來源 \(settings.sourceKind.rawValue)\(duplex != nil ? "、和語音一起送" : "")")
@@ -1890,7 +1970,11 @@ final class AppModel: ObservableObject {
             failTransmit(Modes.find(txModeID) == nil ? L("app 裡沒有這個模式的模型，不能發射") : L("畫面編碼失敗"))
             return
         }
-        DebugTap.log("第一張編好（\(frame.samples.count) 個取樣），按下 PTT（\(settings.pttMode.rawValue)）")
+        keyTransmitter(first: frame, session: session)
+    }
+
+    private func keyTransmitter(first frame: EncodedFrame?, session: Int) {
+        DebugTap.log("按下 PTT（\(settings.pttMode.rawValue)）")
         // 先按下 PTT，再開始送音訊。driver 先登記起來：之後不論從哪裡取消，
         // 「放開」都會排在這個「按下」的後面（pttQueue 是序列佇列），不會留下按著不放的 PTT。
         let driver = settings.makePTTDriver()
@@ -1916,7 +2000,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func goOnAir(first: EncodedFrame, session: Int) {
+    private func goOnAir(first: EncodedFrame?, session: Int) {
         // 等 PTT 的這段時間裡已經取消了：PTT 由取消的那一邊放開，這裡什麼都不用做
         guard session == txSession, txPhase == .starting, let engine else { return }
         engine.stopReceiving()
@@ -1945,20 +2029,27 @@ final class AppModel: ObservableObject {
         txTap = DebugTap.Stream(kind: "tx")
         DebugTap.log(String(format: "開始送音訊：輸出「%@」，裝置取樣率 %d Hz，輸出增益 %.4f", deviceName,
                             Int(device.map { AudioDevices.sampleRate($0.id) } ?? Double(NBTV.sampleRate)), engine.output.gain))
-        txTap?.write([Float](repeating: 0, count: Int(txLead)))
+        if first != nil { txTap?.write([Float](repeating: 0, count: Int(txLead))) }
         engine.output.enqueue([Float](repeating: 0, count: Int(txLead)))
         txEnd = txLead
         txMonitored = txLead
         txPulledFrames = -1
         txPulledAt = ProcessInfo.processInfo.systemUptime
         txPhase = .transmitting
-        guard enqueue(first) else { return }
-        if let layout = txVoiceLayout { startVoicePath(layout, output: engine.output) }
+        if let first, !enqueue(first) { return }
+        if let layout = txVoiceLayout {
+            startVoicePath(layout, output: engine.output)
+            if layout.voiceOnly {
+                guard txVoiceActive else { failTransmit(notice); return }
+                txVoicePlayed = 0
+                txVoiceProgressAt = txPulledAt
+            }
+        }
         // 圖片序列只剩這一張：不再準備下一張，送完它就收尾
         if txLastImageQueued { stopAfterQueuedFrames() }
         // 來源是影片檔：開始送音訊的同時讓影片開始播放（已經在播的不動）。
         // 不循環的影片播完之後，再送出它的最後一格就自動停止（見 prepareNextFrame）。
-        if settings.sourceKind == .video, video.url != nil, !video.isPlaying {
+        if first != nil, settings.sourceKind == .video, video.url != nil, !video.isPlaying {
             video.play()
             videoPlaying = true
             DebugTap.log("影片開始播放")
@@ -2050,6 +2141,25 @@ final class AppModel: ObservableObject {
             txPulledAt = now
         } else if now - txPulledAt > AppModel.outputStallSeconds {
             failTransmit(L("音訊輸出裝置沒有回應（可能被拔掉了），已停止發射並放開 PTT"))
+            return
+        }
+        if txVoiceLayout?.voiceOnly == true {
+            let samples = engine.output.takeRendered()
+            if !samples.isEmpty {
+                txTap?.write(samples)
+                engine.monitor(samples)
+            }
+            txElapsed = Double(pulled) / Double(NBTV.sampleRate)
+            if txPhase == .stopping {
+                if engine.output.voiceQueuedSamples > 0 { txDrySince = -1 }
+                else if txDrySince < 0 { txDrySince = now }
+                else if now - txDrySince >= 0.1 { finishTransmit() }
+            } else if engine.output.voicePlayedSamples != txVoicePlayed {
+                txVoicePlayed = engine.output.voicePlayedSamples
+                txVoiceProgressAt = now
+            } else if now - txVoiceProgressAt > AppModel.deadAirSeconds {
+                failTransmit(L("語音來源中斷，已停止發射並放開 PTT"))
+            }
             return
         }
         let position = engine.output.playedSamples
@@ -2259,6 +2369,12 @@ final class AppModel: ObservableObject {
         case .transmitting:
             txPhase = .stopping
             txStoppingAt = ProcessInfo.processInfo.systemUptime
+            if txVoiceLayout?.voiceOnly == true {
+                txVoiceFinished = true
+                voicePath.finish()
+                txDrySince = -1
+                return
+            }
             pauseVideoWithTransmit()   // 之後不會再取新的畫面，影片不必等這一張送完才停
             let dropped = dropQueuedFrame()
             // 圖片序列：取走了卻不會送出去的退回去，下一次發射從它開始——已經排進佇列又被拿掉的那一張；
@@ -2362,7 +2478,7 @@ final class AppModel: ObservableObject {
             if txVoiceLayout != nil { DebugTap.log("和語音一起送：語音中途停下來又接回去 \(engine.output.voiceGaps) 次") }
         }
         // 送到一半出錯才會在「發射中」直接走到這裡（按停止的話，當下就暫停過了；之後使用者自己又按播放的不再管）
-        if txPhase == .transmitting { pauseVideoWithTransmit() }
+        if txPhase == .transmitting, txVoiceLayout?.voiceOnly != true { pauseVideoWithTransmit() }
         // 圖片序列：沒有完整送出去的第一張退回去，下一次發射從它開始——送到一半被切掉的（立刻停止、輸出裝置出問題）、
         // 排進去了還沒輪到的，或還沒開始送就取消的那一張。正常送完的話每一張都播完了，沒有東西要退。
         let played = engine?.output.playedSamples ?? 0

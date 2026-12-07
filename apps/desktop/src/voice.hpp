@@ -36,7 +36,7 @@ bool available();
 /// 編解碼器的名稱與版本，例如「FreeDV RADE V1 + V2 (rade_c 23c3746)」
 std::string codec_name();
 /// 依選單的順序。
-inline constexpr std::array<VoiceLayout, 3> kLayouts{VoiceLayout::standard, VoiceLayout::narrow, VoiceLayout::hf_split_v2};
+inline constexpr std::array<VoiceLayout, 5> kLayouts{VoiceLayout::standard, VoiceLayout::narrow, VoiceLayout::hf_split_v2, VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2};
 const char* layout_key(VoiceLayout layout);
 /// 設定檔裡的值 → 版面。已經拿掉的短波疊加（overlay、overlay-v2）讀成短波分頻 V2，不認得的讀成標準。
 VoiceLayout layout_from_key(std::string_view key);

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <mutex>
 #include <system_error>
 #include <thread>
 
@@ -383,69 +384,182 @@ bool RecordingReader::next(std::vector<float>& out, std::string* error) {
 
 // ---------------------------------------------------------------- SpeechTrack
 
-SpeechTrack::SpeechTrack() {
-    static std::atomic<int> counter{0};
-    std::error_code ignored;
-    const std::filesystem::path folder = std::filesystem::temp_directory_path(ignored);
+SpeechDirectory::SpeechDirectory() {
+    static std::atomic<unsigned> counter{0};
+    std::error_code error;
+    const auto folder = std::filesystem::temp_directory_path(error);
+    if (error) return;
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const std::u8string name = (folder / ("nbtv-voice-" + std::to_string(stamp) + "-" + std::to_string(counter++) + ".pcm")).u8string();
-    path_.assign(name.begin(), name.end());
-    file_ = SDL_IOFromFile(path_.c_str(), "w+b");
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        const auto dir = folder / ("nbtv-speech-" + std::to_string(stamp) + "-" + std::to_string(counter++));
+        if (std::filesystem::create_directory(dir, error)) {
+#ifndef _WIN32
+            std::filesystem::permissions(dir, std::filesystem::perms::owner_all, error);
+            if (error) { std::filesystem::remove(dir, error); return; }
+#endif
+            const auto name = dir.u8string();
+            path_.assign(name.begin(), name.end());
+            return;
+        }
+        if (error && error != std::errc::file_exists) return;
+    }
 }
 
-SpeechTrack::~SpeechTrack() {
-    if (file_ != nullptr) SDL_CloseIO(file_);
-    if (!path_.empty()) SDL_RemovePath(path_.c_str());
+SpeechDirectory::~SpeechDirectory() { if (!path_.empty()) SDL_RemovePath(path_.c_str()); }
+
+std::string SpeechDirectory::file(const std::string& name) const { return path_.empty() ? "" : path_ + "/" + name; }
+
+class SpeechPage {
+public:
+    static constexpr std::int64_t length = SpeechTrack::kRate * 30;
+    SpeechPage(std::shared_ptr<SpeechDirectory> dir, std::int64_t index)
+        : start(index * length), directory_(std::move(dir)), path_(directory_->file(std::to_string(index) + ".pcm")) {}
+    ~SpeechPage() {
+        close_writer();
+        if (!path_.empty()) SDL_RemovePath(path_.c_str());
+    }
+    void close_writer() {
+        std::lock_guard lock(mutex_);
+        if (file_) { SDL_CloseIO(file_); file_ = nullptr; }
+    }
+    // Received intervals are recorded independently of amplitude; even a decoded silent
+    // block is received audio. Missing intervals are never mistaken for decoded silence.
+    bool write(std::int64_t position, std::span<const std::int16_t> pcm) {
+        std::lock_guard lock(mutex_);
+        if (!file_ && !path_.empty()) file_ = SDL_IOFromFile(path_.c_str(), ranges_.empty() ? "w+b" : "r+b");
+        if (!file_ || SDL_SeekIO(file_, 2 * (position - start), SDL_IO_SEEK_SET) < 0 ||
+            SDL_WriteIO(file_, pcm.data(), pcm.size_bytes()) != pcm.size_bytes()) return false;
+        const auto end = position + static_cast<std::int64_t>(pcm.size());
+        auto first = std::lower_bound(ranges_.begin(), ranges_.end(), position,
+                                      [](const auto& span, auto pos) { return span.second < pos; });
+        if (first == ranges_.end() || first->first > end) ranges_.insert(first, {position, end});
+        else {
+            first->first = std::min(position, first->first);
+            first->second = std::max(end, first->second);
+            while (first + 1 != ranges_.end() && (first + 1)->first <= first->second) {
+                first->second = std::max(first->second, (first + 1)->second);
+                ranges_.erase(first + 1);
+            }
+        }
+        return true;
+    }
+    bool has_audio(std::int64_t begin, std::int64_t end) const {
+        std::lock_guard lock(mutex_);
+        return begin < end && std::any_of(ranges_.begin(), ranges_.end(), [&](const auto& r) { return begin < r.second && r.first < end; });
+    }
+    bool read(std::int64_t begin, std::span<std::int16_t> pcm) const {
+        std::lock_guard lock(mutex_);
+        if (ranges_.empty() || begin >= ranges_.back().second) return true;
+        const auto n = std::min<std::int64_t>(pcm.size(), ranges_.back().second - begin);
+        auto* in = file_ ? file_ : SDL_IOFromFile(path_.c_str(), "rb");
+        if (!in) return false;
+        const auto bytes = static_cast<std::size_t>(n) * 2;
+        const bool ok = SDL_SeekIO(in, (begin - start) * 2, SDL_IO_SEEK_SET) >= 0 && SDL_ReadIO(in, pcm.data(), bytes) == bytes;
+        if (!file_) SDL_CloseIO(in);
+        return ok;
+    }
+    const std::int64_t start;
+private:
+    std::shared_ptr<SpeechDirectory> directory_;
+    std::string path_;
+    mutable std::mutex mutex_;
+    SDL_IOStream* file_ = nullptr;
+    std::vector<std::pair<std::int64_t, std::int64_t>> ranges_;
+};
+
+bool SpeechWindow::has_audio(std::int64_t samples) const {
+    const auto end = start + std::min(samples, count);
+    return std::any_of(pages.begin(), pages.end(), [&](const auto& p) { return p->has_audio(start, end); });
+}
+
+bool SpeechWindow::read(std::int64_t offset, std::span<std::int16_t> pcm) const {
+    std::fill(pcm.begin(), pcm.end(), 0);
+    const auto begin = start + offset;
+    const auto end = start + std::min(count, offset + static_cast<std::int64_t>(pcm.size()));
+    for (const auto& p : pages) {
+        const auto first = std::max(begin, p->start), last = std::min(end, p->start + SpeechPage::length);
+        if (first < last && !p->read(first, pcm.subspan(first - begin, last - first))) return false;
+    }
+    return true;
+}
+
+std::shared_ptr<SpeechPage> SpeechTrack::page(std::int64_t index) {
+    auto& p = pages_[index];
+    if (!p) {
+        if (!directory_) directory_ = std::make_shared<SpeechDirectory>();
+        p = std::make_shared<SpeechPage>(directory_, index);
+    }
+    return p;
+}
+
+SpeechTrack::~SpeechTrack() { finish(); }
+
+void SpeechTrack::finish() {
+    if (writing_) writing_->close_writer();
+    writing_.reset();
+}
+
+void SpeechTrack::advance(std::int64_t radio_end) {
+    if (keep_all_) return;
+    const auto oldest = radio_end / 3 / SpeechPage::length - 3;
+    pages_.erase(pages_.begin(), pages_.lower_bound(oldest));
+}
+
+SpeechWindow SpeechTrack::window(double start_seconds, double seconds) {
+    SpeechWindow w;
+    w.start = std::llround(start_seconds * kRate);
+    w.count = std::max<std::int64_t>(1, std::llround(seconds * kRate));
+    for (auto i = std::max<std::int64_t>(0, w.start) / SpeechPage::length; i * SpeechPage::length < w.start + w.count; ++i)
+        w.pages.push_back(page(i));
+    return w;
 }
 
 void SpeechTrack::append(const std::vector<float>& decoded, std::int64_t input_end, int delay) {
-    if (decoded.empty() || file_ == nullptr) return;
-    // 語音的介面把 16 kHz 的輸出內插成 48 kHz：每三個取一個就是原來的那些
+    if (decoded.empty()) return;
     std::vector<std::int16_t> pcm;
-    pcm.reserve(decoded.size() / 3 + 1);
+    pcm.reserve((decoded.size() + 2) / 3);
     for (std::size_t i = 0; i < decoded.size(); i += 3) {
         const float v = std::clamp(decoded[i], -1.0f, 1.0f);
         pcm.push_back(SDL_Swap16LE(static_cast<std::int16_t>(std::lround(v * 32767.0f))));
     }
-    const std::int64_t count = static_cast<std::int64_t>(pcm.size());
-    const std::int64_t estimate = (input_end - delay) / 3 - count;
-    std::int64_t start = estimate;
+    const auto count = static_cast<std::int64_t>(pcm.size());
+    const auto estimate = (input_end - delay) / 3 - count;
+    auto start = estimate;
     if (previous_end_) start = std::llabs(estimate - *previous_end_) <= kRate / 32 ? *previous_end_ : std::max(*previous_end_, estimate);
-    const std::int64_t skip = std::max<std::int64_t>(0, -start);   // 落在錄音開頭之前的那一點不要
-    if (skip < count && SDL_SeekIO(file_, (start + skip) * 2, SDL_IO_SEEK_SET) >= 0) {
-        // 寫的位置超過檔案的結尾時，中間空出來的部分讀起來是 0（靜音）
-        const std::size_t bytes = static_cast<std::size_t>(count - skip) * 2;
-        if (SDL_WriteIO(file_, pcm.data() + skip, bytes) == bytes) spoken_ += count - skip;
+    for (auto i = std::max<std::int64_t>(0, -start); i < count;) {
+        const auto pos = start + i;
+        auto p = page(pos / SpeechPage::length);
+        if (writing_ != p) {
+            if (writing_) writing_->close_writer();
+            writing_ = p;
+        }
+        const auto n = std::min(count - i, p->start + SpeechPage::length - pos);
+        if (p->write(pos, std::span<const std::int16_t>(pcm).subspan(i, n))) spoken_ += n;
+        i += n;
     }
     previous_end_ = start + count;
     end_ = std::max(end_, start + count);
 }
 
 bool SpeechTrack::write_wav(const std::string& path, std::string* error) const {
-    const std::int64_t count = end_ + kRate / 2;
-    SDL_IOStream* out = SDL_IOFromFile(path.c_str(), "wb");
-    if (out == nullptr) {
-        if (error) *error = SDL_GetError();
+    const auto count = end_ + kRate / 2;
+    if (count > (UINT32_MAX - 36) / 2) {
+        if (error) *error = std::make_error_code(std::errc::file_too_large).message();
         return false;
     }
-    const std::vector<std::uint8_t> header = wav_header(count, kRate);
+    SDL_IOStream* out = SDL_IOFromFile(path.c_str(), "wb");
+    if (!out) { if (error) *error = SDL_GetError(); return false; }
+    const auto header = wav_header(count, kRate);
     bool ok = SDL_WriteIO(out, header.data(), header.size()) == header.size();
-    const Sint64 stored = file_ != nullptr ? SDL_GetIOSize(file_) / 2 : 0;
-    std::vector<std::int16_t> block(static_cast<std::size_t>(kRate) * 30);
-    for (std::int64_t position = 0; ok && position < count;) {
-        const std::int64_t n = std::min<std::int64_t>(static_cast<std::int64_t>(block.size()), count - position);
-        std::fill(block.begin(), block.begin() + n, 0);
-        if (position < stored && SDL_SeekIO(file_, position * 2, SDL_IO_SEEK_SET) >= 0) {
-            SDL_ReadIO(file_, block.data(), static_cast<std::size_t>(std::min<std::int64_t>(n, stored - position)) * 2);
-        }
-        ok = SDL_WriteIO(out, block.data(), static_cast<std::size_t>(n) * 2) == static_cast<std::size_t>(n) * 2;
-        position += n;
+    std::vector<std::int16_t> pcm(SpeechPage::length);
+    for (std::int64_t pos = 0; ok && pos < count; pos += SpeechPage::length) {
+        const auto n = static_cast<std::size_t>(std::min(SpeechPage::length, count - pos));
+        std::fill_n(pcm.begin(), n, 0);
+        const auto p = pages_.find(pos / SpeechPage::length);
+        ok = (p == pages_.end() || p->second->read(pos, std::span(pcm).first(n))) && SDL_WriteIO(out, pcm.data(), 2 * n) == 2 * n;
     }
+    if (!SDL_CloseIO(out)) ok = false;
     if (!ok && error) *error = SDL_GetError();
-    if (!SDL_CloseIO(out) && ok) {
-        ok = false;
-        if (error) *error = SDL_GetError();
-    }
     return ok;
 }
 

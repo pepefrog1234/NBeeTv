@@ -81,7 +81,20 @@ long Process::pid() const {
     return static_cast<long>(SDL_GetNumberProperty(SDL_GetProcessProperties(handle_), SDL_PROP_PROCESS_PID_NUMBER, 0));
 }
 
-bool Process::exited(int* exit_code) { return SDL_WaitProcess(handle_, false, exit_code); }
+bool Process::exited(int* exit_code) {
+    if (!SDL_WaitProcess(handle_, false, exit_code)) return false;
+#if defined(_WIN32)
+    // SDL hides the console window in background mode, but also reports a zero exit code.
+    // Its handle retains the child PID until SDL_DestroyProcess, even after the child exits.
+    if (exit_code) {
+        DWORD code = 0;
+        HANDLE child = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid()));
+        *exit_code = child && GetExitCodeProcess(child, &code) ? static_cast<int>(code) : -1;
+        if (child) CloseHandle(child);
+    }
+#endif
+    return true;
+}
 
 bool Process::wait(double seconds, int* exit_code) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);

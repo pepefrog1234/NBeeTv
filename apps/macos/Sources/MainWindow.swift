@@ -280,6 +280,7 @@ struct StatusPill: View {
 
     private var detail: String {
         if model.decodingRecording, let decode = model.recordingDecode { return "\(Int((decode.progress * 100).rounded(.down)))%" }
+        if model.pureVoiceSelected, model.voiceRxSynced { return model.settings.voiceLayout.title }
         guard model.synced else { return L("等待訊號") }
         return model.syncCallsign.isEmpty ? L("已同步") : L("已同步 %@", model.syncCallsign)
     }

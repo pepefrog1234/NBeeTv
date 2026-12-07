@@ -18,6 +18,8 @@ const char* layout_key(VoiceLayout layout) {
     switch (layout) {
         case VoiceLayout::standard: return "standard";
         case VoiceLayout::narrow: return "narrow";
+        case VoiceLayout::voice_only_v1: return "voice-only-v1";
+        case VoiceLayout::voice_only_v2: return "voice-only-v2";
         case VoiceLayout::hf_split_v2: return "hf-split-v2";
     }
     return "standard";
@@ -36,12 +38,15 @@ std::string layout_title(VoiceLayout layout) {
     switch (layout) {
         case VoiceLayout::standard: return L("標準");
         case VoiceLayout::narrow: return L("窄");
+        case VoiceLayout::voice_only_v1: return L("純語音 V1");
+        case VoiceLayout::voice_only_v2: return L("純語音 V2");
         case VoiceLayout::hf_split_v2: return L("短波分頻 V2");
     }
     return {};
 }
 
 bool supports(const ModeInfo* mode, VoiceLayout layout) {
+    if (voice_only(layout)) return true;
     if (!mode) return false;
     return layout == VoiceLayout::hf_split_v2 ? !mode->fm() : mode->fm();
 }

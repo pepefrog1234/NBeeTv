@@ -355,7 +355,6 @@
 
 
 // 同時送語音（語音與畫面共用 FM 語音通道）：右側欄的開關與說明、設定裡的麥克風與喇叭、相關的訊息
-"同時送語音" = "Enviar voz a la vez";
 "語音來源" = "Fuente de voz";
 "麥克風" = "Micrófono";
 "影片音軌" = "Audio del vídeo";
@@ -364,7 +363,6 @@
 "無法讀取影片音軌：%@" = "No se pudo leer la pista de audio del vídeo: %@";
 "語音發射中 · 影片編碼輸入峰值 %.0f dBFS" = "Transmitiendo voz · pico del audio del vídeo a la entrada del codificador %.0f dBFS";
 "窄" = "Estrecha";
-"和語音一起送時的版面" = "Disposición al enviar con voz";
 "模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。" = "En los modos 8–14, Separada HF V2 transmite voz e imagen en bandas distintas y multiplica el tiempo por imagen por 1,8. En FM, Estándar y Estrecha lo multiplican por 1,5 y 1,8, respectivamente.";
 "%.3f 秒" = "%.3f s";
 "每張 %@ · %@ · 模型 %@" = "%@ por imagen · %@ · modelo %@";
@@ -380,8 +378,6 @@
 "收到語音" = "Recibiendo voz";
 "FM 請選標準或窄版面" = "En FM, elija Estándar o Estrecha.";
 "和語音一起送時每張 %@（畫面放慢 %@ 倍）" = "Con voz, %@ por imagen (la imagen va %@ veces más lenta)";
-"麥克風與喇叭" = "Micrófono y altavoz";
-"同時送語音時用" = "Para enviar voz a la vez";
 "語音用的麥克風：%@" = "Micrófono para la voz: %@";
 "語音用的喇叭：%@" = "Altavoz para la voz: %@";
 "找不到播放語音的喇叭" = "No se encuentra el altavoz para la voz";
@@ -624,3 +620,28 @@
 "先讓電腦和電台連到同一個網路。在電台選 SET → WLAN Set → Remote Settings，確認 Network Control 為 ON。若剛開啟，請重新啟動電台。" = "Conecta el equipo y la radio a la misma red. En la radio, abre SET → WLAN Set → Remote Settings y comprueba que Network Control esté en ON. Si acabas de activarlo, reinicia la radio.";
 "先讓電腦和電台連到同一個網路。在電台選 SET → Network，確認 Network Control 為 ON。若剛開啟，請重新啟動電台。" = "Conecta el equipo y la radio a la misma red. En la radio, abre SET → Network y comprueba que Network Control esté en ON. Si acabas de activarlo, reinicia la radio.";
 "請填電台的網路帳號（例如 Network User1）與密碼。密碼只在這次設定使用。" = "Introduce el usuario de red configurado en la radio (por ejemplo, en Network User1) y su contraseña. La contraseña solo se usa durante esta configuración.";
+"喇叭" = "Altavoz";
+"用來傳送你說的話" = "Para transmitir tu voz";
+"用來聆聽收到的語音" = "Para escuchar la voz recibida";
+"每一項可分別選擇裝置，或選「系統預設」使用電腦的設定。" = "Elige cada dispositivo aquí, o selecciona «Predeterminado del sistema» para usar la configuración del equipo.";
+"純語音 V1" = "Solo voz V1";
+"純語音 V2" = "Solo voz V2";
+"訊號錄音" = "Grabación de señal";
+"錄製接收訊號 WAV…" = "Grabar señal de recepción en WAV…";
+"錄製發射訊號 WAV…" = "Grabar señal de transmisión en WAV…";
+"停止錄製接收訊號" = "Detener la grabación de recepción";
+"停止錄製發射訊號" = "Detener la grabación de transmisión";
+"已儲存訊號錄音：%@" = "Grabación de señal guardada: %@";
+"無法儲存訊號錄音：%@" = "No se pudo guardar la grabación de señal: %@";
+"錄音期間沒有收到音訊取樣" = "No se recibieron muestras de audio durante la grabación";
+"磁碟寫入太慢，錄音緩衝區已滿" = "El disco no pudo escribir a tiempo y se llenó el búfer de grabación";
+"錄音已達 WAV 大小上限" = "La grabación alcanzó el tamaño máximo de un archivo WAV";
+"無法寫入或完成 WAV 檔案" = "No se pudo escribir o finalizar el archivo WAV";
+"語音來源中斷，已停止發射並放開 PTT" = "Se interrumpió la entrada de voz. Se detuvo la transmisión y se liberó el PTT.";
+"訊號錄音中" = "Grabando señal";
+"訊號錄音已提早結束，已保留 %@（%@）" = "La grabación terminó antes de tiempo. Se conservó %@ (%@).";
+"啟用語音" = "Activar voz";
+"用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。" = "Transmite solo la voz del micrófono. Para recibir en directo o decodificar una grabación, elige la versión que usó el emisor.";
+"語音模式" = "Modo de voz";
+"純語音發射中" = "Transmitiendo solo voz";
+"語音收尾中" = "Finalizando la transmisión de voz";

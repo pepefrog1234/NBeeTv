@@ -22,7 +22,7 @@ option(NBTV_MACOS_SECOND_APP "Also build NBTV 2.app, a second copy with its own 
 option(NBTV_BUILD_DESKTOP_APP "Build nbtv-gui, the desktop app for Windows and Linux (SDL3 + Dear ImGui, fetched at configure time)" OFF)
 option(NBTV_INSTALL_FLAT "Install the tools, models/ and documents side by side in one directory (portable package) instead of bin/ and share/" OFF)
 option(NBTV_STATIC_TOOLS "Link the command line tools fully statically (Linux: no dependency on the distribution or its glibc)" OFF)
-option(NBTV_VOICE "Build in the real-time voice codec (FreeDV RADE V1 and V2) for sending voice along with pictures; fetches and builds rade_c and Opus (see voice/CMakeLists.txt)" OFF)
+option(NBTV_VOICE "Build the real-time voice codec for voice-only (RADE V1/V2) and picture-and-voice transmission; fetches and builds rade_c and Opus (see voice/CMakeLists.txt)" OFF)
 
 # 語音的編解碼器（rade_c 與 Opus）是 C 寫的。命令列工具、測試與兩個 app 都會連結它，所以 C 在這裡（它們共同的最上層）開，
 # 不在 voice/ 裡開。
@@ -62,12 +62,26 @@ endif()
 if(NBTV_BUILD_TOOLS OR NBTV_BUILD_DESKTOP_APP)
   install(DIRECTORY models/ DESTINATION "${NBTV_INSTALL_MODELDIR}" FILES_MATCHING PATTERN "*.bin")
   install(FILES LICENSE README.md README.zh-CN.md README.ja.md README.es.md README.en.md DESTINATION "${NBTV_INSTALL_DOCDIR}")
+  install(FILES docs/images/audio-settings.es.png DESTINATION "${NBTV_INSTALL_DOCDIR}/docs/images")
 endif()
 
 if(NBTV_BUILD_TESTS)
   enable_testing()
   add_subdirectory(core/tests)
   add_subdirectory(voice/tests)
+endif()
+
+if(NBTV_BUILD_MACOS_APP OR NBTV_BUILD_DESKTOP_APP OR (NBTV_BUILD_TESTS AND NOT EMSCRIPTEN))
+  add_library(nbtv_signal_recorder STATIC apps/shared/signal_recorder.cpp)
+  target_include_directories(nbtv_signal_recorder PUBLIC apps/shared)
+  find_package(Threads REQUIRED)
+  target_link_libraries(nbtv_signal_recorder PRIVATE Threads::Threads)
+  if(NBTV_BUILD_TESTS AND NOT EMSCRIPTEN)
+    add_executable(nbtv_test_signal_recording apps/shared/signal_recorder_test.cpp)
+    target_include_directories(nbtv_test_signal_recording PRIVATE tools)
+    target_link_libraries(nbtv_test_signal_recording PRIVATE nbtv_signal_recorder)
+    add_test(NAME signal_recording COMMAND nbtv_test_signal_recording)
+  endif()
 endif()
 
 if(APPLE AND NBTV_BUILD_MACOS_APP)

@@ -67,7 +67,9 @@ struct PictureSection: View {
 
     @ViewBuilder private var picture: some View {
         if model.txPhase != .idle {
-            if let preview = model.txPreview {
+            if let voice = model.displayedTransmitVoiceLayout, voice.voiceOnly {
+                placeholder(voice.title, model.txPhase == .starting ? L("準備發射") : model.txPhase == .stopping ? L("語音收尾中") : L("純語音發射中"))
+            } else if let preview = model.txPreview {
                 PixelImage(image: preview)
                     .accessibilityLabel(L("正在送出的畫面：壓縮後對方會看到的 %@ 影像", "\(preview.width)×\(preview.height)"))
             } else {
@@ -79,6 +81,8 @@ struct PictureSection: View {
                 .overlay(alignment: .topLeading) {
                     if model.settings.showFrameSNR { SNRBadge(frame: frame) }
                 }
+        } else if model.pureVoiceSelected && model.voiceRxSynced {
+            placeholder(model.settings.voiceLayout.title, L("收到語音"))
         } else {
             placeholder(L("等待訊號"), L("偵測到同步訊號後會自動解碼並顯示畫面"))
         }
@@ -215,6 +219,7 @@ struct PictureSection: View {
     }
 
     private var onAirMeta: String {
+        if let layout = model.displayedTransmitVoiceLayout, layout.voiceOnly { return layout.title }
         var parts = [model.txMode?.label ?? ""]
         if model.txFrameNumber > 0 { parts.append(L("第 %d 張", model.txFrameNumber)) }
         return parts.joined(separator: " · ")
@@ -251,8 +256,9 @@ struct StatusPanel: View {
     private var dash: some View { Text("—").foregroundColor(Theme.tertiary) }
 
     @ViewBuilder private var receiving: some View {
+        let voice = model.pureVoiceSelected && model.voiceRxSynced
         header(L("訊號")) {
-            if model.synced {
+            if model.synced || voice {
                 Circle().fill(Theme.rx).frame(width: 6, height: 6)
                 Text(L("已同步")).foregroundColor(Theme.rx)
             } else {
@@ -261,18 +267,19 @@ struct StatusPanel: View {
             }
         }
         row(L("訊雜比")) {
-            if let snr = model.snrDb { Text(AppModel.dbText(snr)).font(Theme.mono(15, .semibold)) } else { dash }
+            if let snr = voice ? model.voiceRxSnrDb : model.snrDb { Text(AppModel.dbText(snr)).font(Theme.mono(15, .semibold)) } else { dash }
         }
         row(L("頻率偏移")) {
-            if let offset = model.offsetHz {
+            if !voice, let offset = model.offsetHz {
                 let value = Int(offset.rounded())
                 Text((value < 0 ? "−\(-value)" : "+\(value)") + " Hz").font(Theme.mono(13))
             } else {
                 dash
             }
         }
-        row(L("模式（自動偵測）")) {
-            if let id = model.rxModeID { Text(Modes.find(id)?.label ?? L("模式 %d", id)) } else { dash }
+        row(voice ? L("語音模式") : L("模式（自動偵測）")) {
+            if voice { Text(model.settings.voiceLayout.title) }
+            else if let id = model.rxModeID { Text(Modes.find(id)?.label ?? L("模式 %d", id)) } else { dash }
         }
         row(L("上一張")) {
             switch model.lastResult {
@@ -291,8 +298,12 @@ struct StatusPanel: View {
             Text(pttText).foregroundColor(Theme.tx)
         }
         row(L("已發射")) { Text(AppModel.clock(model.txElapsed)).font(Theme.mono(15, .semibold)) }
-        row(L("已送出")) { Text(L("%d 張", model.txFramesSent)) }
-        row(L("模式")) { Text(model.txMode?.label ?? "") }
+        if let layout = model.displayedTransmitVoiceLayout, layout.voiceOnly {
+            row(L("語音模式")) { Text(layout.title) }
+        } else {
+            row(L("已送出")) { Text(L("%d 張", model.txFramesSent)) }
+            row(L("模式")) { Text(model.txMode?.label ?? "") }
+        }
         row(L("接收")) { Text(L("暫停，停止發射後自動恢復")) }
         Spacer(minLength: 0)
     }
@@ -449,6 +460,22 @@ struct RecentPanel: View {
     }
 }
 
+struct SignalRecordingMenu: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Menu(model.signalFiles.isEmpty ? L("訊號錄音") : L("訊號錄音中")) {
+            Button(model.signalFiles[false] == nil ? L("錄製接收訊號 WAV…") : L("停止錄製接收訊號")) {
+                model.signalRecordingAction(transmit: false)
+            }
+            Button(model.signalFiles[true] == nil ? L("錄製發射訊號 WAV…") : L("停止錄製發射訊號")) {
+                model.signalRecordingAction(transmit: true)
+            }
+        }
+        .disabled(!model.live)
+    }
+}
+
 /// 音訊頻譜的瀑布圖，0–3 kHz，最新的在上面。
 struct SpectrumSection: View {
     @EnvironmentObject var model: AppModel
@@ -466,6 +493,9 @@ struct SpectrumSection: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                SignalRecordingMenu(model: model)
+                    .controlSize(.small)
+                    .fixedSize()
                 if !onAir {
                     // 錄下來的訊號也可以拿來解（拖進視窗也可以）：解的時候這裡顯示的就是錄音檔裡的訊號
                     Button(L("解碼錄音檔…")) { model.chooseRecordings() }

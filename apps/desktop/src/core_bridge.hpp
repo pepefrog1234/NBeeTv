@@ -64,10 +64,16 @@ using PicturePtr = std::shared_ptr<const Picture>;
 enum class VoiceLayout {
     standard,      // 畫面放慢 1.5 倍，佔到 2866 Hz
     narrow,        // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
+    voice_only_v1, voice_only_v2,
     hf_split_v2,   // 短波模式 8–14 分頻，沿用窄版面的空中頻帶
 };
+constexpr bool voice_only(VoiceLayout layout) {
+    return layout == VoiceLayout::voice_only_v1 || layout == VoiceLayout::voice_only_v2;
+}
 /// 核心的 C API 用的版面代碼
 constexpr int duplex_code(VoiceLayout layout) {
+    if (layout == VoiceLayout::voice_only_v1) return NBTV_DUPLEX_OVERLAY;
+    if (layout == VoiceLayout::voice_only_v2) return NBTV_DUPLEX_OVERLAY_V2;
     return layout == VoiceLayout::standard ? NBTV_DUPLEX_STANDARD : NBTV_DUPLEX_NARROW;
 }
 
@@ -170,6 +176,8 @@ int default_id();
 std::string model_folder();
 }  // namespace modes
 
+struct SpeechWindow;
+
 /// 接收機交出來的一幀。
 struct DecodedFrame {
     int mode_id = 0;
@@ -188,6 +196,7 @@ struct DecodedFrame {
     double air_time_factor = 1.0;
     /// 這一幀（HQ 是那張圖的第 0 組）從哪裡開始：從接收機上次重設起算的 12 kHz 取樣（和語音一起送的放慢之前）
     std::int64_t picture_start_sample = 0;
+    std::shared_ptr<const SpeechWindow> speech;  // Split-band picture, on the receive session clock.
     std::int64_t frame_start_sample = 0;  // HQ 是這次收到的那一組
     std::optional<double> voice_snr_db;   // 分頻接收時由 Engine 依畫面空中時段填入
 };

@@ -13,8 +13,8 @@ NBeeTV is narrowband television (NBTV) software for amateur radio. It sends and 
 - **A weak signal blurs the picture instead of losing it.** A neural network encodes each picture directly as values on OFDM carriers. There is no quantization and no error-correcting code that throws the whole picture away when decoding fails. The lower the SNR, the less detail, but you can usually still tell what the picture shows. When the scene is still, the receiver merges the last few frames, which gives a clearer picture on weak signals.
 - **Proven on real radios.** Eight HF recordings on 7 and 14 MHz, received by public web SDRs (KiwiSDR) and 13 minutes long in total, yielded 734 pictures. Two hours of FM recordings between a pair of radios, with the receiving station on the move, yielded more than 1,200.
 - **Fast or detailed, your choice.** On HF a 96×72 picture can arrive every 0.67 seconds, which suits cameras and video. Modes 8, 9 and 10 send a 192×144 or 288×216 photo in groups: the first group gives a preview, each later group adds detail, and the receiver rebuilds the picture from whatever groups arrive.
-- **Voice and pictures together.** With **Send voice too** on, FreeDV’s RADE V2 digital voice and the pictures share one voice channel, each in its own part of the band. The dialogue from a video file can be the voice source.
-- **Decode recordings directly (v0.6.0).** Drag an audio file recorded on your radio’s SD card or by a web SDR into the window and decoding starts. You don’t need to choose a mode or convert the sample rate first.
+- **Voice and pictures together.** With **Enable voice** on, FreeDV’s RADE V2 digital voice and the pictures share one voice channel, each in its own part of the band. The dialogue from a video file can be the voice source. For voice-only calls, choose RADE V1 or V2.
+- **Decode recordings directly (v0.6.0).** Drag an audio file recorded on your radio’s SD card or by a web SDR into the window and decoding starts. The app detects the picture mode and handles sample-rate conversion.
 - **Everything you need on the air is in the app.** A camera, a video file or an image sequence can be the transmit source. **Canvas** puts your callsign on the picture and **Scheduled TX** sets transmission times. PTT works with the radio’s VOX, serial RTS/DTR, CAT commands sent through Hamlib, or a `rigctld` that is already running. With CAT or `rigctld`, a watchdog process releases PTT for you if the app quits unexpectedly.
 - **Three platforms, five languages.** The macOS app is Apple-notarized. Windows (x64, Arm64) and Linux (x86_64, arm64) get a desktop app with the same layout, plus the command-line tools. The interface is available in 繁體中文, 简体中文, 日本語, Español and English. The app tells you about new versions and, with your approval, downloads the update and verifies its SHA-256 checksum.
 - **Fully open.** The code is GPL-3.0, and the image model weights and training code are in the repository.
@@ -37,7 +37,7 @@ On the [releases page](https://github.com/pepefrog1234/NBeeTv/releases/latest), 
 
 On the first launch of a new installation, the **Setup wizard** guides you through connecting your radio, choosing its audio input and output, and setting the operating mode for your radio model. You can also open the wizard from **Settings**.
 
-1. **Connect the radio audio.** Enter your callsign in **Settings**. Under **Audio**, the input device takes the audio from the radio and the output device feeds audio to the radio. On macOS, allow microphone access the first time you receive. On HF, use upper sideband (USB) or the matching data mode, open the filter to cover 352–2648 Hz, and turn off speech compression and noise reduction. Set the transmit audio level so that the radio’s ALC doesn’t act.
+1. **Connect the radio audio.** Enter your callsign in **Settings**. Under **Audio**, the input device takes the audio from the radio and the output device feeds audio to the radio. On macOS, allow microphone access the first time you receive. On HF, use upper sideband (USB) or the matching data mode, open the filter to cover 352–2648 Hz, and turn off speech compression and noise reduction. Set the transmit audio level so that the radio’s ALC doesn’t act. In **Settings → Audio**, you can choose the radio input, radio output, voice microphone and voice speaker independently. Select **System default** for any device that should follow the computer’s settings.
 2. **Receive first.** Select the audio input from the radio. The app automatically recognizes HF and FM pictures, including transmissions with RADE V2 voice. Pictures appear in the main view and under **Recent**.
 3. **Set up PTT.** If you use the radio’s VOX, choose **None (VOX)**. You can also use serial RTS/DTR, send CAT commands through Hamlib, or connect to a `rigctld` that is already running. With CAT, click **Test CAT PTT**: the radio transmits briefly and then releases, which confirms the connection works.
 4. **Send a picture.** On the right, choose a camera, a video file or an image sequence, check the preview and click **Start transmitting**. With an image sequence, the next picture is prepared in advance, so the signal doesn’t break when the picture changes. **Canvas** adds text to the picture (long text wraps), and **Scheduled TX** sets when transmissions go out.
@@ -67,24 +67,30 @@ Both stations need the same image models (every package includes them). In modes
 
 ## Voice and pictures together
 
-To transmit voice, enable **Send voice too** and choose a layout at the transmitting station. When the transmit source is a video file, you can change **Voice source** from **Microphone** to **Video soundtrack** to send the video’s dialogue with it. When you switch the transmit source to a camera or an image sequence, **Voice source** goes back to **Microphone** automatically.
+To send pictures and voice together, select **Enable voice** and choose a layout at the transmitting station. When the transmit source is a video file, you can change **Voice source** from **Microphone** to **Video soundtrack** to send the video’s dialogue with it. When you switch the transmit source to a camera or an image sequence, **Voice source** goes back to **Microphone** automatically.
 
 | Channel | Layout | How the band is split | Time per picture |
 | --- | --- | --- | --- |
 | HF modes 8–14 | **HF Split V2** | Voice 360–1220 Hz, pictures 1335–2611 Hz | Modes 11–14: 4.896, 1.872, 4.896 and 1.200 s; modes 8, 9 and 10: one group (4.896, 4.608 and 4.896 s) or the original multiple groups |
 | FM | **Standard** or **Narrow** | Voice and pictures each have their own band | 1.5 times (Standard) or 1.8 times (Narrow) the times in the table above |
 
-- The voice is FreeDV’s RADE V2. The receiver rebuilds 16 kHz speech, which suits dialogue. The RADE V2 waveform is still experimental, so use compatible versions at both stations.
-- When the macOS app saves received pictures as a video, it adds the voice decoded over the same period (AAC).
+- These split layouts use FreeDV’s RADE V2 for voice. The receiver rebuilds 16 kHz speech, which suits dialogue. The RADE V2 waveform is still experimental, so use compatible versions at both stations.
+- On macOS, Windows and Linux, you can export received pictures as an MP4. The app adds an AAC audio track when it has decoded speech within the selected picture intervals.
 - v0.6.0 removed the HF **Overlay V1** and **Overlay V2** layouts, which performed poorly in on-air tests. Existing settings switch to **HF Split V2** automatically. If the other station still transmits an overlay from an older version, you receive its pictures but not its voice.
 
+## Voice-only calls
+
+For a microphone-only call, select **Enable voice** at both stations and choose the same layout on each, either **Voice only V1** or **Voice only V2**. To decode a voice-only recording, enable voice and select the version used to make it. Press **Start transmitting** to speak and **Stop transmitting** when you finish.
+
 ## Decode recordings
+
+To record the radio signal, open **Signal recording** above the spectrum, choose **Record RX signal to WAV…** or **Record TX signal to WAV…**, and select a file location. Both produce a 48 kHz, 16-bit mono PCM WAV file. Drag it back into the main window to decode it. To capture the full transmission, select the WAV destination before transmitting. The app finishes the file when transmission ends.
 
 You can decode recorded signals in the app: drag an audio file recorded on your radio’s SD card or by a web SDR into the main window, or click **Decode Recording…** above the spectrum. You can choose several files at once. On macOS you can also choose a whole folder; in the Windows and Linux app, drag the folder into the window.
 
 - All HF and FM modes are searched. Sample rates such as 8 kHz and 12 kHz need no conversion, and decoding is much faster than the recording itself.
 - Decoded pictures go into **Recent** at the time they were recorded. The time comes from the file name when it includes the start time (for example `20261127_113349.wav` from an IC-705 or `…_2026-11-25T12_48_26Z_…` from KiwiSDR); otherwise it is counted back from the file’s modification time.
-- The app automatically decodes RADE V2 voice in a recording. Click **Save Voice…** to save it as a WAV file.
+- The app automatically decodes RADE V2 speech in split signals. After decoding, **Save Voice…** exports the recovered speech as a separate WAV file.
 - Formats: on macOS, any audio file the system can read (WAV, AIFF, M4A, MP3, FLAC…). The Windows and Linux app reads WAV itself and hands other formats to FFmpeg. The FFmpeg bundled with the Windows package can’t read FLAC, MP3 or AIFF, so convert those to WAV first.
 
 ## How well it receives

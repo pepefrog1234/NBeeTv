@@ -26,8 +26,20 @@ struct SidePanel: View {
     }
 
     private var sourceAndModeControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if model.displayedTransmitVoiceLayout?.voiceOnly == true {
+                SectionTitle(L("發射來源"))
+                Text(L("麥克風")).font(Theme.ui(13))
+            } else {
+                pictureSourceAndModeControls
+            }
+            if Voice.available { voiceRow.fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+
+    private var pictureSourceAndModeControls: some View {
         let settings = model.settings
-        return VStack(alignment: .leading, spacing: 12) {
+        return Group {
             SectionTitle(L("發射來源"))
             // 三個選項排一列：左右的留白比兩個選項時小一點，比較長的名稱（日文的「動画ファイル」）才放得下
             SegmentedControl(options: [(SourceKind.camera, L("鏡頭")), (SourceKind.video, L("影片檔")), (SourceKind.images, L("圖片序列"))],
@@ -77,13 +89,12 @@ struct SidePanel: View {
                 }
             }
             modeNote
-            if Voice.available { voiceRow.fixedSize(horizontal: false, vertical: true) }
         }
     }
 
     private var transmitControls: some View {
         VStack(alignment: .leading, spacing: 12) {
-            tagControls
+            if model.displayedTransmitVoiceLayout?.voiceOnly != true { tagControls }
             volumeRow
             transmitButton
             Text(buttonNote)
@@ -370,11 +381,12 @@ struct SidePanel: View {
         let settings = model.settings
         let usable = settings.voiceLayout.supports(Modes.find(settings.txModeID))
         let idle = model.txPhase == .idle
+        let pureHint = L("用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。")
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                CheckBox(isOn: Binding(get: { settings.voiceEnabled }, set: { settings.voiceEnabled = $0 }), title: L("同時送語音"))
+                CheckBox(isOn: Binding(get: { settings.voiceEnabled }, set: { settings.voiceEnabled = $0 }), title: L("啟用語音"))
                     .disabled(!idle)
-                    .help(L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"))
+                    .help(settings.voiceLayout.voiceOnly ? pureHint : L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"))
                 Spacer(minLength: 0)
                 // 版面是下拉選單：選項排成一列的話，名稱比較長的語言放不下
                 Button {
@@ -388,9 +400,9 @@ struct SidePanel: View {
                 .buttonStyle(.plain)
                 .disabled(!idle || !settings.voiceEnabled)
                 .opacity(settings.voiceEnabled ? 1 : 0.45)
-                .accessibilityLabel(L("和語音一起送時的版面"))
+                .accessibilityLabel(L("語音模式"))
                 .accessibilityValue(settings.voiceLayout.title)
-                .help(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"))
+                .help(settings.voiceLayout.voiceOnly ? pureHint : L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"))
             }
             .opacity(usable || settings.voiceEnabled ? 1 : 0.6)
             if settings.voiceEnabled {
@@ -419,18 +431,20 @@ struct SidePanel: View {
                         .help(L("選擇發射組數。接收時會自動辨認組數和模型。"))
                     }
                 }
-                HStack(spacing: 8) {
-                    Text(L("語音來源")).font(Theme.ui(12))
-                    Spacer(minLength: 0)
-                    Button {
-                        showPopupMenu(VoiceSource.allCases.map { source in
-                            PopupItem(title: source.title, selected: source == settings.voiceSource) { settings.voiceSource = source }
-                        })
-                    } label: { PopupButtonLabel(title: settings.voiceSource.title).fixedSize() }
-                    .buttonStyle(.plain)
-                    .disabled(!idle)
-                    .accessibilityLabel(L("語音來源"))
-                    .accessibilityValue(settings.voiceSource.title)
+                if !settings.voiceLayout.voiceOnly {
+                    HStack(spacing: 8) {
+                        Text(L("語音來源")).font(Theme.ui(12))
+                        Spacer(minLength: 0)
+                        Button {
+                            showPopupMenu(VoiceSource.allCases.map { source in
+                                PopupItem(title: source.title, selected: source == settings.voiceSource) { settings.voiceSource = source }
+                            })
+                        } label: { PopupButtonLabel(title: settings.voiceSource.title).fixedSize() }
+                        .buttonStyle(.plain)
+                        .disabled(!idle)
+                        .accessibilityLabel(L("語音來源"))
+                        .accessibilityValue(settings.voiceSource.title)
+                    }
                 }
             }
             if settings.voiceEnabled || model.voiceRxSynced {
@@ -458,11 +472,13 @@ struct SidePanel: View {
             }
             return L("語音發射中 · 麥克風 %@", AppModel.dbText(level))
         }
+        if model.txPhase == .stopping, model.displayedTransmitVoiceLayout?.voiceOnly == true { return L("語音收尾中") }
         if model.isOnAir { return L("這一次發射沒有語音") }
         if model.voiceRxSynced {
             return model.voiceRxSnrDb.map { L("收到語音 · 訊雜比 %@", AppModel.snrText($0)) } ?? L("收到語音")
         }
         let layout = settings.voiceLayout
+        if settings.voiceEnabled && layout.voiceOnly { return L("用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。") }
         if let problem = model.movieVoiceProblem { return problem }
         guard let mode = Modes.find(settings.txModeID), layout.supports(mode) else {
             if layout == .hfSplitV2 { return L("短波分頻 V2 僅適用於模式 8–14，這次只送畫面") }
@@ -513,7 +529,7 @@ struct SidePanel: View {
             Button {
                 model.toggleTransmit()
             } label: {
-                Text(model.txPhase == .stopping ? L("這張送完就停止…") : L("停止發射"))
+                Text(model.txPhase == .stopping ? (model.displayedTransmitVoiceLayout?.voiceOnly == true ? L("語音收尾中") : L("這張送完就停止…")) : L("停止發射"))
                     .font(Theme.ui(15, .bold))
                     .foregroundColor(Theme.tx)
                     .frame(maxWidth: .infinity)
@@ -527,6 +543,11 @@ struct SidePanel: View {
     }
 
     private var buttonNote: String {
+        if model.displayedTransmitVoiceLayout?.voiceOnly == true {
+            if model.txPhase == .starting { return L("準備發射") }
+            if model.txPhase == .stopping { return L("語音收尾中") }
+            if model.txPhase == .transmitting { return L("純語音發射中") }
+        }
         if model.txPhase == .stopping { return L("正在送完這張；再按一次立刻停止（這張不完整）") }
         if model.txPhase != .idle, model.scheduledRun { return L("定時發射：影片播完會自動停止，也可以隨時按停止") }
         if model.txPhase == .transmitting, model.videoPlaysOnce { return L("影片播完會自動停止，也可以隨時按停止") }
@@ -535,8 +556,8 @@ struct SidePanel: View {
         if model.settings.callsign.isEmpty { return L("還沒設定呼號，請先到設定裡填寫") }
         if model.decodingRecording { return L("正在解碼錄音檔，解完或按停止之後才能發射") }
         if model.live, !model.canTransmit { return L("等來源有畫面後才能發射") }
-        if model.videoPlaysOnce { return L("以 %@ 發射，影片播完自動停止", model.settings.callsign) }
-        if model.imagesPlayOnce { return L("以 %@ 發射，圖片送完自動停止", model.settings.callsign) }
+        if !model.pureVoiceSelected, model.videoPlaysOnce { return L("以 %@ 發射，影片播完自動停止", model.settings.callsign) }
+        if !model.pureVoiceSelected, model.imagesPlayOnce { return L("以 %@ 發射，圖片送完自動停止", model.settings.callsign) }
         return L("以 %@ 發射，停止後自動回到接收", model.settings.callsign)
     }
 }

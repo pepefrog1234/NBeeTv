@@ -36,8 +36,7 @@ public:
 
     long pid() const;
     /// 結束了嗎；結束了的話 exit_code 是它的結束碼。
-    /// 注意：Windows 上拿不到結束碼，一律是 0（為了不跳出黑色的主控台視窗，行程是以 SDL 的「背景」方式啟動的，
-    /// 那種方式不提供結束碼）。要知道對方有沒有做成功，另外看它的輸出（檔案有沒有寫出來、印了什麼）。
+    /// Windows 查不到已結束的行程狀態時回傳 -1 作為結束碼。
     bool exited(int* exit_code = nullptr);
     /// 最多等這麼多秒；時間內結束了回傳 true。
     bool wait(double seconds, int* exit_code = nullptr);

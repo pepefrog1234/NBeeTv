@@ -78,6 +78,9 @@ struct App::Engine {
     /// 音訊每十幾毫秒進來一段，但介面不需要更新得那麼勤：攢到這麼久才交一次；解出新的一幀時立刻交。
     static constexpr double kDeliveryInterval = 0.08;
 
+    using Recorder = std::unique_ptr<nbtv_signal_recorder, decltype(&nbtv_signal_destroy)>;
+    Recorder rx_recorder{nbtv_signal_create(), nbtv_signal_destroy};
+    Recorder tx_recorder{nbtv_signal_create(), nbtv_signal_destroy};
     AudioOutput output{queue_seconds()};
     /// 接收解出的語音從這裡播。語音是一小段一小段解出來的，先墊一點才開始播。
     AudioOutput speaker{2.0};
@@ -95,6 +98,7 @@ struct App::Engine {
         double last_offset = 0;
     };
     std::array<PicturePath, 3> picture_paths;  // 原速、FM 標準、FM 窄／短波分頻
+    VoiceLayout voice_layout = VoiceLayout::standard;  // receiver worker only
     std::unique_ptr<VoiceReceiver> voice_receiver;
     VoiceSnrHistory voice_snr;
     struct SeenHeader { std::int64_t start; double factor; int mode, sequence; std::string call; };
@@ -143,7 +147,11 @@ struct App::Engine {
         picture_paths[2].factor = voice::slow_factor(VoiceLayout::narrow);
         for (auto& path : picture_paths) path.receiver.set_merging(true);
         speaker.start_level = static_cast<std::size_t>(voice::kSpeakerStartSeconds * kSampleRate);
-        input.on_samples = [this](std::vector<float> samples) { feed(std::move(samples), active.load()); };
+        output.signal_recorder = tx_recorder.get();
+        input.on_samples = [this](std::vector<float> samples) {
+            nbtv_signal_push(rx_recorder.get(), samples.data(), samples.size());
+            feed(std::move(samples), active.load());
+        };
     }
 
     ~Engine() {
@@ -183,6 +191,11 @@ struct App::Engine {
             if (path.factor != 1 && frame->decoded && mode) {
                 const auto first = std::llround(static_cast<double>(frame->picture_start_sample) * scale);
                 frame->voice_snr_db = voice_snr.average(first, end);
+                if (speech_track) {
+                    const double duration = mode->picture_seconds(frame->hq_groups) * path.factor;
+                    const double begin = static_cast<double>(frame->picture_start_sample) * path.factor / NBTV_DUPLEX_PICTURE_RATE;
+                    frame->speech = std::make_shared<SpeechWindow>(speech_track->window(begin, duration + App::kSequenceGapSeconds));
+                }
             }
             decoded = decoded || frame->decoded;
             rx_pending.frames.push_back(std::move(*frame));
@@ -200,14 +213,14 @@ struct App::Engine {
             }
             skipping = false;
             if (voice_receiver) voice_receiver->reset();
-            else if (voice::available()) voice_receiver = VoiceReceiver::create(VoiceLayout::standard);
+            else if (voice::available()) voice_receiver = VoiceReceiver::create(voice_layout);
             voice_snr = {};
             recent_headers.clear();
             rx_pending = RxUpdate();
             rx_synced.store(false);
             rx_input = 0;
             recording = from_recording;
-            speech_track = track;
+            speech_track = from_recording ? track : voice_receiver ? std::make_shared<SpeechTrack>(false) : nullptr;
         });
         spectrum_worker.post([this] {
             spectrum.reset();
@@ -234,6 +247,7 @@ struct App::Engine {
 
     void stop_receiving() {
         input.stop();
+        nbtv_signal_end_stream(rx_recorder.get());
         speaker_on.store(false);
         speaker.stop();
         active.store(0);
@@ -251,6 +265,7 @@ struct App::Engine {
     /// 開始解一個錄音檔：關掉輸入裝置與喇叭，接收機清成初始狀態、搜尋全部的模式（使用者不必先選對短波或 FM）。
     int begin_recording(std::shared_ptr<SpeechTrack> track) {
         input.stop();
+        nbtv_signal_end_stream(rx_recorder.get());
         speaker_on.store(false);
         speaker.stop();
         return begin(true, std::move(track));
@@ -275,6 +290,7 @@ struct App::Engine {
                 if (on_rx_update) on_rx_update(std::move(update));
             }
             recording = false;
+            if (speech_track) speech_track->finish();
             speech_track.reset();
             done();
         });
@@ -306,6 +322,7 @@ struct App::Engine {
         const double behind = static_cast<double>(waiting) / kSampleRate;  // 這一段後面還排著幾秒
         const std::int64_t input_start = rx_input;
         rx_input += static_cast<std::int64_t>(samples.size());
+        if (speech_track) speech_track->advance(rx_input);
         if (!recording && !skipping && behind > kSkipAbove) {
             skipping = true;
             for (auto& path : picture_paths) path.receiver.set_decode_pictures(false);
@@ -327,13 +344,11 @@ struct App::Engine {
                 if (rade_v2) voice_snr.append(count, status);
                 const bool voice_synced = status.synced;
                 ever_voice_synced = ever_voice_synced || voice_synced;
-                if (recording) {
-                    // 錄音檔解得比實際的時間快得多：不排到喇叭，整段記下來（解完可以存成 WAV）
-                    if (speech_track) {
-                        speech_track->append(speech, input_start + static_cast<std::int64_t>(at) + count, delay);
-                        if (!voice_synced) speech_track->end_of_speech();
-                    }
-                } else if (!speech.empty() && speaker_on.load() && speaker.queued_samples() < static_cast<std::int64_t>(voice::kSpeakerLimitSeconds * kSampleRate)) {
+                if (speech_track) {
+                    speech_track->append(speech, input_start + static_cast<std::int64_t>(at) + count, delay);
+                    if (!voice_synced) speech_track->end_of_speech();
+                }
+                if (!recording && !speech.empty() && speaker_on.load() && speaker.queued_samples() < static_cast<std::int64_t>(voice::kSpeakerLimitSeconds * kSampleRate)) {
                     // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚
                     speaker.enqueue(speech);
                 }
@@ -428,6 +443,7 @@ App::App(Settings initial, bool live_) : settings(std::move(initial)), live(live
     recording_worker_ = std::make_unique<Worker>();
     if (!live) return;
     engine_ = std::make_unique<Engine>();
+    update_voice_reception();
     engine_->on_rx_update = [this](RxUpdate update) {
         post_main([this, update = std::move(update)] {
             // 重新開始接收之前留下來的不算
@@ -496,7 +512,11 @@ void App::shutdown() {
     // 設定先存：下面等檔案的那幾步萬一回不來（讀檔卡在系統裡），電台已經收好、設定也已經存好了
     settings.save();
     if (recording_stop_) recording_stop_->store(true);   // 正在解錄音檔：讀檔的那一邊不再交（接收機下面就停了）
-    if (engine_) engine_->stop_receiving();
+    if (engine_) {
+        engine_->stop_receiving();
+        nbtv_signal_finish(engine_->rx_recorder.get());
+        nbtv_signal_finish(engine_->tx_recorder.get());
+    }
     io_worker_->sync([] {});   // 正在開的檔案等它開完、正在存的檔案等它存完
     camera_.stop();
     video_.close();
@@ -506,7 +526,48 @@ void App::shutdown() {
     }
 }
 
+bool App::recording_signal(bool transmit) const {
+    return !signal_paths_[transmit ? 1 : 0].empty();
+}
+
+void App::start_signal_recording(bool transmit, const std::string& path) {
+    if (!engine_ || path.empty() || recording_signal(transmit)) return;
+    auto* recorder = transmit ? engine_->tx_recorder.get() : engine_->rx_recorder.get();
+    if (signal_paths_[transmit ? 0 : 1] == path || nbtv_signal_start(recorder, path.c_str()) != NBTV_SIGNAL_RECORDING) {
+        notice = LF("無法儲存訊號錄音：%@", {path});
+        return;
+    }
+    signal_paths_[transmit ? 1 : 0] = path;
+}
+
+void App::stop_signal_recording(bool transmit) {
+    if (engine_) nbtv_signal_stop(transmit ? engine_->tx_recorder.get() : engine_->rx_recorder.get());
+}
+
+void App::check_signal_recordings() {
+    if (!engine_) return;
+    for (int i = 0; i < 2; ++i) {
+        auto& path = signal_paths_[i];
+        if (path.empty()) continue;
+        const auto state = nbtv_signal_state(i ? engine_->tx_recorder.get() : engine_->rx_recorder.get());
+        if (state == NBTV_SIGNAL_RECORDING || state == NBTV_SIGNAL_FINISHING) continue;
+        if (state == NBTV_SIGNAL_SAVED) {
+            notice = LF("已儲存訊號錄音：%@", {path});
+        } else {
+            const auto why = state == NBTV_SIGNAL_NO_SAMPLES ? L("錄音期間沒有收到音訊取樣") :
+                             (state == NBTV_SIGNAL_OVERRUN || state == NBTV_SIGNAL_SAVED_OVERRUN) ? L("磁碟寫入太慢，錄音緩衝區已滿") :
+                             (state == NBTV_SIGNAL_SIZE || state == NBTV_SIGNAL_SAVED_LIMIT) ? L("錄音已達 WAV 大小上限") : L("無法寫入或完成 WAV 檔案");
+            if (state == NBTV_SIGNAL_SAVED_OVERRUN || state == NBTV_SIGNAL_SAVED_LIMIT)
+                notice = LF("訊號錄音已提早結束，已保留 %@（%@）", {path, why});
+            else notice = LF("無法儲存訊號錄音：%@", {path + " — " + why});
+        }
+        note(*notice);
+        path.clear();
+    }
+}
+
 void App::tick() {
+    check_signal_recordings();
     const double now = uptime_seconds();
     // 到時間的延後工作（做的時候可能再排新的，所以先拿出來）
     if (!timers_.empty()) {
@@ -616,12 +677,27 @@ void App::start_receiving() {
 
 bool App::voice_on() const { return voice::available() && settings.voice_enabled; }
 
+bool App::pure_voice_selected() const { return voice_on() && voice_only(settings.voice_layout); }
+
+void App::update_voice_reception() {
+    const auto layout = pure_voice_selected() ? settings.voice_layout : VoiceLayout::standard;
+    if (!engine_ || receive_voice_layout_ == layout) return;
+    receive_voice_layout_ = layout;
+    engine_->rx_worker.post([e = engine_.get(), layout] {
+        e->voice_layout = layout;
+        e->voice_receiver = VoiceReceiver::create(layout);
+        e->voice_snr = {};
+        if (e->speech_track) e->speech_track->end_of_speech();
+    });
+    if (started_ && settings.source_kind == SourceKind::camera) restart_source();
+}
+
 bool App::voice_with_transmit() const {
     return voice_on() && !scheduled_run && voice::supports(modes::find(settings.tx_mode_id), settings.voice_layout) && !video_voice_problem();
 }
 
 std::optional<std::string> App::video_voice_problem() const {
-    if (settings.voice_source != VoiceSource::video) return std::nullopt;
+    if (voice_only(settings.voice_layout) || settings.voice_source != VoiceSource::video) return std::nullopt;
     if (settings.source_kind != SourceKind::video || opening_video_ || !video_.is_open() || video_is_image)
         return L("影片音軌需要選擇影片檔作為發射來源");
     if (!video_.has_audio()) return L("這部影片沒有音軌，這次只送畫面");
@@ -669,7 +745,7 @@ void App::start_speaker() {
 /// 這一次發射要和語音一起送：打開麥克風、開始編碼。麥克風開不了的話畫面照送，只是沒有語音。
 void App::start_voice_path(VoiceLayout layout) {
     if (!engine_) return;
-    if (settings.voice_source == VoiceSource::video) {
+    if (!voice_only(layout) && settings.voice_source == VoiceSource::video) {
         if (const auto problem = video_voice_problem()) {
             notice = *problem;
             return;
@@ -774,8 +850,8 @@ void App::apply(const RxUpdate& update) {
         }
         voice_rx_snr_db = voice_rx_synced ? std::optional<double>(std::round(update.voice_snr_db)) : std::nullopt;
         for (const DecodedFrame& frame : update.frames) {
-            if (update.recording) add(frame, recording_time(frame), recording_tag_);
-            else add(frame, schedule::now());
+            if (update.recording) add(frame, recording_time(frame), recording_tag_, update.generation);
+            else add(frame, schedule::now(), 0, update.generation);
         }
         if (update.synced) {
             synced = true;
@@ -789,7 +865,7 @@ void App::apply(const RxUpdate& update) {
     append_spectrum(update.spectrum_rows, update.rows_synced ? WaterfallStore::Reference::hold : WaterfallStore::Reference::noise);
 }
 
-void App::add(const DecodedFrame& frame, double time, int recording) {
+void App::add(const DecodedFrame& frame, double time, int recording, int rx_session) {
     if (frame.skipped) {
         // 幀收到了，但這台電腦來不及解畫面（Engine 請接收機先不解）。第一次發生時在底列說明，之後只記在「上一張」那一列
         last_result = LastResult::skipped;
@@ -819,12 +895,15 @@ void App::add(const DecodedFrame& frame, double time, int recording) {
     received.air_time_factor = frame.air_time_factor;
     received.time = time;
     received.recording = recording;
+    received.rx_session = rx_session;
+    if (rx_session) received.air_start = static_cast<double>(frame.picture_start_sample) * frame.air_time_factor / NBTV_DUPLEX_PICTURE_RATE;
+    received.speech = frame.speech;
     received.snr_db = frame.snr_db;
     received.voice_snr_db = frame.voice_snr_db;
     received.contact_tag = frame.contact_tag;
     if (hq) {
         const auto prior = std::find_if(history.begin(), history.end(), [&](const ReceivedFrame& f) {
-            return f.hq_reception_id == received.hq_reception_id;
+            return f.rx_session == rx_session && f.hq_reception_id == received.hq_reception_id;
         });
         if (prior != history.end()) {
             received.id = prior->id;
@@ -892,6 +971,13 @@ std::vector<App::ReceivedFrame> App::sequence(std::uint64_t id, const std::deque
     if (index == history.size()) return {};
     // older 收完之後到 newer 開始送，中間的空檔夠不夠短
     const auto contiguous = [](const ReceivedFrame& older, const ReceivedFrame& newer) {
+        if (older.rx_session != newer.rx_session || older.recording != newer.recording) return false;
+        if (older.air_start && newer.air_start) {
+            const ModeInfo* previous = modes::find(older.mode_id);
+            const double hold = previous ? previous->picture_seconds(older.hq_groups) * older.air_time_factor : 1.0;
+            const double gap = *newer.air_start - *older.air_start;
+            return gap > 0 && gap - hold < kSequenceGapSeconds;
+        }
         const ModeInfo* mode = modes::find(newer.mode_id);
         const double started = newer.time - (mode != nullptr ? mode->picture_seconds(newer.hq_groups) * newer.air_time_factor : 0.0);
         return started - older.time < kSequenceGapSeconds;
@@ -960,18 +1046,95 @@ App::VideoTimeline App::video_timeline(const std::vector<ReceivedFrame>& frames,
     double start = 0.0;
     for (std::size_t i = 0; i < frames.size(); ++i) {
         const ReceivedFrame& frame = frames[i];
-        timeline.pictures.push_back({frame.picture, start, stamp_snr ? frame_stamp(frame, true) : std::string()});
         const ModeInfo* mode = modes::find(frame.mode_id);
         const double duration = mode ? mode->picture_seconds(frame.hq_groups) * frame.air_time_factor : 1.0;
-        if (i + 1 == frames.size()) {
+        const auto* next = i + 1 < frames.size() ? &frames[i + 1] : nullptr;
+        const bool same_session = next && next->rx_session == frame.rx_session && next->recording == frame.recording;
+        const bool continuous = !selected_only && same_session && next->speech;
+        const auto limit = frame.speech ? (continuous ? frame.speech->count : std::llround(duration * SpeechTrack::kRate)) : 0;
+        timeline.pictures.push_back({frame.picture, start, stamp_snr ? frame_stamp(frame, true) : std::string(), frame.speech, limit});
+        if (!next) {
             timeline.last_hold = std::max(1.0, duration);
         } else {
-            const double gap = frames[i + 1].time - frame.time;
-            start += selected_only ? std::clamp(gap, 1.0 / sequence_video::kFrameRate, std::max(duration, 1.0 / sequence_video::kFrameRate)) : gap;
+            const double gap = next->air_start.value_or(next->time) - frame.air_start.value_or(frame.time);
+            start += selected_only ? (same_session && gap > 0 ? std::min(gap, duration) : duration) : gap;
         }
     }
     return timeline;
 }
+
+namespace {
+
+// Exclusive reservation in the destination directory; the final rename cannot cross filesystems.
+std::string stage_movie(const std::string& target, std::string& error) {
+    const auto slash = target.find_last_of("/\\");
+    const auto parent = slash == std::string::npos ? std::string{} : target.substr(0, slash + 1);
+    static std::atomic<unsigned> serial{0};
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const auto path = parent + ".nbtv-" + std::to_string(SDL_GetTicksNS()) + "-" + std::to_string(serial++) + ".mp4";
+        if (auto* file = SDL_IOFromFile(path.c_str(), "wbx")) {
+            if (SDL_CloseIO(file)) return path;
+            error = SDL_GetError();
+            SDL_RemovePath(path.c_str());
+            return {};
+        }
+        error = SDL_GetError();
+        SDL_PathInfo info{};
+        if (!SDL_GetPathInfo(path.c_str(), &info)) break;
+    }
+    return {};
+}
+
+// Audio boundaries come from the same rounded video-frame counts actually sent to FFmpeg.
+std::vector<std::int64_t> movie_frame_ends(const App::VideoTimeline& timeline) {
+    std::vector<std::int64_t> ends;
+    std::int64_t frames = 0;
+    for (std::size_t i = 0; i < timeline.pictures.size(); ++i) {
+        const auto& picture = timeline.pictures[i];
+        if (picture.picture) {
+            const double end = i + 1 < timeline.pictures.size() ? timeline.pictures[i + 1].start : picture.start + timeline.last_hold;
+            frames = std::max<std::int64_t>(frames + 1, std::llround(end * sequence_video::kFrameRate));
+        }
+        ends.push_back(frames);
+    }
+    return ends;
+}
+
+bool movie_audio(const std::vector<App::VideoPicture>& pictures, const std::vector<std::int64_t>& ends,
+                 std::unique_ptr<SpeechDirectory>& directory, std::string& path, std::string& error) {
+    std::vector<std::int64_t> counts;
+    std::int64_t previous = 0;
+    bool heard = false;
+    for (std::size_t i = 0; i < pictures.size(); ++i) {
+        const auto end = (ends[i] * SpeechTrack::kRate + sequence_video::kFrameRate / 2) / sequence_video::kFrameRate;
+        counts.push_back(end - previous);
+        previous = end;
+        const auto& p = pictures[i];
+        if (p.speech && p.speech->has_audio(std::min(counts.back(), p.speech_limit))) heard = true;
+    }
+    if (!heard) return true;
+    directory = std::make_unique<SpeechDirectory>();
+    path = directory->file("soundtrack.pcm");
+    auto* out = path.empty() ? nullptr : SDL_IOFromFile(path.c_str(), "wb");
+    if (!out) { error = SDL_GetError(); return false; }
+    std::array<std::int16_t, 4096> pcm{};
+    bool ok = true;
+    for (std::size_t i = 0; ok && i < pictures.size(); ++i) {
+        const auto& p = pictures[i];
+        for (std::int64_t pos = 0; ok && pos < counts[i];) {
+            const auto n = std::min<std::int64_t>(pcm.size(), counts[i] - pos);
+            std::fill_n(pcm.begin(), n, 0);
+            const auto available = std::min(n, p.speech_limit - pos);
+            if (p.speech && available > 0) ok = p.speech->read(pos, std::span(pcm).first(available));
+            if (ok) ok = SDL_WriteIO(out, pcm.data(), 2 * n) == static_cast<std::size_t>(2 * n);
+            pos += n;
+        }
+    }
+    if (!SDL_CloseIO(out)) ok = false;
+    if (!ok) error = SDL_GetError();
+    return ok;
+}
+} // namespace
 
 // 每秒 24 格、960×720（96×72 的畫面每個像素放大成 10×10，192×144 的放大成 5×5，不內插）。
 // 編碼交給 ffmpeg：把畫面照原來的大小一格一格從管線送給它，由它放大。一段裡的畫面大小不一樣時（中途換了模式），
@@ -1034,6 +1197,11 @@ void App::export_sequence(const std::vector<ReceivedFrame>& frames, const std::s
         Process::Options options;
         options.args = {ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                         "-s", std::to_string(frame_width) + "x" + std::to_string(frame_height), "-r", std::to_string(sequence_video::kFrameRate), "-i", "pipe:0"};
+        const auto ends = movie_frame_ends(timeline);
+        std::unique_ptr<SpeechDirectory> audio_directory;
+        std::string audio, reason;
+        const bool audio_ready = movie_audio(pictures, ends, audio_directory, audio, reason);
+        if (!audio.empty()) options.args.insert(options.args.end(), {"-f", "s16le", "-ar", "16000", "-ac", "1", "-i", audio});
         const std::string size = std::to_string(sequence_video::kWidth) + ":" + std::to_string(sequence_video::kHeight);
         if (stamping) {
             const std::string graph = "[0:v]split[picture][corner];[picture]crop=" + std::to_string(sent.width) + ":" + std::to_string(sent.height) + ":0:0,scale=" + size +
@@ -1041,22 +1209,23 @@ void App::export_sequence(const std::vector<ReceivedFrame>& frames, const std::s
                                       ":0[stamp];[large][stamp]overlay=" + std::to_string(left) + ":" + std::to_string(top) + "[out]";
             options.args.insert(options.args.end(), {"-filter_complex", graph, "-map", "[out]"});
         } else {
-            options.args.insert(options.args.end(), {"-vf", "scale=" + size + ":flags=neighbor"});
+            options.args.insert(options.args.end(), {"-vf", "scale=" + size + ":flags=neighbor", "-map", "0:v:0"});
         }
-        options.args.insert(options.args.end(), {"-pix_fmt", "yuv420p", "-movflags", "+faststart", path});
+        if (!audio.empty()) options.args.insert(options.args.end(), {"-map", "1:a:0", "-c:a", "aac", "-b:a", "32k"});
+        const auto staging = audio_ready ? stage_movie(path, reason) : std::string{};
+        options.args.insert(options.args.end(), {"-pix_fmt", "yuv420p", "-movflags", "+faststart", staging});
         options.pipe_stdin = true;
         options.pipe_stderr = true;
-        std::string reason;
-        std::unique_ptr<Process> process = Process::spawn(options, &reason);
+        auto process = staging.empty() ? nullptr : Process::spawn(options, &reason);
         bool ok = process != nullptr;
-        long written = 0;
+        std::int64_t written = 0;
         if (ok) {
+            auto errors = std::async(std::launch::async, [&] { return trim(read_all(process->err())); });
             std::vector<std::uint8_t> packed(static_cast<std::size_t>(frame_width) * static_cast<std::size_t>(frame_height) * 3, 0);
             // 每一張要佔幾格：照它和下一張相隔的時間，四捨五入到整格（至少一格）；累計起來算，誤差才不會一路加上去
             for (std::size_t i = 0; i < pictures.size() && ok; ++i) {
                 if (!pictures[i].picture) continue;
-                const double end = i + 1 < pictures.size() ? pictures[i + 1].start : pictures[i].start + timeline.last_hold;
-                const long target = std::max<long>(written + 1, std::lround(end * fps));
+                const auto target = ends[i];
                 // 比這一段裡最大的畫面小的那幾張：每個像素原樣重複，放大成一樣大
                 const Picture shown = replicate_picture(*pictures[i].picture, sent);
                 const std::uint8_t* data = shown.rgb.data();
@@ -1078,12 +1247,18 @@ void App::export_sequence(const std::vector<ReceivedFrame>& frames, const std::s
             }
             process->close_stdin();
             int code = 0;
-            ok = process->wait(120.0, &code) && code == 0 && ok;
-            // 結束碼在 Windows 上拿不到（見 process.hpp）：另外確認檔案真的寫出來了
+            const bool finished = process->wait(120.0, &code);
+            if (!finished) process->kill(true);
+            reason = errors.get();
             SDL_PathInfo info{};
-            ok = ok && SDL_GetPathInfo(path.c_str(), &info) && info.type == SDL_PATHTYPE_FILE && info.size > 0;
-            if (!ok) reason = trim(read_all(process->err()));
+            ok = ok && finished && code == 0 && written > 0 && SDL_GetPathInfo(staging.c_str(), &info) && info.type == SDL_PATHTYPE_FILE && info.size > 0;
+            if (ok && !SDL_RenamePath(staging.c_str(), path.c_str())) {
+                reason = SDL_GetError();
+                ok = false;
+            }
         }
+        if (!ok && !staging.empty()) SDL_RemovePath(staging.c_str());
+        if (!audio.empty()) SDL_RemovePath(audio.c_str());
         const int count = static_cast<int>(pictures.size());
         const double seconds = static_cast<double>(written) / fps;
         const bool stamped = stamping || !wanted;
@@ -1131,7 +1306,7 @@ void App::restart_source() {
     case SourceKind::camera:
         if (!opening_video_) video_.pause();
         video_playing = false;
-        start_camera();
+        if (pure_voice_selected()) camera_.stop(); else start_camera();
         break;
     case SourceKind::video:
         camera_.stop();
@@ -1852,7 +2027,7 @@ void App::capture_source_frame(std::function<void(SourceCapture)> completion) {
 bool App::can_transmit() const {
     if (ptt_testing) return false;
     if (demo_source_ready) return tx_phase == TxPhase::idle;
-    return live && tx_phase == TxPhase::idle && (last_source_rgb_.has_value() || latest_frame_ != nullptr);
+    return live && tx_phase == TxPhase::idle && (pure_voice_selected() || last_source_rgb_.has_value() || latest_frame_ != nullptr);
 }
 
 bool App::can_test_ptt() const {
@@ -1965,7 +2140,7 @@ void App::abort_transmit() {
 
 void App::start_transmit(bool from_start) {
     const ModeInfo* mode = modes::find(settings.tx_mode_id);
-    if (!live || !engine_ || ptt_testing || tx_phase != TxPhase::idle || mode == nullptr) return;
+    if (!live || !engine_ || ptt_testing || tx_phase != TxPhase::idle || (mode == nullptr && !(pure_voice_selected() && !scheduled_run))) return;
     if (settings.callsign.empty()) {
         notice = L("還沒設定呼號，不能發射");
         return;
@@ -1982,7 +2157,7 @@ void App::start_transmit(bool from_start) {
     show_mode_menu = false;
     const int session = ++tx_session_;
     tx_phase = TxPhase::starting;
-    tx_mode_id = mode->id;
+    tx_mode_id = settings.tx_mode_id;
     tx_elapsed = 0;
     tx_frames_sent = 0;
     tx_frame_number = 0;
@@ -2007,6 +2182,12 @@ void App::start_transmit(bool from_start) {
     tx_voice_layout_ = duplex;
     tx_voice_active_ = false;
     tx_voice_finished_ = false;
+    if (duplex && voice_only(*duplex)) {
+        tx_preparing_ = false;
+        key_transmitter(std::nullopt, session);
+        return;
+    }
+    if (!mode) { fail_transmit(L("app 裡沒有這個模式的模型，不能發射")); return; }
     const std::string callsign = settings.callsign;
     const int mode_id = mode->id;
     const int hq_groups = settings.picture_groups(mode_id, duplex == VoiceLayout::hf_split_v2);
@@ -2094,6 +2275,7 @@ void App::debug_use_simulated_output(std::function<void(const std::vector<float>
 
 void App::debug_begin_receiving() {
     if (!engine_) return;
+    update_voice_reception();
     engine_->begin();
     // 喇叭只有換成模擬的才開（測試不碰真的裝置）
     if (voice::available() && engine_->speaker.simulated) engine_->start_speaker(0, nullptr);
@@ -2124,7 +2306,11 @@ void App::first_frame_ready(std::optional<EncodedFrame> frame, int session) {
         fail_transmit(modes::find(tx_mode_id) == nullptr ? L("app 裡沒有這個模式的模型，不能發射") : L("畫面編碼失敗"));
         return;
     }
-    note("第一張編好，按下 PTT（" + std::string(to_string(settings.ptt_mode)) + "）");
+    key_transmitter(std::move(frame), session);
+}
+
+void App::key_transmitter(std::optional<EncodedFrame> frame, int session) {
+    note("按下 PTT（" + std::string(to_string(settings.ptt_mode)) + "）");
     // 先按下 PTT，再開始送音訊。driver 先登記起來：之後不論從哪裡取消，
     // 「放開」都會排在這個「按下」的後面（ptt_worker_ 一次只做一件），不會留下按著不放的 PTT。
     const std::shared_ptr<PTTDriver> driver = settings.make_ptt_driver();
@@ -2144,11 +2330,11 @@ void App::first_frame_ready(std::optional<EncodedFrame> frame, int session) {
             });
             return;
         }
-        post_main([this, frame, session] { go_on_air(*frame, session); });
+        post_main([this, frame, session] { go_on_air(frame, session); });
     });
 }
 
-void App::go_on_air(EncodedFrame first, int session) {
+void App::go_on_air(std::optional<EncodedFrame> first, int session) {
     // 等 PTT 的這段時間裡已經取消了：PTT 由取消的那一邊放開，這裡什麼都不用做
     if (session != tx_session_ || tx_phase != TxPhase::starting || !engine_) return;
     engine_->stop_receiving();
@@ -2180,13 +2366,20 @@ void App::go_on_air(EncodedFrame first, int session) {
     tx_pulled_frames_ = -1;
     tx_pulled_at_ = uptime_seconds();
     tx_phase = TxPhase::transmitting;
-    if (!enqueue(first)) return;
-    if (tx_voice_layout_) start_voice_path(*tx_voice_layout_);
+    if (first && !enqueue(*first)) return;
+    if (tx_voice_layout_) {
+        start_voice_path(*tx_voice_layout_);
+        if (voice_only(*tx_voice_layout_)) {
+            if (!tx_voice_active_) { fail_transmit(notice); return; }
+            tx_voice_progress_at_ = tx_pulled_at_;
+            tx_voice_played_ = 0;
+        }
+    }
     // 圖片序列只剩這一張：不再準備下一張，送完它就收尾
     if (tx_last_image_queued_) stop_after_queued_frames();
     // 來源是影片檔：開始送音訊的同時讓影片開始播放（已經在播的不動）。
     // 不循環的影片播完之後，再送出它的最後一格就自動停止（見 prepare_next_frame）。
-    if (settings.source_kind == SourceKind::video && video_.is_open() && !opening_video_ && !video_is_image && !video_.is_playing()) {
+    if (first && settings.source_kind == SourceKind::video && video_.is_open() && !opening_video_ && !video_is_image && !video_.is_playing()) {
         video_.play();
         video_playing = true;
         note("影片開始播放");
@@ -2268,7 +2461,7 @@ void App::tx_tick() {
     if (pulled != tx_pulled_frames_) {
         // 影片暫停（含播到結尾等待本張圖片送完）時，用輸出裝置的取樣時鐘補靜音。
         // 接收端可持續同步，重新播放與最後的結束標記都接得上。
-        if (tx_voice_active_ && !tx_voice_finished_ && settings.voice_source == VoiceSource::video && !video_.is_playing() && tx_pulled_frames_ >= 0) {
+        if (tx_voice_active_ && !tx_voice_finished_ && tx_voice_layout_ && !voice_only(*tx_voice_layout_) && settings.voice_source == VoiceSource::video && !video_.is_playing() && tx_pulled_frames_ >= 0) {
             const auto quiet = std::min<std::int64_t>(pulled - tx_pulled_frames_, kSampleRate);
             if (quiet > 0) engine_->voice_path.speak(std::vector<float>(static_cast<std::size_t>(quiet), 0.0f));
         }
@@ -2276,6 +2469,25 @@ void App::tx_tick() {
         tx_pulled_at_ = now;
     } else if (now - tx_pulled_at_ > output_stall_seconds) {
         fail_transmit(L("音訊輸出裝置沒有回應（可能被拔掉了），已停止發射並放開 PTT"));
+        return;
+    }
+    if (tx_voice_layout_ && voice_only(*tx_voice_layout_)) {
+        auto samples = engine_->output.take_rendered();
+        if (!samples.empty()) engine_->monitor(std::move(samples));
+        tx_elapsed = static_cast<double>(pulled) / kSampleRate;
+        if (tx_phase == TxPhase::stopping) {
+            if (engine_->output.voice_queued_samples() > 0) tx_dry_since_ = -1;
+            else if (tx_dry_since_ < 0) tx_dry_since_ = now;
+            else if (now - tx_dry_since_ >= 0.1) finish_transmit();
+        } else {
+            const auto played = engine_->output.voice_played_samples();
+            if (played != tx_voice_played_) {
+                tx_voice_played_ = played;
+                tx_voice_progress_at_ = now;
+            } else if (now - tx_voice_progress_at_ > dead_air_seconds) {
+                fail_transmit(L("語音來源中斷，已停止發射並放開 PTT"));
+            }
+        }
         return;
     }
     const std::int64_t position = engine_->output.played_samples();
@@ -2469,6 +2681,12 @@ void App::stop_transmit() {
     case TxPhase::transmitting: {
         tx_phase = TxPhase::stopping;
         tx_stopping_at_ = uptime_seconds();
+        if (tx_voice_layout_ && voice_only(*tx_voice_layout_)) {
+            tx_voice_finished_ = true;
+            engine_->voice_path.finish();
+            tx_dry_since_ = -1;
+            return;
+        }
         pause_video_with_transmit();   // 之後不會再取新的畫面，影片不必等這一張送完才停
         const std::optional<OnAirFrame> dropped = drop_queued_frame();
         // 圖片序列：取走了卻不會送出去的退回去，下一次發射從它開始——已經排進佇列又被拿掉的那一張；
@@ -2565,7 +2783,7 @@ void App::fail_transmit(const std::optional<std::string>& message) {
 /// 停止輸出、放開 PTT、回到接收。failure：不是正常送完的話，原因是什麼（定時發射記錄結果用）。
 void App::end_transmit(const std::optional<std::string>& failure) {
     // 送到一半出錯才會在「發射中」直接走到這裡（按停止的話，當下就暫停過了；之後使用者自己又按播放的不再管）
-    if (tx_phase == TxPhase::transmitting) pause_video_with_transmit();
+    if (tx_phase == TxPhase::transmitting && !(tx_voice_layout_ && voice_only(*tx_voice_layout_))) pause_video_with_transmit();
     // 圖片序列：沒有完整送出去的第一張退回去，下一次發射從它開始——送到一半被切掉的（立刻停止、輸出裝置出問題）、
     // 排進去了還沒輪到的，或還沒開始送就取消的那一張。正常送完的話每一張都播完了，沒有東西要退。
     const std::int64_t played = engine_ ? engine_->output.played_samples() : 0;

@@ -122,6 +122,7 @@ void AudioOutput::reset() {
     voice_begun_ = false;
     voice_finished_ = false;
     voice_gap_ = 0;
+    voice_played_ = 0;
     voice_gaps_ = 0;
     voice_.clear();
     rendered_tap_.clear();
@@ -146,6 +147,11 @@ void AudioOutput::finish_voice(const std::vector<float>& tail) {
     voice_finished_ = true;
     voice_.insert(voice_.end(), tail.begin(), tail.end());
     voice_.insert(voice_.end(), kSampleRate / 50, 0.0f);
+}
+
+std::int64_t AudioOutput::voice_played_samples() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return voice_played_;
 }
 
 int AudioOutput::voice_gaps() const {
@@ -208,6 +214,7 @@ void AudioOutput::stop() {
         SDL_DestroyAudioStream(stream_);
         stream_ = nullptr;
     }
+    nbtv_signal_end_stream(signal_recorder);
 }
 
 bool AudioOutput::enqueue(const float* samples, std::size_t count) {
@@ -289,6 +296,7 @@ void AudioOutput::render(float* out, std::size_t count) {
     if (voice_flowing_) {
         const std::size_t voice = std::min(voice_.size(), count - voice_from);
         for (std::size_t i = 0; i < voice; ++i) out[voice_from + i] = std::clamp(out[voice_from + i] + voice_[i], -1.0f, 1.0f);
+        voice_played_ += static_cast<std::int64_t>(voice);
         voice_.erase(voice_.begin(), voice_.begin() + static_cast<std::ptrdiff_t>(voice));
         if (voice < count - voice_from) {
             voice_flowing_ = false;
@@ -299,6 +307,7 @@ void AudioOutput::render(float* out, std::size_t count) {
     if (volume != 1.0f) {
         for (std::size_t i = 0; i < count; ++i) out[i] *= volume;
     }
+    nbtv_signal_push(signal_recorder, out, count);
     if (n > 0 && n < count) ++underruns_;   // 這一次把佇列取空了
     played_ += static_cast<std::int64_t>(n);
     rendered_ += static_cast<std::int64_t>(count);
