@@ -271,7 +271,7 @@ enum SelfTest {
         run("extreme-video") { testExtremeVideo(rocket) }
         run("extreme-recordings") { testExtremeRecordings(coffee, rocket) }
         run("cat-pulse") { testCATPulse() }
-        run("voice") { testVoice(rocket) }
+        run("voice-picture") { testVoice(rocket) }
         run("voice-only") { testVoiceOnly() }
         run("split-preferences") { testSplitPreferences() }
         run("stored-level") { testStoredLevel() }
@@ -4378,6 +4378,25 @@ enum SelfTest {
         }
 
         // 1. 開關開著、FM 用的模式：和語音一起送
+        // 圖片本身的長度取自已播完的最後一幀。用接收端的 12 kHz 起點逐對檢查幀距，
+        // 排除 PTT 開頭、可變的語音結束標記收尾及模擬裝置停機前的靜音。
+        func checkPictureTiming(_ frames: [DecodedFrame], factor: Double, label: String) -> Double {
+            let duration = model.txFrameProgress
+            let expected = mode.frameSeconds * factor
+            let samples = Int((duration * rate).rounded())
+            let expectedSamples = Int((expected * rate).rounded())
+            if samples != expectedSamples {
+                problems.append("\(label)：最後一張播出 \(samples) 個取樣，應為 \(expectedSamples)")
+            }
+            for (previous, current) in zip(frames, frames.dropFirst()) {
+                let interval = Double(current.startSample - previous.startSample) * factor / Double(NBTV_DUPLEX_PICTURE_RATE)
+                if abs(interval - expected) > 0.1 {
+                    problems.append(String(format: "%@：第 %d、%d 幀起點相隔 %.3f 秒，應為 %.3f 秒",
+                                           label, previous.sequence, current.sequence, interval, expected))
+                }
+            }
+            return duration
+        }
         if !model.voiceWithTransmit { problems.append("開關開著、選的是模式 \(mode.id)，卻不算「和語音一起送」") }
         let together = transmit("和語音一起送", frames: 3) + Demo.silence(seconds: 0.5)
         let plain = Demo.receive(together).flatMap(\.frames).filter { $0.decoded }
@@ -4388,10 +4407,7 @@ enum SelfTest {
         if shared.count < 3 || shared.count != model.txFramesSent {
             problems.append("和語音一起送：照同一種版面收到 \(shared.count) 張，app 說送了 \(model.txFramesSent) 張")
         }
-        // 每一張在空中的時間：扣掉開頭的 0.3 秒與結尾的靜音，除以張數
-        let perFrame = (Double(together.count) / rate - 0.5 - AppModel.pttLeadSeconds - VoiceLayout.standard.endSeconds) / Double(max(shared.count, 1))
-        let expected = mode.frameSeconds * VoiceLayout.standard.slowFactor
-        if abs(perFrame - expected) > 0.1 { problems.append(String(format: "和語音一起送：每張 %.2f 秒，應該是 %.2f 秒", perFrame, expected)) }
+        let perFrame = checkPictureTiming(shared, factor: VoiceLayout.standard.slowFactor, label: "和語音一起送")
         var heard: [Float] = []
         var voiceStatus = (synced: false, snrDb: 0.0, oversEnded: 0)
         var everSynced = false
@@ -4476,11 +4492,12 @@ enum SelfTest {
         if model.voiceWithTransmit { problems.append("開關關掉了還算「和語音一起送」") }
         let alone = transmit("開關關掉", frames: 2) + Demo.silence(seconds: 0.5)
         let aloneFrames = Demo.receive(alone).flatMap(\.frames).filter { $0.decoded && $0.headerOK }
-        if aloneFrames.count < 2 { problems.append("開關關掉之後，平常的接收機只收到 \(aloneFrames.count) 張") }
+        if aloneFrames.count < 2 || aloneFrames.count != model.txFramesSent {
+            problems.append("開關關掉之後，平常的接收機收到 \(aloneFrames.count) 張，app 送了 \(model.txFramesSent) 張")
+        }
         let aloneVoice = share(alone, 340, 1240)
         // 平常的訊號佔 352–2648 Hz，語音那一段本來就有畫面的載波；看的是每張的時間回到原來的
-        let alonePerFrame = (Double(alone.count) / rate - 0.5 - AppModel.pttLeadSeconds - 0.1) / Double(max(aloneFrames.count, 1))
-        if abs(alonePerFrame - mode.frameSeconds) > 0.1 { problems.append(String(format: "開關關掉之後每張 %.2f 秒，應該是 %.2f 秒", alonePerFrame, mode.frameSeconds)) }
+        let alonePerFrame = checkPictureTiming(aloneFrames, factor: 1, label: "開關關掉")
         details.append(String(format: "開關關掉：照平常的送，%d 張、每張 %.2f 秒（360–1220 Hz 佔 %.0f%%）", aloneFrames.count, alonePerFrame, aloneVoice * 100))
 
         // 6. 開關開著，但選的不是 FM 用的模式：照平常的送

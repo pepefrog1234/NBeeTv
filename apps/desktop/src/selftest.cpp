@@ -4604,11 +4604,25 @@ void test_voice(Check& c) {
         }
     }
     c.expect(good(shared) == sent && sent >= 3, "和語音一起送：照同一種版面收到 " + std::to_string(good(shared)) + " 張，app 說送了 " + std::to_string(sent) + " 張");
-    // 每一張在空中的時間：扣掉開頭的 0.3 秒、結尾的靜音與補的半秒，除以張數
-    const double per_frame =
-        (static_cast<double>(together.size()) / kSampleRate - 0.5 - App::kPttLeadSeconds - voice::kEndSeconds) / std::max(sent, 1);
-    const double expected = mode->frame_seconds * voice::slow_factor(VoiceLayout::standard);
-    c.expect(std::fabs(per_frame - expected) < 0.1, "和語音一起送：每張 " + number(per_frame) + " 秒，應該是 " + number(expected) + " 秒");
+    // 用影格本身和接收端的幀起點測時間，PTT 前導、等待語音尾標及裝置停機的靜音不屬於畫面。
+    const auto check_picture_timing = [&](const std::vector<DecodedFrame>& frames, double factor, const std::string& label) {
+        const double expected = mode->frame_seconds * factor;
+        const double played = rig.app->tx_frame_progress;
+        const auto samples = std::llround(played * kSampleRate);
+        const auto expected_samples = std::llround(expected * kSampleRate);
+        c.expect(samples == expected_samples, label + "：最後一張播出 " + std::to_string(samples) + " 個取樣，應為 " + std::to_string(expected_samples));
+        std::optional<std::int64_t> previous;
+        for (const auto& frame : frames) {
+            if (!frame.decoded || !frame.header_ok || frame.callsign != "BX4ACP") continue;
+            if (previous) {
+                const double interval = (frame.frame_start_sample - *previous) * factor / NBTV_DUPLEX_PICTURE_RATE;
+                c.expect(std::fabs(interval - expected) < 0.1, label + "：幀起點相隔 " + number(interval) + " 秒，應為 " + number(expected) + " 秒");
+            }
+            previous = frame.frame_start_sample;
+        }
+        return played;
+    };
+    const double per_frame = check_picture_timing(shared, voice::slow_factor(VoiceLayout::standard), "和語音一起送");
     const Heard first = listen(together);
     c.expect(first.overs >= 0, "語音的接收端建不起來");
     const std::vector<float>& heard = first.speech;
@@ -4692,9 +4706,9 @@ void test_voice(Check& c) {
     c.expect(!rig.app->voice_with_transmit(), "開關關掉了不應該算「和語音一起送」");
     const std::vector<float> alone = padded(transmit(2));
     const int alone_sent = rig.app->tx_frames_sent;
-    c.expect(good(decode(alone)) == alone_sent && alone_sent >= 2, "開關關掉之後，平常的接收機應該每一張都收到");
-    const double alone_per_frame = (static_cast<double>(alone.size()) / kSampleRate - 0.5 - App::kPttLeadSeconds - App::kTailSilenceSeconds) / std::max(alone_sent, 1);
-    c.expect(std::fabs(alone_per_frame - mode->frame_seconds) < 0.1, "開關關掉之後每張 " + number(alone_per_frame) + " 秒，應該是 " + number(mode->frame_seconds) + " 秒");
+    const auto alone_frames = decode(alone);
+    c.expect(good(alone_frames) == alone_sent && alone_sent >= 2, "開關關掉之後，平常的接收機應該每一張都收到");
+    const double alone_per_frame = check_picture_timing(alone_frames, 1.0, "開關關掉");
     c.info("開關關掉：照平常的送，" + std::to_string(alone_sent) + " 張、每張 " + number(alone_per_frame) + " 秒");
 
     // 6. 開關開著，但選的不是 FM 用的模式：照平常的送
