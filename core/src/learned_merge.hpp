@@ -51,8 +51,9 @@ public:
     // 順序和 LearnedCodec::decode 的相同）。earlier[j − 1] 是 j 幀之前的那一幀（j = 1 … frames() − 1）；
     // 給得比較少的話，後面的當作沒收到，多的不看。merged_values、merged_noise_var 收合併後的結果。
     // 長度不對時回傳 false。前面的幀全部沒收到時，結果就是現在這一幀原來的值。
+    // local_motion 由模式 14 的接收端選用，對局部變動明顯的格點額外壓低舊幀權重。
     bool merge(std::span<const float> values, std::span<const float> noise_var, std::span<const Earlier> earlier,
-               std::span<float> merged_values, std::span<float> merged_noise_var) const;
+               std::span<float> merged_values, std::span<float> merged_noise_var, bool local_motion = false) const;
 
     // merge 不改變物件的狀態，可以同時從不同的執行緒呼叫同一個物件。
 

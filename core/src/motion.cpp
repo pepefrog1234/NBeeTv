@@ -91,9 +91,63 @@ bool estimate(const Gray& current, const Gray& previous, Shift center, Shift& sh
     return true;
 }
 
+// 對齊後，雜訊的正負差大多互相抵消。物體移動或背景露出時，附近像素常一起偏向舊顏色。
+// 在兩張圖的重疊部分計算 7×7 的平均色差，各色分開累加，避免只換顏色沒換亮度時漏判。
+using Weights = std::array<std::uint8_t, kImagePixels>;
+void local_weights(Picture current, Picture previous, Shift shift, Weights& weights) {
+    const int left = std::max(0, -shift.x), right = std::min(W, W - shift.x);
+    const int top = std::max(0, -shift.y), bottom = std::min(H, H - shift.y);
+    const int offset = 3 * (shift.y * W + shift.x);
+    int total = 0;
+    for (int y = top; y < bottom; ++y)
+        for (int p = 3 * (y * W + left); p < 3 * (y * W + right); ++p)
+            total += std::abs(current[p] - previous[p + offset]);
+    // 殘差較大的通道要容許較多隨機雜訊，另設上限以免大面積移動把門檻抬得太高。
+    const float mean = static_cast<float>(total) / (3 * (right - left) * (bottom - top));
+    const float limit = std::min(28.0f, 2.0f + 1.5f * mean);
+
+    const int max_error = static_cast<int>(3 * std::min(90.0f, 50.0f + 2 * mean));
+    constexpr int radius = 3;
+    std::array<std::array<int, 4>, W> columns{};
+    const auto update = [&](int y, int sign) {
+        for (int x = left; x < right; ++x) {
+            const int p = 3 * (y * W + x);
+            for (int c = 0; c < 3; ++c) {
+                const int d = current[p + c] - previous[p + offset + c];
+                columns[x][c] += sign * d;
+                columns[x][3] += sign * std::abs(d);
+            }
+        }
+    };
+    for (int y = top; y < std::min(top + radius, bottom); ++y) update(y, 1);
+    for (int y = top; y < bottom; ++y) {
+        if (y + radius < bottom) update(y + radius, 1);
+        if (y - radius > top) update(y - radius - 1, -1);
+        const int rows = std::min(bottom, y + radius + 1) - std::max(top, y - radius);
+        for (int x = left; x < right; ++x) {
+            const int lo = std::max(left, x - radius), hi = std::min(right, x + radius + 1);
+            std::array<int, 4> sum{};
+            for (int u = lo; u < hi; ++u)
+                for (int c = 0; c < 4; ++c) sum[c] += columns[u][c];
+            const int p = 3 * (y * W + x);
+            int error = 0, pixel = 0;
+            for (int c = 0; c < 3; ++c) {
+                error += std::abs(sum[c]);
+                pixel += std::abs(current[p + c] - previous[p + offset + c]);
+            }
+            // 孤立亮點或細字容易被周圍的平均值掩蓋。只有附近像素本身也很吵，才放寬單點門檻。
+            const int count = rows * (hi - lo);
+            const int outlier = std::clamp(3 * sum[3] / count, 150, max_error);
+            const float ratio = error / (3 * count * limit);
+            const float trust = pixel > outlier ? 0.0f : std::clamp(1.5f - ratio, 0.0f, 1.0f);
+            weights[y * W + x] = static_cast<std::uint8_t>(255 * trust + 0.5f);
+        }
+    }
+}
+
 }  // namespace
 
-bool compensate(Picture current, std::span<const Picture> history, std::vector<std::uint8_t>& output) {
+bool compensate(Picture current, std::span<const Picture> history, std::vector<std::uint8_t>& output, bool local_motion) {
     if (current.size() != kImageRgbBytes || history.empty() || history.front().size() != current.size()) return false;
     Gray now, past;
     grayscale(current, now);
@@ -108,20 +162,28 @@ bool compensate(Picture current, std::span<const Picture> history, std::vector<s
     }
     if (!count) return false;
 
+    std::array<Weights, kPrevious> weights;
+    if (local_motion)
+        for (std::size_t j = 0; j < count; ++j) local_weights(current, history[j], shifts[j], weights[j]);
+
     output.resize(current.size());
     for (int y = 0; y < H; ++y) {
         for (int x = 0; x < W; ++x) {
             const int p = 3 * (y * W + x);
-            int sum[3] = {current[p], current[p + 1], current[p + 2]};
-            int n = 1;
+            int sum[3] = {255 * current[p], 255 * current[p + 1], 255 * current[p + 2]};
+            int n = 255;
             for (std::size_t j = 0; j < count; ++j) {
                 const int u = x + shifts[j].x, v = y + shifts[j].y;
                 if (u < 0 || u >= W || v < 0 || v >= H) continue;
                 const auto* a = history[j].data() + 3 * (v * W + u);
-                // 遮擋、字幕或局部移動時，色差太大的舊像素不混入。
-                if (std::abs(current[p] - a[0]) + std::abs(current[p + 1] - a[1]) + std::abs(current[p + 2] - a[2]) > 150) continue;
-                for (int c = 0; c < 3; ++c) sum[c] += a[c];
-                ++n;
+                int weight = 255;
+                if (local_motion) {
+                    weight = weights[j][y * W + x];
+                } else if (std::abs(current[p] - a[0]) + std::abs(current[p + 1] - a[1]) + std::abs(current[p + 2] - a[2]) > 150) {
+                    continue;
+                }
+                for (int c = 0; c < 3; ++c) sum[c] += weight * a[c];
+                n += weight;
             }
             for (int c = 0; c < 3; ++c) output[p + c] = static_cast<std::uint8_t>((sum[c] + n / 2) / n);
         }

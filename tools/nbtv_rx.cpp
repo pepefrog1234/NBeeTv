@@ -52,7 +52,7 @@ std::string json_string(const std::string& s) {
 
 int main(int argc, char** argv) {
     tool_startup();
-    const Args args(argc, argv, {"trace", "help", "merge", "json", "hf-split-v2", "no-motion", "no-header-list", "no-hq-edge-recovery", "no-quiet-edges"});
+    const Args args(argc, argv, {"trace", "help", "merge", "json", "hf-split-v2", "no-motion", "no-local-motion", "no-header-list", "no-hq-edge-recovery", "no-quiet-edges"});
     if (args.positional.empty() || args.has("help")) {
         std::printf(
             "用法：nbtv-rx [選項] 錄音.wav\n"
@@ -65,7 +65,8 @@ int main(int argc, char** argv) {
             "  --band-shift Hz  這段錄音在別處被整段往下移過這麼多 Hz（以 12 kHz 取樣為準；語音與畫面共用 FM 語音通道時\n"
             "                   由 nbtv-duplex 分出來的畫面訊號，它會印出該給多少）。短波分頻預設選用窄版面位移，其他預設為 0\n"
             "  --trace          印出同步與解碼的過程\n"
-            "  --no-motion            與 --merge 一起用，模式 14 沿用原本的合併，關閉位移補償與切鏡保護\n"
+            "  --no-local-motion      與 --merge 一起用，模式 14 保留全畫面位移補償與切鏡保護，關閉局部殘影抑制\n"
+            "  --no-motion            與 --merge 一起用，模式 14 沿用原本的合併，關閉位移補償、切鏡保護與局部殘影抑制\n"
             "  --no-header-list       略過標頭 CRC 失敗後的清單解碼（回放比較用）\n"
             "  --no-hq-edge-recovery  關閉 HQ 首尾組的軟判回補（回放比較用）\n"
             "  --no-quiet-edges       關閉對頻帶兩端乾淨載波的額外加權（回放比較用）\n"
@@ -95,6 +96,7 @@ int main(int argc, char** argv) {
     Receiver rx;
     rx.set_trace(args.has("trace"));
     rx.tuning().motion_compensation = !args.has("no-motion");
+    rx.tuning().local_motion = !args.has("no-local-motion");
     rx.tuning().header_list = !args.has("no-header-list");
     rx.tuning().hq_recover_edges = !args.has("no-hq-edge-recovery");
     rx.tuning().quiet_carriers = !args.has("no-quiet-edges");

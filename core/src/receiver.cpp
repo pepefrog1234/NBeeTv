@@ -1904,6 +1904,7 @@ const LearnedMerge* Receiver::find_merge(std::uint32_t model_id) const {
 void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge* merge, const Mode& mode,
                                    const LearnedUnpacked& input, RxFrame& frame) {
     const bool compensate = merge && mode.id == 14 && tuning_.motion_compensation;
+    const bool local = compensate && tuning_.local_motion;
     const int slots = merge ? merge->frames() - 1 : 0;
     std::vector<LearnedMerge::Earlier> earlier(static_cast<std::size_t>(slots));
     std::array<motion::Picture, motion::kPrevious> pictures{};
@@ -1946,7 +1947,7 @@ void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge
         if (cut) used = 0;  // 快速平移也可能使通道值變得不相似，解出單幀後再確認
         if (used > 0) {
             merged = input;
-            if (!merge->merge(input.values, input.noise_var, earlier, merged.values, merged.noise_var)) used = 0;
+            if (!merge->merge(input.values, input.noise_var, earlier, merged.values, merged.noise_var, local)) used = 0;
         }
         const LearnedRxOptions options{tuning_.learned_median_snr, tuning_.learned_attenuate, tuning_.learned_floor};
         frame.rgb.resize(static_cast<std::size_t>(model.rgb_bytes()));
@@ -1955,7 +1956,7 @@ void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge
         if (compensate) {
             // 只解一次。保存補償前的畫面，避免對齊後的像素循環混入後面的幀。
             before_motion = std::move(frame.rgb);
-            aligned = motion::compensate(before_motion, pictures, frame.rgb);
+            aligned = motion::compensate(before_motion, pictures, frame.rgb, local);
             if (!aligned) frame.rgb = before_motion;
         }
         if (trace_) std::fprintf(stderr, "[rx]   告訴解碼器的訊雜比 %.1f dB（合併了前面 %d 幀）%s\n", told, used,

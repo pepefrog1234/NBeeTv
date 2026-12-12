@@ -3,6 +3,7 @@
 #include "learned_merge.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <utility>
@@ -154,7 +155,7 @@ int LearnedMerge::value_count() const { return impl_->latent * kGrid; }
 int LearnedMerge::frames() const { return impl_->frames; }
 
 bool LearnedMerge::merge(std::span<const float> values, std::span<const float> noise_var, std::span<const Earlier> earlier,
-                         std::span<float> merged_values, std::span<float> merged_noise_var) const {
+                         std::span<float> merged_values, std::span<float> merged_noise_var, bool local_motion) const {
     const Impl& m = *impl_;
     const std::size_t n = static_cast<std::size_t>(value_count());
     if (values.size() != n || noise_var.size() != n || merged_values.size() != n || merged_noise_var.size() != n) return false;
@@ -186,6 +187,8 @@ bool LearnedMerge::merge(std::span<const float> values, std::span<const float> n
     Map feats;
     feats.shape(kGridH, kGridW, per_frame * slots + latent);
     std::vector<float> mean_d2(kGrid), mean_noise(kGrid), excess(kGrid);
+    std::array<std::array<bool, kGrid>, kMaxFrames> local_change{};
+    std::array<float, kGrid> residual{};
     for (int j = 0; j < slots; ++j) {
         if (have[static_cast<std::size_t>(j)] == 0) continue;
         const std::span<const float> yj = earlier[static_cast<std::size_t>(j)].values;
@@ -193,16 +196,28 @@ bool LearnedMerge::merge(std::span<const float> values, std::span<const float> n
         const int base = per_frame * j;
         for (int p = 0; p < kGrid; ++p) {
             float* f = feats.v.data() + static_cast<std::size_t>(p) * static_cast<std::size_t>(feats.c) + base;
-            float sum_d2 = 0.0f, sum_noise = 0.0f;
+            float sum_d2 = 0.0f, sum_noise = 0.0f, normalized = 0.0f;
             for (int c = 0; c < latent; ++c) {
                 const std::size_t i = static_cast<std::size_t>(c) * kGrid + static_cast<std::size_t>(p);
                 const float d = values[i] - yj[i];
                 const float d2 = d * d;
                 const float noise = 0.5f * (noise_var[i] + vj[i]);  // 兩邊雜訊變異數的和（每個實數是 σ²/2）
-                f[c] = std::log1p(d2 / noise);
+                const float ratio = d2 / noise;
+                f[c] = std::log1p(ratio);
+                normalized += ratio;
                 f[latent + c] = -std::log10(vj[i]) / 3.0f;
                 sum_d2 += d2;
                 sum_noise += noise;
+            }
+            if (local_motion) {
+                // 同一畫面的差值平方除以雜訊變異數，期望值是 1。只標記平均超過兩倍的 2×2 區塊。
+                const auto k = static_cast<std::size_t>(p);
+                residual[k] = normalized;
+                if (p >= kGridW && p % kGridW != 0 &&
+                    residual[k] + residual[k - 1] + residual[k - kGridW] + residual[k - kGridW - 1] > 8 * latent) {
+                    auto& changed = local_change[static_cast<std::size_t>(j)];
+                    changed[k] = changed[k - 1] = changed[k - kGridW] = changed[k - kGridW - 1] = true;
+                }
             }
             mean_d2[static_cast<std::size_t>(p)] = sum_d2 / static_cast<float>(latent);
             mean_noise[static_cast<std::size_t>(p)] = sum_noise / static_cast<float>(latent);
@@ -259,9 +274,17 @@ bool LearnedMerge::merge(std::span<const float> values, std::span<const float> n
     for (float& g : guess.v) g = std::clamp(g, -4.0f, 0.7f);
     std::vector<float> guess_all(static_cast<std::size_t>(slots), 0.0f);
     for (int j = 0; j < slots; ++j) {
-        float sum = 0.0f;
-        for (int p = 0; p < kGrid; ++p) sum += guess.v[static_cast<std::size_t>(p) * static_cast<std::size_t>(slots) + static_cast<std::size_t>(j)];
-        guess_all[static_cast<std::size_t>(j)] = sum / static_cast<float>(kGrid);
+        float sum = 0.0f, peak = -4.0f;
+        for (int p = 0; p < kGrid; ++p) {
+            const float g = guess.v[static_cast<std::size_t>(p * slots + j)];
+            sum += g;
+            peak = std::max(peak, g);
+        }
+        const auto slot = static_cast<std::size_t>(j);
+        guess_all[slot] = sum / static_cast<float>(kGrid);
+        // 少數位置的變動遠大於背景，才額外壓低該處的舊幀權重。
+        // 預測值是 log10 功率，差 1.6 約為 40 倍。
+        if (peak - guess_all[slot] < 1.6f) local_change[slot].fill(false);
     }
 
     // ── 閘與合併 ──
@@ -300,7 +323,11 @@ bool LearnedMerge::merge(std::span<const float> values, std::span<const float> n
                 float correction = m.rule3.b[0];
                 for (std::size_t k = 0; k < rule_width; ++k) correction += m.rule3.w[k] * h2[k];
                 const float simple = ln10 * (ls - ld - log10_8);
-                const float gate = 1.0f / (1.0f + std::exp(-(simple + correction)));
+                float gate = 1.0f / (1.0f + std::exp(-(simple + correction)));
+                // 超過該幀平均 0.7 到 1.6 個數量級時，權重逐漸減至零。雜訊變異數也用修正後的閘。
+                const auto slot = static_cast<std::size_t>(j);
+                if (local_change[slot][static_cast<std::size_t>(p)])
+                    gate *= std::clamp((guess_all[slot] + 1.6f - ld) / 0.9f, 0.0f, 1.0f);
                 if (!(gate > 0.0f)) continue;
                 const float wj = gate / vj;
                 total += wj;

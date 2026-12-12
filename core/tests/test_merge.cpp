@@ -363,6 +363,24 @@ void test_motion_edges() {
             if (x != 10 || y != 10)
                 for (int c = 0; c < 3; ++c) expected[3 * (y * w + x) + c] += 4;
     CHECK(out == expected);
+
+    // 對齊後，同色塊有中等色差（每個通道差 40，未達原來的單點門檻）。
+    // 舊方法把它平均進來，局部判斷應保留當幀顏色，遠處仍合併。之前的單點遮擋也要保留。
+    for (int y = 26; y < 40; ++y)
+        for (int x = 36; x < 50; ++x)
+            for (int c = 0; c < 3; ++c) past[3 * ((y + 3) * w + x - 2) + c] = now[3 * (y * w + x) + c] + 40;
+    const int point = 3 * (12 * w + 70);
+    for (int c = 0; c < 3; ++c) past[3 * (15 * w + 68) + c] = now[point + c] + 60;
+    const int center = 3 * (33 * w + 43);
+    CHECK(motion::compensate(now, history, out, false));
+    CHECK_EQ(out[center], now[center] + 20);
+    CHECK(motion::compensate(now, history, out, true));
+    CHECK_EQ(out[center], now[center]);
+    CHECK_EQ(out[point], now[point]);
+    CHECK_EQ(out[3 * (10 * w + 10)], now[3 * (10 * w + 10)]);
+    CHECK_EQ(out[3 * (50 * w + 60)], now[3 * (50 * w + 60)] + 4);
+    CHECK_EQ(out[0], now[0]);
+    CHECK(!motion::compensate(now, gap, out, true));
 }
 
 // 模式 14：先從火箭切到貓，停三幀，再讓整張圖每幀往左移兩個像素、往上移一個。邊界延伸最後一列／行。
@@ -437,6 +455,55 @@ void test_motion(const std::shared_ptr<const LearnedCodec>& model, const std::sh
     CHECK(before > 0.0);
     CHECK(after > before + 0.2);
     std::printf("  模式 14 平移，原本合併 %.2f dB、位移補償 %.2f dB（%+.2f）\n", before, after, after - before);
+}
+
+// 鏡頭固定，讓亮色方塊遮住背景後移開。只量每次新露出的部分，不讓大面積靜止背景稀釋殘影。
+void test_local_motion(const std::shared_ptr<const LearnedCodec>& model, const std::shared_ptr<const LearnedMerge>& merge) {
+    const auto& mode = *find_mode(14);
+    constexpr int size = 20, step = 5, start = 12, top = 24;
+    std::vector<std::vector<std::uint8_t>> pictures(12, test_images::load("rocket"));
+    for (int i = 0; i < 12; ++i) {
+        const int left = start + step * std::max(0, i - 3);
+        for (int y = top; y < top + size; ++y)
+            std::fill_n(pictures[i].data() + 3 * (y * kImageWidth + left), 3 * size, 165);
+    }
+    sim::ChannelParams channel;
+    channel.snr_db = 5.0;
+    channel.seed = 42;
+    const auto received = transmit(mode, model, pictures, channel);
+    Receiver baseline;
+    baseline.set_model(model);
+    baseline.set_merge(merge);
+    baseline.tuning().learned_merge = true;
+    baseline.tuning().local_motion = false;
+    const auto old = link_util::run_receiver(baseline, received.audio);
+    const auto current = receive(received, model, merge, true);
+    CHECK_EQ(old.size(), pictures.size());
+    CHECK_EQ(current.size(), pictures.size());
+    if (old.size() != pictures.size() || current.size() != pictures.size()) return;
+    double before = 0, after = 0;
+    for (int i = 0; i < 12; ++i) {
+        CHECK(old[i].decoded && current[i].decoded);
+        if (!old[i].decoded || !current[i].decoded) return;
+        CHECK_EQ(old[i].start_sample, current[i].start_sample);
+        if (i < 4) {
+            CHECK(old[i].rgb == current[i].rgb);
+            continue;
+        }
+        const int left = start + step * (i - 4);
+        for (int y = top; y < top + size; ++y) {
+            for (int x = left; x < left + step; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const int p = 3 * (y * kImageWidth + x) + c;
+                    const int a = old[i].rgb[p] - pictures[i][p], b = current[i].rgb[p] - pictures[i][p];
+                    before += a * a;
+                    after += b * b;
+                }
+            }
+        }
+    }
+    CHECK(after < 0.95 * before);
+    std::printf("  模式 14 局部移動，新露出的背景 PSNR %+.2f dB\n", 10 * std::log10(before / after));
 }
 
 void test_link(const MergeCase& expected, const std::shared_ptr<const LearnedCodec>& model, const std::shared_ptr<const LearnedMerge>& merge,
@@ -601,7 +668,10 @@ int main() {
         test_against_pytorch(*merge, read_file(std::string(NBTV_TEST_DATA_DIR) + "/" + c.name + "_ref.bin"));
         test_edges(*merge);
         test_link(c, model, merge, file);
-        if (c.mode_id == 14) test_motion(model, merge);
+        if (c.mode_id == 14) {
+            test_motion(model, merge);
+            test_local_motion(model, merge);
+        }
     }
     return check::finish("merge");
 }
