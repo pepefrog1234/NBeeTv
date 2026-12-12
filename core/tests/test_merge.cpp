@@ -2,6 +2,7 @@
 // 以及接到接收機之後，過完整的收發鏈的效果。
 // 每個畫面模型配一份權重（models/）與一份參考答案（data/…_ref.bin，由 tools/learned/export_merge.py 產生）。
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -19,6 +20,7 @@
 #include "link_util.hpp"
 #include "model_file.hpp"
 #include "modes.hpp"
+#include "motion.hpp"
 #include "receiver.hpp"
 #include "rng.hpp"
 #include "test_images.hpp"
@@ -46,7 +48,7 @@ const MergeCase kCases[] = {
     {12, "261124-8", 0x1759AED1u, 0xBD805526u, 1.5, 0.2},
     // 量到的：同一張畫面 +2.59 dB，每幀換畫面 +0.72 dB
     {13, "261124-9", 0x2D0E0346u, 0x8D00009Au, 2.2, 0.2},
-    // 量到的：同一張畫面 +1.63 dB，每幀換畫面 +0.13 dB
+    // 量到的：同一張畫面 +1.63 dB，每幀換畫面 +0.00 dB（切鏡保護）
     {14, "261124-7", 0x48037DABu, 0xB60B3C50u, 1.3, 0.2},
 };
 
@@ -331,6 +333,112 @@ bool same_pictures(const std::vector<RxFrame>& a, const std::vector<RxFrame>& b)
     return true;
 }
 
+// 位移搜尋需有唯一可信的匹配，不能跨過沒有圖片的時槽，也不能把另一側的像素捲回來。
+void test_motion_edges() {
+    constexpr int w = kImageWidth, h = kImageHeight;
+    std::vector<std::uint8_t> now(kImageRgbBytes), past(kImageRgbBytes), out;
+    const std::array<motion::Picture, 1> history{past};
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const int i = 3 * (y * w + x);
+            std::fill_n(now.data() + i, 3, x % 4 < 2 ? 200 : 10);
+            std::fill_n(past.data() + i, 3, (x + 1) % 4 < 2 ? 200 : 10);
+        }
+    }
+    CHECK(!motion::compensate(now, history, out));  // 重複條紋
+
+    // 已知兩軸位移，上一張每個像素多 8。重疊區應多 4，露出的左、下邊緣及局部遮擋應保持原樣。
+    Rng rng(42);
+    for (auto& c : now) c = static_cast<std::uint8_t>(rng.below(160));
+    for (int y = 0; y < h - 3; ++y)
+        for (int x = 2; x < w; ++x)
+            for (int c = 0; c < 3; ++c) past[3 * ((y + 3) * w + x - 2) + c] = now[3 * (y * w + x) + c] + 8;
+    std::fill_n(past.data() + 3 * (13 * w + 8), 3, 255);
+    const std::array<motion::Picture, 2> gap{motion::Picture{}, past};
+    CHECK(!motion::compensate(now, gap, out));
+    CHECK(motion::compensate(now, history, out));
+    auto expected = now;
+    for (int y = 0; y < h - 3; ++y)
+        for (int x = 2; x < w; ++x)
+            if (x != 10 || y != 10)
+                for (int c = 0; c < 3; ++c) expected[3 * (y * w + x) + c] += 4;
+    CHECK(out == expected);
+}
+
+// 模式 14：先從火箭切到貓，停三幀，再讓整張圖每幀往左移兩個像素、往上移一個。邊界延伸最後一列／行。
+void test_motion(const std::shared_ptr<const LearnedCodec>& model, const std::shared_ptr<const LearnedMerge>& merge) {
+    const Mode& mode = *find_mode(14);
+    const auto cat = test_images::load("cat");
+    constexpr std::size_t cut = 3, pan = cut + 3;
+    std::vector<std::vector<std::uint8_t>> pictures(cut, test_images::load("rocket"));
+    pictures.resize(pan, cat);
+    for (int step = 1; step <= 5; ++step) {
+        auto& shifted = pictures.emplace_back(cat.size());
+        for (int y = 0; y < mode.image_height; ++y) {
+            const int sy = std::min(y + step, mode.image_height - 1);
+            for (int x = 0; x < mode.image_width; ++x) {
+                const int sx = std::min(x + 2 * step, mode.image_width - 1);
+                std::copy_n(cat.data() + 3 * (sy * mode.image_width + sx), 3, shifted.data() + 3 * (y * mode.image_width + x));
+            }
+        }
+    }
+    sim::ChannelParams weak;
+    weak.snr_db = 3.0;
+    weak.seed = 5;
+    const auto received = transmit(mode, model, pictures, weak);
+    const auto compensated = receive(received, model, merge, true);
+    CHECK_EQ(compensated.size(), pictures.size());
+    if (compensated.size() != pictures.size()) return;
+    CHECK(compensated[cut - 1].decoded);
+
+    // 同一份音訊、相同的同步狀態，對照組等到切鏡才開始記幀。首幀應等同單幀解碼，
+    // 之後不論靜止或平移都不能混入切鏡前的值。
+    Receiver fresh;
+    fresh.set_model(model);
+    fresh.tuning().skip_pictures = true;
+    const std::span<const float> audio = received.audio;
+    std::size_t pos = 0;
+    while (pos < audio.size() && fresh.status().frames_skipped < static_cast<long>(cut)) {
+        const auto chunk = audio.subspan(pos, std::min<std::size_t>(1024, audio.size() - pos));
+        fresh.push(chunk);
+        pos += chunk.size();
+    }
+    CHECK_EQ(fresh.status().frames_skipped, cut);
+    fresh.tuning().skip_pictures = false;
+    fresh.set_merge(merge);
+    fresh.tuning().learned_merge = true;
+    const auto restarted = link_util::run_receiver(fresh, audio.subspan(pos));
+    CHECK_EQ(restarted.size(), pictures.size());
+    if (restarted.size() != pictures.size()) return;
+    for (std::size_t i = cut; i < pictures.size(); ++i) {
+        CHECK(compensated[i].decoded && restarted[i].decoded);
+        CHECK_EQ(compensated[i].start_sample, restarted[i].start_sample);
+        CHECK(compensated[i].rgb == restarted[i].rgb);
+    }
+
+    // 換用通道數不同、卻宣告相同識別碼的合併檔。即使有可對齊的位移，仍應只解單幀。
+    auto wrong = read_file(tools::default_merge_path(12));
+    if (wrong.size() >= 36) {
+        for (int i = 0; i < 4; ++i) wrong[28 + i] = static_cast<std::uint8_t>(model->model_id() >> (8 * i));
+        fix_crc(wrong);
+        const std::shared_ptr<const LearnedMerge> mismatched = LearnedMerge::load(wrong);
+        CHECK(mismatched && mismatched->model_id() == model->model_id() && mismatched->value_count() != model->value_count());
+        CHECK(same_pictures(receive(received, model, mismatched, true), receive(received, model, nullptr, false)));
+    }
+
+    // 平移段跟原本的四幀合併比較，計入整張畫面（含新露出的邊界）。
+    Receiver legacy;
+    legacy.set_model(model);
+    legacy.set_merge(merge);
+    legacy.tuning().learned_merge = true;
+    legacy.tuning().motion_compensation = false;
+    const auto original = link_util::run_receiver(legacy, audio);
+    const double before = mean_psnr(original, pictures, pan), after = mean_psnr(compensated, pictures, pan);
+    CHECK(before > 0.0);
+    CHECK(after > before + 0.2);
+    std::printf("  模式 14 平移，原本合併 %.2f dB、位移補償 %.2f dB（%+.2f）\n", before, after, after - before);
+}
+
 void test_link(const MergeCase& expected, const std::shared_ptr<const LearnedCodec>& model, const std::shared_ptr<const LearnedMerge>& merge,
                const std::vector<std::uint8_t>& merge_file) {
     const Mode& mode = *find_mode(expected.mode_id);
@@ -475,6 +583,7 @@ void test_work_limit() {
 
 int main() {
     test_work_limit();
+    test_motion_edges();
     for (const MergeCase& c : kCases) {
         const std::string merge_path = std::string(NBTV_MODEL_DIR) + "/" + c.name + ".bin";
         const std::vector<std::uint8_t> file = read_file(merge_path);
@@ -492,6 +601,7 @@ int main() {
         test_against_pytorch(*merge, read_file(std::string(NBTV_TEST_DATA_DIR) + "/" + c.name + "_ref.bin"));
         test_edges(*merge);
         test_link(c, model, merge, file);
+        if (c.mode_id == 14) test_motion(model, merge);
     }
     return check::finish("merge");
 }

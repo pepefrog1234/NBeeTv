@@ -128,6 +128,8 @@ struct RxTuning {
     // 解這一幀之前，把前面幾幀收到的值合進來（learned_merge.hpp）：訊號弱、畫面平靜時畫面比較清楚也比較穩定。
     // 要另外設定合併用的權重（Receiver::set_merge）；這一幀的模型沒有對應的權重時，和關掉一樣。
     bool learned_merge = false;
+    // 只在模式 14 開啟合併時生效。關掉可重播比較原本的合併。
+    bool motion_compensation = true;
     // 先不解畫面：幀照常接收、回報（標頭、訊雜比都有），只跳過最花時間的那一步，回報的幀 skipped 是 true。
     // 給呼叫端在來不及的時候用（音訊積太多時先打開，消化完再關掉）：只少幾張畫面，同步與追蹤都不中斷。
     // 合併最近幾幀照樣把略過的那一幀收到的值記下來。隨時可以改，下一幀起生效。
@@ -150,6 +152,7 @@ public:
     // 登錄相容模式的權重。HQ 單組與 11–14 微調各有獨立位置。reset() 保留權重，空指標清除全部。
     void set_model(std::shared_ptr<const LearnedCodec> model) {
         if (!model || (model->hq_mode() && model->hq_mode()->id == hq_.mode_id())) hq_ = {};
+        if (!model) earlier_.clear();
         models_.set(std::move(model));
     }
 
@@ -234,10 +237,8 @@ private:
     void null_powers(std::int64_t t0, int rows, std::vector<float>& out) const;
     void process_frame_free();
     const LearnedMerge* find_merge(std::uint32_t model_id) const;
-    // 把前面幾幀合進這一幀。回傳用了幾幀；0 表示沒有可以用的（merged 不能用）。
-    int merge_earlier(const LearnedMerge& merge, const Mode& mode, const LearnedUnpacked& frame, const RxFrame& info,
-                      LearnedUnpacked& merged) const;
-    void remember(const LearnedMerge& merge, const Mode& mode, const LearnedUnpacked& frame, const RxFrame& info);
+    void decode_with_history(const LearnedCodec& model, const LearnedMerge* merge, const Mode& mode,
+                             const LearnedUnpacked& input, RxFrame& frame);
     void confirm_next();
     void enter_search(std::int64_t from);
     void start_scan(std::int64_t from, std::int64_t limit);
@@ -260,6 +261,7 @@ private:
         std::string callsign;
         std::vector<float> values;
         std::vector<float> noise_var;
+        std::vector<std::uint8_t> rgb;  // 模式 14 位移補償前的解碼結果，略過解圖時留空
     };
     std::deque<Earlier> earlier_;
     HqPicture hq_;

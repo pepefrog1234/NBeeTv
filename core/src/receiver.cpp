@@ -12,6 +12,7 @@
 #include "fft.hpp"
 #include "frame_map.hpp"
 #include "learned_frame.hpp"
+#include "motion.hpp"
 
 namespace nbtv {
 
@@ -1900,45 +1901,83 @@ const LearnedMerge* Receiver::find_merge(std::uint32_t model_id) const {
     return nullptr;
 }
 
-int Receiver::merge_earlier(const LearnedMerge& merge, const Mode& mode, const LearnedUnpacked& frame, const RxFrame& info,
-                            LearnedUnpacked& merged) const {
-    if (frame.values.size() != static_cast<std::size_t>(merge.value_count())) return 0;
-    const int slots = merge.frames() - 1;
+void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge* merge, const Mode& mode,
+                                   const LearnedUnpacked& input, RxFrame& frame) {
+    const bool compensate = merge && mode.id == 14 && tuning_.motion_compensation;
+    const int slots = merge ? merge->frames() - 1 : 0;
     std::vector<LearnedMerge::Earlier> earlier(static_cast<std::size_t>(slots));
-    const double frame_samples = static_cast<double>(mode.frame_samples());
+    std::array<motion::Picture, motion::kPrevious> pictures{};
     int used = 0;
-    for (const Earlier& e : earlier_) {
-        if (e.mode_id != mode.id || e.model_id != merge.model_id() || e.values.size() != frame.values.size()) continue;
-        // 是幾幀之前的：由幀開頭的位置算。同一次發射的幀一個接一個，定時修正頂多差幾十個取樣；
-        // 對不上整數幀的是另一次發射。
-        const double apart = static_cast<double>(info.start_sample - e.start) / frame_samples;
+    bool cut = false;
+    const double frame_samples = static_cast<double>(mode.frame_samples());
+    if (!merge) earlier_.clear();
+    std::size_t keep = earlier_.size();
+    for (std::size_t i = 0; i < earlier_.size(); ++i) {
+        const Earlier& e = earlier_[i];
+        // 按幀起點對時。模式、模型、呼號或序號不連續時，位移補償不可跨越這道分界。
+        const double apart = static_cast<double>(frame.start_sample - e.start) / frame_samples;
         const long back = std::lround(apart);
-        if (back < 1 || back > slots || std::fabs(apart - static_cast<double>(back)) > 0.2) continue;
-        // 兩邊的標頭都解出來時再核對：呼號相同、幀序號剛好差這麼多
-        if (e.header_ok && frame.header_ok && (e.callsign != info.callsign || ((e.sequence + back) & 0xFF) != info.sequence)) continue;
-        LearnedMerge::Earlier& slot = earlier[static_cast<std::size_t>(back - 1)];
-        if (!slot.values.empty()) continue;
-        slot.values = e.values;
-        slot.noise_var = e.noise_var;
+        if (e.mode_id != mode.id || e.model_id != model.model_id() || e.values.size() != input.values.size() ||
+            back < 1 || back > slots || std::fabs(apart - static_cast<double>(back)) > 0.2 ||
+            (e.header_ok && input.header_ok && (e.callsign != frame.callsign || ((e.sequence + back) & 0xFF) != frame.sequence))) {
+            if (compensate) {
+                // 下一幀可能沒有標頭，不能讓它重新取用已知不相容的歷史。
+                keep = i;
+                break;
+            }
+            continue;
+        }
+        const auto index = static_cast<std::size_t>(back - 1);
+        if (!earlier[index].values.empty()) continue;
+        earlier[index] = {e.values, e.noise_var};
+        if (compensate) {
+            if (used == 0) cut = motion::possible_cut({input.values, input.noise_var}, earlier[index]);
+            if (index < pictures.size()) pictures[index] = e.rgb;
+        }
         ++used;
     }
-    if (used == 0) return 0;
-    merged = frame;
-    return merge.merge(frame.values, frame.noise_var, earlier, merged.values, merged.noise_var) ? used : 0;
-}
 
-void Receiver::remember(const LearnedMerge& merge, const Mode& mode, const LearnedUnpacked& frame, const RxFrame& info) {
+    std::vector<std::uint8_t> before_motion;
+    bool aligned = false;
+    if (frame.skipped) {
+        if (trace_) std::fprintf(stderr, "[rx]   設定成先不解畫面，這一幀略過\n");
+    } else {
+        LearnedUnpacked merged;
+        if (cut) used = 0;  // 快速平移也可能使通道值變得不相似，解出單幀後再確認
+        if (used > 0) {
+            merged = input;
+            if (!merge->merge(input.values, input.noise_var, earlier, merged.values, merged.noise_var)) used = 0;
+        }
+        const LearnedRxOptions options{tuning_.learned_median_snr, tuning_.learned_attenuate, tuning_.learned_floor};
+        frame.rgb.resize(static_cast<std::size_t>(model.rgb_bytes()));
+        const float told = learned_picture(model, used > 0 ? merged : input, options, frame.rgb);
+        frame.decoded_model_id = model.model_id();
+        if (compensate) {
+            // 只解一次。保存補償前的畫面，避免對齊後的像素循環混入後面的幀。
+            before_motion = std::move(frame.rgb);
+            aligned = motion::compensate(before_motion, pictures, frame.rgb);
+            if (!aligned) frame.rgb = before_motion;
+        }
+        if (trace_) std::fprintf(stderr, "[rx]   告訴解碼器的訊雜比 %.1f dB（合併了前面 %d 幀）%s\n", told, used,
+                                 aligned ? "，位移補償" : cut ? "，切鏡" : "");
+    }
+
+    if (!merge) return;
+    if (cut && !aligned) keep = 0;
+    while (earlier_.size() > keep) earlier_.pop_back();
+    // 即使略過解圖也保留原始通道值，讓靜止畫面的合併能接續。
     Earlier e;
     e.mode_id = mode.id;
-    e.model_id = merge.model_id();
-    e.start = info.start_sample;
-    e.header_ok = frame.header_ok;
-    e.sequence = info.sequence;
-    e.callsign = info.callsign;
-    e.values = frame.values;
-    e.noise_var = frame.noise_var;
+    e.model_id = model.model_id();
+    e.start = frame.start_sample;
+    e.header_ok = input.header_ok;
+    e.sequence = frame.sequence;
+    e.callsign = frame.callsign;
+    e.values = input.values;
+    e.noise_var = input.noise_var;
+    e.rgb = std::move(before_motion);
     earlier_.push_front(std::move(e));
-    while (earlier_.size() > static_cast<std::size_t>(merge.frames() - 1)) earlier_.pop_back();
+    while (earlier_.size() > earlier.size()) earlier_.pop_back();
 }
 
 // 把一幀收到的值解成畫面（whole：確定這是一整幀）。兩種幀共用。
@@ -1976,34 +2015,16 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
         if (frame.decoded) frame.decoded_model_id = model->model_id();
         return;
     }
-    frame.decoded = whole && usable;
-    if (frame.decoded && tuning_.skip_pictures) {
-        // 設定成先不解畫面：這一幀收到的值照樣記下來，之後的幀合併時用得到
-        frame.decoded = false;
-        frame.skipped = true;
-        const LearnedMerge* merge = tuning_.learned_merge ? find_merge(model->model_id()) : nullptr;
-        if (merge != nullptr) remember(*merge, mode, l, frame);
-        else earlier_.clear();
-        if (trace_) std::fprintf(stderr, "[rx]   設定成先不解畫面，這一幀略過\n");
+    if (!whole || !usable) {
+        if (frame.model_missing && mode.id == 14 && tuning_.motion_compensation) earlier_.clear();
         return;
     }
-    if (frame.decoded) {
-        frame.rgb.resize(static_cast<std::size_t>(model->rgb_bytes()));
-        LearnedRxOptions options;
-        options.median_snr = tuning_.learned_median_snr;
-        options.attenuate = tuning_.learned_attenuate;
-        options.floor = tuning_.learned_floor;
-        // 合併最近幾幀（要打開、而且這個模型有合併用的權重）：畫面沒變的地方把前面幾幀收到的值合進來。
-        // 記下來的是這一幀原來收到的值，不是合併後的：每一幀都只和實際收到的東西合。
-        const LearnedMerge* merge = tuning_.learned_merge ? find_merge(model->model_id()) : nullptr;
-        LearnedUnpacked merged;
-        const int used = merge != nullptr ? merge_earlier(*merge, mode, l, frame, merged) : 0;
-        const float told = learned_picture(*model, used > 0 ? merged : l, options, frame.rgb);
-        frame.decoded_model_id = model->model_id();
-        if (merge != nullptr) remember(*merge, mode, l, frame);
-        else earlier_.clear();
-        if (trace_) std::fprintf(stderr, "[rx]   告訴解碼器的訊雜比 %.1f dB（合併了前面 %d 幀）\n", told, used);
-    }
+    frame.skipped = tuning_.skip_pictures;
+    frame.decoded = !frame.skipped;
+    const LearnedMerge* merge = tuning_.learned_merge ? find_merge(model->model_id()) : nullptr;
+    // 自訂合併檔即使宣告了同一個模型識別碼，通道數仍須吻合。
+    if (merge && merge->value_count() != mode.learned_values) merge = nullptr;
+    decode_with_history(*model, merge, mode, l, frame);
 }
 
 // 留著沒交的那一幀（Mend::held）照原樣交出去：到這時候才解成畫面。

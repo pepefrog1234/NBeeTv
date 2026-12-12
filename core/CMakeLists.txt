@@ -18,6 +18,7 @@ add_library(nbtvcore STATIC
   src/learned_kernels_avx2.cpp
   src/learned_kernels_neon.cpp
   src/learned_merge.cpp
+  src/motion.cpp
   src/ofdm_tx.cpp
   src/parallel.cpp
   src/receiver.cpp
