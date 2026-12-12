@@ -65,7 +65,7 @@ final class VideoSaveOptions: NSObject {
 
     init(settings: AppSettings) {
         self.settings = settings
-        stampBox = NSButton(checkboxWithTitle: L("在影片左上角標示影像 SNR、模型與語音 SNR"), target: nil, action: nil)
+        stampBox = NSButton(checkboxWithTitle: L("在影片左上角標示日期、影像 SNR、模型與語音 SNR"), target: nil, action: nil)
         stampBox.state = settings.stampVideoSNR ? .on : .off
         stampBox.sizeToFit()
         let fitting = stampBox.fittingSize
@@ -122,9 +122,18 @@ final class AppModel: ObservableObject {
             let snr = "SNR " + AppModel.snrText(snrDb)
             return modelName.isEmpty ? snr : snr + " · " + modelName
         }
+        private static let videoDateFormatter: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = .autoupdatingCurrent
+            formatter.dateFormat = "yyyy-MM-dd"
+            return formatter
+        }()
+
         var videoSNRStamp: String {
-            guard let radeV2SnrDb, radeV2SnrDb.isFinite else { return snrStamp }
-            return snrStamp + " · RADE V2 SNR " + AppModel.snrText(radeV2SnrDb)
+            let label = Self.videoDateFormatter.string(from: time) + " · " + snrStamp
+            guard let radeV2SnrDb, radeV2SnrDb.isFinite else { return label }
+            return label + " · RADE V2 SNR " + AppModel.snrText(radeV2SnrDb)
         }
     }
 
@@ -157,9 +166,9 @@ final class AppModel: ObservableObject {
     @Published var txPhase: TxPhase = .idle
     @Published private(set) var txContactTag: ContactTag?
 
-    func selectContactTag(_ tag: ContactTag) {
+    func toggleContactTag(_ tag: ContactTag) {
         guard txPhase != .stopping else { return }
-        txContactTag = tag
+        txContactTag = txContactTag == tag ? nil : tag
     }
     @Published var txModeID = Modes.defaultID
     @Published var txElapsed = 0.0
@@ -389,12 +398,15 @@ final class AppModel: ObservableObject {
         settings.$scheduleIntervalMinutes.dropFirst().sink { [weak self] value in self?.rescheduleNext(interval: value) }.store(in: &cancellables)
         guard live, let engine else { return }
 
-        engine.setVoiceReception(settings.voiceEnabled && settings.voiceLayout.voiceOnly ? settings.voiceLayout : .narrow)
+        engine.setVoiceReception(pureVoiceSelected ? settings.voiceLayout : .narrow)
         settings.$voiceEnabled.combineLatest(settings.$voiceLayout)
-            .map { enabled, layout in enabled && layout.voiceOnly ? layout : VoiceLayout.narrow }
+            .map { enabled, layout in Voice.available && enabled && layout.voiceOnly ? layout : VoiceLayout.narrow }
             .removeDuplicates().dropFirst()
             .sink { [weak self] layout in
                 engine.setVoiceReception(layout)
+                self?.clearSyncState()
+                self?.clearVoiceState()
+                if layout.voiceOnly { self?.selectedID = nil }
                 DispatchQueue.main.async {
                     guard let self, self.settings.sourceKind == .camera, self.uiTimer != nil else { return }
                     self.restartSource()
@@ -774,6 +786,7 @@ final class AppModel: ObservableObject {
         inputLevelDb = update.inputLevelDb
         // 語音那一路的狀態和畫面的同步無關（對方可以只講話）
         let voice = update.voiceSynced ?? false
+        if voice, !voiceRxSynced, pureVoiceSelected { selectedID = nil }
         if voice != voiceRxSynced { voiceRxSynced = voice }
         if voice, !update.recording, let pendingSpeakerNotice {
             notice = pendingSpeakerNotice
@@ -832,15 +845,15 @@ final class AppModel: ObservableObject {
         if changed { waterfall = waterfallStore.makeImage() }
     }
 
-    /// 主畫面顯示的那一張：使用者點選的，沒有點選就是最新的。點選只維持到下一張畫面進來為止（見 add）。
+    /// 主畫面優先顯示手選的圖。自動顯示時，收圖模式跟隨最新一張，純語音模式顯示語音狀態。
     var displayedFrame: ReceivedFrame? {
         if let selectedID, let frame = history.first(where: { $0.id == selectedID }) { return frame }
-        return history.first
+        return pureVoiceSelected ? nil : history.first
     }
 
     func select(_ frame: ReceivedFrame) {
-        // 點最新的那張等於回到「跟著最新的」
-        selectedID = frame.id == history.first?.id ? nil : frame.id
+        // 收圖模式點最新一張會恢復跟隨；純語音模式仍可手動查看這張圖。
+        selectedID = !pureVoiceSelected && frame.id == history.first?.id ? nil : frame.id
     }
 
     func isDisplayed(_ frame: ReceivedFrame) -> Bool { displayedFrame?.id == frame.id }
@@ -1010,6 +1023,7 @@ final class AppModel: ObservableObject {
         applyQueuedUpdates()   // 先前收到的先套完：下面開始新的一次之後，舊的那一次晚到的更新會被丟掉
         clearSyncState()
         clearVoiceState()
+        if pureVoiceSelected { selectedID = nil }
         let started = engine.beginRecording(epoch: epoch)
         activeInputID = nil   // 輸入裝置關掉了：解完之後重新打開
         recordingSession = (started.generation, started.session)
@@ -1638,7 +1652,9 @@ final class AppModel: ObservableObject {
     /// 接收的更新：照順序套用；重新開始接收之前留下來的不算。
     private func applyQueuedUpdates() {
         if let engine {
-            for update in queuedUpdates where update.generation == engine.generation { apply(update) }
+            for update in queuedUpdates where update.generation == engine.generation && update.receptionRevision == engine.receptionRevision {
+                apply(update)
+            }
         }
         queuedUpdates.removeAll()
     }

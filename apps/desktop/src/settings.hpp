@@ -134,6 +134,8 @@ std::string minutes_text(int interval_minutes);
 std::string clock_text(double time);
 /// 「14:32:07」
 std::string time_text(double time);
+/// 接收日期（本地時間），例如「2026-12-12」。
+std::string date_text(double time);
 /// 存檔的檔名裡用的「20261125-143207」
 std::string stamp_text(double time);
 /// 現在的時間

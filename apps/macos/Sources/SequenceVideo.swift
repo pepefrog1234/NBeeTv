@@ -255,8 +255,16 @@ enum SequenceVideo {
     private static let stampOpacity: CGFloat = 0.62
 
     private static func stampLine(_ text: String) -> CTLine {
-        let attributes: [CFString: Any] = [kCTFontAttributeName: stampFont, kCTForegroundColorFromContextAttributeName: true]
-        return CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, text as CFString, attributes as CFDictionary))
+        func line(with font: CTFont) -> CTLine {
+            let attributes: [CFString: Any] = [kCTFontAttributeName: font, kCTForegroundColorFromContextAttributeName: true]
+            return CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, text as CFString, attributes as CFDictionary))
+        }
+        let fullSize = line(with: stampFont)
+        let textWidth = CGFloat(CTLineGetTypographicBounds(fullSize, nil, nil, nil))
+        let available = CGFloat(width) - 2 * (stampMargin + stampPadding.width)
+        guard textWidth > available else { return fullSize }
+        let size = floor(CTFontGetSize(stampFont) * available / textWidth)
+        return line(with: CTFontCreateCopyWithAttributes(stampFont, size, nil, nil))
     }
 
     /// 那一塊字在影片畫面裡佔的位置：原點在畫面的左上角、y 往下，單位是影片的像素。（測試用它知道要看哪裡。）

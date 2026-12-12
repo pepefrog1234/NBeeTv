@@ -307,6 +307,13 @@ std::string time_text(double time) {
     return text;
 }
 
+std::string date_text(double time) {
+    const std::tm parts = local_time(time);
+    char text[32];
+    std::snprintf(text, sizeof text, "%04d-%02d-%02d", parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday);
+    return text;
+}
+
 std::string stamp_text(double time) {
     const std::tm parts = local_time(time);
     char text[32];

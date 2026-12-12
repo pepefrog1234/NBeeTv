@@ -272,7 +272,7 @@ enum SelfTest {
         run("extreme-recordings") { testExtremeRecordings(coffee, rocket) }
         run("cat-pulse") { testCATPulse() }
         run("voice-picture") { testVoice(rocket) }
-        run("voice-only") { testVoiceOnly() }
+        run("voice-only") { testVoiceOnly(rocket) }
         run("split-preferences") { testSplitPreferences() }
         run("stored-level") { testStoredLevel() }
         run("setup-network-ptt") { testSetupNetworkPTT() }
@@ -1989,7 +1989,12 @@ enum SelfTest {
         // 三張各隔一秒收到，訊雜比都不一樣（有一張是負的）
         let levels = [12.3, -4.7, 28.0]
         let rxModes = [9, 10, 12]
-        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        guard let base = calendar.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 23, minute: 59, second: 59)) else {
+            report(name, false, "跨年的測試時刻無效")
+            return
+        }
         var frames = (0..<3).map {
             AppModel.ReceivedFrame(image: images[$0], modeID: rxModes[$0], callsign: "N0CALL", sequence: $0,
                                    time: base.addingTimeInterval(Double($0)), snrDb: levels[$0])
@@ -2009,16 +2014,16 @@ enum SelfTest {
             problems.append("語音 SNR 沒有依圖框涵蓋的同步取樣數計算")
         }
         let labels = AppModel.videoTimeline(for: frames, stampSNR: true).pictures.map { $0.label ?? "（沒有）" }
-        let pictureLabels = ["SNR 12.3 dB · 261201-2", "SNR −4.7 dB · 261201-3", "SNR 28.0 dB · 261122-3"]
+        let pictureLabels = ["2026-12-31 · SNR 12.3 dB · 261201-2", "2027-01-01 · SNR −4.7 dB · 261201-3", "2027-01-01 · SNR 28.0 dB · 261122-3"]
         let expectedLabels = [pictureLabels[0] + " · RADE V2 SNR −3.6 dB", pictureLabels[1], pictureLabels[2] + " · RADE V2 SNR 0.0 dB"]
         if labels != expectedLabels { problems.append("要印的字是 \(labels.joined(separator: "、"))") }
         if AppModel.videoTimeline(for: frames).pictures.contains(where: { $0.label != nil }) { problems.append("沒有要印的時候時間軸裡卻有字") }
 
-        // 含語音數值的整行也要放得進畫面，原有的純影像標示仍只占不到 4%。
+        // 含日期、語音數值的整行也要放得進畫面。
         let cornerWidth = SequenceVideo.width, cornerHeight = 80
         let rects = labels.map { SequenceVideo.stampRect(for: $0) }
         for (index, rect) in rects.enumerated() where rect.minX < 4 || rect.minY < 4 || rect.maxX > CGFloat(cornerWidth - 4) || rect.maxY > CGFloat(cornerHeight)
-            || (frames[index].radeV2SnrDb == nil && rect.width * rect.height > 0.04 * CGFloat(SequenceVideo.width * SequenceVideo.height)) {
+            || (frames[index].radeV2SnrDb == nil && rect.width * rect.height > 0.06 * CGFloat(SequenceVideo.width * SequenceVideo.height)) {
             let label = labels[index]
             problems.append("「\(label)」那一塊的位置是 \(Int(rect.minX)),\(Int(rect.minY)) 起 \(Int(rect.width))×\(Int(rect.height))")
         }
@@ -2058,6 +2063,7 @@ enum SelfTest {
             // 印上別張的訊雜比或別的模型名會是什麼樣子：在能區分兩份字樣的像素上核對實際 MP4
             var confused = 255.0
             var alternatives = labels.enumerated().filter { $0.offset != index }.map(\.element)
+            alternatives.append("2027-02-02" + String(labels[index].dropFirst(10)))
             // 同張圖與相同模型，只有語音數字錯誤；第二張則特別驗證沒有沿用前一張的數值。
             alternatives.append(pictureLabels[index] + " · RADE V2 SNR 8.6 dB")
             for alternative in alternatives {
@@ -2663,19 +2669,36 @@ enum SelfTest {
             for frame in frames { model.add(frame, time: Date()) }
             return frames.filter { $0.decoded && $0.headerOK && $0.callsign == "N0CALL" }.map(\.contactTag)
         }
-        model.selectContactTag(.cq)
+        model.toggleContactTag(.cq)
+        model.toggleContactTag(.cq)
+        guard model.txContactTag == nil else {
+            report(name, false, "再次點選 CQ 應取消標記")
+            return
+        }
+        model.toggleContactTag(.seventyThree)
+        model.toggleContactTag(.seventyThree)
+        guard model.txContactTag == nil else {
+            report(name, false, "再次點選 73 應取消標記")
+            return
+        }
+        model.toggleContactTag(.cq)
         model.startTransmit()
         guard Demo.wait(timeout: 12, until: { model.txFrameNumber >= 2 }) else {
             report(name, false, "發射沒有開始")
             return
         }
-        model.selectContactTag(.qsy(7_128_005))
+        model.toggleContactTag(.qsy(7_128_005))
         guard Demo.wait(timeout: 8, until: { model.txFrameNumber >= 5 }) else {
             report(name, false, "發射沒有繼續")
             return
         }
-        model.selectContactTag(.seventyThree)
+        model.toggleContactTag(.qsy(7_128_005))
         guard Demo.wait(timeout: 8, until: { model.txFrameNumber >= 8 }) else {
+            report(name, false, "取消 QSY 後沒有繼續發射")
+            return
+        }
+        model.toggleContactTag(.seventyThree)
+        guard Demo.wait(timeout: 8, until: { model.txFrameNumber >= 11 }) else {
             report(name, false, "發射沒有繼續到 73")
             return
         }
@@ -2685,7 +2708,7 @@ enum SelfTest {
             return
         }
         let tags = decode()
-        let expected: [ContactTag?] = [.cq, qsy, .seventyThree]
+        let expected: [ContactTag?] = [.cq, qsy, nil, .seventyThree]
         var runs = [ContactTag?]()
         for tag in tags where runs.isEmpty || runs.last! != tag { runs.append(tag) }
         let historyOK = model.history.prefix(tags.count).map(\.contactTag) == Array(tags.reversed())
@@ -3886,9 +3909,19 @@ enum SelfTest {
     ///   * 開關關掉、或選的不是 FM 用的模式：照平常的送
     ///   * split：版面選「短波分頻 V2」、短波的模式 8–14：畫面放慢 1.8 倍，語音與畫面分開——語音解得出來，
     ///     交給 app 接收時每張畫面只進「最近收到」一次
-    private static func testVoiceOnly() {
+    private static func testVoiceOnly(_ picture: Data) {
         guard Voice.available else { return report("純語音 V1/V2", true, "未編入語音") }
         setenv("NBTV_NO_DEVICES", "1", 1)
+        let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent("nbtv-picture-\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: pictureFile) }
+        let tx = CoreTransmitter()
+        tx.setCallsign("N0CALL")
+        guard tx.setMode(12), let first = tx.encode(rgb: picture), let second = tx.encode(rgb: picture) else {
+            return report("純語音 V1/V2", false, "無法產生圖像測試訊號")
+        }
+        let pictureSignal = Demo.silence(seconds: 0.4) + first.samples + second.samples + tx.finish() + Demo.silence(seconds: 0.5)
+        do { try writeTestWAV(pictureSignal, to: pictureFile, rate: NBTV.sampleRate, channels: 1, bits: 16) }
+        catch { return report("純語音 V1/V2", false, error.localizedDescription) }
         for layout in [VoiceLayout.voiceOnlyV1, .voiceOnlyV2] {
             let name = layout.title
             let settings = AppSettings(store: nil)
@@ -3934,22 +3967,37 @@ enum SelfTest {
             }
             // A separate station receives the selected version before ever transmitting.
             let receiverSettings = AppSettings(store: nil)
-            receiverSettings.voiceEnabled = true
-            receiverSettings.voiceLayout = layout
             let receiver = AppModel(settings: receiverSettings, live: true)
             defer { receiver.shutdown() }
+            receiver.decodeRecordings([pictureFile])
+            guard Demo.wait(timeout: 15, until: { !receiver.decodingRecording }), receiver.history.count == 2 else {
+                report(name, false, "一般接收應先解出兩張測試圖"); continue
+            }
+            let previous = receiver.history.map(\.id)
+            receiver.select(receiver.history[1])
+            receiverSettings.voiceEnabled = true
+            receiverSettings.voiceLayout = layout
+            let hidPrevious = receiver.displayedFrame == nil
+            receiver.select(receiver.history[0])
+            let canBrowse = receiver.displayedFrame?.id == previous[0]
             let speaker = SampleCollector()
             receiver.debugStartReceiving { speaker.append($0) }
+            receiver.debugReceive(pictureSignal)
             for start in stride(from: 0, to: signal.count, by: block) {
                 receiver.debugReceive(Array(signal[start..<min(start + block, signal.count)]))
             }
             let liveAudible = Demo.wait(timeout: 4, until: { speaker.take().contains { abs($0) > 0.005 } })
-            receiver.decodeRecordings([file])
+            receiver.decodeRecordings([file, pictureFile])
             let finished = Demo.wait(timeout: 15, until: { !receiver.decodingRecording })
             let seconds = receiver.recordingDecode?.voiceSeconds ?? 0
-            let ok = liveAudible && finished && seconds > 1 && receiver.history.isEmpty && model.txFramesSent == 0 &&
+            let pictures = receiver.recordingDecode?.pictures ?? -1
+            let untouched = receiver.history.map(\.id) == previous && receiver.displayedFrame == nil
+            receiverSettings.voiceEnabled = false
+            receiver.decodeRecordings([pictureFile])
+            let resumed = Demo.wait(timeout: 15, until: { !receiver.decodingRecording }) && receiver.recordingDecode?.pictures == 2
+            let ok = hidPrevious && canBrowse && untouched && resumed && liveAudible && finished && seconds > 1 && pictures == 0 && model.txFramesSent == 0 &&
                 ptt.take() == [true, false] && rx.status.oversEnded == 1 && pcm.contains { abs($0) > 0.005 }
-            report(name, ok, String(format: "接收錄音 %.2f 秒語音、%d 張圖片、%d 個結束標記", seconds, receiver.history.count, rx.status.oversEnded))
+            report(name, ok, String(format: "純語音錄音 %.2f 秒、%d 張圖片、%d 個結束標記；歷史保留、切回圖像解碼：%@", seconds, pictures, rx.status.oversEnded, untouched && resumed ? "通過" : "失敗"))
         }
     }
 

@@ -112,8 +112,14 @@ struct SidePanel: View {
         HStack(spacing: 6) {
             Text(L("通聯標記")).font(Theme.ui(12)).foregroundColor(Theme.secondary)
             Spacer(minLength: 0)
-            tagButton("CQ", selected: model.txContactTag == .cq) { model.selectContactTag(.cq) }
-            tagButton("QSY…", selected: model.txContactTag?.isQSY == true) { editingQSY = true }
+            tagButton("CQ", selected: model.txContactTag == .cq) { model.toggleContactTag(.cq) }
+            tagButton("QSY…", selected: model.txContactTag?.isQSY == true) {
+                if let tag = model.txContactTag, tag.isQSY {
+                    model.toggleContactTag(tag)
+                } else {
+                    editingQSY = true
+                }
+            }
                 .popover(isPresented: $editingQSY) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(L("QSY 頻率（kHz）")).font(Theme.ui(12))
@@ -123,10 +129,10 @@ struct SidePanel: View {
                         }
                     }.padding(12)
                 }
-            tagButton("73", selected: model.txContactTag == .seventyThree) { model.selectContactTag(.seventyThree) }
+            tagButton("73", selected: model.txContactTag == .seventyThree) { model.toggleContactTag(.seventyThree) }
         }
         .disabled(model.txPhase == .stopping)
-        .help(model.txContactTag?.text ?? L("選定後，每張畫面都會重送標記，直到停止發射。"))
+        .help([model.txContactTag?.text, L("每張畫面都會重送選定的標記。再按一次即可取消。")].compactMap { $0 }.joined(separator: "\n"))
     }
 
     private func tagButton(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -142,7 +148,7 @@ struct SidePanel: View {
 
     private func applyQSY() {
         guard let tag = ContactTag.qsy(kHz: qsyKHz) else { return }
-        model.selectContactTag(tag)
+        model.toggleContactTag(tag)
         editingQSY = false
     }
 

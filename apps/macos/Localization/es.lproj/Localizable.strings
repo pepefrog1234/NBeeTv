@@ -406,7 +406,7 @@
 "儲存所選影片" = "Guardar selección como vídeo";
 "選取要匯出的畫面" = "Selecciona las imágenes que quieras exportar";
 "按接收順序匯出所選畫面" = "Exportar las imágenes seleccionadas en orden de recepción";
-"在影片左上角標示影像 SNR、模型與語音 SNR" = "Mostrar la SNR de imagen, el modelo y la SNR de voz en la esquina superior izquierda";
+"在影片左上角標示日期、影像 SNR、模型與語音 SNR" = "Mostrar la fecha, la SNR de imagen, el modelo y la SNR de voz en la esquina superior izquierda";
 "畫面與縮圖的左上角，標出每張的訊雜比與接收模型名稱" = "Mostrar la SNR y el modelo de recepción en la esquina superior izquierda de cada imagen y su miniatura";
 "檢查更新…" = "Buscar actualizaciones…";
 "軟體更新" = "Actualización de software";
@@ -478,7 +478,7 @@
 "通聯標記" = "Etiqueta de contacto";
 "QSY 頻率（kHz）" = "Frecuencia QSY (kHz)";
 "套用" = "Aplicar";
-"選定後，每張畫面都會重送標記，直到停止發射。" = "La etiqueta elegida se repite en cada imagen hasta que termine la transmisión.";
+"每張畫面都會重送選定的標記。再按一次即可取消。" = "Cada imagen repite la etiqueta seleccionada. Haz clic en ella de nuevo para quitarla.";
 "接收範圍：自動偵測全部模式" = "Recepción: detección automática de todos los modos";
 "發射時將所選語音來源與畫面一起送。接收會自動辨識語音。" = "Envía la fuente de voz seleccionada con la imagen. La voz se detecta automáticamente al recibir.";
 "語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。" = "Voz de 360 a 1220 Hz, imagen de 1335 a 2611 Hz, %@ por imagen.";

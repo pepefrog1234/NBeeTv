@@ -81,8 +81,8 @@ struct PictureSection: View {
                 .overlay(alignment: .topLeading) {
                     if model.settings.showFrameSNR { SNRBadge(frame: frame) }
                 }
-        } else if model.pureVoiceSelected && model.voiceRxSynced {
-            placeholder(model.settings.voiceLayout.title, L("收到語音"))
+        } else if model.pureVoiceSelected {
+            placeholder(model.settings.voiceLayout.title, model.voiceRxSynced ? L("收到語音") : L("等待訊號"))
         } else {
             placeholder(L("等待訊號"), L("偵測到同步訊號後會自動解碼並顯示畫面"))
         }
@@ -114,6 +114,14 @@ struct PictureSection: View {
                     received(frame, sequence: count, level: .full)
                     received(frame, sequence: count, level: .compact)
                     received(frame, sequence: count, level: .iconsOnly)
+                }
+            } else if model.pureVoiceSelected {
+                if let snr = model.voiceRxSnrDb {
+                    Text(L("訊雜比") + "  " + AppModel.dbText(snr)).foregroundColor(Theme.secondary)
+                }
+                Spacer(minLength: 0)
+                if model.choosingFrames {
+                    saveVideoButton(count: model.videoExportCount, level: .full)
                 }
             } else {
                 Text(L("尚未收到畫面")).foregroundColor(Theme.secondary).frame(height: 28)

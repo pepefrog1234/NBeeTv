@@ -406,7 +406,7 @@
 "儲存所選影片" = "Save selected as video";
 "選取要匯出的畫面" = "Select pictures to export";
 "按接收順序匯出所選畫面" = "Export selected pictures in received order";
-"在影片左上角標示影像 SNR、模型與語音 SNR" = "Show picture SNR, model and voice SNR in the top-left corner";
+"在影片左上角標示日期、影像 SNR、模型與語音 SNR" = "Show date, picture SNR, model and voice SNR in the top-left corner";
 "畫面與縮圖的左上角，標出每張的訊雜比與接收模型名稱" = "Show each picture’s SNR and receive model name in the top-left corner of the picture and its thumbnail";
 "檢查更新…" = "Check for Updates…";
 "軟體更新" = "Software Update";
@@ -478,7 +478,7 @@
 "通聯標記" = "Contact tag";
 "QSY 頻率（kHz）" = "QSY frequency (kHz)";
 "套用" = "Apply";
-"選定後，每張畫面都會重送標記，直到停止發射。" = "The selected tag repeats with each picture until transmission ends.";
+"每張畫面都會重送選定的標記。再按一次即可取消。" = "Each picture repeats the selected tag. Click it again to clear it.";
 "接收範圍：自動偵測全部模式" = "Receive range: all modes detected automatically";
 "發射時將所選語音來源與畫面一起送。接收會自動辨識語音。" = "Send the selected voice source with the picture. Voice is detected automatically on receive.";
 "語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。" = "Voice 360–1220 Hz, picture 1335–2611 Hz, %@ per picture.";

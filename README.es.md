@@ -42,9 +42,9 @@ Al abrir la app por primera vez tras una instalación nueva, el **Asistente de r
 3. **Configura el PTT.** Si usas el VOX del equipo, elige «Sin control (VOX)». También puedes usar las líneas RTS/DTR del puerto serie, enviar órdenes CAT con Hamlib o conectarte a un `rigctld` que ya esté en marcha. Con CAT, pulsa «Probar PTT por CAT»: el equipo transmite un momento y vuelve a recepción, lo que confirma que la conexión funciona.
 4. **Transmite una imagen.** A la derecha, elige una cámara, un vídeo o una secuencia de imágenes, comprueba la vista previa y pulsa «Transmitir». Con una secuencia, la app prepara la imagen siguiente por adelantado para que la señal no se corte al cambiar de imagen. «Lienzo» añade texto a la imagen (el texto largo se ajusta solo) y «TX programada» fija la hora de emisión.
 
-Antes o durante la transmisión se puede elegir una etiqueta de contacto. Los códigos son **1 = CQ, 2 = QSY y 3 = 73**. El 0 indica que no hay etiqueta. Para QSY, introduce la frecuencia de destino en kHz (p. ej., `7128.005`). Desde la siguiente imagen que se codifique, la etiqueta se repite en cada imagen y grupo HQ hasta que cambies de etiqueta o termines la transmisión. El receptor la muestra junto al indicativo.
+Antes o durante la transmisión se puede elegir una etiqueta de contacto. Los códigos son **1 = CQ, 2 = QSY y 3 = 73**. El 0 indica que no hay etiqueta. Para QSY, introduce la frecuencia de destino en kHz (p. ej., `7128.005`). Desde la siguiente imagen que se codifique, la etiqueta se repite en cada imagen y grupo HQ hasta que vuelvas a pulsar la etiqueta activa para quitarla, elijas otra o termines la transmisión. El receptor la muestra junto al indicativo.
 
-Puedes guardar una imagen recibida como PNG, o pulsar «Seleccionar» en «Recibidas», marcar varias y guardarlas como MP4 en el orden de recepción. Para la vista principal y para el vídeo puedes elegir por separado si se muestran en la esquina superior izquierda la relación señal/ruido y el nombre del modelo de recepción de cada imagen.
+Puedes guardar una imagen recibida como PNG, o pulsar «Seleccionar» en «Recibidas», marcar varias y guardarlas como MP4 en el orden de recepción. Para la vista principal y para el vídeo puedes elegir por separado si se muestran en la esquina superior izquierda la relación señal/ruido y el nombre del modelo de recepción de cada imagen. Si activas la etiqueta del vídeo, también se muestra la fecha local de recepción de cada imagen (AAAA-MM-DD).
 
 ## Modos de transmisión y recepción
 
@@ -80,7 +80,7 @@ Para transmitir imagen y voz a la vez, marca «Activar voz» y elige la disposic
 
 ## Llamadas de solo voz
 
-Para hablar solo por el micrófono, marca «Activar voz» en ambas estaciones y selecciona la misma disposición en las dos, «Solo voz V1» o «Solo voz V2». Para decodificar una grabación de solo voz, activa la voz y selecciona la versión usada al grabarla. Pulsa «Transmitir» para hablar y «Detener transmisión» cuando termines.
+Para hablar solo por el micrófono, marca «Activar voz» en ambas estaciones y selecciona la misma disposición en las dos, «Solo voz V1» o «Solo voz V2». En ambas disposiciones se decodifica solo la voz, tanto en directo como al abrir grabaciones. Para las grabaciones, elige la versión usada al grabarlas. Sal del modo de solo voz para volver a recibir imágenes. Pulsa «Transmitir» para hablar y «Detener transmisión» cuando termines.
 
 ## Decodificar grabaciones
 

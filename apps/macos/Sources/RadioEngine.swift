@@ -8,6 +8,7 @@ import Foundation
 struct RxUpdate {
     /// 第幾次開始接收的結果。重新開始接收（換裝置、發射結束）之後，先前那一次晚到的更新要丟掉。
     var generation = 0
+    var receptionRevision = 0
     var synced = false
     var modeID = -1
     var snrValid = false
@@ -111,14 +112,22 @@ final class RadioEngine {
     private let picturePaths = [PicturePath(layout: nil), PicturePath(layout: .standard), PicturePath(layout: .narrow)]
     private var receiveVoiceLayout = VoiceLayout.narrow
     private lazy var voiceReceiver = VoiceReceiver(layout: receiveVoiceLayout)
+    private(set) var receptionRevision = 0  // main queue
+    private var activeRevision = 0          // coreQueue
+    private var pictureOrigin = 0           // RF input samples when the picture receivers were reset
 
     func setVoiceReception(_ layout: VoiceLayout) {
+        receptionRevision += 1
+        let revision = receptionRevision
         coreQueue.async {
+            self.activeRevision = revision
             guard layout != self.receiveVoiceLayout else { return }
             self.receiveVoiceLayout = layout
             self.voiceReceiver = VoiceReceiver(layout: layout)
             self.speechArchive?.endOfSpeech()
             self.radeV2SNR = RadeV2SNRHistory()
+            self.pending = RxUpdate()
+            if !layout.voiceOnly { self.resetPictures() }
         }
     }
     private struct SeenHeader {
@@ -168,15 +177,20 @@ final class RadioEngine {
         return receiver
     }
 
-    private func resetReception(keepAllSpeech: Bool = false) {
-        inputSamples = 0
-        inputEpoch = Date()
-        inputSession = UUID()
+    private func resetPictures() {
+        pictureOrigin = inputSamples
         for path in picturePaths {
             path.receiver.reset()
             path.lastHeader = nil
         }
         recentHeaders.removeAll(keepingCapacity: true)
+    }
+
+    private func resetReception(keepAllSpeech: Bool = false) {
+        inputSamples = 0
+        inputEpoch = Date()
+        inputSession = UUID()
+        resetPictures()
         voiceReceiver?.reset()
         speechArchive = voiceReceiver == nil ? nil : ReceivedSpeechArchive(keepAll: keepAllSpeech)
         radeV2SNR = RadeV2SNRHistory()
@@ -271,8 +285,10 @@ final class RadioEngine {
     func finishRecording(generation: Int) {
         coreQueue.sync {
             guard receiving, recordingMode, activeGeneration == generation else { return }
-            for path in picturePaths { path.receiver.finish() }
-            receivePictures(heardVoice: voiceReceiver?.status.synced == true)
+            if !receiveVoiceLayout.voiceOnly {
+                for path in picturePaths { path.receiver.finish() }
+                receivePictures(heardVoice: voiceReceiver?.status.synced == true)
+            }
             deliver(force: true)
             receiving = false
             recordingMode = false
@@ -324,10 +340,14 @@ final class RadioEngine {
     private func receivePictures(heardVoice: Bool) {
         for path in picturePaths {
             while var frame = path.receiver.pollFrame() {
+                // A return from voice-only starts a fresh picture receiver on the same RF/recording clock.
+                let scale = path.scale * Double(NBTV.sampleRate) / Double(NBTV_DUPLEX_PICTURE_RATE)
+                let origin = Int64((Double(pictureOrigin) / scale).rounded())
+                frame.startSample += origin
+                frame.pictureStartSample += origin
                 frame.airtimeFactor = path.scale
                 frame.offsetHz /= path.scale
                 if frame.headerOK {
-                    let scale = path.scale * Double(NBTV.sampleRate) / Double(NBTV_DUPLEX_PICTURE_RATE)
                     let start = Int((Double(frame.startSample) * scale).rounded())
                     // Retransmissions and progressive groups are distinct pictures on air.
                     // Collapse only the same header at the same onset on another clock.
@@ -401,10 +421,15 @@ final class RadioEngine {
         inputSamples += samples.count
         speechArchive?.advance(to: inputSamples)
         rxTap?.write(samples)
-        for path in picturePaths { path.receiver.push(samples) }
         spectrum.push(samples)
         let heardVoice = processVoice(samples)
-        receivePictures(heardVoice: heardVoice)
+        if receiveVoiceLayout.voiceOnly {
+            let energy = samples.reduce(0.0) { $1.isFinite ? $0 + Double($1) * Double($1) : $0 }
+            pending.inputLevelDb = 10 * log10(max(1e-12, energy / Double(max(1, samples.count))))
+        } else {
+            for path in picturePaths { path.receiver.push(samples) }
+            receivePictures(heardVoice: heardVoice)
+        }
         radeV2SNR.trim(at: inputSamples)
         if pending.synced != tapSynced {
             tapSynced = pending.synced
@@ -422,6 +447,7 @@ final class RadioEngine {
         lastDelivery = now
         var update = pending
         update.generation = activeGeneration
+        update.receptionRevision = activeRevision
         update.recording = recordingMode
         pending = RxUpdate()
         DispatchQueue.main.async { self.onRxUpdate?(update) }

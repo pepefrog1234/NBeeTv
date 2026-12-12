@@ -375,11 +375,17 @@ StampLayout layout_stamp(const std::string& text) {
         if (!found) code = U'-';
     }
     if (codes.empty()) return result;
-    result.line = layout(fonts, codes, VideoStamp::kFontSize);
+    float size = VideoStamp::kFontSize;
+    result.line = layout(fonts, codes, size);
+    constexpr int available = sequence_video::kWidth - 2 * (VideoStamp::kMargin + VideoStamp::kPaddingX);
+    if (result.line.advance > available) {
+        size = std::floor(size * available / result.line.advance);
+        result.line = layout(fonts, codes, size);
+    }
     // 方塊的高度照字型的上緣與下緣（不是這幾個字實際有墨的範圍）：不管印的是哪幾個數字，方塊都一樣高
     int ascent = 0, descent = 0, gap = 0;
     stbtt_GetFontVMetrics(&first->info, &ascent, &descent, &gap);
-    const float scale = stbtt_ScaleForMappingEmToPixels(&first->info, VideoStamp::kFontSize);
+    const float scale = stbtt_ScaleForMappingEmToPixels(&first->info, size);
     const float up = static_cast<float>(ascent) * scale, down = static_cast<float>(-descent) * scale;
     result.rect.x = VideoStamp::kMargin;
     result.rect.y = VideoStamp::kMargin;

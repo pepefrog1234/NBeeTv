@@ -34,6 +34,7 @@ class SpeechTrack;
 struct RxUpdate {
     /// 第幾次開始接收的結果。重新開始接收（換裝置、發射結束）之後，先前那一次晚到的更新要丟掉。
     int generation = 0;
+    int reception_revision = 0;
     /// 這一份有沒有接收機的狀態（下面六項）與解出來的幀；只帶頻譜列的更新沒有。
     bool has_status = false;
     bool synced = false;
@@ -223,7 +224,7 @@ public:
     static std::vector<ReceivedFrame> sequence(std::uint64_t id, const std::deque<ReceivedFrame>& history);
     std::vector<ReceivedFrame> displayed_sequence() const;
     std::vector<ReceivedFrame> video_frames() const;
-    static std::string frame_stamp(const ReceivedFrame& frame, bool include_voice = false);
+    static std::string frame_stamp(const ReceivedFrame& frame, bool for_video = false);
     static std::string video_file_name(const std::vector<ReceivedFrame>& frames);
     /// 影片裡的一張畫面：從影片的第幾秒開始顯示，顯示到下一張開始為止。label 不是空的話，印在這一張的左上角（例如「SNR 12.3 dB · 261129-1」）。
     struct VideoPicture {
@@ -239,7 +240,7 @@ public:
     };
     /// 影片的時間軸：每一張從它收到的時刻開始顯示，到下一張收到為止，所以影片的快慢和當時收到的一樣；
     /// 最後一張停留它那個模式一張的長度（至少一秒）。
-    /// stamp_snr：每一張的左上角印上收到它當下的訊雜比與模型名稱。手選片段略去超過該張傳送時長的空檔。
+    /// stamp_snr：每張左上角印上接收日期、訊雜比、模型及可用的語音 SNR。手選片段略去超過該張傳送時長的空檔。
     static VideoTimeline video_timeline(const std::vector<ReceivedFrame>& frames, bool stamp_snr = false, bool selected_only = false);
     /// 把一段畫面存成影片檔（.mp4，靠 ffmpeg）。completion 在主執行緒上呼叫（測試用）。
     /// 要不要在每一張的左上角印上訊雜比，照設定（settings.stamp_video_snr，按「儲存影片」時的那個選項）。
@@ -541,6 +542,7 @@ private:
     int tx_next_number_ = 1;
     bool tx_preparing_ = false;
     VoiceLayout receive_voice_layout_ = VoiceLayout::standard;
+    int reception_revision_ = 0;
     std::int64_t tx_voice_played_ = 0;
     double tx_voice_progress_at_ = 0;
     double tx_dry_since_ = -1;      // 手上的畫面都送完了、後面沒有東西接上：從什麼時候開始的（沒有這回事時是負的）

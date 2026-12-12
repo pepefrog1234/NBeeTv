@@ -1689,7 +1689,14 @@ void test_video_stamp(Check& c, const std::string& work) {
     const std::vector<Picture> pictures = {picture_or_gray("coffee"), picture_or_gray("rocket"), picture_or_gray("cat")};
     // 三張各隔一秒收到，訊雜比都不一樣（有一張是負的）
     const double levels[3] = {12.3, -4.7, 28.0};
-    const double base = snapshot::time_today(10, 0, 0);
+    std::tm local{};
+    local.tm_year = 2026 - 1900;
+    local.tm_mon = 11;
+    local.tm_mday = 31;
+    local.tm_hour = 23;
+    local.tm_min = local.tm_sec = 59;
+    local.tm_isdst = -1;
+    const double base = static_cast<double>(std::mktime(&local));
     std::vector<App::ReceivedFrame> frames;
     for (int i = 0; i < 3; ++i) {
         App::ReceivedFrame frame;
@@ -1707,13 +1714,13 @@ void test_video_stamp(Check& c, const std::string& work) {
     }
     std::vector<std::string> labels;
     for (const App::VideoPicture& picture : App::video_timeline(frames, true).pictures) labels.push_back(picture.label);
-    c.expect(labels == std::vector<std::string>({"SNR 12.3 dB · 261201-3 · RADE V2 SNR −3.7 dB", "SNR −4.7 dB · 261201-2", "SNR 28.0 dB · 261122-3 · RADE V2 SNR 0.0 dB"}), "要印的字是 " + (labels.size() == 3 ? labels[0] + "、" + labels[1] + "、" + labels[2] : std::string("（張數不對）")));
+    c.expect(labels == std::vector<std::string>({"2026-12-31 · SNR 12.3 dB · 261201-3 · RADE V2 SNR −3.7 dB", "2027-01-01 · SNR −4.7 dB · 261201-2", "2027-01-01 · SNR 28.0 dB · 261122-3 · RADE V2 SNR 0.0 dB"}), "要印的字是 " + (labels.size() == 3 ? labels[0] + "、" + labels[1] + "、" + labels[2] : std::string("（張數不對）")));
     c.expect(App::frame_stamp(frames[0]) == "SNR 12.3 dB · 261201-3", "收圖畫面上的標籤應保留原樣");
     auto nonconsecutive = frames;
     nonconsecutive[2].time += 86400.0;
     const auto selected_timeline = App::video_timeline(nonconsecutive, true, true);
     c.expect(selected_timeline.pictures.size() == 3 && selected_timeline.pictures[1].start == 1.0 &&
-                 selected_timeline.pictures[2].start == 11.0 && selected_timeline.pictures[2].label == labels[2],
+                 selected_timeline.pictures[2].start == 11.0 && selected_timeline.pictures[2].label == "2027-01-02 · SNR 28.0 dB · 261122-3 · RADE V2 SNR 0.0 dB",
              "手選跨日片段照模式 9 的十秒片長銜接");
     bool any_label = false;
     for (const App::VideoPicture& picture : App::video_timeline(frames).pictures) any_label = any_label || !picture.label.empty();
@@ -1736,7 +1743,7 @@ void test_video_stamp(Check& c, const std::string& work) {
     for (const std::string& label : labels) {
         const VideoStamp::Rect rect = VideoStamp::rect_for(label);
         rects.push_back(rect);
-        const double max_area = label.find("RADE") == std::string::npos ? 0.04 : 0.08;
+        const double max_area = label.find("RADE") == std::string::npos ? 0.06 : 0.08;
         c.expect(rect.x >= 4 && rect.y >= 4 && rect.x + rect.width <= corner_w && rect.y + rect.height <= corner_h && rect.width * rect.height <= max_area * sequence_video::kWidth * sequence_video::kHeight,
                  "「" + label + "」那一塊的位置是 " + std::to_string(rect.x) + "," + std::to_string(rect.y) + " 起 " + std::to_string(rect.width) + "×" + std::to_string(rect.height));
     }
@@ -1814,12 +1821,12 @@ void test_video_stamp(Check& c, const std::string& work) {
         const VideoStamp::Rect rect = rects[static_cast<std::size_t>(index)];
         const double match = region_difference(stamped_corner, own, corner_w, rect.x, rect.y, rect.width, rect.height);
         const double unstamped = region_difference(stamped_corner, bare, corner_w, rect.x, rect.y, rect.width, rect.height);
-        // 固定原圖與 SNR，只換模型名；在能區分兩份字樣的像素上核對實際 MP4。
+        // 固定原圖與 SNR，只換模型名或日期；在能區分兩份字樣的像素上核對實際 MP4。
         double confused = 255;
         for (int other = 0; other < 3; ++other) {
-            if (other == index) continue;
             auto wrong_frame = frames[static_cast<std::size_t>(index)];
-            wrong_frame.mode_id = frames[static_cast<std::size_t>(other)].mode_id;
+            if (other == index) wrong_frame.time += 2 * 86400;
+            else wrong_frame.mode_id = frames[static_cast<std::size_t>(other)].mode_id;
             const auto wrong = expected(App::frame_stamp(wrong_frame, true));
             int delta = 0, count = 0;
             for (std::size_t j = 0; j < own.size(); ++j) {
@@ -3143,7 +3150,7 @@ void test_large_image_sequence(Check& c, const std::string& work) {
                  "有 192×144 畫面的影片也應該是 960×720、長 " + number(expected_seconds) + " 秒，得到 " +
                      (still ? std::to_string(still->shown_width()) + "×" + std::to_string(still->shown_height()) : std::string("—")) + "、" + number(file.duration()) + " 秒");
     }
-    const int corner_w = sequence_video::kWidth / 2, corner_h = 100;
+    const int corner_w = sequence_video::kWidth, corner_h = 100;
     const std::string corner_filter = "crop=" + std::to_string(corner_w) + ":" + std::to_string(corner_h) + ":0:0";
     const std::string small_filter = "scale=" + std::to_string(large.width) + ":" + std::to_string(large.height) + ":flags=neighbor";
     std::string summary;
@@ -4419,6 +4426,10 @@ void test_contact_tags(Check& c) {
     OffscreenUI screen(app, 1280, 840, 1.0f);
     screen.frames();
     c.expect(screen.click("##tagcq") && app.tx_contact_tag.id == NBTV_TAG_CQ, "發射前可預選 CQ");
+    c.expect(screen.click("##tagcq") && app.tx_contact_tag.id == NBTV_TAG_NONE, "再次點選 CQ 應取消標記");
+    c.expect(screen.click("##tag73") && app.tx_contact_tag.id == NBTV_TAG_73, "發射前可預選 73");
+    c.expect(screen.click("##tag73") && app.tx_contact_tag.id == NBTV_TAG_NONE, "再次點選 73 應取消標記");
+    c.expect(screen.click("##tagcq") && app.tx_contact_tag.id == NBTV_TAG_CQ, "取消後可以重新選擇 CQ");
     app.start_transmit();
     c.expect(rig.wait(20, [&] { return app.tx_frames_sent >= 2; }), "CQ 應持續發射");
     screen.frames();
@@ -4431,6 +4442,12 @@ void test_contact_tags(Check& c) {
     const int qsy_from = app.tx_frames_sent;
     c.expect(rig.wait(20, [&] { return app.tx_frames_sent >= qsy_from + 4; }), "QSY 應持續發射");
     screen.frames();
+    c.expect(screen.click("##tagqsy") && app.tx_contact_tag.id == NBTV_TAG_NONE && app.tx_contact_tag.frequency_hz == 0,
+             "再次點選 QSY 應取消標記與目的頻率");
+    screen.frames();
+    c.expect(!screen.ui().rect_of("##qsyfrequency"), "取消 QSY 不應開啟頻率欄");
+    const int plain_from = app.tx_frames_sent;
+    c.expect(rig.wait(20, [&] { return app.tx_frames_sent >= plain_from + 4; }), "取消後應繼續發射無標記畫面");
     c.expect(screen.click("##tag73") && app.tx_contact_tag.id == NBTV_TAG_73, "發射中可以改送 73");
     const int bye_from = app.tx_frames_sent;
     c.expect(rig.wait(20, [&] { return app.tx_frames_sent >= bye_from + 4; }), "73 應持續發射");
@@ -4446,8 +4463,9 @@ void test_contact_tags(Check& c) {
         if (changes.empty() || changes.back() != tag.id) changes.push_back(tag.id);
         ++seen[static_cast<std::size_t>(tag.id)];
     }
-    c.expect(changes == std::vector<int>({NBTV_TAG_CQ, NBTV_TAG_QSY, NBTV_TAG_73}) && seen[1] >= 2 && seen[2] >= 2 && seen[3] >= 2,
-             "從發射波形解回的標記應依序為 CQ、QSY、73，各自連續至少兩張");
+    c.expect(changes == std::vector<int>({NBTV_TAG_CQ, NBTV_TAG_QSY, NBTV_TAG_NONE, NBTV_TAG_73}) &&
+             std::all_of(seen.begin(), seen.end(), [](int count) { return count >= 2; }),
+             "從發射波形解回的標記應依序為 CQ、QSY、無標記、73，各自連續至少兩張");
     app.start_transmit();
     rig.wait(20, [&] { return app.tx_frames_sent >= 1; });
     app.stop_transmit();
@@ -4913,6 +4931,22 @@ bool write_test_wav(const std::vector<float>& audio, const std::string& path, in
 ///   * 解的時候不能發射；按停止之後排著的不再解；只有錄音檔的資料夾拖進視窗是解碼
 void test_voice_only(Check& c, const std::string& work) {
     if (!voice::available()) return c.skip("這份程式沒有編入語音", "voice-only");
+    const auto* mode = modes::find(12);
+    CoreTransmitter tx;
+    tx.set_callsign("N0CALL");
+    if (!mode || !tx.set_mode(12)) return c.expect(false, "無法產生圖像測試訊號");
+    std::vector<float> picture_signal = demo::silence(0.4);
+    const auto picture = picture_or_gray("rocket", mode->picture);
+    for (int i = 0; i < 2; ++i) {
+        auto frame = tx.encode(picture);
+        if (!frame) return c.expect(false, "無法編碼測試圖");
+        picture_signal.insert(picture_signal.end(), frame->samples.begin(), frame->samples.end());
+    }
+    const auto tail = tx.finish();
+    picture_signal.insert(picture_signal.end(), tail.begin(), tail.end());
+    picture_signal.resize(picture_signal.size() + kSampleRate / 2, 0.0f);
+    const std::string picture_path = work + "/voice-only-picture.wav";
+    if (!write_test_wav(picture_signal, picture_path, kSampleRate, 1, 16)) return c.expect(false, "無法寫入測試圖錄音");
     for (const auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2}) {
         Rig rig;
         auto& app = *rig.app;
@@ -4951,24 +4985,41 @@ void test_voice_only(Check& c, const std::string& work) {
         std::atomic<bool> live_audible{false};
         Rig receiving;
         auto& rx = *receiving.app;
+        rx.decode_recordings({picture_path});
+        if (!receiving.wait(15, [&] { return !rx.decoding_recording(); }) || rx.history.size() != 2) {
+            c.expect(false, label + " 一般接收應先解出兩張測試圖"); continue;
+        }
+        const auto previous = rx.history.front().id;
+        rx.select(rx.history.back());
         rx.settings.voice_enabled = true;
         rx.settings.voice_layout = layout;
         rx.update_voice_reception();
+        c.expect(!rx.displayed_frame(), label + " 應清除原先選取的圖片");
+        rx.select(rx.history.front());
+        c.expect(rx.displayed_frame() && rx.displayed_frame()->id == previous, label + " 仍可手動查看歷史");
         rx.debug_use_simulated_speaker([&](const std::vector<float>& pcm) {
             if (std::any_of(pcm.begin(), pcm.end(), [](float v) { return std::abs(v) > 0.005f; })) live_audible.store(true);
         });
         rx.debug_begin_receiving();
+        rx.debug_feed_input(picture_signal);
         for (std::size_t pos = 0; pos < signal.size(); pos += block) {
             rx.debug_feed_input(std::vector<float>(signal.begin() + pos, signal.begin() + std::min(pos + block, signal.size())));
         }
         c.expect(receiving.wait(4, [&] { return live_audible.load(); }), label + " 即時接收應從模擬喇叭播出語音");
         rx.debug_stop_receiving();
-        rx.decode_recordings({path});
+        rx.decode_recordings({path, picture_path});
         const bool done = receiving.wait(15, [&] { return !rx.decoding_recording(); });
         const double seconds = rx.recording_decode ? rx.recording_decode->voice_seconds() : 0;
-        c.expect(done && seconds > 1 && rx.history.empty(), label + " 收錄音：解出 " + number(seconds, 2) + " 秒語音");
-        c.info(label + "：錄音解出 " + number(seconds, 2) + " 秒語音，" + std::to_string(rx.history.size()) +
+        const auto pictures = rx.recording_decode ? rx.recording_decode->pictures() : -1;
+        c.expect(done && seconds > 1 && pictures == 0 && rx.history.size() == 2 && rx.history.front().id == previous && !rx.displayed_frame(),
+                 label + " 接收或匯入有效圖像訊號時仍應只解語音、保留歷史、不自動顯圖");
+        c.info(label + "：錄音解出 " + number(seconds, 2) + " 秒語音，" + std::to_string(pictures) +
                " 張圖片，" + std::to_string(decoder->status().overs_ended) + " 次結束標記");
+        rx.settings.voice_enabled = false;
+        rx.update_voice_reception();
+        rx.decode_recordings({picture_path});
+        c.expect(receiving.wait(15, [&] { return !rx.decoding_recording(); }) && rx.recording_decode && rx.recording_decode->pictures() == 2,
+                 label + " 切回圖像後應重新解出兩張");
     }
 }
 

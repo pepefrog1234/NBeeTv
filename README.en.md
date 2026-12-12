@@ -42,9 +42,9 @@ On the first launch of a new installation, the **Setup wizard** guides you throu
 3. **Set up PTT.** If you use the radio’s VOX, choose **None (VOX)**. You can also use serial RTS/DTR, send CAT commands through Hamlib, or connect to a `rigctld` that is already running. With CAT, click **Test CAT PTT**: the radio transmits briefly and then releases, which confirms the connection works.
 4. **Send a picture.** On the right, choose a camera, a video file or an image sequence, check the preview and click **Start transmitting**. With an image sequence, the next picture is prepared in advance, so the signal doesn’t break when the picture changes. **Canvas** adds text to the picture (long text wraps), and **Scheduled TX** sets when transmissions go out.
 
-Choose a contact tag before or during transmission. The codes are **1 = CQ, 2 = QSY and 3 = 73**. Code 0 means no tag. For QSY, enter the destination frequency in kHz (e.g. `7128.005`). Starting with the next picture encoded, the tag repeats in every picture and HQ group until you select another tag or stop transmitting. The receiver shows the tag beside the callsign.
+Choose a contact tag before or during transmission. The codes are **1 = CQ, 2 = QSY and 3 = 73**. Code 0 means no tag. For QSY, enter the destination frequency in kHz (e.g. `7128.005`). Starting with the next picture encoded, the tag repeats in every picture and HQ group until you press the active tag again to clear it, select another tag or stop transmitting. The receiver shows the tag beside the callsign.
 
-You can save a received picture as a PNG, or click **Select** under **Recent**, tick several pictures and save them as an MP4 in the order they were received. The main view and the video have separate settings for marking each picture’s SNR and receive model name in the top-left corner.
+You can save a received picture as a PNG, or click **Select** under **Recent**, tick several pictures and save them as an MP4 in the order they were received. The main view and the video have separate settings for marking each picture’s SNR and receive model name in the top-left corner. When enabled, the video label also shows the local date each picture was received (YYYY-MM-DD).
 
 ## Transmit and receive modes
 
@@ -80,7 +80,7 @@ To send pictures and voice together, select **Enable voice** and choose a layout
 
 ## Voice-only calls
 
-For a microphone-only call, select **Enable voice** at both stations and choose the same layout on each, either **Voice only V1** or **Voice only V2**. To decode a voice-only recording, enable voice and select the version used to make it. Press **Start transmitting** to speak and **Stop transmitting** when you finish.
+For a microphone-only call, select **Enable voice** at both stations and choose the same layout on each, either **Voice only V1** or **Voice only V2**. Both layouts decode only speech from live signals and recordings. For recordings, select the version used to make them. Switch out of voice-only mode to receive pictures again. Press **Start transmitting** to speak and **Stop transmitting** when you finish.
 
 ## Decode recordings
 

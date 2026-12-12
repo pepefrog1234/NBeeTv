@@ -1008,9 +1008,13 @@ void UI::draw_picture_panel(const Rect& rect) {
     if (frame != nullptr) {
         picture(dl, frame->picture, image, radius, ImDrawFlags_RoundTop);
         if (app_.settings.show_frame_snr) draw_snr_badge(dl, image.x + S(10), image.y + S(10), *frame, 13, false);
-    } else if (app_.pure_voice_selected() && app_.voice_rx_synced) {
-        placeholder(voice::layout_title(app_.settings.voice_layout), L("收到語音"));
-    } else if (modes::all().empty() && !app_.pure_voice_selected()) {
+    } else if (app_.pure_voice_selected()) {
+        placeholder(voice::layout_title(app_.settings.voice_layout), app_.voice_rx_synced ? L("收到語音") : L("等待訊號"));
+        if (app_.voice_rx_snr_db) {
+            text(dl, regular_, 12.5f, rect.x + S(14), text_y, kSecondary, L("訊雜比") + "  " + App::db_text(*app_.voice_rx_snr_db));
+        }
+        if (!app_.selecting_video_frames) return;
+    } else if (modes::all().empty()) {
         placeholder(L("缺少模型"), L("找不到模型的權重檔"));
     } else {
         placeholder(L("等待訊號"), L("偵測到同步訊號後會自動解碼並顯示畫面"));
@@ -1063,7 +1067,7 @@ void UI::draw_picture_panel(const Rect& rect) {
         if (frame->sequence >= 0) info += " · " + LF("第 %d 張", {frame->sequence + 1});
         info += " · " + schedule::time_text(frame->time);
         text(dl, regular_, 12, x, caption_y + (caption - S(12)) / 2 - S(1.5f), kSecondary, fitted(regular_, 12, info, limit - x));
-    } else {
+    } else if (!app_.pure_voice_selected()) {
         text(dl, regular_, 12.5f, rect.x + S(14), caption_y + (caption - S(12.5f)) / 2 - S(1.5f), kSecondary, L("尚未收到畫面"));
     }
 }
@@ -1742,13 +1746,19 @@ void UI::draw_side_panel(const Rect& rect) {
     const float tag_w = S(45), gap = S(5), tag_x = left + width - (3 * tag_w + 2 * gap);
     const bool can_tag = !pure && app_.tx_phase != App::TxPhase::stopping;
     text(dl, regular_, 12.5f, left, by + S(6), kSecondary, fitted(regular_, 12.5f, L("通聯標記"), tag_x - left - gap));
-    if (button("##tagcq", {tag_x, by, tag_w, S(28)}, "CQ", can_tag, nullptr, {}, app_.tx_contact_tag.id == NBTV_TAG_CQ))
-        app_.tx_contact_tag = {NBTV_TAG_CQ, 0};
-    if (button("##tagqsy", {tag_x + tag_w + gap, by, tag_w, S(28)}, "QSY…", can_tag, nullptr, {}, app_.tx_contact_tag.id == NBTV_TAG_QSY))
-        ImGui::OpenPopup("##qsyeditor");
-    tooltip(app_.tx_contact_tag.id == NBTV_TAG_QSY ? contact_tag_text(app_.tx_contact_tag) : L("QSY 頻率（kHz）"));
-    if (button("##tag73", {tag_x + 2 * (tag_w + gap), by, tag_w, S(28)}, "73", can_tag, nullptr, {}, app_.tx_contact_tag.id == NBTV_TAG_73))
-        app_.tx_contact_tag = {NBTV_TAG_73, 0};
+    const auto tag_button = [&](const char* key, const char* label, int column, int tag_id) {
+        const bool selected = app_.tx_contact_tag.id == tag_id;
+        if (button(key, {tag_x + column * (tag_w + gap), by, tag_w, S(28)}, label, can_tag, nullptr, {}, selected)) {
+            if (selected) app_.tx_contact_tag = {};
+            else if (tag_id == NBTV_TAG_QSY) ImGui::OpenPopup("##qsyeditor");
+            else app_.tx_contact_tag = {tag_id, 0};
+        }
+        if (app_.tx_contact_tag.id == tag_id) tooltip(contact_tag_text(app_.tx_contact_tag) + "\n" + L("每張畫面都會重送選定的標記。再按一次即可取消。"));
+        else if (tag_id == NBTV_TAG_QSY) tooltip(L("QSY 頻率（kHz）"));
+    };
+    tag_button("##tagcq", "CQ", 0, NBTV_TAG_CQ);
+    tag_button("##tagqsy", "QSY…", 1, NBTV_TAG_QSY);
+    tag_button("##tag73", "73", 2, NBTV_TAG_73);
     if (ImGui::BeginPopup("##qsyeditor")) {
         close_popup_on_escape();
         ImGui::PushFont(regular_, 13 * scale_);
@@ -1995,7 +2005,7 @@ void UI::draw_save_video_menu() {
         want_save_video_menu_ = false;
     }
     Settings& settings = app_.settings;
-    const std::string option = L("在影片左上角標示影像 SNR、模型與語音 SNR"), go = L("儲存…");
+    const std::string option = L("在影片左上角標示日期、影像 SNR、模型與語音 SNR"), go = L("儲存…");
     const float go_w = text_width(regular_, 12.5f, go) + S(32);
     const float inner = std::max(S(15) + S(8) + text_width(regular_, 12.5f, option), go_w), w = inner + S(28);
     ImGui::SetNextWindowPos(ImVec2(std::max(S(8), save_video_anchor_.right() - w), save_video_anchor_.bottom() + S(6)));

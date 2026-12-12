@@ -119,6 +119,7 @@ private:
 /// RADE V2 的觀測區間與分頻畫面接收機同時起算，單位是 48 kHz 電台輸入取樣。
 class VoiceSnrHistory {
 public:
+    void reset(std::int64_t start) { intervals_.clear(); input_ = start; }
     void append(int samples, VoiceReceiver::Status status);
     std::optional<double> average(std::int64_t first, std::int64_t end) const;
     void trim();
