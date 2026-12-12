@@ -191,4 +191,115 @@ bool compensate(Picture current, std::span<const Picture> history, std::vector<s
     return true;
 }
 
+// 沒有可信的整體平移時才用。相鄰兩張的雜訊部分相關，比較兩到三張歷史才能分辨短暫變動。
+// 歷史都是接收器保存的補償前 RGB，這裡的結果不會再送回歷史。
+bool stabilize(Picture current, std::span<const Picture> history, float snr_db, std::vector<std::uint8_t>& output) {
+    if (current.size() != kImageRgbBytes || !std::isfinite(snr_db)) return false;
+    std::size_t count = 0;
+    while (count < std::min(history.size(), static_cast<std::size_t>(kPrevious)) &&
+           history[count].size() == current.size()) ++count;
+    if (count < 2) return false;
+
+    // 依實際送進解碼器的訊雜比調整容許的色差。8 到 18 dB 之間平滑切換。
+    const float noise = std::clamp((18.0f - snr_db) / 10.0f, 0.0f, 1.0f);
+    const float limit = 8.0f + 4.0f * noise;
+    const auto unit = [](float x) { return std::clamp(x, 0.0f, 1.0f); };
+
+    // 曝光或白平衡改變時，全圖會一起偏向同一顏色。逐色看平均差，避免把它當成局部移動。
+    int bias[3]{};
+    for (std::size_t j = 0; j < count; ++j)
+        for (int p = 0; p < kImageRgbBytes; p += 3)
+            for (int c = 0; c < 3; ++c) bias[c] += current[p + c] - history[j][p + c];
+    const float shift = std::max({std::abs(bias[0]), std::abs(bias[1]), std::abs(bias[2])}) /
+                        static_cast<float>(count * kImagePixels);
+    const float strength = unit((16 - shift) / 10);
+    if (strength == 0) return false;
+
+    // 用滑動欄和計算 3×3 鄰域。邊界只算實際存在的像素。
+    struct Stats {
+        int error[kPrevious]{};  // 各舊幀的絕對色差
+        int change[3]{};         // 各色相對歷史的有號差
+        int drift = 0;           // 舊幀之間的絕對色差
+    };
+    std::array<Stats, W> columns{};
+    const auto update = [&](int y, int sign) {
+        for (int x = 0; x < W; ++x) {
+            Stats& col = columns[x];
+            for (int c = 0; c < 3; ++c) {
+                const int p = 3 * (y * W + x) + c;
+                for (std::size_t j = 0; j < count; ++j) {
+                    const int d = current[p] - history[j][p];
+                    col.error[j] += sign * std::abs(d);
+                    col.change[c] += sign * d;
+                    if (j) col.drift += sign * std::abs(history[j - 1][p] - history[j][p]);
+                }
+            }
+        }
+    };
+    output.resize(current.size());
+    update(0, 1);
+    for (int y = 0; y < H; ++y) {
+        if (y + 1 < H) update(y + 1, 1);
+        if (y >= 2) update(y - 2, -1);
+        const int rows = 1 + (y > 0) + (y + 1 < H);
+        for (int x = 0; x < W; ++x) {
+            const int lo = std::max(0, x - 1), hi = std::min(W, x + 2);
+            const int p = 3 * (y * W + x);
+            const float area = static_cast<float>((hi - lo) * rows);
+            Stats block;
+            for (int xx = lo; xx < hi; ++xx) {
+                for (std::size_t j = 0; j < count; ++j) block.error[j] += columns[xx].error[j];
+                for (int c = 0; c < 3; ++c) block.change[c] += columns[xx].change[c];
+                block.drift += columns[xx].drift;
+            }
+
+            // 點和鄰域都相近才平滑。若其中一張曾被遮住，另外兩張一致時仍能幫忙還原背景。
+            float sum[3]{}, support = 0, worst = 0;
+            for (std::size_t j = 0; j < count; ++j) {
+                int point = 0, peak = 0;
+                for (int c = 0; c < 3; ++c) {
+                    const int d = std::abs(current[p + c] - history[j][p + c]);
+                    point += d;
+                    peak = std::max(peak, d);
+                }
+                const float patch = block.error[j] / (3 * area);
+                // 單點可容許兩倍平均色差，單一色版差異特別大的細點也要保留。
+                const float w = unit(1.6f - std::max({patch, point / 6.0f, peak / 3.0f}) / limit);
+                for (int c = 0; c < 3; ++c) sum[c] += w * (history[j][p + c] - current[p + c]);
+                worst = std::max(worst, patch);
+                support += w;
+            }
+            // 慢移物體在相鄰兩張仍可能很像。鄰域持續往同方向變化、或舊圖彼此不穩時，減少平滑。
+            const float change = (std::abs(block.change[0]) + std::abs(block.change[1]) +
+                                  std::abs(block.change[2])) / (3 * count * area);
+            const float drift = block.drift / (3 * (count - 1) * area);
+            const float agreement = std::max(unit(2 - worst / limit), unit((support - 0.8f) * 1.4f));
+            const float stable = agreement * unit(1.2f - change / limit) * unit(1.6f - drift / limit);
+
+            // 三張舊圖彼此穩定，當幀整小塊一起改變時，稍微補回合併壓低的對比。
+            // 限制每色修正幅度，且中心像素變化方向須和鄰域一致，避免在物體外圍加上光暈。
+            float gain = 0;
+            if (count == kPrevious) {
+                // 色差很大時輪廓已經清楚，繼續加強反而會使剛露出的背景過亮或過暗。
+                const float contrast = unit((change - 14) / 22) * unit((108 - change) / 48);
+                gain = (0.05f + 0.2f * noise) * contrast * unit((change - 1.5f * drift) / 20);
+            }
+            for (int c = 0; c < 3; ++c) {
+                float correction = stable * sum[c] / (1 + support);
+                if (gain > 0) {
+                    int center = 0;
+                    for (std::size_t j = 0; j < count; ++j) center += current[p + c] - history[j][p + c];
+                    const float delta = block.change[c] / (kPrevious * area);
+                    if (center * delta > 0)
+                        correction += gain * unit((std::abs(center) / static_cast<float>(kPrevious) - 8) / 22) *
+                                      std::clamp(delta, -40.0f, 40.0f);
+                }
+                const float v = current[p + c] + strength * correction;
+                output[p + c] = static_cast<std::uint8_t>(std::clamp(v + 0.5f, 0.0f, 255.0f));
+            }
+        }
+    }
+    return true;
+}
+
 }  // namespace nbtv::motion

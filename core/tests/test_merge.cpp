@@ -383,6 +383,69 @@ void test_motion_edges() {
     CHECK(!motion::compensate(now, gap, out, true));
 }
 
+// 穩定靜止區域時，不能跨過缺幀，也不能把移動物體留在背景上。
+void test_stabilize() {
+    using motion::Picture;
+    constexpr int w = kImageWidth, h = kImageHeight;
+    std::vector<std::uint8_t> now(kImageRgbBytes, 100), past = now, out{42};
+    const std::array<Picture, 3> history{past, past, past};
+    const Picture short_frame = Picture(past).first(past.size() - 1);
+    const std::array<Picture, 3> gap{past, Picture{}, past};
+    const std::array<Picture, 3> missing{Picture{}, past, past};
+    const std::array<Picture, 3> malformed{past, short_frame, past};
+    CHECK(!motion::stabilize(now, {}, 5, out));
+    CHECK(!motion::stabilize(now, gap, 5, out));
+    CHECK(!motion::stabilize(now, missing, 5, out));
+    CHECK(!motion::stabilize(now, malformed, 5, out));
+    CHECK(!motion::stabilize(short_frame, history, 5, out));
+    CHECK(!motion::stabilize(now, history, std::numeric_limits<float>::quiet_NaN(), out));
+    CHECK(!motion::stabilize(now, history, std::numeric_limits<float>::infinity(), out));
+    const std::vector<std::uint8_t> brighter(kImageRgbBytes, 140);
+    CHECK(!motion::stabilize(brighter, history, 5, out));
+    CHECK(out == std::vector<std::uint8_t>{42});
+    CHECK(motion::stabilize(now, history, 5, out));
+    CHECK(out == now);
+
+    // 背景交錯增減 5。亮塊從右下移到左上，另有一個孤立的紅點。
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const int p = 3 * (y * w + x);
+            std::fill_n(now.data() + p, 3, (x + y) % 2 ? 105 : 95);
+            if (x < 10 && y < 10) {
+                now[p] = p == 0 ? 255 : 140;
+                now[p + 1] = p == 0 ? 0 : 60;
+                now[p + 2] = 140;
+            }
+            if (x >= w - 10 && y >= h - 10) {
+                std::fill_n(past.data() + p, 3, 255);
+                std::fill_n(now.data() + p, 3, 100);
+            }
+        }
+    }
+    const int point = 3 * ((h / 2) * w + w / 2);
+    now[point] = 160;
+    const auto two = std::span<const Picture>(history).first(2);
+    CHECK(motion::stabilize(now, two, 5, out));
+    CHECK_EQ(out.size(), now.size());
+    if (out.size() != now.size()) return;
+    CHECK_EQ(out[0], 255);
+    CHECK_EQ(out[1], 0);
+    CHECK_EQ(out[2], 140);
+    CHECK_EQ(out.back(), 100);
+    CHECK_EQ(out[point], 160);
+    CHECK(std::abs(out[3 * (w - 1)] - 100) < 5);
+    CHECK(std::abs(out[3 * ((h - 1) * w)] - 100) < 5);
+
+    // 連續三張舊圖才做對比補償，兩端都要限制在 8 位元的範圍內。
+    CHECK(motion::stabilize(now, history, 5, out));
+    CHECK_EQ(out[0], 255);
+    CHECK_EQ(out[1], 0);
+    CHECK_EQ(out[6], 150);
+    CHECK_EQ(out[7], 50);
+    CHECK_EQ(out.back(), 100);  // 高對比的舊物體已消失，不應把背景壓得更暗
+    CHECK_EQ(out[point], 160);
+}
+
 // 模式 14：先從火箭切到貓，停三幀，再讓整張圖每幀往左移兩個像素、往上移一個。邊界延伸最後一列／行。
 void test_motion(const std::shared_ptr<const LearnedCodec>& model, const std::shared_ptr<const LearnedMerge>& merge) {
     const Mode& mode = *find_mode(14);
@@ -476,19 +539,34 @@ void test_local_motion(const std::shared_ptr<const LearnedCodec>& model, const s
     baseline.set_merge(merge);
     baseline.tuning().learned_merge = true;
     baseline.tuning().local_motion = false;
+    baseline.tuning().stabilization = false;
     const auto old = link_util::run_receiver(baseline, received.audio);
-    const auto current = receive(received, model, merge, true);
+    baseline.reset();
+    baseline.tuning().local_motion = true;
+    const auto current = link_util::run_receiver(baseline, received.audio);
+    const auto stable = receive(received, model, merge, true);
     CHECK_EQ(old.size(), pictures.size());
     CHECK_EQ(current.size(), pictures.size());
-    if (old.size() != pictures.size() || current.size() != pictures.size()) return;
+    CHECK_EQ(stable.size(), pictures.size());
+    if (old.size() != pictures.size() || current.size() != pictures.size() || stable.size() != pictures.size()) return;
     double before = 0, after = 0;
+    double jitter = 0, stabilized = 0, exposed = 0;
     for (int i = 0; i < 12; ++i) {
-        CHECK(old[i].decoded && current[i].decoded);
-        if (!old[i].decoded || !current[i].decoded) return;
+        CHECK(old[i].decoded && current[i].decoded && stable[i].decoded);
+        if (!old[i].decoded || !current[i].decoded || !stable[i].decoded) return;
         CHECK_EQ(old[i].start_sample, current[i].start_sample);
+        CHECK_EQ(current[i].start_sample, stable[i].start_sample);
+        if (i < 2) CHECK(current[i].rgb == stable[i].rgb);
         if (i < 4) {
             CHECK(old[i].rgb == current[i].rgb);
             continue;
+        }
+        // 方塊移動期間，上方 16 列仍是靜止的背景。比較相鄰兩幀的色差平方和。
+        for (int p = 0; p < 3 * 16 * kImageWidth; ++p) {
+            const int a = current[i].rgb[p] - current[i - 1].rgb[p];
+            const int b = stable[i].rgb[p] - stable[i - 1].rgb[p];
+            jitter += a * a;
+            stabilized += b * b;
         }
         const int left = start + step * (i - 4);
         for (int y = top; y < top + size; ++y) {
@@ -498,12 +576,17 @@ void test_local_motion(const std::shared_ptr<const LearnedCodec>& model, const s
                     const int a = old[i].rgb[p] - pictures[i][p], b = current[i].rgb[p] - pictures[i][p];
                     before += a * a;
                     after += b * b;
+                    const int d = stable[i].rgb[p] - pictures[i][p];
+                    exposed += d * d;
                 }
             }
         }
     }
     CHECK(after < 0.95 * before);
-    std::printf("  模式 14 局部移動，新露出的背景 PSNR %+.2f dB\n", 10 * std::log10(before / after));
+    CHECK(exposed < after);
+    CHECK(stabilized < jitter);
+    std::printf("  模式 14 局部移動，新露出的背景 PSNR 第二階段 %+.2f dB，第三階段再 %+.2f dB\n",
+                10 * std::log10(before / after), 10 * std::log10(after / exposed));
 }
 
 void test_link(const MergeCase& expected, const std::shared_ptr<const LearnedCodec>& model, const std::shared_ptr<const LearnedMerge>& merge,
@@ -651,6 +734,7 @@ void test_work_limit() {
 int main() {
     test_work_limit();
     test_motion_edges();
+    test_stabilize();
     for (const MergeCase& c : kCases) {
         const std::string merge_path = std::string(NBTV_MODEL_DIR) + "/" + c.name + ".bin";
         const std::vector<std::uint8_t> file = read_file(merge_path);

@@ -1953,14 +1953,17 @@ void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge
         frame.rgb.resize(static_cast<std::size_t>(model.rgb_bytes()));
         const float told = learned_picture(model, used > 0 ? merged : input, options, frame.rgb);
         frame.decoded_model_id = model.model_id();
+        bool stabilized = false;
         if (compensate) {
             // 只解一次。保存補償前的畫面，避免對齊後的像素循環混入後面的幀。
             before_motion = std::move(frame.rgb);
             aligned = motion::compensate(before_motion, pictures, frame.rgb, local);
-            if (!aligned) frame.rgb = before_motion;
+            if (!aligned && !cut && local && tuning_.stabilization && used >= 2)
+                stabilized = motion::stabilize(before_motion, pictures, told, frame.rgb);
+            if (!aligned && !stabilized) frame.rgb = before_motion;
         }
         if (trace_) std::fprintf(stderr, "[rx]   告訴解碼器的訊雜比 %.1f dB（合併了前面 %d 幀）%s\n", told, used,
-                                 aligned ? "，位移補償" : cut ? "，切鏡" : "");
+                                 aligned ? "，位移補償" : cut ? "，切鏡" : stabilized ? "，穩定背景" : "");
     }
 
     if (!merge) return;
