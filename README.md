@@ -4,7 +4,7 @@
 
 NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的音訊收發彩色畫面，也能同時講話。短波 SSB 上最快每 0.67 秒一張畫面，VHF／UHF FM 上約每秒一張 192×144；想要清楚的照片，也能用 10 秒漸進收齊一張 288×216。macOS、Windows、Linux 都有圖形介面。
 
-[下載最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.0 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.0)
+[下載最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.1 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.1)
 
 ![NBeeTV 的 macOS 接收畫面：收到的圖片、訊號資訊、最近收到與音訊瀑布圖](docs/images/app-receiving.zh-Hant.png)
 
@@ -88,7 +88,11 @@ NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的
 
 手動發射時，選用「短波分頻 V2」和「麥克風」即可按「暫停影像」。App 會送完目前這張再暫停。HQ 模式 8–10 只等目前這一組送完（最多約 4.9 秒），少送幾組的圖片會少一些細節。按「恢復影像」從下一張繼續，按「停止發射」結束這次發射。FM、影片音軌和定時發射不提供這項功能。
 
-暫停期間麥克風仍在發送，App 會保持 PTT。使用 VOX 時，能否持續發射取決於電台設定。語音仍在原來的分頻頻帶，**接收端請留在「影像」**，切到「純語音 V2」會收不到這段語音。
+預設在影像送完後，語音會從分頻的 790 Hz 切到標準 RADE V2（標稱中心 1500 Hz）。恢復送圖前會切回分頻。App 全程保持 PTT，使用 VOX 時則取決於電台設定。**切換時語音會短暫中斷**，請等對方重新同步再講話。兩端都用 USB，電台顯示頻率不變。
+
+- **NBeeTV v0.8.1 接收端**請留在「影像」。先收到分頻語音後，即時接收和錄音解碼都會自動跟隨切換。若從純語音段開始收聽，請選「純語音 V2」。
+- **其他軟體**選標準 RADE V2（Horizon 選 **RADEV2**），可聽到暫停期間的語音。僅支援 V1 的電台仍需另用「純語音 V1」通聯。
+- **與舊版分頻接收端通聯**或希望語音不中斷時，發射前到「設定 → 音訊」關閉「暫停影像時切換標準 RADE V2」。語音就會全程留在原分頻頻帶。
 
 ## 純語音通話
 
@@ -167,7 +171,7 @@ NBeeTV 與 [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/release
 在解壓縮後的命令列工具資料夾執行（以下是 macOS／Linux 的終端機）。這幾行會下載專案的 96×72 測試圖，用模式 14 送三張，加上可重現的短波多徑衰落，再把解出的 PPM 圖片存進 `received/`。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.0/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.1/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

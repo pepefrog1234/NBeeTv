@@ -19,7 +19,7 @@
 #
 # 一次建兩種處理器的版本（macOS 的 universal）不行：Opus 的建置一次只能一種，請分開建。
 
-add_library(nbtvvoice STATIC src/voice.cpp)
+add_library(nbtvvoice STATIC src/voice.cpp src/follow.cpp src/pause.cpp)
 add_library(nbtv::voice ALIAS nbtvvoice)
 target_include_directories(nbtvvoice PUBLIC include PRIVATE ${PROJECT_SOURCE_DIR}/core/src)
 target_compile_features(nbtvvoice PUBLIC cxx_std_20)

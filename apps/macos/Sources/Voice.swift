@@ -154,12 +154,21 @@ final class VoiceSender {
 
 /// 接收端：電台收到的音訊（48 kHz）→ 分出語音那一段 → 解出語音（48 kHz）。只能在同一條佇列上用。
 final class VoiceReceiver {
-    private let splitter: OpaquePointer
-    private let decoder: OpaquePointer
+    private let splitter: OpaquePointer?
+    private let decoder: OpaquePointer?
+    private let follower: OpaquePointer?
     private var iq = [Float](repeating: 0, count: 2 * 2048)
     private var speech = [Float](repeating: 0, count: 9600)
 
-    init?(layout: VoiceLayout) {
+    init?(layout: VoiceLayout, followPause: Bool = false) {
+        if followPause, !layout.voiceOnly, layout.codec == NBTV_VOICE_RADE_V2 {
+            guard let follower = nbtv_voice_follow_rx_create() else { return nil }
+            self.follower = follower
+            self.splitter = nil
+            self.decoder = nil
+            return
+        }
+        self.follower = nil
         guard let decoder = nbtv_voice_rx_create(layout.codec) else { return nil }
         guard let splitter = nbtv_duplex_rx_create(layout.code) else {
             nbtv_voice_rx_destroy(decoder)
@@ -171,18 +180,28 @@ final class VoiceReceiver {
     }
 
     deinit {
+        nbtv_voice_follow_rx_destroy(follower)
         nbtv_duplex_rx_destroy(splitter)
         nbtv_voice_rx_destroy(decoder)
     }
 
     /// 回到剛建立的狀態（重新開始接收時）。
     func reset() {
+        if let follower { nbtv_voice_follow_rx_reset(follower); return }
         nbtv_duplex_rx_reset(splitter)
         nbtv_voice_rx_reset(decoder)
     }
 
     /// 推入收到的音訊，回傳解出來的語音（沒有同步到語音的訊號時是空的）。
     func process(_ samples: [Float]) -> [Float] {
+        if let follower {
+            samples.withUnsafeBufferPointer { nbtv_voice_follow_rx_push(follower, $0.baseAddress, Int32($0.count)) }
+            let count = nbtv_voice_follow_rx_available(follower)
+            guard count > 0 else { return [] }
+            var out = [Float](repeating: 0, count: Int(count))
+            nbtv_voice_follow_rx_read(follower, &out, count)
+            return out
+        }
         samples.withUnsafeBufferPointer { nbtv_duplex_rx_push(splitter, $0.baseAddress, Int32($0.count)) }
         while true {
             let n = nbtv_duplex_rx_read_voice(splitter, &iq, 2048)
@@ -198,10 +217,14 @@ final class VoiceReceiver {
         return out
     }
 
+    /// 影像接收時自動跟隨到標準 V2 的語音頻帶。
+    var standard: Bool { nbtv_voice_follow_rx_standard(follower) != 0 }
+
     /// 目前是不是同步到語音的訊號、訊雜比的估計（dB），以及到目前為止收到幾次「結束」的標記。
     var status: (synced: Bool, snrDb: Double, oversEnded: Int) {
         var s = nbtv_voice_rx_status()
-        nbtv_voice_rx_get_status(decoder, &s)
+        if let follower { nbtv_voice_follow_rx_get_status(follower, &s) }
+        else { nbtv_voice_rx_get_status(decoder, &s) }
         return (s.synced != 0, Double(s.snr_db), Int(s.overs_ended))
     }
 }
@@ -240,6 +263,7 @@ final class VoiceTransmitPath {
     private let queue = DispatchQueue(label: "nbtv.voice.tx", qos: .userInitiated)
     // 以下只在 queue 上讀寫
     private var sender: VoiceSender?
+    private var pauseSender: PauseVoiceSender?
     private var movie: MovieVoiceInput?
     private weak var output: AudioOutput?
     private var active = false
@@ -261,12 +285,15 @@ final class VoiceTransmitPath {
     }
 
     /// 開始。microphoneID 是 nil 時不開任何裝置（測試用：語音由 speak 給）。開不了麥克風時丟出錯誤，這條路不會啟動。
-    func start(layout: VoiceLayout, modeID: Int, microphoneID: AudioDeviceID?, output: AudioOutput) throws {
+    func start(layout: VoiceLayout, modeID: Int, microphoneID: AudioDeviceID?, output: AudioOutput,
+               switchOnPause: Bool = false) throws {
         var ready = false
         queue.sync {
-            sender = VoiceSender(layout: layout, modeID: modeID)
+            let canSwitch = layout == .hfSplitV2 && switchOnPause
+            sender = canSwitch ? nil : VoiceSender(layout: layout, modeID: modeID)
+            pauseSender = canSwitch ? PauseVoiceSender() : nil
             self.output = output
-            active = sender != nil
+            active = sender != nil || pauseSender != nil
             ready = active
             setLevel(-120)
         }
@@ -283,6 +310,15 @@ final class VoiceTransmitPath {
     /// 測試用：當成麥克風收到了這一段語音（48 kHz）。
     func speak(_ samples: [Float]) {
         queue.async { self.feed(samples) }
+    }
+
+    /// 保留麥克風、佇列與裝置時鐘。回傳前一個頻帶在語音輸出佇列中的結束位置。
+    func switchPauseVoice(standard: Bool) -> Int64? {
+        queue.sync {
+            guard active, let pauseSender, let output,
+                  nbtv_pause_tx_switch(pauseSender.handle, standard ? 1 : 0) == 1 else { return nil }
+            return output.enqueueVoiceTransition(pauseSender.take())
+        }
     }
 
     /// 影片來源用同一個 VoiceSender，完全不開麥克風。播放器的位置只能在主執行緒取一次快照。
@@ -317,10 +353,15 @@ final class VoiceTransmitPath {
     func finish() {
         microphone.stop()
         queue.sync {
-            guard active, let sender else { return }
+            guard active else { return }
             active = false
             movie = nil
-            output?.finishVoice(sender.finish())
+            if let pauseSender {
+                nbtv_pause_tx_finish(pauseSender.handle)
+                output?.finishVoice(pauseSender.take())
+            } else if let sender {
+                output?.finishVoice(sender.finish())
+            }
         }
     }
 
@@ -331,6 +372,7 @@ final class VoiceTransmitPath {
             active = false
             movie = nil
             sender = nil
+            pauseSender = nil
             output = nil
             setLevel(-120)
         }
@@ -343,10 +385,19 @@ final class VoiceTransmitPath {
     }
 
     private func feed(_ samples: [Float], source: VoiceSource = .microphone) {
-        guard active, let sender, !samples.isEmpty else { return }
-        let voice = sender.process(samples, source: source)
+        guard active, !samples.isEmpty else { return }
+        let voice: [Float]
+        if let pauseSender {
+            nbtv_pause_tx_push(pauseSender.handle, samples, Int32(samples.count))
+            voice = pauseSender.take()
+        } else if let sender {
+            voice = sender.process(samples, source: source)
+        } else {
+            return
+        }
         switch source {
         case .video:
+            guard let sender else { return }
             setLevel(20 * log10(max(Double(sender.takeMoviePeak()), 1e-6)))
         case .microphone:
             var energy = 0.0
@@ -354,5 +405,25 @@ final class VoiceTransmitPath {
             setLevel(10 * log10(max(energy / Double(samples.count), 1e-12)))
         }
         if !voice.isEmpty { output?.enqueueVoice(voice) }
+    }
+
+    private final class PauseVoiceSender {
+        let handle: OpaquePointer
+
+        init?() {
+            guard let handle = nbtv_pause_tx_create() else { return nil }
+            self.handle = handle
+        }
+
+        deinit { nbtv_pause_tx_destroy(handle) }
+
+        func take() -> [Float] {
+            let count = nbtv_pause_tx_available(handle)
+            guard count > 0 else { return [] }
+            var samples = [Float](repeating: 0, count: Int(count))
+            let n = Int(nbtv_pause_tx_read(handle, &samples, count))
+            if n < samples.count { samples.removeLast(samples.count - n) }
+            return samples
+        }
     }
 }

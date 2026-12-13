@@ -4,7 +4,7 @@
 
 NBeeTV es un programa de televisión de banda estrecha (NBTV) para radioaficionados: envía y recibe imágenes en color a través del audio de tu equipo, y además puedes hablar al mismo tiempo. En SSB de onda corta (HF) puede llegar una imagen cada 0,67 segundos como máximo, y en FM de VHF o UHF, una imagen de 192×144 aproximadamente cada segundo. Si quieres una foto nítida, también puede completar una imagen de 288×216 por etapas en 10 segundos. Tiene interfaz gráfica para macOS, Windows y Linux.
 
-[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.8.0](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.0)
+[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.8.1](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.1)
 
 ![NBeeTV recibiendo en macOS: la imagen recibida, los datos de la señal, las imágenes recibidas y la cascada de audio](docs/images/app-receiving.es.png)
 
@@ -88,7 +88,11 @@ En la estación transmisora, pulsa «Imagen», marca «Añadir voz» y elige la 
 
 Durante una transmisión manual con «Separada HF V2» y «Micrófono», pulsa «Pausar imagen». La aplicación termina de enviar la imagen actual. En los modos HQ 8–10 solo espera a que termine el grupo en curso (hasta unos 4,9 segundos). Al omitir los grupos restantes se pierde algo de detalle. Pulsa «Reanudar imagen» para enviar la siguiente imagen o «Detener transmisión» para terminar. Esta función no está disponible en FM, con el audio del vídeo ni en transmisiones programadas.
 
-El micrófono sigue activo y la aplicación mantiene pulsado el PTT. Con VOX, la continuidad de la transmisión depende de los ajustes del equipo. La voz sigue en la misma banda, así que **deja el receptor en «Imagen»**. Si cambias a «Solo voz V2», dejarás de oírla.
+De forma predeterminada, al terminar de enviar la imagen, la voz pasa de la banda separada de 790 Hz a RADE V2 estándar (centro nominal de 1500 Hz). Antes de reanudar las imágenes vuelve a la banda original. NBeeTV mantiene activado el PTT. Con VOX, la continuidad de la transmisión depende del equipo. **La voz se interrumpe brevemente en cada cambio.** Espera a que la otra estación recupere la sincronización antes de hablar. Usen USB en ambas estaciones sin cambiar la frecuencia del dial.
+
+- **NBeeTV v0.8.1** — Deja el receptor en «Imagen». Una vez recibida la voz en la banda separada, los cambios se siguen automáticamente tanto en directo como al decodificar una grabación. Si empiezas a escuchar durante la pausa, selecciona «Solo voz V2».
+- **Otros programas** — Elige RADE V2 estándar (**RADEV2** en Horizon) para escuchar la voz durante la pausa. Para comunicarte con estaciones que solo admiten V1, inicia otra transmisión en «Solo voz V1».
+- **Para mantener la voz sin interrupciones o usar receptores de versiones anteriores en banda separada**, desactiva «Cambiar a RADE V2 estándar al pausar la imagen» en «Ajustes → Audio» antes de transmitir. La voz permanecerá en la banda original.
 
 ## Llamadas de solo voz
 
@@ -167,7 +171,7 @@ Registros de recepción reales por el aire (métodos y detalles en los [datos t�
 Ejecuta estas órdenes en la carpeta donde descomprimiste las herramientas de línea de comandos (aquí, en un terminal de macOS o Linux). Descargan la imagen de prueba de 96×72 del proyecto, la transmiten tres veces en el modo 14, añaden un desvanecimiento por multitrayecto de HF reproducible y guardan las imágenes decodificadas en formato PPM en `received/`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.0/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.1/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

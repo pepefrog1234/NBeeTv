@@ -163,8 +163,10 @@ public:
     bool voice_with_transmit() const;
     bool pure_voice_selected() const;
     bool can_switch_voice() const;
-    enum class PicturePause { off, pending, paused };
+    enum class PicturePause { off, pending, entering_standard, paused, resuming };
     PicturePause picture_pause() const { return picture_pause_; }
+    bool switching_pause_voice() const { return picture_pause_ == PicturePause::entering_standard || picture_pause_ == PicturePause::resuming; }
+    bool standard_pause_voice() const { return tx_standard_on_pause_; }
     bool can_pause_picture() const;
     void toggle_picture_pause();
     VoiceLayout compatible_picture_voice_layout() const;
@@ -626,6 +628,10 @@ private:
     bool tx_capturing_ = false;    // 還沒交給編碼器的畫面，暫停時不必等它讀回來
     int tx_capture_generation_ = 0;
     PicturePause picture_pause_ = PicturePause::off;
+    bool tx_standard_on_pause_ = false;    // 以這次發射開始時的設定為準
+    std::int64_t tx_voice_switch_end_ = 0;
+    void switch_pause_voice(bool standard);
+    void resume_pictures();
     bool tx_group_cut_ = false;   // HQ 只送前幾組，不附上原圖最後一組的濾波器尾巴
     bool tx_resume_video_ = false;
     VoiceLayout receive_voice_layout_ = VoiceLayout::standard;

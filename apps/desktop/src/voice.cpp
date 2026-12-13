@@ -89,6 +89,14 @@ VoiceSender::~VoiceSender() {
     nbtv_duplex_tx_destroy(mixer_);
 }
 
+static double microphone_level(const float* speech, int count) {
+    double energy = 0;
+    for (int i = 0; i < count; ++i) {
+        if (std::isfinite(speech[i])) energy += static_cast<double>(speech[i]) * speech[i];
+    }
+    return 10.0 * std::log10(std::max(energy / std::max(count, 1), 1e-12));
+}
+
 std::vector<float> VoiceSender::process(const float* speech, int count, double& input_level_db) {
     if (source_ == VoiceSource::video) {
         nbtv_voice_tx_push_movie(encoder_, speech, count);
@@ -96,11 +104,7 @@ std::vector<float> VoiceSender::process(const float* speech, int count, double& 
         input_level_db = 20.0 * std::log10(std::max(peak, 1e-6));
     } else {
         nbtv_voice_tx_push(encoder_, speech, count);
-        double energy = 0;
-        for (int i = 0; i < count; ++i) {
-            if (std::isfinite(speech[i])) energy += static_cast<double>(speech[i]) * speech[i];
-        }
-        input_level_db = 10.0 * std::log10(std::max(energy / std::max(count, 1), 1e-12));
+        input_level_db = microphone_level(speech, count);
     }
     return drain();
 }
@@ -129,7 +133,12 @@ std::vector<float> VoiceSender::take() {
 
 // ---------------------------------------------------------------- 接收端
 
-std::unique_ptr<VoiceReceiver> VoiceReceiver::create(VoiceLayout layout) {
+std::unique_ptr<VoiceReceiver> VoiceReceiver::create(VoiceLayout layout, bool follow_pause) {
+    if (follow_pause && !voice_only(layout) && nbtv_duplex_voice_codec(duplex_code(layout)) == NBTV_VOICE_RADE_V2) {
+        auto* follower = nbtv_voice_follow_rx_create();
+        if (!follower) return nullptr;
+        return std::unique_ptr<VoiceReceiver>(new VoiceReceiver(layout, nullptr, nullptr, follower));
+    }
     nbtv_voice_rx* decoder = nbtv_voice_rx_create(nbtv_duplex_voice_codec(duplex_code(layout)));
     if (decoder == nullptr) return nullptr;
     nbtv_duplex_rx* splitter = nbtv_duplex_rx_create(duplex_code(layout));
@@ -138,23 +147,33 @@ std::unique_ptr<VoiceReceiver> VoiceReceiver::create(VoiceLayout layout) {
         return nullptr;
     }
     nbtv_duplex_rx_enable(splitter, 0, 1);   // 畫面那一路由另一個接收機自己分
-    return std::unique_ptr<VoiceReceiver>(new VoiceReceiver(layout, splitter, decoder));
+    return std::unique_ptr<VoiceReceiver>(new VoiceReceiver(layout, splitter, decoder, nullptr));
 }
 
-VoiceReceiver::VoiceReceiver(VoiceLayout layout, nbtv_duplex_rx* splitter, nbtv_voice_rx* decoder)
-    : layout_(layout), splitter_(splitter), decoder_(decoder), iq_(2 * 2048), speech_(9600) {}
+VoiceReceiver::VoiceReceiver(VoiceLayout layout, nbtv_duplex_rx* splitter, nbtv_voice_rx* decoder, nbtv_voice_follow_rx* follower)
+    : layout_(layout), splitter_(splitter), decoder_(decoder), follower_(follower),
+      iq_(splitter ? 2 * 2048 : 0), speech_(decoder ? 9600 : 0) {}
 
 VoiceReceiver::~VoiceReceiver() {
+    nbtv_voice_follow_rx_destroy(follower_);
     nbtv_duplex_rx_destroy(splitter_);
     nbtv_voice_rx_destroy(decoder_);
 }
 
 void VoiceReceiver::reset() {
+    if (follower_) return nbtv_voice_follow_rx_reset(follower_);
     nbtv_duplex_rx_reset(splitter_);
     nbtv_voice_rx_reset(decoder_);
 }
 
 std::vector<float> VoiceReceiver::process(const float* samples, int count) {
+    if (follower_) {
+        nbtv_voice_follow_rx_push(follower_, samples, count);
+        const int n = nbtv_voice_follow_rx_available(follower_);
+        std::vector<float> out(static_cast<std::size_t>(n));
+        nbtv_voice_follow_rx_read(follower_, out.data(), n);
+        return out;
+    }
     nbtv_duplex_rx_push(splitter_, samples, count);
     for (int n; (n = nbtv_duplex_rx_read_voice(splitter_, iq_.data(), static_cast<int>(iq_.size() / 2))) > 0;) nbtv_voice_rx_push(decoder_, iq_.data(), n);
     std::vector<float> out;
@@ -162,9 +181,12 @@ std::vector<float> VoiceReceiver::process(const float* samples, int count) {
     return out;
 }
 
+bool VoiceReceiver::standard() const { return nbtv_voice_follow_rx_standard(follower_) != 0; }
+
 VoiceReceiver::Status VoiceReceiver::status() const {
     nbtv_voice_rx_status raw{};
-    nbtv_voice_rx_get_status(decoder_, &raw);
+    if (follower_) nbtv_voice_follow_rx_get_status(follower_, &raw);
+    else nbtv_voice_rx_get_status(decoder_, &raw);
     Status status;
     status.synced = raw.synced != 0;
     status.snr_db = raw.snr_db;
@@ -216,12 +238,14 @@ VoiceTransmitPath::VoiceTransmitPath() {
 
 VoiceTransmitPath::~VoiceTransmitPath() { stop(); }
 
-bool VoiceTransmitPath::start(VoiceLayout layout, int mode_id, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output, std::string* error) {
+bool VoiceTransmitPath::start(VoiceLayout layout, int mode_id, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone,
+                              AudioOutput* output, std::string* error, bool switch_on_pause) {
     bool ready = false;
     worker_.sync([&] {
-        sender_ = VoiceSender::create(layout, mode_id, source);
+        pause_tx_.reset(switch_on_pause ? nbtv_pause_tx_create() : nullptr);
+        sender_ = switch_on_pause ? nullptr : VoiceSender::create(layout, mode_id, source);
         output_ = output;
-        active_ = sender_ != nullptr;
+        active_ = sender_ != nullptr || pause_tx_ != nullptr;
         ready = active_;
     });
     level_.store(-120.0);
@@ -239,12 +263,30 @@ void VoiceTransmitPath::speak(std::vector<float> samples) {
     worker_.post([this, samples = std::move(samples)] { feed(samples); });
 }
 
+std::vector<float> VoiceTransmitPath::take_pause_audio() {
+    const int n = nbtv_pause_tx_available(pause_tx_.get());
+    if (n <= 0) return {};
+    std::vector<float> samples(static_cast<std::size_t>(n));
+    samples.resize(static_cast<std::size_t>(nbtv_pause_tx_read(pause_tx_.get(), samples.data(), n)));
+    return samples;
+}
+
+std::optional<std::int64_t> VoiceTransmitPath::switch_band(bool standard) {
+    std::optional<std::int64_t> end;
+    worker_.sync([&] {
+        if (active_ && pause_tx_ && output_ && nbtv_pause_tx_switch(pause_tx_.get(), standard ? 1 : 0))
+            end = output_->enqueue_voice_boundary(take_pause_audio());
+    });
+    return end;
+}
+
 void VoiceTransmitPath::finish() {
     microphone_.stop();
     worker_.sync([this] {
-        if (!active_ || !sender_) return;
+        if (!active_) return;
         active_ = false;
-        const std::vector<float> tail = sender_->finish();
+        if (pause_tx_) nbtv_pause_tx_finish(pause_tx_.get());
+        const auto tail = pause_tx_ ? take_pause_audio() : sender_->finish();
         if (output_ != nullptr) output_->finish_voice(tail);
     });
 }
@@ -254,15 +296,24 @@ void VoiceTransmitPath::stop() {
     worker_.sync([this] {
         active_ = false;
         sender_.reset();
+        pause_tx_.reset();
         output_ = nullptr;
     });
     level_.store(-120.0);
 }
 
 void VoiceTransmitPath::feed(const std::vector<float>& samples) {
-    if (!active_ || !sender_ || samples.empty()) return;
+    if (!active_ || samples.empty()) return;
     double input_level_db;
-    const std::vector<float> voice = sender_->process(samples.data(), static_cast<int>(samples.size()), input_level_db);
+    const int count = static_cast<int>(samples.size());
+    std::vector<float> voice;
+    if (pause_tx_) {
+        nbtv_pause_tx_push(pause_tx_.get(), samples.data(), count);
+        voice = take_pause_audio();
+        input_level_db = microphone_level(samples.data(), count);
+    } else {
+        voice = sender_->process(samples.data(), count, input_level_db);
+    }
     level_.store(input_level_db);
     if (!voice.empty() && output_ != nullptr) output_->enqueue_voice(voice.data(), voice.size());
 }

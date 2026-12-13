@@ -136,6 +136,12 @@ void AudioOutput::enqueue_voice(const float* samples, std::size_t count) {
     voice_.insert(voice_.end(), samples, samples + std::min(count, room));
 }
 
+std::int64_t AudioOutput::enqueue_voice_boundary(const std::vector<float>& tail) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    voice_.insert(voice_.end(), tail.begin(), tail.end());
+    return voice_played_ + static_cast<std::int64_t>(voice_.size());
+}
+
 std::int64_t AudioOutput::voice_queued_samples() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return static_cast<std::int64_t>(voice_.size());

@@ -706,3 +706,8 @@
 "連按兩下電台可用 CAT 切換頻率。" = "Haz doble clic en una estación para sintonizar su frecuencia por CAT.";
 "未啟用 CAT，僅供查看。" = "CAT está desactivado. La lista es de solo lectura.";
 "電台狀態已變更，請重新選擇。" = "El estado de la estación ha cambiado. Vuelve a seleccionarla.";
+"暫停影像時切換標準 RADE V2" = "Cambiar a RADE V2 estándar al pausar la imagen";
+"短波分頻 V2 使用麥克風時，暫停影像可讓其他 RADE V2 軟體接收。切換需重新同步。關閉可維持分頻語音。" = "Con Separada HF V2 y micrófono, otros programas RADE V2 podrán recibir la voz durante la pausa. El cambio requiere resincronizar. Desactiva esta opción para mantener la voz en su banda original.";
+"標準 RADE V2 · 重新同步時語音會短暫中斷" = "RADE V2 estándar · Breve pausa de voz al resincronizar";
+"切換語音中…" = "Cambiando de voz…";
+"無法切換語音，已停止發射" = "No se pudo cambiar el modo de voz. Se detuvo la transmisión.";

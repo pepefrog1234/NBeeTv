@@ -100,6 +100,7 @@ std::string Settings::serialized() const {
     put("voiceEnabled", voice_enabled ? "1" : "0");
     put("voiceLayout", voice::layout_key(voice_layout));
     put("voiceSource", voice_source == VoiceSource::video ? "video" : "microphone");
+    put("standardV2OnPause", standard_v2_on_pause ? "1" : "0");
     put("voiceOnly", voice_only_enabled ? "1" : "0");
     put("voiceOnlyLayout", voice::layout_key(voice_only_layout));
     put("microphone", microphone);
@@ -221,6 +222,7 @@ Settings Settings::load(const std::string& path) {
         if (voice_only(version)) s.voice_only_layout = version;
     }
     s.voice_source = text("voiceSource", "microphone") == "video" ? VoiceSource::video : VoiceSource::microphone;
+    s.standard_v2_on_pause = flag("standardV2OnPause", true);
     s.microphone = text("microphone", "");
     s.speaker = text("speaker", "");
     const std::string language = text("language", "");

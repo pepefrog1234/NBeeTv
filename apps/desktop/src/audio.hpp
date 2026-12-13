@@ -98,6 +98,8 @@ public:
     bool keep_rendered = false;
     /// 把語音那一半排進它自己的佇列；放不下的部分丟掉（語音晚了就不送，不能愈積愈多）。
     void enqueue_voice(const float* samples, std::size_t count);
+    /// 切換語音頻帶時，完整排入前段尾巴並在同一把鎖下記下它的結束位置。
+    std::int64_t enqueue_voice_boundary(const std::vector<float>& tail);
     /// 麥克風已停止。把編解碼器最後的語音與結束標記完整排入輸出，並保留裝置緩衝的時間。
     void finish_voice(const std::vector<float>& tail);
     /// 語音的佇列裡還有幾個取樣沒有播。

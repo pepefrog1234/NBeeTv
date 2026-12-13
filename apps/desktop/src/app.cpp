@@ -229,7 +229,7 @@ struct App::Engine {
             rx_input = 0;
             reset_pictures();
             if (voice_receiver) voice_receiver->reset();
-            else if (voice::available()) voice_receiver = VoiceReceiver::create(voice_layout);
+            else if (voice::available()) voice_receiver = VoiceReceiver::create(voice_layout, true);
             voice_snr = {};
             rx_pending = RxUpdate();
             rx_synced.store(false);
@@ -959,7 +959,7 @@ void App::update_voice_reception() {
         e->rx_pending = RxUpdate();
         e->rx_synced.store(false);
         e->voice_layout = layout;
-        e->voice_receiver = VoiceReceiver::create(layout);
+        e->voice_receiver = VoiceReceiver::create(layout, true);
         e->voice_snr.reset(e->rx_input);
         if (!voice_only(layout)) e->reset_pictures();
         if (e->speech_track) e->speech_track->end_of_speech();
@@ -1058,7 +1058,9 @@ void App::start_voice_path(VoiceLayout layout) {
         }
     }
     std::string error;
-    if (engine_->voice_path.start(layout, tx_mode_id, VoiceSource::microphone, device ? std::optional<SDL_AudioDeviceID>(device->id) : std::nullopt, &engine_->output, &error)) {
+    tx_standard_on_pause_ = layout == VoiceLayout::hf_split_v2 && !scheduled_run && settings.standard_v2_on_pause;
+    if (engine_->voice_path.start(layout, tx_mode_id, VoiceSource::microphone, device ? std::optional<SDL_AudioDeviceID>(device->id) : std::nullopt,
+                                  &engine_->output, &error, tx_standard_on_pause_)) {
         tx_voice_active_ = true;
         tx_mic_ = true;
         voice_tx_on = true;
@@ -2940,7 +2942,13 @@ void App::tx_tick() {
     if (tx_phase == TxPhase::transmitting) {
         if (picture_pause_ != PicturePause::off) {
             if (!tx_preparing_ && tx_tail_state_ == 0) queue_tail();
-            if (tx_tail_state_ == 2 && position >= tx_end_) picture_pause_ = PicturePause::paused;
+            if (picture_pause_ == PicturePause::pending && tx_tail_state_ == 2 && position >= tx_end_) {
+                if (tx_standard_on_pause_) switch_pause_voice(true);
+                else picture_pause_ = PicturePause::paused;
+            } else if (switching_pause_voice() && engine_->output.voice_played_samples() >= tx_voice_switch_end_) {
+                if (picture_pause_ == PicturePause::resuming) resume_pictures();
+                else picture_pause_ = PicturePause::paused;
+            }
             return;
         }
         if (tx_image_style_ && *tx_image_style_ != std::make_pair(settings.scale_mode, canvas_version_)) invalidate_image_lookahead(false);
@@ -3077,19 +3085,32 @@ bool App::can_pause_picture() const {
         tx_mic_ && tx_voice_active_ && !tx_voice_finished_ && engine_ && !on_air_.empty();
 }
 
+// 影像和語音各有自己的佇列。舊頻帶的語音和 EOO 仍在等待播放時，不能提早排入新影像。
+void App::switch_pause_voice(bool standard) {
+    const auto end = engine_->voice_path.switch_band(standard);
+    if (!end) return fail_transmit(L("無法切換語音，已停止發射"));
+    tx_voice_switch_end_ = *end;
+    picture_pause_ = standard ? PicturePause::entering_standard : PicturePause::resuming;
+}
+
+void App::resume_pictures() {
+    picture_pause_ = PicturePause::off;
+    tx_tail_state_ = 0;
+    tx_group_cut_ = false;
+    tx_dry_since_ = -1;
+    if (tx_resume_video_ && settings.source_kind == SourceKind::video && !opening_video_ && video_.is_open() && !video_is_image) {
+        video_.play();
+        video_playing = true;
+    }
+    tx_resume_video_ = false;
+}
+
 void App::toggle_picture_pause() {
-    if (!can_pause_picture() || picture_pause_ == PicturePause::pending) return;
+    if (!can_pause_picture() || picture_pause_ == PicturePause::pending || switching_pause_voice()) return;
     if (picture_pause_ == PicturePause::paused) {
-        picture_pause_ = PicturePause::off;
-        tx_tail_state_ = 0;
-        tx_group_cut_ = false;
-        tx_dry_since_ = -1;
-        if (tx_resume_video_ && settings.source_kind == SourceKind::video && !opening_video_ && video_.is_open() && !video_is_image) {
-            video_.play();
-            video_playing = true;
-        }
-        tx_resume_video_ = false;
-        return;   // tx_tick 會從下一張接著取，麥克風、語音編碼器和 PTT 都維持原狀
+        if (tx_standard_on_pause_) switch_pause_voice(false);
+        else resume_pictures();
+        return;
     }
 
     picture_pause_ = PicturePause::pending;
@@ -3269,6 +3290,8 @@ void App::end_transmit(const std::optional<std::string>& failure) {
     tx_voice_active_ = false;
     tx_mic_ = false;
     picture_pause_ = PicturePause::off;
+    tx_standard_on_pause_ = false;
+    tx_voice_switch_end_ = 0;
     tx_group_cut_ = tx_resume_video_ = false;
     voice_tx_on = false;
     voice_tx_level_db.reset();

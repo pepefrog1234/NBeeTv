@@ -1033,10 +1033,13 @@ void UI::draw_picture_panel(const Rect& rect) {
     if (on_air || starting) {
         // 發射：正在送出的那一張（壓縮後對方會看到的樣子）
         const bool speech_only = app_.pure_voice_selected() && !app_.scheduled_run;
-        const bool paused = app_.picture_pause() == App::PicturePause::paused;
+        const bool switching = app_.switching_pause_voice();
+        const bool paused = switching || app_.picture_pause() == App::PicturePause::paused;
         if (paused) {
-            placeholder(L("短波分頻 V2"), fitted(regular_, 12,
-                app_.tx_phase == App::TxPhase::stopping ? L("語音收尾中") : L("影像已暫停，語音持續發射"), image.w - S(16)));
+            const auto title = switching ? L("切換語音中…") : app_.standard_pause_voice() ? L("純語音 V2") : L("短波分頻 V2");
+            const auto detail = app_.tx_phase == App::TxPhase::stopping ? L("語音收尾中") :
+                                switching ? L("標準 RADE V2 · 重新同步時語音會短暫中斷") : L("影像已暫停，語音持續發射");
+            placeholder(title, fitted(regular_, 12, detail, image.w - S(16)));
         } else if (speech_only) {
             placeholder(voice::layout_title(app_.settings.voice_only_layout), starting ? L("準備發射") :
                         app_.tx_phase == App::TxPhase::stopping ? L("語音收尾中") : L("純語音發射中"));
@@ -1541,6 +1544,7 @@ void UI::draw_side_panel(const Rect& rect) {
     Settings& settings = app_.settings;
     const bool pure = app_.pure_voice_selected() && !app_.scheduled_run;
     const bool paused = app_.picture_pause() == App::PicturePause::paused;
+    const bool switching = app_.switching_pause_voice();
     const bool pending = app_.picture_pause() == App::PicturePause::pending;
     const std::string pure_hint = L("用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。");
     const bool is_video = settings.source_kind == SourceKind::video && app_.video_name && !app_.video_is_image;
@@ -1562,9 +1566,10 @@ void UI::draw_side_panel(const Rect& rect) {
     const float scope_extra = scope_below ? paragraph_height(regular_, 12, scope, width) + S(3) : 0;
     const float summary_h = pure ? 0 : paragraph_height(regular_, 12, summary, width);
     std::string hint;
-    if (app_.tx_phase == App::TxPhase::stopping) hint = pure || paused ? L("語音收尾中") : L("正在送完這張；再按一次立刻停止（這張不完整）");
+    if (app_.tx_phase == App::TxPhase::stopping) hint = pure || paused || switching ? L("語音收尾中") : L("正在送完這張；再按一次立刻停止（這張不完整）");
     else if (busy && app_.scheduled_run) hint = L("定時發射：影片播完會自動停止，也可以隨時按停止");
     else if (busy && pure) hint = app_.tx_phase == App::TxPhase::starting ? L("準備發射") : L("純語音發射中");
+    else if (switching || (paused && app_.standard_pause_voice())) hint = L("標準 RADE V2 · 重新同步時語音會短暫中斷");
     else if (paused) hint = L("影像已暫停，語音持續發射");
     else if (pending) hint = hf_split_hq && groups > 1 ? L("送完目前這一組後暫停影像") : L("送完這張後暫停影像");
     else if (busy && app_.video_plays_once()) hint = L("影片播完會自動停止，也可以隨時按停止");
@@ -1968,9 +1973,9 @@ void UI::draw_side_panel(const Rect& rect) {
         by -= switch_h;
         if (app_.can_pause_picture()) {
             Icon symbol = paused ? Icon::play : Icon::pause;
-            const std::string label = paused ? L("恢復影像") : pending ? L("影像暫停中…") : L("暫停影像");
+            const std::string label = switching ? L("切換語音中…") : paused ? L("恢復影像") : pending ? L("影像暫停中…") : L("暫停影像");
             if (button("##pausepicture", {left, by, width, S(32)}, fitted(regular_, 12.5f, label, width - S(32)),
-                       !pending, &symbol, {}, paused)) app_.toggle_picture_pause();
+                       !pending && !switching, &symbol, {}, paused)) app_.toggle_picture_pause();
         } else {
             draw_voice_switch({left, by, width, S(32)}, pure, !app_.can_switch_voice());
         }
@@ -2665,7 +2670,9 @@ void UI::draw_settings() {
         const float hint_width = inner - S(28);
         const std::string hint = L("每一項可分別選擇裝置，或選「系統預設」使用電腦的設定。");
         const float hint_height = regular_->CalcTextSizeA(S(12), FLT_MAX, hint_width, hint.c_str()).y + S(16);
-        const float height = rows * row_h + hint_height;
+        const std::string pause_note = L("短波分頻 V2 使用麥克風時，暫停影像可讓其他 RADE V2 軟體接收。切換需重新同步。關閉可維持分頻語音。");
+        const float pause_height = has_voice ? S(47) + regular_->CalcTextSizeA(S(12), FLT_MAX, hint_width, pause_note.c_str()).y : 0;
+        const float height = rows * row_h + hint_height + pause_height;
         const float top = card(height);
         const std::function<void()> changed = [this] { app_.devices_changed(); };
         device_row(top, "##input", L("輸入裝置"), L("從電台收進來的聲音"), settings.input_device, app_.input_devices, changed);
@@ -2679,6 +2686,16 @@ void UI::draw_settings() {
         }
         divider(top + rows * row_h);
         dl->AddText(regular_, S(12), ImVec2(left + S(14), top + rows * row_h + S(8)), kSecondary, hint.c_str(), nullptr, hint_width);
+        if (has_voice) {
+            const float py = top + rows * row_h + hint_height;
+            divider(py);
+            ImGui::BeginDisabled(app_.tx_phase != App::TxPhase::idle);
+            const auto option = fitted(regular_, 12.5f, L("暫停影像時切換標準 RADE V2"), hint_width - S(23));
+            if (checkbox("##standardv2onpause", left + S(14), py + S(10), option, settings.standard_v2_on_pause))
+                settings.standard_v2_on_pause = !settings.standard_v2_on_pause;
+            ImGui::EndDisabled();
+            dl->AddText(regular_, S(12), ImVec2(left + S(14), py + S(36)), kSecondary, pause_note.c_str(), nullptr, hint_width);
+        }
         y += height + S(16);
     }
 

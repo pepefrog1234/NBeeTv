@@ -91,6 +91,7 @@ final class AppSettings: ObservableObject {
     /// 和語音一起送時的版面：FM 分頻（標準或窄），或短波分頻 V2。舊設定的短波疊加讀成短波分頻 V2（VoiceLayout.stored）。
     @Published var voiceLayout: VoiceLayout { didSet { store?.set(voiceLayout.rawValue, forKey: "voiceLayout") } }
     @Published var voiceSource: VoiceSource { didSet { store?.set(voiceSource.rawValue, forKey: "voiceSource") } }
+    @Published var standardV2OnPause: Bool { didSet { store?.set(standardV2OnPause, forKey: "standardV2OnPause") } }
     /// 語音用的麥克風與喇叭的 UID；空字串表示用系統預設
     @Published var microphoneUID: String { didSet { store?.set(microphoneUID, forKey: "microphoneUID") } }
     @Published var speakerUID: String { didSet { store?.set(speakerUID, forKey: "speakerUID") } }
@@ -180,6 +181,7 @@ final class AppSettings: ObservableObject {
             voiceLayout = layout
         }
         voiceSource = VoiceSource(rawValue: store?.string(forKey: "voiceSource") ?? "") ?? .microphone
+        standardV2OnPause = store?.object(forKey: "standardV2OnPause") as? Bool ?? true
         microphoneUID = store?.string(forKey: "microphoneUID") ?? ""
         speakerUID = store?.string(forKey: "speakerUID") ?? ""
     }

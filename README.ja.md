@@ -4,7 +4,7 @@
 
 NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウェアです。無線機の音声入出力でカラー画像を送受信し、同時に話すこともできます。短波の SSB では最短 0.67 秒ごとに 1 枚、VHF・UHF の FM では約 1 秒ごとに 192×144 の画像を 1 枚送れます。鮮明な写真が欲しいときは、288×216 の画像を 10 秒かけて段階的に受け取ることもできます。macOS、Windows、Linux 用の GUI アプリがあります。
 
-[最新版をダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.0 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.0)
+[最新版をダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.1 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.1)
 
 ![macOS 版 NBeeTV の受信画面：受信した画像、信号の情報、最近の受信、音声のウォーターフォール](docs/images/app-receiving.ja.png)
 
@@ -88,7 +88,11 @@ NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウ
 
 「短波分割 V2」と「マイク」で手動送信中に「画像を一時停止」を押すと、送信中の画像を送り終えてから一時停止します。HQ モード 8～10 では送信中のグループが終わるまで（最長約 4.9 秒）待ちます。残りのグループを省くと、画像の細部がやや粗くなります。「画像を再開」で次の画像から送り、「送信停止」で送信を終了します。FM、動画の音声、定時送信ではこの機能は使えません。
 
-一時停止中もマイクの音声を送り続け、アプリは PTT を保持します。VOX では、送信が続くかどうかは無線機の設定によります。音声の周波数帯は変わらないので、**受信側は「画像」のままにしてください**。「音声のみ V2」に切り替えると、この音声は受信できません。
+初期設定では、画像を送り終えると、音声は分割帯域の 790 Hz から標準 RADE V2（公称中心周波数 1500 Hz）に切り替わります。画像の再開前に元の帯域に戻ります。アプリは PTT を保持します。VOX では無線機の設定によります。**切り替え時に音声が一時的に途切れます。** 相手の受信機が再同期してから話してください。両局とも USB を使い、無線機の表示周波数は変えません。
+
+- **NBeeTV v0.8.1 で受信する場合**は「画像」のままにします。分割帯域の音声を受信すると、ライブ受信でも録音のデコードでも自動で切り替わります。音声のみの区間から受信する場合は「音声のみ V2」を選びます。
+- **他のソフトウェア**では、標準 RADE V2（Horizon では **RADEV2**）を選ぶと、一時停止中の音声を受信できます。V1 のみに対応する局とは、別途「音声のみ V1」で交信してください。
+- **旧版で分割受信している局との交信**や音声を途切れさせたくない場合は、送信前に「設定 → オーディオ」で「画像の一時停止中は標準 RADE V2 に切り替える」をオフにします。音声は元の分割帯域に留まります。
 
 ## 音声のみの通話
 
@@ -167,7 +171,7 @@ NBeeTV と [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/release
 展開したコマンドラインツールのフォルダーで実行します（以下は macOS・Linux のターミナルの例）。プロジェクトの 96×72 のテスト画像をダウンロードし、モード 14 で 3 枚送り、再現可能な短波のマルチパスフェージングを加えてから、復号した PPM 画像を `received/` に保存します。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.0/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.1/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

@@ -217,6 +217,18 @@ struct SettingsView: View {
             .font(Theme.ui(12)).foregroundColor(Theme.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14).padding(.vertical, 8)
+        if Voice.available {
+            VStack(alignment: .leading, spacing: 4) {
+                CheckBox(isOn: Binding(get: { settings.standardV2OnPause }, set: { settings.standardV2OnPause = $0 }),
+                         title: L("暫停影像時切換標準 RADE V2"))
+                    .disabled(model.txPhase != .idle)
+                Text(L("短波分頻 V2 使用麥克風時，暫停影像可讓其他 RADE V2 軟體接收。切換需重新同步。關閉可維持分頻語音。"))
+                    .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .overlay(alignment: .top) { Rectangle().fill(Theme.separator).frame(height: 1) }
+        }
     }
 
     private func devicePicker(devices: [AudioDevice], uid: String, current: String, width: CGFloat = 220,

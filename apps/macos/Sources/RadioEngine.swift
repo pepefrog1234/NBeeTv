@@ -120,7 +120,7 @@ final class RadioEngine {
     // rates also use exactly the same voice band, filter and V2 modem.
     private let picturePaths = [PicturePath(layout: nil), PicturePath(layout: .standard), PicturePath(layout: .narrow)]
     private var receiveVoiceLayout = VoiceLayout.narrow
-    private lazy var voiceReceiver = VoiceReceiver(layout: receiveVoiceLayout)
+    private lazy var voiceReceiver = VoiceReceiver(layout: receiveVoiceLayout, followPause: true)
     private(set) var receptionRevision = 0  // main queue
     private var activeRevision = 0          // coreQueue
     private var pictureOrigin = 0           // RF input samples when the picture receivers were reset
@@ -132,7 +132,7 @@ final class RadioEngine {
             self.activeRevision = revision
             guard layout != self.receiveVoiceLayout else { return }
             self.receiveVoiceLayout = layout
-            self.voiceReceiver = VoiceReceiver(layout: layout)
+            self.voiceReceiver = VoiceReceiver(layout: layout, followPause: true)
             self.speechArchive?.endOfSpeech()
             self.radeV2SNR = RadeV2SNRHistory()
             self.pending = RxUpdate()
@@ -319,7 +319,7 @@ final class RadioEngine {
         coreQueue.sync { spectrum.reset() }
     }
 
-    /// The single RADE receiver follows the low band even if no picture has locked yet.
+    /// 影像模式只把自動跟隨選中的一路交給喇叭、錄音和訊雜比統計。
     private func processVoice(_ samples: [Float]) -> Bool {
         guard let voiceReceiver else { return false }
         var heardVoice = voiceReceiver.status.synced

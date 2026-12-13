@@ -118,7 +118,8 @@ struct SidePanel: View {
 
     private var picturePauseButton: some View {
         let paused = model.picturePaused
-        let title = paused ? L("恢復影像") : model.picturePausePending ? L("影像暫停中…") : L("暫停影像")
+        let title = model.switchingPauseVoice ? L("切換語音中…") :
+            paused ? L("恢復影像") : model.picturePausePending ? L("影像暫停中…") : L("暫停影像")
         return Button(action: model.togglePicturePause) {
             Label(title, systemImage: paused ? "play.fill" : "pause.fill")
                 .font(Theme.ui(13, .semibold))
@@ -628,7 +629,11 @@ struct SidePanel: View {
     }
 
     private var buttonNote: String {
+        if model.switchingPauseVoice {
+            return model.txPhase == .stopping ? L("語音收尾中") : L("切換語音中…")
+        }
         if model.picturePaused {
+            if model.usesStandardPauseVoice && model.txPhase != .stopping { return L("標準 RADE V2 · 重新同步時語音會短暫中斷") }
             return model.txPhase == .stopping ? L("語音收尾中") : L("影像已暫停，語音持續發射")
         }
         if model.picturePausePending, model.txPhase == .transmitting { return pauseNote }

@@ -279,6 +279,7 @@ enum SelfTest {
         run("voice-toggle") { testVoiceToggle() }
         run("picture-pause") { testPicturePause(rocket, modeID: 14) }
         run("picture-pause-hq") { testPicturePause(rocket, modeID: 10) }
+        run("picture-pause-legacy") { testPicturePause(rocket, modeID: 14, standard: false) }
         // 一般自測涵蓋短幀與多組 HQ。--only picture-pause 會把其餘短波模式也跑過一遍。
         if only != nil {
             for modeID in [8, 9, 11, 12, 13] {
@@ -3916,13 +3917,14 @@ enum SelfTest {
         store.set(1, forKey: "hfSplitGroups")
         store.set("overlay-v2", forKey: "voiceLayout")   // 拿掉的短波疊加：讀成短波分頻 V2
         let settings = AppSettings(store: store)
-        var ok = settings.hfSplitSingleModes == [8] && settings.voiceLayout == .hfSplitV2 && VoiceLayout.stored("overlay") == .hfSplitV2
+        var ok = settings.standardV2OnPause && settings.hfSplitSingleModes == [8] && settings.voiceLayout == .hfSplitV2 && VoiceLayout.stored("overlay") == .hfSplitV2
             && VoiceLayout.stored("沒有這種") == nil
+        settings.standardV2OnPause = false
         settings.hfSplitSingleModes.insert(9)
         settings.hfSplitSingleModes.remove(8)
         settings.hqGroups = 6
         let restored = AppSettings(store: store)
-        ok = ok && restored.hfSplitSingleModes == [9] && restored.hqGroups == 6
+        ok = ok && !restored.standardV2OnPause && restored.hfSplitSingleModes == [9] && restored.hqGroups == 6
         for (id, original) in [(8, 2), (9, 4), (10, 6)] {
             guard let mode = Modes.find(id) else { return report(name, false, "缺少模式 \(id)") }
             for layout: VoiceLayout? in [nil, .standard, .hfSplitV2] {
@@ -3943,12 +3945,14 @@ enum SelfTest {
     }
 
     /// 同一次 PTT 內送圖、暫停、再送圖，最後在暫停時停止。用實際送往模擬裝置的混音驗證兩次切換。
-    private static func testPicturePause(_ image: Data, modeID: Int) {
-        let name = "模式 \(modeID) 短波分頻 V2：暫停與恢復影像"
+    private static func testPicturePause(_ image: Data, modeID: Int, standard: Bool = true) {
+        let name = "模式 \(modeID) 短波分頻 V2：暫停與恢復影像" + (standard ? "（標準 RADE V2）" : "（維持分頻）")
         guard Voice.available else { return report(name, nil, "未編入語音") }
         setenv("NBTV_NO_DEVICES", "1", 1)
         let hq = Modes.find(modeID)?.progressive == true
         let settings = AppSettings(store: nil), ptt = RecordingPTT(), air = SampleCollector()
+        guard settings.standardV2OnPause else { return report(name, false, "預設沒有切換到標準語音") }
+        settings.standardV2OnPause = standard
         settings.callsign = "N0CALL"
         settings.txModeID = modeID
         settings.hqGroups = 4
@@ -4020,11 +4024,27 @@ enum SelfTest {
             return report(name, false, "暫停時來源、計時、張數、語音或 PTT 異常")
         }
         model.togglePicturePause()
-        if modeID == 12 {
-            // 恢復後，下一張尚未編好就立刻又按暫停，不應跳過這一張。
-            model.togglePicturePause()
-            guard Demo.wait(timeout: 2, until: { model.picturePaused }) else { return report(name, false, "快速再次暫停失敗") }
-            model.togglePicturePause()
+        if standard {
+            guard model.switchingPauseVoice, !model.canPausePicture else { return report(name, false, "過早恢復影像") }
+            model.togglePicturePause()  // 重複點擊不應取消正在進行的切換
+            if modeID == 12 {
+                // 等到恢復的當下即再按暫停。輪詢狀態的 20 ms 內，快速機器可能已開始送出下一張。
+                let previousTrace = AppModel.trace
+                defer { AppModel.trace = previousTrace }
+                var pausedAgain = false
+                AppModel.trace = { event in
+                    guard event == "恢復影像：開始準備下一張", !pausedAgain else { return }
+                    pausedAgain = true
+                    model.togglePicturePause()
+                }
+                guard Demo.wait(timeout: 4, until: { pausedAgain && model.picturePaused }), model.txFramesSent == 1 else {
+                    return report(name, false, "快速再次暫停失敗，已送 \(model.txFramesSent) 張")
+                }
+                model.togglePicturePause()
+            }
+            guard Demo.wait(timeout: 3, until: { model.canPausePicture }), !model.picturePaused else {
+                return report(name, false, "未恢復分頻語音")
+            }
         }
         let stopEarly = modeID == 9 || modeID == 11
         guard pause(2, stopWhileDraining: stopEarly) else { return report(name, false, "未續送第二張或無法再次暫停，已送 \(model.txFramesSent) 張，\(model.notice ?? "")") }
@@ -4053,7 +4073,7 @@ enum SelfTest {
                 }
             }
         }
-        // 暫停區間的高頻段應空白，分頻語音在兩個邊界及整段暫停中都須保持同步。
+        // 相容設定在暫停時保持分頻；標準設定應能由未啟用自動跟隨的純語音 V2 接收。
         var high = 0.0, total = 0.0
         for row in Demo.monitorRows(held) {
             for (bin, db) in row.enumerated() {
@@ -4062,11 +4082,21 @@ enum SelfTest {
                 if Double(bin) * NBTV.spectrumMaxHz / Double(NBTV.spectrumBins - 1) >= 1335 { high += power }
             }
         }
-        guard let rx = VoiceReceiver(layout: .hfSplitV2) else { return report(name, false, "無法建立分頻接收器") }
-        var heard = [Float]()
+        guard let rx = VoiceReceiver(layout: .hfSplitV2, followPause: standard), let pure = VoiceReceiver(layout: .voiceOnlyV2)
+            else { return report(name, false, "無法建立接收器") }
+        var heard = [Float](), pureHeard = [Float](), resumed = [Float]()
         for start in stride(from: 0, to: captured.count, by: rate / 50) {
-            let pcm = rx.process(Array(captured[start..<min(start + rate / 50, captured.count)]))
-            if (first.count - rate / 5 ..< first.count + held.count + rate / 2).contains(start) {
+            let block = Array(captured[start..<min(start + rate / 50, captured.count)])
+            let pcm = rx.process(block)
+            let standardSpeech = pure.process(block)
+            if standard {
+                if (first.count ..< first.count + held.count).contains(start) {
+                    if rx.standard { heard += pcm }
+                    pureHeard += standardSpeech
+                } else if start >= first.count + held.count, !rx.standard, rx.status.oversEnded >= 2 {
+                    resumed += pcm
+                }
+            } else if (first.count - rate / 5 ..< first.count + held.count + rate / 2).contains(start) {
                 guard rx.status.synced, rx.status.oversEnded == 0 else { return report(name, false, "切換期間語音失鎖或提前結束") }
                 heard += pcm
             }
@@ -4088,13 +4118,26 @@ enum SelfTest {
         guard Demo.power(speaker.take()) > 1e-7 else {
             return report(name, false, "App 自動接收時喇叭沒有聲音")
         }
-        let ok = high < total * 0.01 && heard.count >= held.count && Demo.power(heard) > 1e-7
-            && model.debugVoiceGaps == 0 && rx.status.oversEnded == 1
-        report(name, ok, String(format: "App 自動收回兩張，暫停 %.2f 秒，影像頻段佔 %.3f%%，語音缺料 %d 次，結束標記 %d 次，PTT 按下及放開各一次",
-                                Double(held.count) / Double(rate), high / max(total, 1e-12) * 100, model.debugVoiceGaps, rx.status.oversEnded))
+        let ok: Bool
+        if standard {
+            ok = heard.count > rate / 2 && pureHeard.count > rate / 2 && resumed.count > rate / 4 &&
+                Demo.power(heard) > 1e-7 && Demo.power(pureHeard) > 1e-7 && Demo.power(resumed) > 1e-7 &&
+                rx.status.oversEnded >= 3 && pure.status.oversEnded >= 1 && model.debugVoiceGaps == 0
+        } else {
+            ok = high < total * 0.01 && heard.count >= held.count && Demo.power(heard) > 1e-7
+                && model.debugVoiceGaps == 0 && rx.status.oversEnded == 1
+        }
+        if !ok {
+            return report(name, false, "跟隨 \(heard.count)、純語音 \(pureHeard.count)、恢復分頻 \(resumed.count) 取樣，結束標記 \(rx.status.oversEnded)/\(pure.status.oversEnded)，缺料 \(model.debugVoiceGaps) 次")
+        }
+        let voiceDetail = standard
+            ? String(format: "純語音接收 %.2f 秒、自動跟隨 %.2f 秒", Double(pureHeard.count) / Double(rate), Double(heard.count) / Double(rate))
+            : String(format: "影像頻段佔 %.3f%%", high / max(total, 1e-12) * 100)
+        report(name, true, String(format: "App 自動收回兩張，暫停 %.2f 秒，%@，語音缺料 %d 次，結束標記 %d 次，PTT 按下及放開各一次",
+                                  Double(held.count) / Double(rate), voiceDetail, model.debugVoiceGaps, rx.status.oversEnded))
 
         // 再次發射後，讓模擬麥克風在暫停影像時斷線。佇列排空後必須自動放開 PTT。
-        guard modeID == 14 else { return }
+        guard modeID == 14, standard else { return }
         let safety = "暫停影像時麥克風失去輸入"
         model.debugUseSimulatedOutput(sink: nil)
         model.startTransmit()

@@ -288,6 +288,7 @@ void test_settings(Check& c, const std::string& work) {
     Settings fresh = Settings::load(path);
     c.expect(!fresh.setup_prompt_handled && fresh.setup_model == -1, "首次啟動要邀請使用者設定無線電");
     c.expect(!fresh.voice_only_enabled && fresh.voice_only_layout == VoiceLayout::voice_only_v2, "首次啟動用影像，純語音預選 V2");
+    c.expect(fresh.standard_v2_on_pause, "預設暫停影像時切換標準 RADE V2");
     c.expect(!fresh.reporter_enabled && fresh.reporter_grid.empty() && fresh.reporter_khz.empty(), "首次啟動不公開回報電台");
     fresh.setup_prompt_handled = true;
     fresh.setup_model = 3073;
@@ -336,6 +337,7 @@ void test_settings(Check& c, const std::string& work) {
     fresh.voice_enabled = true;
     fresh.voice_layout = VoiceLayout::narrow;
     fresh.voice_source = VoiceSource::video;
+    fresh.standard_v2_on_pause = false;
     fresh.voice_only_enabled = true;
     fresh.voice_only_layout = VoiceLayout::voice_only_v1;
     fresh.loop_images = true;
@@ -345,6 +347,7 @@ void test_settings(Check& c, const std::string& work) {
     std::uint64_t size = 0;
     c.expect(file_size(path, &size) && size > 100, "設定檔沒有寫出來：" + path);
     const Settings back = Settings::load(path);
+    c.expect(!back.standard_v2_on_pause, "記住暫停影像時維持分頻語音的選擇");
     c.expect(back.setup_icom_network && back.setup_icom_model == 3085 && back.setup_icom_host == "radio-705.local" && back.setup_icom_port == "50001" &&
              back.setup_icom_user == "station", "記住 Icom 電台地址及帳號，與轉接服務的設定分開");
     c.expect(back.setup_prompt_handled && back.setup_model == 3073 && back.setup_network &&
@@ -5472,6 +5475,110 @@ void test_voice_switch(Check& c) {
     c.expect(rig.ptt->keys().empty() && !app.voice_tx_on, "切換本身不操作 PTT，也不啟動語音發射");
 }
 
+// 用和裝置相同的時鐘補語音，讓發射實際經過組邊界與暫停時段。
+auto talk_while_waiting(Rig& rig) {
+    return [&rig, speech = speech_like(25), began = uptime_seconds(), spoken = std::size_t{0}]
+           (double timeout, const std::function<bool()>& done) mutable {
+        return rig.wait(timeout, [&] {
+            const auto due = std::min(speech.size(), static_cast<std::size_t>((uptime_seconds() - began + 0.6) * kSampleRate));
+            if (due > spoken) {
+                rig.app->debug_speak(std::vector<float>(speech.begin() + spoken, speech.begin() + due));
+                spoken = due;
+            }
+            return done();
+        });
+    };
+}
+
+void test_standard_picture_pause(Check& c) {
+    if (!voice::available()) return c.skip("這份程式沒有編入語音", "voice");
+    using Pause = App::PicturePause;
+    const auto layout = VoiceLayout::hf_split_v2;
+    Rig rig(14);
+    auto& app = *rig.app;
+    app.settings.voice_enabled = true;
+    app.settings.voice_layout = layout;
+    rig.set_still(picture_or_gray("cat"));
+    OffscreenUI screen(app, 1280, 920, 1.0f);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    screen.frames();
+    c.expect(screen.click("##settings"), "開啟語音設定");
+    screen.frames();
+    c.expect(screen.click("##standardv2onpause") && !app.settings.standard_v2_on_pause, "可關閉暫停時切換標準語音");
+    c.expect(screen.click("##standardv2onpause") && app.settings.standard_v2_on_pause, "可重新啟用切換標準語音");
+    c.expect(screen.click("##closesettings"), "關閉語音設定");
+    app.start_transmit();
+    if (!rig.wait(10, [&] { return app.can_pause_picture(); })) return c.expect(false, "短波分頻 V2 麥克風未啟動");
+    c.expect(app.standard_pause_voice(), "這次發射應在暫停時切換標準語音");
+    auto talk_until = talk_while_waiting(rig);
+    const auto paused = [&] { return app.picture_pause() == Pause::paused; };
+    for (int n : {1, 2}) {
+        if (!talk_until(5, [&] { return app.tx_frame_number == n && app.tx_frame_progress > 0.35; }))
+            return c.expect(false, "未送出影像");
+        app.toggle_picture_pause();
+        if (!talk_until(4, [&] { return app.picture_pause() == Pause::entering_standard; }))
+            return c.expect(false, "送完影像後沒有切換語音");
+        app.toggle_picture_pause();
+        c.expect(app.picture_pause() == Pause::entering_standard, "切換語音期間應忽略連按");
+        if (!talk_until(3, paused)) return c.expect(false, "未進入標準語音");
+        const auto at = app.tx_elapsed;
+        c.expect(talk_until(4, [&] { return app.tx_elapsed > at + 1.6; }) && app.tx_frames_sent == n &&
+                 app.voice_tx_on && rig.ptt->keys() == std::vector<bool>{true}, "標準語音期間暫停影像並維持 PTT");
+        if (n == 1) {
+            screen.frames();
+            keep_screen(screen, "picture-paused-standard");
+            c.expect(screen.click("##pausepicture") && app.picture_pause() == Pause::resuming, "恢復前要送完標準語音的結束標記");
+            app.toggle_picture_pause();
+            c.expect(app.picture_pause() == Pause::resuming && app.tx_frames_sent == n, "恢復時不可連按或先送下一張");
+        }
+    }
+    app.stop_transmit();
+    c.expect(rig.wait_idle(5) && rig.ptt->keys() == std::vector<bool>({true, false}) && app.tx_frames_sent == 2 &&
+             app.picture_pause() == Pause::off, "標準語音中停止應只放開一次 PTT 並清除暫停狀態");
+
+    // 同一份發射波形分別交給只聽 1500 Hz 與自動跟隨的接收器。
+    auto audio = rig.sink->drain();
+    audio.resize(audio.size() + kSampleRate / 2, 0.0f);
+    CoreReceiver rx;
+    auto standard = VoiceReceiver::create(VoiceLayout::voice_only_v2);
+    auto listener = VoiceReceiver::create(layout, true);
+    if (!standard || !listener || !rx.set_duplex(layout)) return c.expect(false, "無法建立 V2 接收器");
+    int pictures = 0, heard = 0;
+    bool standard_audible = false;
+    for (std::size_t pos = 0; pos < audio.size(); pos += 960) {
+        const int count = static_cast<int>(std::min<std::size_t>(960, audio.size() - pos));
+        rx.push(audio.data() + pos, count);
+        while (auto frame = rx.poll_frame()) pictures += frame->decoded && frame->mode_id == 14;
+        standard_audible |= demo::power(standard->process(audio.data() + pos, count)) > 1e-7;
+        const auto pcm = listener->process(audio.data() + pos, count);
+        if (heard < 4 && listener->standard() == (heard % 2 == 1) && demo::power(pcm) > 1e-7) ++heard;
+    }
+    const int overs = listener->status().overs_ended, standard_overs = standard->status().overs_ended;
+    c.info("兩次暫停：影像 " + std::to_string(pictures) + " 張，跟隨 " + std::to_string(heard) + " 段，結束標記 " +
+           std::to_string(overs) + " 次，純語音接收器 " + std::to_string(standard_overs) + " 次，輸出缺音 " + std::to_string(app.debug_voice_gaps()) + " 次");
+    c.expect(pictures == 2 && app.debug_voice_gaps() == 0, "切換前後應解出兩幀且輸出沒有缺音");
+    c.expect(standard_audible && standard_overs == 2, "標準 RADE V2 接收器可直接聽見暫停時的兩段語音");
+    c.expect(heard == 4 && overs == 4, "自動跟隨 790、1500、790、1500 Hz，全數解出語音與結束標記");
+
+    // 另一輪發射在切換途中停止。還沒送出的新頻帶不應再產生一個結束標記。
+    rig.ptt->take();
+    app.start_transmit();
+    if (!rig.wait(5, [&] { return app.can_pause_picture(); })) return c.expect(false, "再次發射未啟動");
+    app.debug_speak(speech_like(1.8));
+    app.toggle_picture_pause();
+    if (!rig.wait(4, [&] { return app.picture_pause() == Pause::entering_standard; }))
+        return c.expect(false, "再次發射未進入切換");
+    app.stop_transmit();
+    c.expect(rig.wait_idle(5) && rig.ptt->keys() == std::vector<bool>({true, false}) && app.tx_frames_sent == 1 &&
+             app.picture_pause() == Pause::off, "切換中停止不可多送一張或鎖住 PTT");
+    audio = rig.sink->drain();
+    audio.resize(audio.size() + kSampleRate / 2, 0.0f);
+    listener->reset();
+    for (std::size_t pos = 0; pos < audio.size(); pos += 960)
+        listener->process(audio.data() + pos, static_cast<int>(std::min<std::size_t>(960, audio.size() - pos)));
+    c.expect(listener->status().overs_ended == 1, "切換中止應只送完第一段的結束標記");
+}
+
 void test_picture_pause(Check& c, const std::string& work) {
     if (!voice::available()) return c.skip("這份程式沒有編入語音", "voice");
     const auto layout = VoiceLayout::hf_split_v2;
@@ -5481,6 +5588,7 @@ void test_picture_pause(Check& c, const std::string& work) {
     auto& app = *rig.app;
     app.settings.voice_enabled = true;
     app.settings.voice_layout = layout;
+    app.settings.standard_v2_on_pause = false;
     app.settings.set_picture_groups(10, true, 4);
     app.settings.reporter_enabled = true;
     app.set_source_kind(SourceKind::images);
@@ -5497,20 +5605,7 @@ void test_picture_pause(Check& c, const std::string& work) {
     app.start_transmit();
     if (!rig.wait(10, [&] { return app.can_pause_picture(); })) return c.expect(false, "短波分頻 V2 麥克風未啟動");
 
-    // 模擬連續講話。用和裝置相同的時鐘補語音，讓發射實際經過組邊界與暫停時段。
-    const auto speech = speech_like(25);
-    const double began = uptime_seconds();
-    std::size_t spoken = 0;
-    const auto talk_until = [&](double timeout, const std::function<bool()>& done) {
-        return rig.wait(timeout, [&] {
-            const auto due = std::min(speech.size(), static_cast<std::size_t>((uptime_seconds() - began + 0.6) * kSampleRate));
-            if (due > spoken) {
-                app.debug_speak(std::vector<float>(speech.begin() + spoken, speech.begin() + due));
-                spoken = due;
-            }
-            return done();
-        });
-    };
+    auto talk_until = talk_while_waiting(rig);
     const auto paused = [&] { return app.picture_pause() == App::PicturePause::paused; };
     const auto pending = [&] { return app.picture_pause() == App::PicturePause::pending; };
     c.expect(talk_until(4, [&] { return app.image_index == 2 && app.tx_elapsed > 0.8; }), "應已取出第二張預排");
@@ -5602,7 +5697,8 @@ void test_picture_pause(Check& c, const std::string& work) {
 
     // 暫停後沒有影像可判斷存活，仍要偵測麥克風斷線與裝置不再取樣。
     for (const bool stall : {false, true}) {
-        Rig fault(14, stall ? std::optional<double>(2.0) : std::nullopt);
+        // 先讓 1.8 秒語音、結束標記和尾端播放完，再模擬輸出裝置失去回應。
+        Rig fault(14, stall ? std::optional<double>(3.0) : std::nullopt);
         auto& tx = *fault.app;
         tx.settings.voice_enabled = true;
         tx.settings.voice_layout = layout;
@@ -7551,6 +7647,7 @@ int run(const Options& options) {
         {"reporter-spots", "NBeeTV Spots 電台列表與雙擊調頻", test_reporter_spots},
         {"reporter-frequency", "FreeDV Reporter 自動讀取 CAT 頻率", test_reporter_frequency},
         {"picture-pause", "短波分頻 V2 發射中暫停與恢復影像", [&work](Check& c) { test_picture_pause(c, work); }},
+        {"picture-pause-standard", "暫停影像切換標準 RADE V2 與自動跟隨接收", test_standard_picture_pause},
         {"voice-only", "純語音 V1/V2 收發與錄音", [&work](Check& c) { test_voice_only(c, work); }},
         {"voice-source", "切到鏡頭或圖片序列時，語音來源換成麥克風", test_voice_source_switch},
         {"recordings", "解錄音檔：各種格式、畫面與語音、停止、解的時候不能發射", [&work](Check& c) { test_recordings(c, work); }},

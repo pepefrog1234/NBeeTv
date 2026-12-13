@@ -19,10 +19,12 @@
 
 #include "audio.hpp"
 #include "core_bridge.hpp"
+#include "nbtv/pause.h"
 #include "tasks.hpp"
 
 struct nbtv_voice_tx;
 struct nbtv_voice_rx;
+struct nbtv_voice_follow_rx;
 struct nbtv_duplex_tx;
 struct nbtv_duplex_rx;
 
@@ -89,12 +91,14 @@ private:
 /// 接收端：電台收到的音訊（48 kHz）→ 分出語音那一段 → 解出語音（48 kHz）。只能在同一條執行緒上用。
 class VoiceReceiver {
 public:
-    static std::unique_ptr<VoiceReceiver> create(VoiceLayout layout);
+    static std::unique_ptr<VoiceReceiver> create(VoiceLayout layout, bool follow_pause = false);
     ~VoiceReceiver();
     VoiceReceiver(const VoiceReceiver&) = delete;
     VoiceReceiver& operator=(const VoiceReceiver&) = delete;
 
     VoiceLayout layout() const { return layout_; }
+    /// 影像接收時自動跟隨到標準 V2 的語音頻帶。
+    bool standard() const;
     /// 回到剛建立的狀態（重新開始接收時）。
     void reset();
     /// 推入收到的音訊，回傳解出來的語音（沒有同步到語音的訊號時是空的）。
@@ -108,10 +112,11 @@ public:
     Status status() const;
 
 private:
-    VoiceReceiver(VoiceLayout layout, nbtv_duplex_rx* splitter, nbtv_voice_rx* decoder);
+    VoiceReceiver(VoiceLayout layout, nbtv_duplex_rx* splitter, nbtv_voice_rx* decoder, nbtv_voice_follow_rx* follower);
     VoiceLayout layout_;
     nbtv_duplex_rx* splitter_;
     nbtv_voice_rx* decoder_;
+    nbtv_voice_follow_rx* follower_;
     std::vector<float> iq_;
     std::vector<float> speech_;
 };
@@ -143,7 +148,10 @@ public:
 
     /// 開始。microphone 是空的時不開任何裝置（測試用：語音由 speak 給）。開不了時回傳 false，這條路不會啟動。
     /// output 要活到 stop 之後。
-    bool start(VoiceLayout layout, int mode_id, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output, std::string* error);
+    bool start(VoiceLayout layout, int mode_id, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output,
+               std::string* error, bool switch_on_pause = false);
+    /// 麥克風繼續開著。在語音工作佇列上換頻帶，回傳舊頻帶最後一個取樣的結束位置。
+    std::optional<std::int64_t> switch_band(bool standard);
     /// 測試用：當成麥克風收到了這一段語音（48 kHz）。
     void speak(std::vector<float> samples);
     /// 這一次發射快結束了：不再收麥克風，把剩下的語音與「結束」的標記排進去。
@@ -153,11 +161,13 @@ public:
 
 private:
     void feed(const std::vector<float>& samples);
+    std::vector<float> take_pause_audio();
 
     AudioInput microphone_;
     std::atomic<double> level_{-120.0};
     // 以下只在 worker_ 上讀寫
     std::unique_ptr<VoiceSender> sender_;
+    std::unique_ptr<nbtv_pause_tx, decltype(&nbtv_pause_tx_destroy)> pause_tx_{nullptr, nbtv_pause_tx_destroy};
     AudioOutput* output_ = nullptr;
     bool active_ = false;
     Worker worker_;   // 宣告在最後：解構時最先結束

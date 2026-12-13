@@ -67,8 +67,10 @@ struct PictureSection: View {
 
     @ViewBuilder private var picture: some View {
         if model.txPhase != .idle {
-            if model.picturePaused {
-                placeholder(VoiceLayout.hfSplitV2.title, model.txPhase == .stopping ? L("語音收尾中") : L("影像已暫停，語音持續發射"))
+            if model.switchingPauseVoice {
+                placeholder(L("切換語音中…"), model.txPhase == .stopping ? L("語音收尾中") : "")
+            } else if model.picturePaused {
+                placeholder(onAirMeta, model.txPhase == .stopping ? L("語音收尾中") : L("影像已暫停，語音持續發射"))
             } else if let voice = model.displayedTransmitVoiceLayout, voice.voiceOnly {
                 placeholder(voice.title, model.txPhase == .starting ? L("準備發射") : model.txPhase == .stopping ? L("語音收尾中") : L("純語音發射中"))
             } else if let preview = model.txPreview {
@@ -229,7 +231,8 @@ struct PictureSection: View {
     }
 
     private var onAirMeta: String {
-        if model.picturePaused { return VoiceLayout.hfSplitV2.title }
+        if model.switchingPauseVoice { return L("切換語音中…") }
+        if model.picturePaused { return model.usesStandardPauseVoice ? VoiceLayout.voiceOnlyV2.title : VoiceLayout.hfSplitV2.title }
         if let layout = model.displayedTransmitVoiceLayout, layout.voiceOnly { return layout.title }
         var parts = [model.txMode?.label ?? ""]
         if model.txFrameNumber > 0 { parts.append(L("第 %d 張", model.txFrameNumber)) }

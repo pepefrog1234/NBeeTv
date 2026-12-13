@@ -117,6 +117,13 @@ final class FloatRing {
         return totalRead
     }
 
+    /// 同一個時間點讀這兩個計數，避免把背景音訊執行緒剛取走的樣本算兩次或漏算。
+    var endPosition: Int64 {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        return totalRead + Int64(stored)
+    }
+
     /// 把位置在 position（從開始算起第幾個取樣）之後、還沒被讀走的部分丟掉。
     /// position 之前的已經被讀走了（來不及）或 position 超過目前寫到的地方時不動，回傳 false。
     func truncate(at position: Int64, fadeSamples: Int = 0) -> Bool {
@@ -501,6 +508,14 @@ final class AudioOutput {
     /// 把語音那一半排進它自己的佇列（最多積兩秒）；放不下的部分丟掉（語音晚了就不送，不能愈積愈多）。
     func enqueueVoice(_ samples: [Float]) {
         _ = samples.withUnsafeBufferPointer { voiceRing.write($0.baseAddress!, count: $0.count, limit: NBTV.sampleRate * 2) }
+    }
+
+    /// 換頻時使用保留空間送出整段結束標記，佇列仍接收新頻帶的樣本。只有語音編碼佇列可寫入。
+    func enqueueVoiceTransition(_ tail: [Float]) -> Int64? {
+        let count = tail.withUnsafeBufferPointer { p in
+            p.baseAddress.map { voiceRing.write($0, count: p.count) } ?? 0
+        }
+        return count == tail.count ? voiceRing.endPosition : nil
     }
 
     /// 語音收尾：把剩下的語音、結束標記與保護靜音排進保留空間，且不必再等湊滿 voiceStartLevel 就直接播出。

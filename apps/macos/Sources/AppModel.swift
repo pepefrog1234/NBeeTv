@@ -190,10 +190,13 @@ final class AppModel: ObservableObject {
     @Published var txFrameNumber = 0
     @Published var txFrameProgress = 0.0
     @Published var txPreview: CGImage?
-    private enum PictureTransmission { case sending, draining, paused }
+    private enum PictureTransmission { case sending, draining, enteringStandard, paused, resuming }
     @Published private var pictureTransmission = PictureTransmission.sending
-    var picturePausePending: Bool { pictureTransmission == .draining }
+    var switchingPauseVoice: Bool { pictureTransmission == .enteringStandard || pictureTransmission == .resuming }
+    var picturePausePending: Bool { pictureTransmission == .draining || switchingPauseVoice }
     var picturePaused: Bool { pictureTransmission == .paused }
+    private(set) var usesStandardPauseVoice = false
+    private var voiceSwitchEnd: Int64 = 0
     var canPausePicture: Bool {
         txPhase == .transmitting && !scheduledRun && txVoiceLayout == .hfSplitV2 &&
             txVoiceSource == .microphone && voiceTxOn && !picturePausePending
@@ -817,7 +820,8 @@ final class AppModel: ObservableObject {
             return
         }
         do {
-            try voicePath.start(layout: layout, modeID: txModeID, microphoneID: device?.id, output: output)
+            try voicePath.start(layout: layout, modeID: txModeID, microphoneID: device?.id, output: output,
+                                switchOnPause: usesStandardPauseVoice)
             txVoiceActive = true
             voiceTxOn = true
             if let device { microphoneName = device.name }
@@ -1935,21 +1939,12 @@ final class AppModel: ObservableObject {
     // → 每張依來源準備下一張，緊接著排進去 → 按停止後送完目前這張、補上尾巴 → 放開 PTT → 回到接收。
     // 這些步驟分散在幾條佇列上，每一步回到主執行緒時都要先確認這次發射還沒被取消（txSession 沒變）。
 
-    /// 分頻語音繼續走同一個編碼器、音訊輸出與 PTT。只有影像會結束一段串流。
+    /// 手動暫停保留音訊裝置與 PTT。可選擇維持分頻，或在圖片排空後切換到標準語音。
     func togglePicturePause() {
         guard canPausePicture, let engine else { return }
         if picturePaused {
-            pictureGeneration += 1
-            pictureTransmission = .sending
-            txShortenedPicture = false
-            txTailState = 0
-            txDrySince = -1
-            if resumeVideoAfterPause, settings.sourceKind == .video, video.url != nil {
-                video.play()
-                videoPlaying = video.isPlaying
-            }
-            resumeVideoAfterPause = false
-            prepareNextFrame()
+            if usesStandardPauseVoice { switchPauseVoice(standard: false) }
+            else { resumePictures() }
             return
         }
 
@@ -1966,6 +1961,31 @@ final class AppModel: ObservableObject {
         txVoicePlayed = engine.output.voicePlayedSamples
         txVoiceProgressAt = ProcessInfo.processInfo.systemUptime
         if !txPreparing { queueTail() }
+    }
+
+    /// 語音佇列可能還留有舊頻帶的資料，待裝置取走結束標記後才可顯示暫停或排下一張。
+    private func switchPauseVoice(standard: Bool) {
+        guard let end = voicePath.switchPauseVoice(standard: standard) else {
+            failTransmit(L("無法切換語音，已停止發射"))
+            return
+        }
+        voiceSwitchEnd = end
+        pictureTransmission = standard ? .enteringStandard : .resuming
+    }
+
+    private func resumePictures() {
+        pictureGeneration += 1
+        pictureTransmission = .sending
+        txShortenedPicture = false
+        txTailState = 0
+        txDrySince = -1
+        if resumeVideoAfterPause, settings.sourceKind == .video, video.url != nil {
+            video.play()
+            videoPlaying = video.isPlaying
+        }
+        resumeVideoAfterPause = false
+        prepareNextFrame()
+        AppModel.trace?("恢復影像：開始準備下一張")
     }
 
     /// HQ 每組都可獨立解碼。保留搬頻、重取樣濾波器約 20 ms 的延遲，
@@ -2052,6 +2072,7 @@ final class AppModel: ObservableObject {
         if Voice.available, settings.voiceEnabled, !scheduledRun, let problem = movieVoiceProblem { notice = problem }
         txVoiceSource = duplex?.voiceOnly == true ? .microphone : settings.voiceSource
         txVoiceLayout = duplex
+        usesStandardPauseVoice = duplex == .hfSplitV2 && txVoiceSource == .microphone && !scheduledRun && settings.standardV2OnPause
         txVoiceActive = false
         txVoiceFinished = false
         if duplex?.voiceOnly == true {
@@ -2430,11 +2451,23 @@ final class AppModel: ObservableObject {
                 queueTail()
             } else if txTailState == 2, txPhase == .transmitting {
                 // 影像排空時，聲音仍由音訊回呼混入。發射時間看裝置取樣數，影像進度停在邊界。
-                if position >= txEnd, !picturePaused {
-                    pictureTransmission = .paused
-                    publishTransmitDisplay()
+                if position >= txEnd, pictureTransmission == .draining {
+                    if usesStandardPauseVoice {
+                        switchPauseVoice(standard: true)
+                    } else {
+                        pictureTransmission = .paused
+                        publishTransmitDisplay()
+                    }
                 }
-                if picturePaused { checkVoiceProgress(engine.output, now: now) }
+                if switchingPauseVoice, engine.output.voicePlayedSamples >= voiceSwitchEnd {
+                    if pictureTransmission == .resuming {
+                        resumePictures()
+                    } else {
+                        pictureTransmission = .paused
+                        publishTransmitDisplay()
+                    }
+                }
+                if picturePaused || switchingPauseVoice { checkVoiceProgress(engine.output, now: now) }
             } else if txTailState == 2 {
                 // 一般停止已預留語音收尾的空白。暫停中按停止則沒有預留，要等影像送完再結束語音。
                 if txVoiceActive, !txVoiceFinished, let layout = txVoiceLayout,
@@ -2710,6 +2743,8 @@ final class AppModel: ObservableObject {
         releasePTT()
         txVoiceLayout = nil
         txVoiceActive = false
+        usesStandardPauseVoice = false
+        voiceSwitchEnd = 0
         pictureTransmission = .sending
         txShortenedPicture = false
         resumeVideoAfterPause = false

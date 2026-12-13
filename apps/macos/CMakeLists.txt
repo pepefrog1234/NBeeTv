@@ -115,6 +115,7 @@ set(NBTV_APP_HEADERS
   ${PROJECT_SOURCE_DIR}/core/include/nbtv/nbtv.h
   ${PROJECT_SOURCE_DIR}/core/include/nbtv/icom_lan.h
   ${PROJECT_SOURCE_DIR}/voice/include/nbtv/voice.h
+  ${PROJECT_SOURCE_DIR}/voice/include/nbtv/pause.h
 )
 set_source_files_properties(${NBTV_APP_HEADERS} PROPERTIES HEADER_FILE_ONLY ON)
 

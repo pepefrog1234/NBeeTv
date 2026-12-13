@@ -18,6 +18,8 @@
 #ifndef NBTV_VOICE_H
 #define NBTV_VOICE_H
 
+#include "pause.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -96,6 +98,21 @@ typedef struct nbtv_voice_rx_status {
 } nbtv_voice_rx_status;
 
 void nbtv_voice_rx_get_status(const nbtv_voice_rx *rx, nbtv_voice_rx_status *out);
+
+/* 影像模式的 V2 接收器。直接推入 48 kHz 單聲道電台音訊。從分頻語音（790 Hz）開始，
+ * 收過一段分頻語音後才會跟隨暫停影像時的標準 V2（1500 Hz），恢復送圖時再切回分頻。
+ * 每 20 ms 處理一次，兩路共用同一個輸入時鐘，同時只輸出其中一路的 48 kHz 語音。
+ * 純語音模式仍使用一般的 nbtv_voice_rx，不會自動切換。 */
+typedef struct nbtv_voice_follow_rx nbtv_voice_follow_rx;
+nbtv_voice_follow_rx *nbtv_voice_follow_rx_create(void);
+void nbtv_voice_follow_rx_destroy(nbtv_voice_follow_rx *rx);
+void nbtv_voice_follow_rx_reset(nbtv_voice_follow_rx *rx);
+void nbtv_voice_follow_rx_push(nbtv_voice_follow_rx *rx, const float *radio, int count);
+int nbtv_voice_follow_rx_available(const nbtv_voice_follow_rx *rx);
+int nbtv_voice_follow_rx_read(nbtv_voice_follow_rx *rx, float *speech, int capacity);
+/* 目前選取的頻帶（標準 V2 回傳 1）與其同步、訊雜比。overs_ended 累計兩路被選取時收到的結束標記。 */
+int nbtv_voice_follow_rx_standard(const nbtv_voice_follow_rx *rx);
+void nbtv_voice_follow_rx_get_status(const nbtv_voice_follow_rx *rx, nbtv_voice_rx_status *out);
 
 #ifdef __cplusplus
 }

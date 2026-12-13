@@ -93,6 +93,7 @@ struct Settings {
     /// 和語音一起送時的版面：FM 分頻（標準或窄）或短波分頻 V2
     VoiceLayout voice_layout = VoiceLayout::standard;
     VoiceSource voice_source = VoiceSource::microphone;
+    bool standard_v2_on_pause = true;
     /// 純語音另存開關和版本，切換時不動影像的語音版面、開關與來源。
     bool voice_only_enabled = false;
     VoiceLayout voice_only_layout = VoiceLayout::voice_only_v2;

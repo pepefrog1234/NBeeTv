@@ -4,7 +4,7 @@
 
 NBeeTV is narrowband television (NBTV) software for amateur radio. It sends and receives color pictures through your transceiver’s audio, and you can talk at the same time. On HF SSB a picture can arrive as often as every 0.67 seconds, and on VHF/UHF FM a 192×144 picture arrives about once a second. When you want a clear photo, it can build up a 288×216 picture over 10 seconds. The graphical app runs on macOS, Windows and Linux.
 
-[Download the latest release](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.8.0](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.0)
+[Download the latest release](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.8.1](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.1)
 
 ![NBeeTV receiving on macOS: the received picture, signal details, recent pictures and the audio waterfall](docs/images/app-receiving.en.png)
 
@@ -88,7 +88,11 @@ At the transmitting station, click **Image**, check **Add voice** and choose a l
 
 During a manual transmission with **HF Split V2** and **Microphone**, click **Pause image**. The app finishes the current picture first. In HQ modes 8–10, it finishes only the current group (up to about 4.9 seconds). Skipping the remaining groups reduces detail. Click **Resume image** to send the next picture or **Stop transmitting** to end the transmission. This feature is unavailable with FM, video soundtracks or scheduled transmissions.
 
-The microphone stays live and the app holds PTT. With VOX, the radio’s settings determine whether it stays on the air. Speech stays in the same split band, so **keep the receiver on Image**. Switching to **Voice only V2** would lose the audio.
+By default, once the picture has finished, speech moves from the split band at 790 Hz to standard RADE V2 (nominal centre 1500 Hz). It returns to the split band before pictures resume. NBeeTV keeps PTT engaged. With VOX, the radio determines whether transmission continues. **Expect a short break in speech at each change.** Wait for the other station to regain sync before speaking. Both stations should use USB and leave the dial frequency unchanged.
+
+- **NBeeTV v0.8.1** — Stay on **Image**. Once split speech has been received, live reception and recording playback follow the changes automatically. If you start listening during the voice-only segment, select **Voice only V2**.
+- **Other software** — Select standard RADE V2 (**RADEV2** in Horizon) to hear speech during the pause. For V1-only stations, use **Voice only V1** in a separate transmission.
+- **Earlier split receivers or uninterrupted split speech** — Before transmitting, turn off **Switch to standard RADE V2 when pausing pictures** in **Settings → Audio**. Speech will stay in the original split band throughout.
 
 ## Voice-only calls
 
@@ -167,7 +171,7 @@ On-air reception records (methods and details in the [technical notes](docs/TECH
 Run these commands in the extracted command-line tools folder (shown here for a macOS or Linux terminal). They download the project’s 96×72 test picture, send it three times in mode 14, add reproducible HF multipath fading, and save the decoded PPM pictures to `received/`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.0/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.1/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received
