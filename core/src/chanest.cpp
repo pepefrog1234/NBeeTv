@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <map>
+#include <array>
 
 #include "fft.hpp"
 #include "frame_map.hpp"
@@ -34,7 +35,7 @@ double known_noise(int row) {
 }
 
 // 時間方向的通道自相關：都卜勒頻譜假設在 ±kChanestDopplerHz 內均勻
-double time_corr(int row_delta) { return sinc(2.0 * kChanestDopplerHz * kSymbolSeconds * row_delta); }
+double time_corr(int row_delta, double doppler) { return sinc(2.0 * doppler * kSymbolSeconds * row_delta); }
 
 const Fft& fft128() {
     static const Fft fft(kFftSize / 2);
@@ -55,9 +56,9 @@ struct ChannelEstimator::TimeWeights {
     const Entry& at(int row, int cls) const { return entries[static_cast<std::size_t>(row * 3 + cls)]; }
 };
 
-ChannelEstimator::ChannelEstimator() : freq_weights_(kCarriers * kEven), freq_gain_(kCarriers * 3, 0.0) {
-    // 頻率方向的通道自相關：路徑延遲假設在 [−before, +after] 內均勻分布
-    const double ta = -kChanestDelayBefore, tb = kChanestDelayAfter;
+ChannelEstimator::ChannelEstimator() : ChannelEstimator(-kChanestDelayBefore, kChanestDelayAfter, kFreqNoise) {}
+ChannelEstimator::ChannelEstimator(double ta, double tb, double loading) : freq_weights_(kCarriers * kEven), freq_gain_(kCarriers * 3, 0.0) {
+    // 頻率方向的通道自相關：路徑延遲假設在 [ta, tb] 內均勻分布
     auto corr = [&](int delta) {
         // sinc 可能是負的，不能直接當 std::polar 的大小
         const double angle = -kPi * delta * (ta + tb) / kFftSize;
@@ -70,7 +71,7 @@ ChannelEstimator::ChannelEstimator() : freq_weights_(kCarriers * kEven), freq_ga
     std::vector<cd> b(static_cast<std::size_t>(kEven * kCarriers));
     for (int r = 0; r < kEven; ++r) {
         for (int c = 0; c < kEven; ++c) {
-            a[static_cast<std::size_t>(r * kEven + c)] = corr(2 * c - 2 * r) + (r == c ? kFreqNoise : 0.0);  // (R + ηI) 的轉置
+            a[static_cast<std::size_t>(r * kEven + c)] = corr(2 * c - 2 * r) + (r == c ? loading : 0.0);  // (R + ηI) 的轉置
         }
         for (int c = 0; c < kCarriers; ++c) b[static_cast<std::size_t>(r * kCarriers + c)] = corr(c - 2 * r);
     }
@@ -116,7 +117,7 @@ double ChannelEstimator::residual_phase_per_symbol(const Mode& mode, const Symbo
     return std::abs(acc) > 0.0 ? std::arg(acc) / 3.0 : 0.0;
 }
 
-ChannelEstimator::TimeWeights ChannelEstimator::time_weights(const Mode& mode, int cut_from, int cut_to) const {
+ChannelEstimator::TimeWeights ChannelEstimator::time_weights(const Mode& mode, int cut_from, int cut_to, double doppler, double eta, int span) {
     TimeWeights tw;
     tw.row_count = mode.frame_symbols();
     tw.entries.resize(static_cast<std::size_t>(tw.row_count) * 3);
@@ -132,7 +133,7 @@ ChannelEstimator::TimeWeights ChannelEstimator::time_weights(const Mode& mode, i
         for (int cls = 0; cls < 3; ++cls) {
             TimeWeights::Entry& e = tw.entries[static_cast<std::size_t>(row * 3 + cls)];
             std::vector<int> key;
-            for (int r = std::max(lo, row - kTimeSpan); r <= std::min(hi, row + kTimeSpan); ++r) {
+            for (int r = std::max(lo, row - span); r <= std::min(hi, row + span); ++r) {
                 const bool known = r < kPreambleSymbols || (r - kPreambleSymbols) % 3 == cls;
                 if (!known) continue;
                 e.rows.push_back(r);
@@ -145,10 +146,10 @@ ChannelEstimator::TimeWeights ChannelEstimator::time_weights(const Mode& mode, i
                 std::vector<double> a(static_cast<std::size_t>(n * n)), rhs(static_cast<std::size_t>(n));
                 for (int p = 0; p < n; ++p) {
                     for (int q = 0; q < n; ++q) {
-                        a[static_cast<std::size_t>(p * n + q)] = time_corr(e.rows[static_cast<std::size_t>(p)] - e.rows[static_cast<std::size_t>(q)]) +
-                                                               (p == q ? kTimeNoise * known_noise(e.rows[static_cast<std::size_t>(p)]) : 0.0);
+                        a[static_cast<std::size_t>(p * n + q)] = time_corr(e.rows[static_cast<std::size_t>(p)] - e.rows[static_cast<std::size_t>(q)], doppler) +
+                                                               (p == q ? eta * known_noise(e.rows[static_cast<std::size_t>(p)]) : 0.0);
                     }
-                    rhs[static_cast<std::size_t>(p)] = time_corr(e.rows[static_cast<std::size_t>(p)] - row);
+                    rhs[static_cast<std::size_t>(p)] = time_corr(e.rows[static_cast<std::size_t>(p)] - row, doppler);
                 }
                 const bool ok = solve_linear(a, rhs, n, 1);
                 assert(ok);
@@ -189,7 +190,7 @@ std::vector<cf> ChannelEstimator::interpolate_time(const Mode& mode, const std::
 
 double ChannelEstimator::first_path_delay(const Mode& mode, const SymbolGrid& grid) const {
     assert(grid.rows == mode.frame_symbols());
-    const TimeWeights tw = time_weights(mode);
+    const TimeWeights tw = time_weights(mode, -1, -1, kChanestDopplerHz, kTimeNoise, kTimeSpan);
     const std::vector<cf> he = interpolate_time(mode, known_cell_estimates(mode, grid), tw);
 
     // 偶數格相隔 2 格，所以用 128 點反 FFT，延遲的範圍是 ±64 個取樣。
@@ -230,9 +231,12 @@ double ChannelEstimator::first_path_delay(const Mode& mode, const SymbolGrid& gr
 ChannelEstimate ChannelEstimator::estimate(const Mode& mode, const SymbolGrid& grid, int cut_from, int cut_to, bool quiet_carriers) const {
     assert(grid.rows == mode.frame_symbols());
     assert(cut_from < 0 || (cut_from >= kPreambleSymbols && cut_from <= cut_to && cut_to <= grid.rows));
-    const TimeWeights tw = time_weights(mode, cut_from, cut_to);
-    const std::vector<cf> he = interpolate_time(mode, known_cell_estimates(mode, grid), tw);
+    const TimeWeights tw = time_weights(mode, cut_from, cut_to, kChanestDopplerHz, kTimeNoise, kTimeSpan);
+    return finish(mode, grid, tw, interpolate_time(mode, known_cell_estimates(mode, grid), tw), quiet_carriers);
+}
 
+ChannelEstimate ChannelEstimator::finish(const Mode& mode, const SymbolGrid& grid, const TimeWeights& tw,
+                                          const std::vector<cf>& he, bool quiet_carriers) const {
     ChannelEstimate est;
     est.h.assign(grid.cells.size(), cf(0, 0));
     est.est_gain.assign(grid.cells.size(), 0.0f);
@@ -408,6 +412,68 @@ ChannelEstimate ChannelEstimator::estimate(const Mode& mode, const SymbolGrid& g
     // 3 kHz 的雜訊頻寬是 64 格（3000 ÷ 46.875）；訊號功率是每個符號所有載波的總和
     est.snr_db = static_cast<float>(10.0 * std::log10(kMeanSymbolPower * est.mean_power / (64.0 * est.noise_var)));
     return est;
+}
+
+// 用每個散佈導頻測試對「其餘導頻」的預測誤差。先算含自身的殘差，再除以
+// 1 − 對角權重，把自身的貢獻扣掉並重新正規化。各方案共用同一批導頻。
+// 只對導頻算頻域內插，不在這裡遍歷資料格，也不使用留給 S1 核對的奇數格。
+double ChannelEstimator::pilot_error(const SymbolGrid& grid, const TimeWeights& tw, const std::vector<cf>& he) const {
+    double total = 0.0;
+    std::array<cf, kEven * kEven> weights;
+    for (int i = 0; i < kEven; ++i)
+        for (int b = 0; b < kEven; ++b) weights[i * kEven + b] = cf(freq_weights_[2 * i * kEven + b]);
+    for (int row = kPreambleSymbols; row < grid.rows; ++row) {
+        const auto* in = he.data() + row * kEven;
+        const int cls = (row - kPreambleSymbols) % 3;
+        const double self = tw.at(row, cls).self;
+        for (int i = 0; i < kEven; ++i) {
+            if (pilot_class(i) != cls) continue;
+            const int c = 2 * i;
+            cf h(0, 0);
+            for (int b = 0; b < kEven; ++b) h += weights[i * kEven + b] * in[b];
+            const cf residual = grid.at(row, c) - h * pilot_value(bin_of_even(i));
+            const double left = std::max(0.10, 1.0 - freq_weights_[c * kEven + i].real() * self);
+            total += std::norm(residual) / (left * left);
+        }
+    }
+    return total;
+}
+
+ChannelEstimate ChannelEstimator::refine_narrow(const SymbolGrid& grid, bool quiet_carriers) const {
+    if (grid.rows != kHqMode.frame_symbols()) return {};
+    // 畫面在發射時放慢 1.8 倍，還原後路徑延遲縮短，都卜勒加快。保留原始窗，
+    // 讓短延遲的通道能多平均幾個載波；變化快的通道則能縮短時間內插跨度。
+    static const ChannelEstimator narrow(-10., 30., .03), mid(-8., 18., .045), close(-6., 8., .055);
+    static const TimeWeights standard = time_weights(kHqMode, -1, -1, kChanestDopplerHz, kTimeNoise, kTimeSpan);
+    static const TimeWeights regular = time_weights(kHqMode, -1, -1, 1.55, .65, 10);
+    static const TimeWeights slow = time_weights(kHqMode, -1, -1, .65, .65, 18);
+    static const TimeWeights fast = time_weights(kHqMode, -1, -1, 3.1, .65, 8);
+
+    const auto ls = known_cell_estimates(kHqMode, grid);
+    double best = 0.0;
+    const ChannelEstimator* winner = nullptr;
+    const TimeWeights* selected = nullptr;
+    for (const auto* t : {&standard, &regular, &slow, &fast}) {
+        const auto he = interpolate_time(kHqMode, ls, *t);
+        const ChannelEstimator* windows[] = {this, &narrow, &mid, &close};
+        for (const auto* filter : windows) {
+            if (t == &standard && filter != this && filter != &narrow) continue;
+            if (t == &slow && filter == this) continue;
+            const double error = filter->pilot_error(grid, *t, he);
+            if (t == &standard && filter == this) {
+                best = error;
+            } else if (error < best) {
+                best = error;
+                winner = filter;
+                selected = t;
+            }
+        }
+    }
+    if (!winner) return {};
+    // 只對勝出的組合做一次完整估計，連同殘差、自身權重、每格雜訊增益一起重算。
+    auto result = winner->finish(kHqMode, grid, *selected, interpolate_time(kHqMode, ls, *selected), quiet_carriers);
+    if (!std::isfinite(result.snr_db)) return {};
+    return result;
 }
 
 }  // namespace nbtv

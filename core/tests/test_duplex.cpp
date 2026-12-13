@@ -13,7 +13,9 @@
 
 #include "check.hpp"
 #include "duplex.hpp"
+#include "learned_frame.hpp"
 #include "link_util.hpp"
+#include "ofdm_tx.hpp"
 #include "rng.hpp"
 #include "test_images.hpp"
 
@@ -323,6 +325,42 @@ Reception receive(const Mode& mode, std::span<const float> audio, double band_sh
     return r;
 }
 
+// 短波分頻 V2、模式 10 單組：這段弱訊號用原本的固定通道估計能同步，但標頭過不了 CRC。
+// 用固定的酬載與語音替身通過完整的合成、加噪和分頻，只檢查標頭，不需要模型權重。
+void test_narrow_weak_header() {
+    constexpr auto layout = DuplexLayout::Narrow;
+    const Mode& mode = kHqMode;
+    FrameHeader h;
+    h.format = kHqFrameFormat;
+    h.version = mode.single_group_version;
+    h.model_tag = static_cast<int>(mode.single_group_model_id & 255u);
+    h.sequence = 0x90;
+    h.callsign = "N0CALL";
+    Rng rng(701);
+    std::vector<float> values(mode.group_values());
+    for (auto& v : values) v = static_cast<float>(rng.gauss() * 0.70710678);
+    const auto wave = ofdm_modulate(mode, learned_pack_group(mode, h, values), kDefaultPaprDb);
+    std::vector<float> picture(3000, 0.0f);
+    picture.insert(picture.end(), wave.begin(), wave.end());
+    picture.insert(picture.end(), 6000, 0.0f);
+    const double seconds = static_cast<double>(picture.size()) / kDuplexPictureRate * duplex_slow_factor(layout);
+    auto air = combine(layout, picture, stand_in_voice(static_cast<std::size_t>(seconds * kDuplexVoiceRate)));
+    // 48 kHz 取樣的白雜訊有 1/8 功率落在 3 kHz 內，使帶內雜訊功率為訊號的兩倍（約 −3 dB）。
+    Rng noise(16);
+    const double sigma = 4.0 * rms(air);
+    for (auto& sample : air) sample += static_cast<float>(noise.gauss() * sigma);
+    Receiver rx;
+    rx.tuning().band_shift_hz = duplex_band_shift_hz(layout);
+    const auto frames = run_receiver(rx, separate(layout, air).picture);
+    CHECK_EQ(frames.size(), 1);
+    for (const auto& f : frames) {
+        CHECK(f.header_ok && f.callsign == h.callsign);
+        CHECK_EQ(f.mode_id, mode.id);
+        CHECK_EQ(f.sequence, h.sequence);
+        CHECK_EQ(f.hq_groups, 1);
+    }
+}
+
 // 畫面和語音一起送：每一幀都收到，畫質和不經過這一層直接收的幾乎一樣；語音也原樣回來
 void test_together(DuplexLayout layout, int mode_id, int frames) {
     const Mode& mode = *find_mode(mode_id);
@@ -614,6 +652,7 @@ int main() {
     test_resampler();
     test_band_mover();
     test_streaming();
+    test_narrow_weak_header();
     if (!have_models()) {
         std::printf("  找不到權重檔，略過要收發畫面的測試\n");
         return check::finish("duplex");

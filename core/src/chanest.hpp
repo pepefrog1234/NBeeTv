@@ -72,11 +72,18 @@ public:
     // quiet_carriers：頻帶兩端明顯比一般的載波乾淨的載波，也照量到的給（見 RxTuning::quiet_carriers）；關掉時只標出比較吵的。
     ChannelEstimate estimate(const Mode& mode, const SymbolGrid& grid, int cut_from = -1, int cut_to = -1, bool quiet_carriers = true) const;
 
+    // 模式 10 分頻 V2 單組，僅限未拼接的完整格點。舊估計較好時傳回空結果。
+    ChannelEstimate refine_narrow(const SymbolGrid& grid, bool quiet_carriers) const;
+
 private:
+    ChannelEstimator(double ta, double tb, double loading);
     struct TimeWeights;
     // 已知格點的最小平方估計，只取偶數格：ls[row·25 + i]，沒有已知值的位置不使用。
     std::vector<cf> known_cell_estimates(const Mode& mode, const SymbolGrid& grid) const;
-    TimeWeights time_weights(const Mode& mode, int cut_from = -1, int cut_to = -1) const;
+    static TimeWeights time_weights(const Mode& mode, int cut_from, int cut_to, double doppler, double eta, int span);
+    ChannelEstimate finish(const Mode& mode, const SymbolGrid& grid, const TimeWeights& tw,
+                           const std::vector<cf>& he, bool quiet_carriers) const;
+    double pilot_error(const SymbolGrid& grid, const TimeWeights& tw, const std::vector<cf>& he) const;
     std::vector<cf> interpolate_time(const Mode& mode, const std::vector<cf>& ls, const TimeWeights& tw) const;
 
     std::vector<cd> freq_weights_;       // 49×25：由偶數格內插到每一格

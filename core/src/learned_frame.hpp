@@ -29,6 +29,7 @@ namespace nbtv {
 inline constexpr int kLearnedFrameFormat = 1;
 inline constexpr int kHqFrameFormat = 2;
 inline constexpr int kMaxHqGroups = kHqMode.groups;
+inline constexpr float kLostNoise = 1e6f;  // 音訊中斷時用來標記缺失的格點
 
 // CRC 已驗證的 HQ 標頭宣告幾組；格式或組號不合法時為 0。
 // 原版 8、9 用版本 0，10 用組數減 4。單組三者各用專用的版本、模型標記與組號 0。
@@ -87,7 +88,7 @@ struct LearnedUnpacked {
 
 // cells 是等化後的資料格（mode.data_cells() 個，依傳送順序），noise_var 是各格點等化後的複數雜訊變異數。
 LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std::span<const float> noise_var,
-                              bool header_list = false);
+                              bool header_list = false, bool hq_tone_suppression = true);
 
 // 標頭說的排法與模型是不是手上這一份。標頭沒解出來時無從比對，當成是。
 bool learned_model_matches(const LearnedUnpacked& frame, const LearnedCodec& codec);
@@ -100,7 +101,9 @@ public:
     int mode_id() const { return mode_id_; }
     // frame 來自同一模式與本機模型；傳入 CRC 正確但格式／模型不符的幀前，呼叫端須清除此物件。
     // true 表示本次已確認一組，可產生新的漸進畫面。
-    bool receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start, bool recover_edges = false);
+    // timing_step 是本組內已確認的取樣增減，只修正推算下一組用的基準。
+    bool receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start, bool recover_edges = false,
+                 std::int64_t timing_step = 0);
     int received() const;
     int group_count(const Mode& mode) const { return hq_group_count(mode, anchor_); }
     const FrameHeader& anchor() const { return anchor_; }

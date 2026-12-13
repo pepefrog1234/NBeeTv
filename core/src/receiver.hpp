@@ -108,6 +108,8 @@ struct RxTuning {
     bool header_list = true;
     // 用同一張圖的有效標頭與接收軟值，核對 HQ 首組、尾組的歸屬。
     bool hq_recover_edges = true;
+    // 從 HQ 畫面資料檢查兩個導頻載波之間持續的窄頻干擾。
+    bool hq_tone_suppression = true;
     // 有散佈導頻的幀：頻帶兩端的載波明顯比一般的乾淨時，照量到的給（ChannelEstimator::estimate 的 1b）。有別的訊號疊在頻帶中間時
     // 才用得上——語音疊在畫面上（duplex.hpp 的「疊加」）就是：大部分的載波被語音蓋住，兩端蓋不到的其實乾淨得多，
     // 照一般的雜訊算就太看輕它們，標頭常常因此解不出來。對方有沒有疊語音是從收到的幀自己看出來的，不必另外告訴接收機；
@@ -227,10 +229,13 @@ private:
     };
     PilotCheck verify_pilots(std::int64_t t0, double cfo, const Mode& mode) const;
     void process_frame();
+    std::int64_t mend_limit() const;
     bool mend_frame(const Acquisition& next);
+    bool try_mend_frame(const Acquisition& next, int guard, bool recover_start = false);
+    void realign_head(SymbolGrid& grid, int count, int step, double cfo) const;
     void release_held();
     void drop_mend();
-    void decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame);
+    void decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame, std::int64_t timing_step = 0);
     // 沒有散佈導頻的幀（給 FM 語音通道用）走的路，對應上面靠導頻的那幾個：
     double cyclic_coherence(std::int64_t t0, int first_row, int last_row) const;
     bool cyclic_signal(std::int64_t symbol_start, double& power) const;
@@ -339,6 +344,7 @@ private:
     // 或等太久，就作廢（留著的照原樣交出去）。
     struct Mend {
         bool valid = false;
+        bool preamble_only = false;  // 模式 10 只有前導符號可信，未通過開頭導頻驗證；補救一定要有有效標頭
         const Mode* mode = nullptr;
         std::int64_t t0 = 0;    // 那一幀的起點與頻偏（第一次處理時用的）
         double cfo = 0.0;

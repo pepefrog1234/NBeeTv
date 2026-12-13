@@ -232,6 +232,70 @@ void test_header_list4() {
     CHECK(header_decode(clean, noise, result, find_mode(8)));  // 原本 CRC 正確的標頭仍照舊交給呼叫端判讀
 }
 
+void test_hq_tone_suppression() {
+    for (const auto& mode : kModes) {
+        FrameHeader h;
+        h.format = mode.groups > 1 ? kHqFrameFormat : kLearnedFrameFormat;
+        h.callsign = "TEST";
+        h.sequence = 0x20;
+        const auto map = data_cell_positions(mode);
+        const auto& order = learned_cell_order(mode);
+        const auto& values = learned_value_order(mode);
+        const std::vector<float> payload(mode.group_values(), 0.5f);
+        const auto clean = learned_pack_group(mode, h, payload, {NBTV_TAG_CQ, 0});
+        const std::vector<float> noise(clean.size(), 0.1f);
+        auto tone = clean;
+        for (std::size_t i = 0; i < map.size(); ++i) {
+            if (map[i].bin == 11) tone[i] = cf(6, 0);
+        }
+        const auto off = learned_unpack(mode, tone, noise, true, false);
+        const auto on = learned_unpack(mode, tone, noise, true);
+        CHECK(on.values == off.values);
+        if (mode.groups == 1) {
+            CHECK(on.noise_var == off.noise_var && on.header_ok == off.header_ok);
+            continue;
+        }
+        CHECK(on.header_ok && on.header.callsign == h.callsign && on.header.sequence == h.sequence);
+        CHECK_EQ(on.tag.id, NBTV_TAG_CQ);
+        // 僅受干擾格子的兩個實數要一起降權；平均功率 36 扣除訊號功率 1。
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            const auto bin = map[order[kHeaderCells + i / 2]].bin;
+            CHECK_NEAR(on.noise_var[values[i]], bin == 11 ? 35.0 : 0.1, 1e-5);
+            CHECK_NEAR(off.noise_var[values[i]], 0.1, 1e-6);
+        }
+
+        // 同一套格點也用於單組。破壞這條載波上的標頭，保留兩側乾淨的觀測。
+        h.version = mode.single_group_version;
+        h.model_tag = static_cast<int>(mode.single_group_model_id & 255u);
+        auto single = learned_pack_group(mode, h, payload);
+        for (std::size_t i = 0; i < map.size(); ++i) {
+            if (map[i].bin == 11) single[i] = cf(20, 20);
+        }
+        CHECK(!learned_unpack(mode, single, noise, false, false).header_ok);
+        const auto fixed = learned_unpack(mode, single, noise);
+        CHECK(fixed.header_ok && fixed.header.callsign == h.callsign && fixed.header.sequence == h.sequence);
+        CHECK_EQ(hq_group_count(mode, fixed.header), 1);
+
+        auto wide = tone, pulse = clean;
+        bool injected = false;
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            const auto k = order[i];
+            if (map[k].bin == 12) wide[k] = cf(6, 0);
+            if (map[k].bin != 11) continue;
+            if (i < kHeaderCells || i >= kHeaderCells + payload.size() / 2) {
+                pulse[k] = cf(100, 0);  // 標頭與填充格不應參與估計
+            } else if (!injected) {
+                pulse[k] = cf(100, 0);
+                injected = true;
+            }
+        }
+        CHECK(injected);
+        CHECK(learned_unpack(mode, pulse, noise).noise_var == off.noise_var);
+        CHECK(learned_unpack(mode, wide, noise).noise_var == off.noise_var);
+        CHECK(learned_unpack(mode, clean, noise).noise_var == off.noise_var);
+    }
+}
+
 void test_contact_tag() {
     Rng rng(1741);
     for (const Mode& mode : kModes) {
@@ -641,6 +705,7 @@ int main() {
     test_conv_list4();
     test_header();
     test_header_list4();
+    test_hq_tone_suppression();
     test_contact_tag();
     test_frame_map();
     test_ofdm_modulator();

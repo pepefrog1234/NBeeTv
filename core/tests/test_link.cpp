@@ -50,6 +50,37 @@ void test_clean() {
     }
 }
 
+// 同一個窄頻單音落在兩個導頻載波之間。以第二組收完後的畫面比較，避免把預覽算進去。
+void test_hq_tone() {
+    const Mode& mode = kHq5sMode;
+    const auto& signal = burst(mode, 1, "N0CALL");
+    const auto rgb = test_images::load(test_images::kNames[0], mode.image_width, mode.image_height);
+    std::vector<float> audio(3000, 0);
+    audio.insert(audio.end(), signal.begin(), signal.end());
+    audio.insert(audio.end(), 6000, 0);
+    sim::ChannelParams params;
+    params.seed = 71;
+    params.snr_db = 12;
+    params.tone_hz = bin_frequency_hz(11);
+    params.tone_db = -8;
+    std::vector<float> received;
+    sim::Channel(params, mean_power(signal)).process(audio, received);
+    auto score = [&](bool enabled) {
+        Receiver rx;
+        attach_models(rx);
+        if (!enabled) rx.tuning().hq_tone_suppression = false;
+        const auto frames = run_receiver(rx, received);
+        for (const auto& f : frames) {
+            if (f.decoded && f.mode_id == mode.id && f.hq_callsign == "N0CALL" && f.hq_received == mode.groups)
+                return test_images::psnr(f.rgb, rgb);
+        }
+        return 0.0;
+    };
+    const double before = score(false), after = score(true);
+    std::printf("  模式 8 加單音：原估計 %.2f dB，載波降權 %.2f dB\n", before, after);
+    CHECK(before > 0.0 && after > before + 1.0);
+}
+
 // 一段連續的真實 OFDM 波形。故意讓整幀的導頻與 S1 都正常，但兩幀的標頭 CRC 不成立。
 // 其中一幀夾在同圖的有效標頭中，另一幀後面換圖；來不及解 RGB 時仍須累計已確認的組。
 void test_hq_header_loss() {
@@ -1470,6 +1501,174 @@ void test_audio_break() {
     std::printf("  一幀收到一半音訊斷開：%d 種情形，%d 種有問題\n", runs, bad);
 }
 
+// 模式 9 每張圖結束才有 960 個取樣的靜音，圖內各組之間沒有。把這段靜音算進斷點會錯開
+// 三個符號，導頻仍然相干，甚至可能通過標頭 CRC，所以逐組和同一張圖沒有斷點時的畫質比較。
+void test_mode9_picture_guard() {
+    const Mode& mode = kHq10sMode;
+    const int length = mode.frame_samples();
+    CHECK_EQ(mode.picture_guard_samples, 3 * kSymbolSamples);
+    std::vector<std::uint8_t> bytes;
+    CHECK(tools::read_file(tools::default_model_path(mode.id, 1), bytes));
+    const std::shared_ptr<const LearnedCodec> single = LearnedCodec::load(bytes);
+    CHECK(single != nullptr);
+    if (!single) return;
+    const auto next_rgb = test_images::load("rocket", mode.image_width, mode.image_height);
+    for (int groups : {1, 4}) {
+        Transmitter tx;
+        attach_models(tx);
+        tx.set_model(single);
+        CHECK(tx.set_picture_groups(mode.id, groups));
+        tx.set_callsign("N0CALL");
+        tx.set_sequence(14);
+        const auto rgb = test_images::load(groups == 1 ? "coffee" : "cat", mode.image_width, mode.image_height);
+        const auto first = tx.learned_frame(mode, rgb);
+        const auto next = tx.learned_frame(mode, next_rgb);
+        const int period = mode.picture_samples(groups);
+        CHECK_EQ(first.size(), period);
+        CHECK_EQ(next.size(), period);
+        if (static_cast<int>(first.size()) != period || static_cast<int>(next.size()) != period) return;
+
+        std::vector<double> reference(groups + 1);
+        auto run = [&](int broken, int step, std::size_t chunk = 1200) {
+            // 分頻錄音還原到 12 kHz 後，在酬載符號 33 附近多了 459 個取樣，另一幀在符號 54 附近少了 129 個。
+            std::vector<float> audio = first;
+            const int at = broken * length + (kPreambleSymbols + (step < 0 ? 54 : 33)) * kSymbolSamples;
+            if (step > 0) audio.insert(audio.begin() + at, step, 0.0f);
+            if (step < 0) audio.erase(audio.begin() + at, audio.begin() + at - step);
+            audio.insert(audio.end(), next.begin(), next.begin() + length);  // 下一張只需第一組
+            audio.insert(audio.begin(), 3000, 0.0f);
+            audio.insert(audio.end(), 9000, 0.0f);
+            sim::ChannelParams params;
+            params.seed = 411;
+            params.snr_db = 8.0;
+            params.freq_offset_hz = 0.35;
+            std::vector<float> received;
+            sim::Channel(params, mean_power(first)).process(audio, received);
+            Receiver rx;
+            rx.set_mode_family(ModeFamily::Shortwave);
+            attach_models(rx);
+            rx.set_model(single);
+            const auto frames = run_receiver(rx, received, chunk);
+            CHECK_EQ(frames.size(), groups + 1);
+            if (static_cast<int>(frames.size()) != groups + 1) return;
+            for (int i = 0; i <= groups; ++i) {
+                const auto& f = frames[i];
+                const bool new_picture = i == groups;
+                CHECK(f.decoded && f.header_ok && f.callsign == "N0CALL" && f.mode_id == mode.id);
+                CHECK_EQ(f.decoded_model_id, tx.model_for(mode)->model_id());
+                CHECK_EQ(f.sequence, new_picture ? 0xF0 : 0xE0 + i);
+                CHECK_EQ(f.hq_groups, groups);
+                CHECK_EQ(f.hq_received, new_picture ? 1 : i + 1);
+                CHECK((f.hq_reception_id != frames.front().hq_reception_id) == new_picture);
+                CHECK_EQ(f.hq_picture_start_sample, new_picture ? f.start_sample : frames.front().start_sample);
+                const int offset = (new_picture ? period : i * length) + (i > broken ? step : 0);
+                CHECK_NEAR(f.start_sample - frames.front().start_sample, offset, 8);
+                const double psnr = test_images::psnr(f.rgb, new_picture ? next_rgb : rgb);
+                if (step == 0) reference[i] = psnr;
+                if (step && i == broken)
+                    std::printf("  模式 9 第 %d/%d 組中途 %+d 個取樣，PSNR %.2f dB（未中斷 %.2f dB）\n",
+                                i + 1, groups, step, psnr, reference[i]);
+                CHECK(psnr > 20.0 && psnr > reference[i] - 1.0);
+            }
+        };
+        run(groups - 1, 0);
+        run(groups - 1, 459);
+        run(groups - 1, -129);
+        // 停頓加圖間靜音超過原來等候的 2400 個取樣。分小段餵入，確認 trim 沒有過早丟掉前一幀。
+        run(groups - 1, 1700, 96);
+        if (groups > 1) {
+            // 第一組斷開，下一組緊接在後。即使偏移超過一個符號，同圖後續組也要保留圖號與原始起點。
+            run(0, -129);
+            run(0, 459);
+        }
+    }
+}
+
+// 模式 10 單組的第一張圖：前導符號很清楚，酬載一開始就停頓，開頭的導頻無法驗證。
+// 收到下一張的前導後，仍要能補回第一張，且兩張都只交一次、起點維持在各自的 S0。
+void test_mode10_early_break() {
+    const Mode& mode = kHqMode;
+    std::vector<std::uint8_t> bytes;
+    CHECK(tools::read_file(tools::default_model_path(mode.id, 1), bytes));
+    const std::shared_ptr<const LearnedCodec> single = LearnedCodec::load(bytes);
+    CHECK(single != nullptr);
+    if (!single) return;
+    Transmitter tx;
+    attach_models(tx);
+    tx.set_model(single);
+    CHECK(tx.set_picture_groups(mode.id, 1));
+    tx.set_callsign("N0CALL");
+    tx.set_sequence(4);
+    const auto coffee = test_images::load("coffee", mode.image_width, mode.image_height);
+    const auto rocket = test_images::load("rocket", mode.image_width, mode.image_height);
+    const auto first = tx.learned_frame(mode, coffee);
+    const auto next = tx.learned_frame(mode, rocket);
+    CHECK_EQ(first.size(), mode.frame_samples());
+    CHECK_EQ(next.size(), mode.frame_samples());
+    if (first.size() != next.size() || static_cast<int>(first.size()) != mode.frame_samples()) return;
+
+    auto receive = [&](std::vector<float> audio, std::size_t chunk, bool mend = true, std::uint64_t seed = 114) {
+        audio.insert(audio.end(), next.begin(), next.end());
+        audio.insert(audio.begin(), 3000, 0.0f);
+        audio.insert(audio.end(), 9000, 0.0f);
+        sim::ChannelParams params;
+        params.seed = seed;
+        params.snr_db = 8.0;
+        params.freq_offset_hz = 0.55;
+        std::vector<float> received;
+        sim::Channel(params, mean_power(first)).process(audio, received);
+        Receiver rx;
+        rx.set_mode_family(ModeFamily::Shortwave);
+        rx.tuning().mend_steps = mend;
+        attach_models(rx);
+        rx.set_model(single);
+        return run_receiver(rx, received, chunk);
+    };
+    const auto clean = receive(first, 1200);
+    CHECK_EQ(clean.size(), 2);
+    if (clean.size() != 2) return;
+    auto verify = [&](const std::vector<RxFrame>& frames, int delay, bool recovered) {
+        const std::size_t expected = recovered ? 2 : 1;
+        CHECK_EQ(frames.size(), expected);
+        if (frames.size() != expected) return;
+        for (int i = recovered ? 0 : 1; i < 2; ++i) {
+            const auto& f = i == 0 ? frames.front() : frames.back();
+            CHECK(f.decoded && f.header_ok && f.callsign == "N0CALL" && f.mode_id == mode.id);
+            CHECK_EQ(f.sequence, (4 + i) << 4);
+            CHECK_EQ(f.decoded_model_id, single->model_id());
+            CHECK_EQ(f.hq_groups, 1);
+            CHECK_NEAR(f.start_sample, clean[i].start_sample + i * delay, 8);
+            const auto& rgb = i == 0 ? coffee : rocket;
+            const double psnr = test_images::psnr(f.rgb, rgb);
+            // 只靠第二張對齊後段也可能解出標頭，另核對前段的錯位沒有破壞畫質。
+            CHECK(psnr > 20.0 && psnr > test_images::psnr(clean[i].rgb, rgb) - 0.5);
+        }
+    };
+
+    // 分頻 SDR 錄音還原到 12 kHz 後，S1 後和約十個酬載符號後各多了一段取樣。
+    const int payload = kPreambleSymbols * kSymbolSamples;
+    auto two_breaks = [&](int a, int b) {
+        auto audio = first;
+        audio.insert(audio.begin() + payload + 10 * kSymbolSamples, b, 0.0f);
+        audio.insert(audio.begin() + payload, a, 0.0f);
+        return audio;
+    };
+    auto rejected = two_breaks(210, 249);
+    verify(receive(rejected, 96), 459, true);
+    verify(receive(rejected, 4800), 459, true);
+    verify(receive(rejected, 1200, false), 459, false);
+    // 這組雜訊讓酬載中段也像前導符號；真正的第二幀出現前，不應清掉前一張候選。
+    verify(receive(rejected, 1200, true, 411), 459, true);
+    // 相差幾個取樣，開頭導頻反而通過驗證，卻把頻偏估錯約 12 Hz。
+    verify(receive(two_breaks(214, 248), 1200), 462, true);
+    auto once = first;
+    once.insert(once.begin() + payload + 2 * kSymbolSamples, 202, 0.0f);
+    verify(receive(once, 1200), 202, true);
+    // 只有前導，沒有酬載。即使下一張一樣晚到，也不能交出假的第一張。
+    std::fill(rejected.begin() + payload, rejected.end(), 0.0f);
+    verify(receive(rejected, 1200), 459, false);
+}
+
 // 不該補救的情形：下一幀的前導符號同樣出現在不是整數幀的位置，但上一幀並沒有中途斷開。
 //   - 兩幀之間多了一段空檔（發射端來不及排下一幀）：前後的幀本來就都收得到，不能多交、不能重複。
 //   - 上一幀整個被雜訊蓋掉，下一幀又晚了一點：那一幀救不回來，也不能交出一張假的。
@@ -1585,6 +1784,7 @@ int main(int argc, char** argv) {
         {"impulse_noise", test_impulse_noise, 0.3, true},
         {"flat_pictures", test_flat_pictures, 3.4, true},
         {"clean", test_clean, 3.4, true},
+        {"hq_tone", test_hq_tone, 0.3, true},
         {"hq_header_loss", test_hq_header_loss, 0.1, true},
         {"awgn", test_awgn, 0.7, true},
         {"frequency_offset", test_frequency_offset, 0.4, true},
@@ -1604,6 +1804,8 @@ int main(int argc, char** argv) {
         {"free_follow_through_damage", test_free_follow_through_damage, 1.7, true},
         {"free_hostile_drift", test_free_hostile_drift, 1.0, true},
         {"audio_break", test_audio_break, 10.7, true},
+        {"mode9_picture_guard", test_mode9_picture_guard, 3.0, true},
+        {"mode10_early_break", test_mode10_early_break, 1.2, true},
         {"late_next_frame", test_late_next_frame, 10.3, true},
         {"tail_candidate", test_tail_candidate, 7.1, true},
     };

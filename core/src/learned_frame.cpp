@@ -158,6 +158,54 @@ const std::vector<std::uint16_t>& cached_order(const Mode& mode) {
     return tables[0];
 }
 
+// 依反交錯後的順序記下標頭與畫面各格的實際載波，略過填充格。
+std::vector<std::uint16_t> make_hq_bins(const Mode& mode) {
+    if (mode.groups == 1) return {};
+    const auto cells = data_cell_positions(mode);
+    const auto& order = learned_cell_order(mode);
+    std::vector<std::uint16_t> bins(kHeaderCells + mode.group_values() / 2);
+    for (std::size_t i = 0; i < bins.size(); ++i) bins[i] = cells[order[i]].bin;
+    return bins;
+}
+
+// 奇數載波沒有散佈導頻。單音只落在它上面時，兩側導頻仍然乾淨。
+// 從同一組畫面估計各載波超出預期的能量，回傳標頭權重是否也受影響。
+bool suppress_hq_tones(const Mode& mode, std::span<const cf> cells, std::span<float> noise) {
+    const auto& bins = cached_order<make_hq_bins>(mode);
+    std::array<double, kLastBin + 1> power{};
+    std::array<int, kLastBin + 1> count{}, strong{};
+    for (std::size_t i = kHeaderCells; i < bins.size(); ++i) {
+        if (noise[i] >= kLostNoise) continue;
+        const auto b = bins[i];
+        const double ratio = std::norm(cells[i]) / (1.0 + noise[i]);
+        power[b] += ratio;
+        ++count[b];
+        if (ratio > 4.0) ++strong[b];
+    }
+    for (int b = kFirstBin; b <= kLastBin; ++b) {
+        if (count[b]) power[b] /= count[b];
+    }
+    // 至少四分之一個酬載的符號有異常，避免單次突波使整條載波失去權重。
+    std::array<bool, kLastBin + 1> bad{};
+    bool any = false;
+    for (int b = kFirstBin + 1; b < kLastBin; b += 2) {
+        if (4 * strong[b] < mode.payload_symbols || !count[b - 1] || !count[b + 1]) continue;
+        if (power[b] > 8.0 && power[b] > 4.0 * std::max(power[b - 1], power[b + 1])) {
+            bad[b] = true;
+            any = true;
+        }
+    }
+    if (!any) return false;
+    bool header_changed = false;
+    for (std::size_t i = 0; i < bins.size(); ++i) {
+        const auto b = bins[i];
+        if (!bad[b] || noise[i] >= kLostNoise) continue;
+        noise[i] = static_cast<float>(power[b] * (1.0 + noise[i]) - 1.0);
+        if (i < kHeaderCells) header_changed = true;
+    }
+    return header_changed;
+}
+
 }  // namespace
 
 const std::vector<std::uint16_t>& learned_value_order(const Mode& mode) { return cached_order<make_order>(mode); }
@@ -219,7 +267,7 @@ std::vector<cf> learned_pack_group(const Mode& mode, const FrameHeader& header, 
 }
 
 LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std::span<const float> noise_var,
-                              bool header_list) {
+                              bool header_list, bool hq_tone_suppression) {
     assert(static_cast<int>(cells.size()) == mode.data_cells() && noise_var.size() == cells.size());
 
     std::vector<cf> plain(cells.size());
@@ -235,6 +283,12 @@ LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std:
     const auto header_cells = std::span<const cf>(plain).first(kHeaderCells);
     const auto header_var = std::span<const float>(var).first(kHeaderCells);
     out.header_ok = header_decode(header_cells, header_var, out.header, header_list ? &mode : nullptr);
+    // 保留已通過 CRC 的標頭。畫面一律用修正後的估計，只有標頭受影響且原本失敗才重試。
+    if (mode.groups > 1 && hq_tone_suppression) {
+        const bool header_changed = suppress_hq_tones(mode, plain, var);
+        if (header_changed && !out.header_ok)
+            out.header_ok = header_decode(header_cells, header_var, out.header, header_list ? &mode : nullptr);
+    }
     if (out.header_ok && out.header.callsign_valid) out.tag = read_contact_tag(mode, out.header, header_cells, header_var);
     if (!out.header_ok && mode.groups > 1) out.header_soft = soft_header(header_cells, header_var);
     const std::size_t n = static_cast<std::size_t>(mode.group_values());
@@ -276,7 +330,7 @@ void HqPicture::set_mode(const Mode& mode) {
     mode_id_ = mode.id;
 }
 
-bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start, bool recover_edges) {
+bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int64_t start, bool recover_edges, std::int64_t timing_step) {
     set_mode(mode);
     if (static_cast<int>(frame.values.size()) != mode.group_values() || frame.values.size() != frame.noise_var.size()) return false;
     const bool anchored = anchor_.format == kHqFrameFormat;
@@ -346,7 +400,7 @@ bool HqPicture::receive(const Mode& mode, const LearnedUnpacked& frame, std::int
     // 收音少了一整段時，兩個有效標頭仍可保留各自的組；中間沒有標頭的組一律不猜。
     pending_ = {};
     add(group, frame.values, frame.noise_var);
-    start_ = start;
+    start_ = start + timing_step;
     anchor_ = h;
     if (frame.tag.id != NBTV_TAG_NONE) tag_ = frame.tag;
     return true;

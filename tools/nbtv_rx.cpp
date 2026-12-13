@@ -53,7 +53,7 @@ std::string json_string(const std::string& s) {
 int main(int argc, char** argv) {
     tool_startup();
     const Args args(argc, argv, {"trace", "help", "merge", "json", "hf-split-v2", "no-motion", "no-local-motion",
-                                 "no-stabilize", "no-header-list", "no-hq-edge-recovery", "no-quiet-edges"});
+                                 "no-stabilize", "no-header-list", "no-hq-edge-recovery", "no-hq-tone-suppression", "no-quiet-edges"});
     if (args.positional.empty() || args.has("help")) {
         std::printf(
             "用法：nbtv-rx [選項] 錄音.wav\n"
@@ -71,6 +71,7 @@ int main(int argc, char** argv) {
             "  --no-motion            與 --merge 一起用，模式 14 沿用原本的合併，關閉位移補償、切鏡保護、局部殘影抑制與背景穩定\n"
             "  --no-header-list       略過標頭 CRC 失敗後的清單解碼（回放比較用）\n"
             "  --no-hq-edge-recovery  關閉 HQ 首尾組的軟判回補（回放比較用）\n"
+            "  --no-hq-tone-suppression  關閉模式 8–10 的窄頻單音降權（回放比較用）\n"
             "  --no-quiet-edges       關閉對頻帶兩端乾淨載波的額外加權（回放比較用）\n"
             "  --json           給程式讀的輸出：每一幀印一行 JSON、印完立刻送出，最後一行是總數\n"
             "                   （frame 是第幾幀，存檔時檔名是 frame_<frame>.ppm；標頭沒解出來時 callsign 是 null；\n"
@@ -102,6 +103,7 @@ int main(int argc, char** argv) {
     rx.tuning().stabilization = !args.has("no-stabilize");
     rx.tuning().header_list = !args.has("no-header-list");
     rx.tuning().hq_recover_edges = !args.has("no-hq-edge-recovery");
+    rx.tuning().hq_tone_suppression = !args.has("no-hq-tone-suppression");
     rx.tuning().quiet_carriers = !args.has("no-quiet-edges");
     const bool split = args.has("hf-split-v2");
     if (split) rx.set_mode_family(ModeFamily::Shortwave);

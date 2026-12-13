@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <functional>
 
+#include "duplex.hpp"
 #include "fft.hpp"
 #include "frame_map.hpp"
 #include "learned_frame.hpp"
@@ -51,7 +52,6 @@ constexpr double kMendGain = 1.5;
 constexpr double kDipShare = 0.5;     // 導頻中間有連著三對對不上：它們加起來不到平常三對的這個比例（pilot_dip）
 constexpr double kTrendKeep = 0.9;    // 取樣時脈差的估計：每過一幀，之前的份量乘上這個數
 constexpr double kTrendMinWeight = 2.5;  // 累積到三幀左右才用
-constexpr float kLostNoise = 1e6f;    // 斷開的地方沒有訊號的那幾個符號：格點的雜訊給這麼大，等於告訴解碼器「這裡沒有收到」
 constexpr double kSolidScThreshold = 0.15;  // 收訊中找「很明確的前導符號」時 S0 滑動相關的門檻（訊雜比 −2 dB 的 S0 約 0.15）
 constexpr double kS1MinScore = 1.5;   // 前導符號的判定：S1 單獨的分數至少要這麼高（只有雜訊時約為 1）
 constexpr double kS1PeakRatio = 0.5;  // ……而且至少是 S1 在所有模式、所有延遲裡最高分數的這個比例
@@ -139,6 +139,14 @@ double sparsity(const cf* values, int count) {
 cf limited(cf v, float level) {
     const float m = std::abs(v);
     return m > level ? v * (level / m) : v;
+}
+
+// 這一組之後應有的靜音取樣數。沒有可信的組號時回傳 −1，與確定是圖內的 0 區分。
+int guard_after_group(const Mode& mode, const LearnedUnpacked& l) {
+    if (!l.header_ok || !l.header.callsign_valid) return -1;
+    const int groups = hq_group_count(mode, l.header);
+    if (!groups) return -1;
+    return (l.header.sequence & 15) + 1 == groups ? mode.picture_guard_samples : 0;
 }
 
 // 酬載符號裡導頻的幅度上限：只看「這個符號的導頻位置」上那八九個格點，取它們幅度中位數的 kLimitFactor 倍。
@@ -590,6 +598,10 @@ RxStatus Receiver::status() const {
     return s;
 }
 
+std::int64_t Receiver::mend_limit() const {
+    return mend_.t0 + mend_.mode->frame_samples() + mend_.mode->picture_guard_samples + kMendMaxStep;
+}
+
 void Receiver::trim() {
     // 留下搜尋位置或目前這一幀之前的一小段，其餘丟掉；累積到一定量才真的搬動記憶體。
     std::int64_t keep = (state_ == State::Search ? scan_pos_ : t0_) - 2048;
@@ -600,10 +612,10 @@ void Receiver::trim() {
         if (pending_start_ >= 0) keep = std::min(keep, pending_start_ - 2048);
     }
     if (mend_.valid) {
-        // 等著補救的那一幀：下一幀的前導符號最晚會出現在它的結尾之後 kMendMaxStep 個取樣。找 S0 的位置過了那裡、那之前也沒有
+        // 等著補救的那一幀：下一幀最晚會在幀尾加上圖間靜音與 kMendMaxStep 後開始。找 S0 的位置過了那裡、那之前也沒有
         // 還在等判定的候選位置，就不等了（留著沒交的照原樣交出去）。等的時候它的取樣要留著，往前多留 kMendMaxStep
         // （斷開之後早到的那一段）。
-        const std::int64_t limit = mend_.t0 + mend_.mode->frame_samples() + kMendMaxStep;
+        const std::int64_t limit = mend_limit();
         const bool scanning = state_ == State::Search || state_ == State::Receive;
         const bool waiting = (cand_ready_ && cand_pos_ <= limit) || (peak_active_ && peak_pos_ <= limit) || pending_start_ >= 0;
         if (scanning && scan_pos_ > limit && !waiting) drop_mend();
@@ -1046,7 +1058,25 @@ bool Receiver::try_acquire(std::int64_t s0_start, cd corr, double metric) {
                      pilots.rho >= verify_need ? "捕獲" : "導頻不符，放棄", mode->id, cfo * kSampleRate,
                      pilots.cfo_delta * kSampleRate, tau, static_cast<long long>(t0), pilots.rho);
     }
-    if (pilots.rho < verify_need) return false;
+    if (pilots.rho < verify_need) {
+        // 前導符號清楚，卻在驗證開頭導頻的這幾個符號內斷開：只記位置，不鎖定、不改搜尋進度。
+        // 下一個同模式的前導符號通過正常捕獲後，才有獨立的時間基準可以回推。不能採用這次的導頻頻偏修正。
+        if (tuning_.mend_steps && !receiving && mode->id == kHqMode.id && t0 >= done_start_ + kCyclicPrefix &&
+            metric >= kSolidScThreshold && chk.score >= 2.0 * tuning_.acquire_score && chk.score_s1 >= tuning_.acquire_score) {
+            // 一次 push 可能涵蓋數幀，trim 尚未執行。不可覆寫仍在等候的幀。
+            if (mend_.valid && t0 > mend_limit()) drop_mend();
+            if (!mend_.valid) {
+                mend_ = {};
+                mend_.valid = true;
+                mend_.preamble_only = true;
+                mend_.mode = mode;
+                mend_.t0 = t0;
+                mend_.cfo = cfo;
+                if (trace_) std::fprintf(stderr, "[rx] 暫存模式 10 前導符號 @%lld，繼續搜尋\n", static_cast<long long>(t0));
+            }
+        }
+        return false;
+    }
     // 已經收完的幀不再收一次。搜尋都從上一幀的前導符號之後開始，候選位置往回最多只看到那之前 248 個取樣，
     // 照理不會再找到同一幀；這一關是保險：不管流程怎麼走，處理過的幀起點只會愈來愈後面，
     // 所以手上的取樣一定處理得完，不會在同樣幾個位置之間來回。
@@ -1080,8 +1110,13 @@ bool Receiver::try_acquire(std::int64_t s0_start, cd corr, double metric) {
 void Receiver::begin_frame(const Acquisition& found) {
     // 上一幀沒有交出去（或留著還沒交），而這一幀的起點不在它之後整數幀的位置：它可能是中途斷開了，先回頭補救
     // （要趁這一幀還沒處理）。沒補救成的話，留著的照原樣交出去。
-    const bool mended = mend_.valid && mend_frame(found);
-    drop_mend();
+    // 模式 10 的酬載中途也可能誤認出很弱的前導。照常暫定接收，但它太早，還不能拿來推算斷點。
+    // 若被真正的下一幀取代，仍可補救；若暫定的這幀收完，process_frame 會清掉候選。
+    const bool early = mend_.valid && !mend_.held && found.mode == mend_.mode && found.mode->id == kHqMode.id &&
+                       found.score < 2.0 * tuning_.acquire_score &&
+                       found.t0 + kMendMaxStep < mend_.t0 + mend_.mode->frame_samples();
+    const bool mended = !early && mend_.valid && mend_frame(found);
+    if (!early) drop_mend();
     hq_.set_mode(*found.mode);
     // 這一幀如果不是接在剛才那一幀後面不遠（同一個模式、差不到 kMendMaxStep），就是另一次發射：取樣時脈差多少要重新量
     if (found.mode != last_mode_ || std::llabs(found.t0 - last_end_) > kMendMaxStep) trend_sum_ = trend_weight_ = 0.0;
@@ -1985,7 +2020,7 @@ void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge
 }
 
 // 把一幀收到的值解成畫面（whole：確定這是一整幀）。兩種幀共用。
-void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame) {
+void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame, std::int64_t timing_step) {
     frame.tag = l.tag;
     // 沒有這個模式用的模型，或標頭說對方用的是另一份權重：解出來只會是雜訊，不交出畫面，只回報收到了一幀
     const int groups = l.header_ok ? hq_group_count(mode, l.header) :
@@ -2002,7 +2037,7 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
             hq_ = {};
             return;
         }
-        if (!hq_.receive(mode, l, frame.start_sample, tuning_.hq_recover_edges)) return;
+        if (!hq_.receive(mode, l, frame.start_sample, tuning_.hq_recover_edges, timing_step)) return;
         frame.hq_groups = hq_.group_count(mode);
         frame.hq_received = hq_.received();
         frame.hq_reception_id = hq_.reception_id();
@@ -2049,6 +2084,7 @@ void Receiver::release_held() {
 void Receiver::drop_mend() {
     release_held();
     mend_.valid = false;
+    mend_.preamble_only = false;
 }
 
 // 回頭補救中途斷開過的一幀（RxTuning::mend_steps）。next 是剛捕獲的下一幀；補救回來、交出去了回傳 true。
@@ -2057,7 +2093,7 @@ void Receiver::drop_mend() {
 // 訊號停幾毫秒到幾十毫秒，然後從停下來的地方原樣接續——之後的每個符號都晚了那麼久；或者少了一段取樣（送給電台的封包沒到、
 // 哪一頭的音訊裝置丟了一段）——之後的每個符號都早了。
 // 兩種情形，斷開之前的符號都在原來的位置上，之後的符號整批移了同樣的取樣數。這個數目不必猜：下一幀的前導符號出現的位置
-// 和「這一幀的起點＋一幀的長度」差多少，就是它（兩邊取樣時脈的差造成的那一點先扣掉）。
+// 和「這一幀的起點＋一幀的長度＋圖間靜音」差多少，就是它（兩邊取樣時脈的差造成的那一點先扣掉）。
 //
 // 做法：這一幀照原來的對時（A）與移過之後的對時（B）各解調一次。相隔 3 個符號的兩個導頻（同樣的格子）相不相干，說明
 // 那兩個符號的對時對不對得上。假設在某個地方斷開：之前的符號用 A、之後的用 B，把所有的對的相關值加起來——兩個符號都在
@@ -2075,10 +2111,51 @@ void Receiver::drop_mend() {
 bool Receiver::mend_frame(const Acquisition& next) {
     if (next.mode != mend_.mode || mend_.mode == nullptr) return false;
     const Mode& mode = *mend_.mode;
+    if (mend_.preamble_only) return try_mend_frame(next, 0, true);
+    // 開頭錯位也可能剛好通過驗證，卻把頻偏估到錯的一圈。相隔三個符號的導頻只能分辨半圈以內的偏差。
+    // 沒有好標頭且兩幀的頻偏差超出這個範圍時，先用下一幀的頻偏嚴格驗證，失敗仍照原來的方式補救。
+    if (mode.id == kHqMode.id && !(mend_.held && mend_.frame.header_ok) &&
+        std::abs(next.cfo - mend_.cfo) * (3 * kSymbolSamples) > 0.5 && try_mend_frame(next, 0, true)) return true;
+    // 模式 9 只在一張圖的最後一組之後留靜音。它恰好長 3 個符號，導頻分不出相差這麼多的兩種對時。
+    // 有可信標頭就照組號決定；否則先試圖尾，補回的標頭必須證實是末組，才採用這次的結果。
+    if (mode.picture_guard_samples > 0) {
+        const int known = mend_.held ? guard_after_group(mode, mend_.unpacked) : -1;
+        if (known >= 0) return try_mend_frame(next, known);
+        if (try_mend_frame(next, mode.picture_guard_samples)) return true;
+    }
+    return try_mend_frame(next, 0);
+}
+
+// 前導符號和酬載之間先斷一次，開頭幾個符號內又斷一次。用循環字首在兩種對時之間找前段的位置，
+// 最多找一個符號（再遠循環字首會重複）。只重解調一次，且導頻也明顯相干才換，前導符號仍用原位置。
+void Receiver::realign_head(SymbolGrid& grid, int count, int step, double cfo) const {
+    if (count < 6 || count > 2 * kVerifySymbols) return;
+    const int end_row = kPreambleSymbols + count;
+    const auto start = mend_.t0;
+    double peak = cyclic_coherence(start, kPreambleSymbols, end_row);
+    int shift = 0;
+    for (int n = 8; n <= std::min(std::abs(step), kSymbolSamples); n += 8) {
+        const int offset = step > 0 ? n : -n;
+        const double score = cyclic_coherence(start + offset, kPreambleSymbols, end_row);
+        if (score > peak) {
+            peak = score;
+            shift = offset;
+        }
+    }
+    if (!shift || peak < kPresenceThreshold) return;
+    const SymbolGrid head = demodulate(start + shift, cfo, end_row);
+    if (pilot_coherence(head, 0, count) <= std::max(0.5, pilot_coherence(grid, 0, count))) return;
+    for (int r = kPreambleSymbols; r < end_row; ++r)
+        for (int c = 0; c < kCarriers; ++c) grid.at(r, c) = head.at(r, c);
+    if (trace_) std::fprintf(stderr, "[rx]   前 %d 個酬載符號另校正 %+d 個取樣\n", count, shift);
+}
+
+bool Receiver::try_mend_frame(const Acquisition& next, int guard, bool recover_start) {
+    const Mode& mode = *mend_.mode;
     const std::int64_t length = mode.frame_samples();
     // 兩邊的取樣時脈差一點的話，下一幀的起點本來就會偏幾個取樣（最近幾幀定時修正的平均，見 process_frame）
-    const double drift = trend_weight_ >= kTrendMinWeight ? trend_sum_ / trend_weight_ * static_cast<double>(length) : 0.0;
-    const std::int64_t step = next.t0 - (mend_.t0 + length) - std::llround(drift);
+    const double drift = trend_weight_ >= kTrendMinWeight ? trend_sum_ / trend_weight_ * static_cast<double>(length + guard) : 0.0;
+    const std::int64_t step = next.t0 - (mend_.t0 + length + guard) - std::llround(drift);
     if (std::llabs(step) < kMendMinStep || std::llabs(step) > kMendMaxStep) return false;
     const int rows = mode.frame_symbols(), payload = mode.payload_symbols;
     const int pairs = payload - 3;  // 第 j 對是第 j 與第 j+3 個酬載符號，j = 0..pairs−1
@@ -2087,7 +2164,7 @@ bool Receiver::mend_frame(const Acquisition& next) {
     auto readable = [&](std::int64_t t0) { return t0 + kCyclicPrefix - kTrackBackoff >= base_ && t0 + length + kCyclicPrefix <= end(); };
     if (!readable(ta) || !readable(tb)) return false;
 
-    double cfo = mend_.cfo;
+    double cfo = recover_start ? next.cfo : mend_.cfo;
     SymbolGrid a = demodulate(ta, cfo, rows), b = demodulate(tb, cfo, rows);
     // 各對的相關值：兩個符號都照 A（aa）、都照 B（bb）、前一個照 A 後一個照 B（ab）
     std::vector<cd> aa(static_cast<std::size_t>(pairs)), bb(static_cast<std::size_t>(pairs)), ab(static_cast<std::size_t>(pairs));
@@ -2147,6 +2224,7 @@ bool Receiver::mend_frame(const Acquisition& next) {
         a = demodulate(ta, cfo, rows);
         b = demodulate(tb, cfo, rows);
     }
+    if (recover_start) realign_head(a, na, static_cast<int>(step), cfo);
     const int cut_from = kPreambleSymbols + na, cut_to = kPreambleSymbols + nb;
     SymbolGrid grid(rows);
     for (int r = 0; r < rows; ++r) {
@@ -2182,7 +2260,23 @@ bool Receiver::mend_frame(const Acquisition& next) {
     frame.snr_db = est.snr_db;
     frame.freq_offset_hz = static_cast<float>(cfo * kSampleRate);
     frame.start_sample = ta;
-    const LearnedUnpacked l = learned_unpack(mode, cells, noise, tuning_.header_list);
+    const LearnedUnpacked l = learned_unpack(mode, cells, noise, tuning_.header_list,
+                                              tuning_.noise_map && tuning_.hq_tone_suppression);
+    if (recover_start) {
+        if (!clear || !l.header_ok || !l.header.callsign_valid) return false;
+        const int groups = hq_group_count(mode, l.header);
+        const LearnedCodec* model = groups ? models_.find(mode, groups) : nullptr;
+        if (!model || !learned_model_matches(l, *model)) return false;
+    }
+    if (mode.picture_guard_samples > 0 && (guard > 0 || l.header_ok)) {
+        if (guard_after_group(mode, l) != guard) return false;
+        if (mend_.held && guard_after_group(mode, mend_.unpacked) >= 0) {
+            const auto& old = mend_.unpacked.header;
+            const auto& h = l.header;
+            if (h.sequence != old.sequence || h.callsign != old.callsign || h.model_tag != old.model_tag || h.version != old.version)
+                return false;
+        }
+    }
     frame.header_ok = l.header_ok;
     if (l.header_ok) {
         frame.callsign = l.header.callsign_valid ? l.header.callsign : std::string();
@@ -2200,7 +2294,10 @@ bool Receiver::mend_frame(const Acquisition& next) {
     mend_.held = false;
     mend_.frame = RxFrame{};
     mend_.unpacked = LearnedUnpacked{};
-    decode_picture(mode, l, true, frame);
+    // 圖內的斷點也會推移後續各組；只改下一組的預期位置，保留本幀和整張圖原來的時間戳。
+    const bool within_picture = l.header_ok && (mode.picture_guard_samples > 0 || recover_start) &&
+                                (l.header.sequence & 15) + 1 < hq_group_count(mode, l.header);
+    decode_picture(mode, l, true, frame, within_picture ? step : 0);
     if (trace_) std::fprintf(stderr, "[rx]   → 補救回來：標頭%s、%s\n", l.header_ok ? "正確" : "沒解出來", frame.decoded ? "有畫面" : "沒有畫面");
     if (frame.decoded) ++frames_decoded_;
     else if (frame.skipped) ++frames_skipped_;
@@ -2217,7 +2314,7 @@ void Receiver::process_frame() {
     const std::int64_t t0_before = t0_;
     const double cfo_before = cfo_;
     // 上一幀如果還留著沒交（Mend::held），不能再等了：先照原樣交出去，交出去的順序才和收到的順序一樣
-    release_held();
+    drop_mend();
     // 前導符號確認過的幀處理一次就夠了（見 done_start_）。沒確認到前導符號、只是假設對方還在送的幀不算：
     // 那裡不一定真的有一幀，之後回頭搜尋時可能在它前後找到真正的前導符號。
     if (confirmed_) done_start_ = t0_before;
@@ -2286,14 +2383,17 @@ void Receiver::process_frame() {
     const std::vector<CellPos> positions = data_cell_positions(mode.payload_symbols);
     std::vector<cf> cells(positions.size());
     std::vector<float> noise(positions.size());
-    for (std::size_t n = 0; n < positions.size(); ++n) {
-        const int row = positions[n].symbol + kPreambleSymbols;
-        const int c = positions[n].bin - kFirstBin;
-        const cf h = est.at(row, c);
-        const float h2 = std::max(std::norm(h), 1e-20f);
-        cells[n] = grid.at(row, c) * std::conj(h) / h2;
-        noise[n] = (tuning_.noise_map ? est.noise_at(row, c) : est.noise_var) * (1.0f + est.gain_at(row, c)) / h2;
-    }
+    auto unpack = [&](const ChannelEstimate& channel) {
+        for (std::size_t n = 0; n < positions.size(); ++n) {
+            const int row = positions[n].symbol + kPreambleSymbols;
+            const int c = positions[n].bin - kFirstBin;
+            const cf h = channel.at(row, c);
+            const float h2 = std::max(std::norm(h), 1e-20f);
+            cells[n] = grid.at(row, c) * std::conj(h) / h2;
+            noise[n] = (tuning_.noise_map ? channel.noise_at(row, c) : channel.noise_var) * (1.0f + channel.gain_at(row, c)) / h2;
+        }
+        return learned_unpack(mode, cells, noise, tuning_.header_list, tuning_.noise_map && tuning_.hq_tone_suppression);
+    };
 
     RxFrame frame;
     frame.mode_id = mode.id;
@@ -2307,7 +2407,22 @@ void Receiver::process_frame() {
     // 標頭正確，或是前導符號很明確（或緊接在一張好的後面）、從頭到尾都有導頻（而且不是單頻載波冒充的）、
     // 中途也沒有出現別的前導符號；或是照幀的節拍接在一幀導頻很清楚的幀後面（見下面）。
     // 否則多半只是雜訊、送到一半就停的幀，或是對到別的訊號上；這時頂多回報「有一幀沒解出來」。
-    const LearnedUnpacked l = learned_unpack(mode, cells, noise, tuning_.header_list);
+    LearnedUnpacked l = unpack(est);
+    // 僅在窄頻分頻 V2、模式 10、原估計低於 12 dB 時嘗試。沿用原本的定時、SNR 與 S1 核對。
+    // 候選須有正確的單組格式、模型標記、呼號與 CRC。已有有效標頭時，絕不改寫其身分。
+    constexpr double kNarrowShift = duplex_band_shift_hz(DuplexLayout::Narrow);
+    if (mode.id == kHqMode.id && std::abs(tuning_.band_shift_hz - kNarrowShift) < 0.01 &&
+        est.snr_db < 12.0f && (!l.header_ok || hq_group_count(mode, l.header) == 1)) {
+        const auto next = chanest_.refine_narrow(grid, tuning_.quiet_carriers);
+        if (!next.h.empty()) {
+            auto candidate = unpack(next);
+            const auto& h = candidate.header;
+            if (candidate.header_ok && h.callsign_valid && hq_group_count(mode, h) == 1 &&
+                (!l.header_ok || (l.header.callsign_valid && h.sequence == l.header.sequence && h.callsign == l.header.callsign))) {
+                l = std::move(candidate);
+            }
+        }
+    }
     const bool ok = l.header_ok;
     frame.header_ok = l.header_ok;
     if (l.header_ok) {
