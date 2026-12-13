@@ -82,6 +82,23 @@ To send pictures and voice together, select **Enable voice** and choose a layout
 
 For a microphone-only call, select **Enable voice** at both stations and choose the same layout on each, either **Voice only V1** or **Voice only V2**. Both layouts decode only speech from live signals and recordings. For recordings, select the version used to make them. Switch out of voice-only mode to receive pictures again. Press **Start transmitting** to speak and **Stop transmitting** when you finish.
 
+## Working with Horizon FREEDV
+
+**Set both radios to the same dial frequency and use upper sideband (USB) for transmit and receive.** This applies on every SSB band, including 160, 80 and 40 metres. For data mode, select **USB-D** or **DATA-U**.
+
+When Horizon controls both frequency and mode via CAT, it may switch the radio to DATA-L on those three bands. To keep control of the sideband, select **Enable frequency changes only** under **Rig Control → Frequency/Mode Control** ([Horizon manual, page 8](https://github.com/hb9tih/Horizon-FREEDV/releases/download/v3.0/Horizon-FREEDV-3.0-User-Manual-EN.pdf#page=8)). Set the radio to USB manually and check the display after each band change.
+
+Stop transmitting in NBeeTV before changing settings. In Horizon, stop the modem, choose the matching mode from the **MODEM** menu, then restart the modem.
+
+| Contact | NBeeTV | Horizon FREEDV |
+| --- | --- | --- |
+| Voice only | For both transmit and receive, select **Enable voice** and choose **Voice only V2** | **RADEV2** |
+| Voice and pictures | To transmit, choose a mode from 8 to 14, select **Enable voice** and choose **HF Split V2**. To receive, exit voice-only mode. NBeeTV detects the picture mode and group count automatically | **Voice + image (NBeeTV)** |
+
+Horizon 3.0 can receive modes 8–14, including mode 10. Its picture transmit presets are **Fast** (mode 12), **High quality** (mode 8, one group) and **Max detail** (mode 9, four groups).
+
+NBeeTV and the [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/releases/tag/v3.0) codec libraries passed two-way offline tests for both configurations. We haven’t tested the two applications together over the air.
+
 ## Decode recordings
 
 To record the radio signal, open **Signal recording** above the spectrum, choose **Record RX signal to WAV…** or **Record TX signal to WAV…**, and select a file location. Both produce a 48 kHz, 16-bit mono PCM WAV file. Drag it back into the main window to decode it. To capture the full transmission, select the WAV destination before transmitting. The app finishes the file when transmission ends.

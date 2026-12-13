@@ -82,6 +82,23 @@ NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的
 
 只用麥克風通話時，收發兩端都要勾選「啟用語音」，並選擇相同的「純語音 V1」或「純語音 V2」。這兩個模式在即時接收和解錄音時都只解語音；要收圖，請先切回一般或分頻接收。解錄音時請選擇錄製時使用的版本。發射端按「開始發射」即可講話，說完按「停止發射」。
 
+## 與 Horizon FREEDV 通聯
+
+**兩端收發都用上邊帶（USB），並將電台調到相同的顯示頻率。** 所有 SSB 頻段都適用，包括 160、80、40 米。數據模式請選 **USB-D** 或 **DATA-U**。
+
+Horizon 透過 CAT 控制頻率和模式時，可能會在這三個頻段自動切到 DATA-L。可在 **Rig Control → Frequency/Mode Control** 選 **Enable frequency changes only**，讓 Horizon 只控制頻率（見 [Horizon 使用手冊第 8 頁](https://github.com/hb9tih/Horizon-FREEDV/releases/download/v3.0/Horizon-FREEDV-3.0-User-Manual-EN.pdf#page=8)）。手動將電台設為 USB，換頻段後再確認一次邊帶。
+
+先停止 NBeeTV 發射。Horizon 端先停止數據機，依下表在 **MODEM** 選單選擇模式後再啟動。
+
+| 通聯方式 | NBeeTV | Horizon FREEDV |
+| --- | --- | --- |
+| 純語音 | 收發都要勾選「啟用語音」，選「純語音 V2」 | **RADEV2** |
+| 語音和圖片 | 發射時先選模式 8–14，再勾選「啟用語音」，選「短波分頻 V2」。接收時退出純語音，圖片模式和組數會自動辨識 | **Voice + image (NBeeTV)** |
+
+Horizon 3.0 可接收模式 8–14，包括模式 10。發射圖片時，**Fast** 對應模式 12，**High quality** 對應模式 8 單組，**Max detail** 對應模式 9 四組。
+
+NBeeTV 與 [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/releases/tag/v3.0) 的編解碼元件已通過上述兩種配置的雙向離線測試，尚未驗證兩套軟體間的實際空中通聯。
+
 ## 解碼錄音檔
 
 要錄下電台訊號，在頻譜的「訊號錄音」選擇「錄製接收訊號 WAV…」或「錄製發射訊號 WAV…」，再選擇存檔位置。兩者都會存成 48 kHz、16 位元的單聲道 PCM WAV，可拖回主視窗重新解碼。要錄下整次發射，請先選好存檔位置再開始發射。停發後會自動完成 WAV 檔。

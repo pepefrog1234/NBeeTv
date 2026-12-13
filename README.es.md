@@ -82,6 +82,23 @@ Para transmitir imagen y voz a la vez, marca «Activar voz» y elige la disposic
 
 Para hablar solo por el micrófono, marca «Activar voz» en ambas estaciones y selecciona la misma disposición en las dos, «Solo voz V1» o «Solo voz V2». En ambas disposiciones se decodifica solo la voz, tanto en directo como al abrir grabaciones. Para las grabaciones, elige la versión usada al grabarlas. Sal del modo de solo voz para volver a recibir imágenes. Pulsa «Transmitir» para hablar y «Detener transmisión» cuando termines.
 
+## Cómo comunicarte con una estación que usa Horizon FREEDV
+
+**Ambas estaciones deben transmitir y recibir en banda lateral superior (USB) con la misma frecuencia en el dial.** Esto se aplica a todas las bandas de SSB, incluidas las de 160, 80 y 40 m. Para datos, selecciona **USB-D** o **DATA-U**.
+
+Si Horizon controla la frecuencia y el modo por CAT, puede cambiar el equipo a DATA-L en esas tres bandas. En **Rig Control → Frequency/Mode Control**, selecciona **Enable frequency changes only** ([manual de Horizon, página 8](https://github.com/hb9tih/Horizon-FREEDV/releases/download/v3.0/Horizon-FREEDV-3.0-User-Manual-EN.pdf#page=8)). Ajusta el equipo a USB manualmente y comprueba la banda lateral en la pantalla cada vez que cambies de banda.
+
+En NBeeTV, detén la transmisión antes de cambiar los ajustes. En Horizon, detén el módem, elige el modo correspondiente en el menú **MODEM** y vuelve a iniciar el módem.
+
+| Tipo de contacto | NBeeTV | Horizon FREEDV |
+| --- | --- | --- |
+| Solo voz | Tanto para transmitir como para recibir, marca «Activar voz» y elige «Solo voz V2» | **RADEV2** |
+| Voz e imagen | Para transmitir, elige primero un modo del 8 al 14, marca «Activar voz» y selecciona «Separada HF V2». Para recibir, sal del modo de solo voz. NBeeTV detecta automáticamente el modo de imagen y el número de grupos | **Voice + image (NBeeTV)** |
+
+Horizon 3.0 puede recibir los modos del 8 al 14, incluido el 10. Sus preajustes para transmitir imágenes son **Fast** (modo 12), **High quality** (modo 8, un grupo) y **Max detail** (modo 9, cuatro grupos).
+
+Verificamos ambas configuraciones en los dos sentidos con archivos de audio, NBeeTV y las bibliotecas de códecs de [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/releases/tag/v3.0). Aún no hemos probado la comunicación por radio entre las dos aplicaciones.
+
 ## Decodificar grabaciones
 
 Para grabar la señal de radio, abre «Grabación de señal» sobre el espectro, elige «Grabar señal de recepción en WAV…» o «Grabar señal de transmisión en WAV…» y selecciona dónde guardar el archivo. En ambos casos obtendrás un WAV PCM mono de 48 kHz y 16 bits. Arrástralo a la ventana principal para volver a decodificarlo. Para grabar toda la transmisión, elige el archivo de destino antes de transmitir. La grabación se guarda al terminar la transmisión.
