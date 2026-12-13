@@ -210,7 +210,8 @@ int nbtv_tx_set_picture_groups(nbtv_tx *tx, int mode_id, int groups);
 /* 呼號會先經過 nbtv_callsign_normalize。 */
 void nbtv_tx_set_callsign(nbtv_tx *tx, const char *callsign);
 
-/* Per-picture on-air contact tags. QSY carries an unsigned frequency in Hz.
+/* Per-picture on-air contact tags. QSY carries the destination dial frequency
+ * in Hz. For SSB, use USB on every band. No sideband or audio offset is encoded.
  * Other tags have frequency_hz = 0. Unknown or unverified tags are reported as NONE. */
 #define NBTV_TAG_NONE 0
 #define NBTV_TAG_CQ   1

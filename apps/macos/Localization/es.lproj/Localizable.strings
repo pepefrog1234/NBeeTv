@@ -477,6 +477,7 @@
 "錄下來的訊號可以拖進視窗解碼" = "Arrastre señales grabadas a la ventana para decodificarlas";
 "通聯標記" = "Etiqueta de contacto";
 "QSY 頻率（kHz）" = "Frecuencia QSY (kHz)";
+"短波請填 USB 模式下的電台顯示頻率。" = "En HF, indica la frecuencia del dial en USB.";
 "套用" = "Aplicar";
 "每張畫面都會重送選定的標記。再按一次即可取消。" = "Cada imagen repite la etiqueta seleccionada. Haz clic en ella de nuevo para quitarla.";
 "接收範圍：自動偵測全部模式" = "Recepción: detección automática de todos los modos";
@@ -529,7 +530,7 @@
 "請選擇裝置" = "Elige un dispositivo";
 "尚未找到合適的裝置。你可以自己選，或接好後再找一次。" = "No se encontró un dispositivo adecuado. Elige uno o conéctalo y vuelve a buscar.";
 "稍後設定音效卡" = "Configurar el audio después";
-"切到適合傳圖片的模式" = "Cambia al modo para enviar imágenes";
+"短波各頻段統一用 USB" = "Usa USB en todas las bandas de HF";
 "%@ 適合傳送電腦的聲音。你可以讓電腦透過控制線（CAT）切換，或在機身上操作。" = "%@ es un modo adecuado para enviar el audio del ordenador. Puedes cambiarlo mediante el cable de control (CAT) o en el propio equipo.";
 "請在無線電的模式選單選擇上邊帶數據模式，常見名稱是 USB-D 或 DATA-U。" = "En el equipo, selecciona el modo de datos en banda lateral superior. Suele llamarse USB-D o DATA-U.";
 "用電腦切到 %@" = "Cambiar a %@ desde el ordenador";

@@ -1402,7 +1402,7 @@ SetupWizard::Result SetupWizard::draw(App& app, float scale, ImFont* bold) {
                 body = L("長按 BAND（MODE）選 DATA，把選單 08-12「DATA BFO」設為 USB，再看螢幕有沒有顯示 D-U。");
             else
                 body = L("請在無線電的模式選單選擇上邊帶數據模式，常見名稱是 USB-D 或 DATA-U。");
-            heading(L("切到適合傳圖片的模式"), body);
+            heading(L("短波各頻段統一用 USB"), body);
             if (canSwitch || !rig.modeLabel.empty() || (st.network && st.nativeNetwork)) {
                 const ImVec2 p = ImGui::GetCursorScreenPos();
                 const float w = ImGui::GetContentRegionAvail().x;

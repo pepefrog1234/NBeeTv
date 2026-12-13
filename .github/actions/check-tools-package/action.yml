@@ -40,6 +40,14 @@ runs:
         fi
         tools="./$CHECK_PACKAGE"
         ls -l "$tools" "$tools/models"
+        # 可攜包的自動更新器只接受頂層檔案與 models/ 內的檔案。
+        test -z "$(find "$tools" -mindepth 1 -type d ! -path "$tools/models" -print)"
+        test -s "$tools/HF-SSB.md"
+        test -s "$tools/audio-settings.es.png"
+        for readme in "$tools"/README*.md; do
+          grep -Fq '](HF-SSB.md)' "$readme"
+        done
+        grep -Fq '](audio-settings.es.png)' "$tools/README.es.md"
         file "$tools/nbtv-rx$exe"
         file "$tools/nbtv-rx$exe" | grep -i -E -q "$CHECK_FILE_SAYS"
         "$tools/nbtv-tx" --mode 14 --call N0CALL --out 發射.wav 貓.ppm coffee.ppm rocket.ppm

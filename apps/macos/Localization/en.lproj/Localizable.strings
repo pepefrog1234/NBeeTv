@@ -477,6 +477,7 @@
 "錄下來的訊號可以拖進視窗解碼" = "Drag recorded signals into the window to decode them";
 "通聯標記" = "Contact tag";
 "QSY 頻率（kHz）" = "QSY frequency (kHz)";
+"短波請填 USB 模式下的電台顯示頻率。" = "On HF, enter the USB dial frequency.";
 "套用" = "Apply";
 "每張畫面都會重送選定的標記。再按一次即可取消。" = "Each picture repeats the selected tag. Click it again to clear it.";
 "接收範圍：自動偵測全部模式" = "Receive range: all modes detected automatically";
@@ -529,7 +530,7 @@
 "請選擇裝置" = "Choose a device";
 "尚未找到合適的裝置。你可以自己選，或接好後再找一次。" = "No matching device found. Choose one yourself, or connect it and search again.";
 "稍後設定音效卡" = "Set up audio later";
-"切到適合傳圖片的模式" = "Switch to a mode for sending pictures";
+"短波各頻段統一用 USB" = "Use USB on all HF bands";
 "%@ 適合傳送電腦的聲音。你可以讓電腦透過控制線（CAT）切換，或在機身上操作。" = "%@ works well for sending audio from the computer. Switch via the control cable (CAT), or use the radio’s buttons.";
 "請在無線電的模式選單選擇上邊帶數據模式，常見名稱是 USB-D 或 DATA-U。" = "On the radio, select the upper-sideband data mode. It is often called USB-D or DATA-U.";
 "用電腦切到 %@" = "Switch to %@ from the computer";

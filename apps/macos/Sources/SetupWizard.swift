@@ -209,7 +209,7 @@ struct SetupWizard: View {
             }
             Button(L("重新尋找")) { refreshAudio() }
         case .mode:
-            heading(L("切到適合傳圖片的模式"), modeInstruction)
+            heading(L("短波各頻段統一用 USB"), modeInstruction)
             if !manualMode && canSetMode {
                 if confirmed {
                     statusBox(rigName, detail: L("無線電已確認模式為 %@。", modeLabel), success: true)

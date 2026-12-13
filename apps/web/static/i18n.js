@@ -15,7 +15,7 @@
 
       "intro.heading": "上傳錄到的訊號，領一張收聽卡",
       "intro.body": "把你從無線電錄下來的窄頻電視（NBTV）訊號傳上來。解出超過 {min} 幀畫面，而且從訊號裡解出發射電台的呼號，就會產生一張印著那個呼號、有數位簽章的收聽卡。",
-      "tips.usb": "用上邊帶（USB）接收，頻率和公告的相差 200 Hz 以內。",
+      "tips.usb": "SSB 各頻段都用上邊帶（USB）接收，電台顯示頻率與公告頻率相差不超過 200 Hz。",
       "tips.format": "存成 WAV 檔，長度 {minutes} 分鐘以內、檔案 {mb} MB 以內。取樣率 8 kHz 以上都可以，單聲道或立體聲皆可。",
       "tips.direct": "直接從電台的音訊輸出或 SDR 軟體錄音，效果最好。",
 
@@ -61,7 +61,7 @@
 
       "fail.no_signal.heading": "沒有找到 NBTV 訊號",
       "fail.no_signal.body": "這份錄音裡沒有偵測到任何一幀。",
-      "fail.no_signal.tip1": "確認接收模式是上邊帶（USB），頻率和公告的相差 200 Hz 以內。",
+      "fail.no_signal.tip1": "確認電台使用 USB，顯示頻率與公告頻率相差不超過 200 Hz。",
       "fail.no_signal.tip2": "確認錄音的時段有發射，而且訊號有被錄進去（不是靜音）。",
       "fail.no_signal.tip3": "錄音音量不要過大而破音。",
       "fail.no_callsign.heading": "收到了畫面，但沒有解出呼號",
@@ -156,7 +156,7 @@
 
       "intro.heading": "上传录到的信号，领一张收听卡",
       "intro.body": "把你从无线电录下来的窄带电视（NBTV）信号传上来。解出超过 {min} 帧画面，并且从信号里解出发射电台的呼号，就会生成一张印着那个呼号、带数字签名的收听卡。",
-      "tips.usb": "用上边带（USB）接收，频率与公告的相差 200 Hz 以内。",
+      "tips.usb": "SSB 各频段均用上边带（USB）接收，电台显示频率与公告频率相差不超过 200 Hz。",
       "tips.format": "保存为 WAV 文件，长度 {minutes} 分钟以内、文件 {mb} MB 以内。采样率 8 kHz 以上都可以，单声道或立体声均可。",
       "tips.direct": "直接从电台的音频输出或 SDR 软件录音，效果最好。",
 
@@ -202,7 +202,7 @@
 
       "fail.no_signal.heading": "没有找到 NBTV 信号",
       "fail.no_signal.body": "这份录音里没有检测到任何一帧。",
-      "fail.no_signal.tip1": "确认接收模式是上边带（USB），频率与公告的相差 200 Hz 以内。",
+      "fail.no_signal.tip1": "确认电台使用 USB，显示频率与公告频率相差不超过 200 Hz。",
       "fail.no_signal.tip2": "确认录音的时段有发射，而且信号确实录进去了（不是静音）。",
       "fail.no_signal.tip3": "录音音量不要过大而失真。",
       "fail.no_callsign.heading": "收到了画面，但没有解出呼号",
@@ -297,7 +297,7 @@
 
       "intro.heading": "録音した信号をアップロードして、受信カードを受け取りましょう",
       "intro.body": "無線機で録音した狭帯域テレビ（NBTV）信号をアップロードしてください。{min} フレームを超える画像がデコードされ、信号から送信局のコールサインも読み取れれば、そのコールサインを記載した電子署名付きの受信カードを発行します。",
-      "tips.usb": "USB（上側波帯）で受信し、告知された周波数との差を 200 Hz 以内にしてください。",
+      "tips.usb": "SSB では全バンドで USB（上側波帯）を使用し、ダイヤル周波数と告知された周波数の差を 200 Hz 以内にしてください。",
       "tips.format": "WAV ファイルで保存してください。長さは {minutes} 分以内、サイズは {mb} MB 以内です。サンプリングレートは 8 kHz 以上であれば何でもよく、モノラルでもステレオでも構いません。",
       "tips.direct": "無線機の音声出力や SDR ソフトウェアから直接録音すると、最も良い結果が得られます。",
 
@@ -343,7 +343,7 @@
 
       "fail.no_signal.heading": "NBTV 信号が見つかりませんでした",
       "fail.no_signal.body": "この録音からは 1 フレームも検出されませんでした。",
-      "fail.no_signal.tip1": "受信モードが USB（上側波帯）で、告知された周波数との差が 200 Hz 以内であることを確認してください。",
+      "fail.no_signal.tip1": "受信モードが USB で、ダイヤル周波数と告知された周波数の差が 200 Hz 以内か確認してください。",
       "fail.no_signal.tip2": "録音した時間帯に送信があり、信号が実際に録音されている（無音ではない）ことを確認してください。",
       "fail.no_signal.tip3": "録音レベルが大きすぎて歪まないようにしてください。",
       "fail.no_callsign.heading": "画像は受信できましたが、コールサインを読み取れませんでした",
@@ -438,7 +438,7 @@
 
       "intro.heading": "Sube tu grabación y obtén una tarjeta de recepción",
       "intro.body": "Sube una grabación de una señal de televisión de banda estrecha (NBTV) hecha con tu receptor. Si se decodifican más de {min} imágenes y se lee en la señal el indicativo de la estación emisora, se genera una tarjeta de recepción con ese indicativo y con firma digital.",
-      "tips.usb": "Recibe en USB (banda lateral superior), a menos de 200 Hz de la frecuencia anunciada.",
+      "tips.usb": "En SSB, usa USB en todas las bandas. Ajusta el dial a menos de 200 Hz de la frecuencia anunciada.",
       "tips.format": "Guárdala como archivo WAV, de hasta {minutes} minutos y {mb} MB. Sirve cualquier frecuencia de muestreo a partir de 8 kHz, en mono o en estéreo.",
       "tips.direct": "Se obtienen los mejores resultados grabando directamente de la salida de audio del receptor o desde un programa SDR.",
 
@@ -484,7 +484,7 @@
 
       "fail.no_signal.heading": "No se encontró ninguna señal NBTV",
       "fail.no_signal.body": "No se detectó ni una sola trama en esta grabación.",
-      "fail.no_signal.tip1": "Comprueba que el receptor estaba en USB (banda lateral superior) y a menos de 200 Hz de la frecuencia anunciada.",
+      "fail.no_signal.tip1": "Comprueba que el receptor estaba en USB y el dial a menos de 200 Hz de la frecuencia anunciada.",
       "fail.no_signal.tip2": "Comprueba que la grabación coincide con una transmisión y que la señal quedó grabada de verdad (no es silencio).",
       "fail.no_signal.tip3": "Mantén el nivel de grabación lo bastante bajo para que no sature.",
       "fail.no_callsign.heading": "Se recibieron imágenes, pero no se pudo leer ningún indicativo",
@@ -579,7 +579,7 @@
 
       "intro.heading": "Upload your recording, get a reception card",
       "intro.body": "Upload a recording of a narrow-band television (NBTV) signal made from your radio. If more than {min} pictures decode and the transmitting station's callsign is read from the signal, you get a digitally signed reception card showing that callsign.",
-      "tips.usb": "Receive in USB, within 200 Hz of the announced frequency.",
+      "tips.usb": "For SSB, use upper sideband (USB) on every band. Set the dial within 200 Hz of the announced frequency.",
       "tips.format": "Save as a WAV file, up to {minutes} minutes and {mb} MB. Any sample rate from 8 kHz up works, mono or stereo.",
       "tips.direct": "For best results record straight from the radio's audio output or from SDR software.",
 
@@ -625,7 +625,7 @@
 
       "fail.no_signal.heading": "No NBTV signal found",
       "fail.no_signal.body": "Not a single frame was detected in this recording.",
-      "fail.no_signal.tip1": "Check that the receiver was in USB and within 200 Hz of the announced frequency.",
+      "fail.no_signal.tip1": "Check that the receiver was in USB and the dial was within 200 Hz of the announced frequency.",
       "fail.no_signal.tip2": "Check that the recording covers a transmission and actually contains the signal (not silence).",
       "fail.no_signal.tip3": "Keep the recording level low enough that it does not clip.",
       "fail.no_callsign.heading": "Pictures were received, but no callsign",

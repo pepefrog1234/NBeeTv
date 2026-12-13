@@ -123,6 +123,7 @@ struct SidePanel: View {
                 .popover(isPresented: $editingQSY) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(L("QSY 頻率（kHz）")).font(Theme.ui(12))
+                        Text(L("短波請填 USB 模式下的電台顯示頻率。")).font(Theme.ui(12)).foregroundStyle(Theme.secondary)
                         HStack {
                             TextField("7128.5", text: $qsyKHz).frame(width: 120).onSubmit(applyQSY)
                             Button(L("套用"), action: applyQSY).disabled(ContactTag.qsy(kHz: qsyKHz) == nil)

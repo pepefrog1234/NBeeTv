@@ -1763,6 +1763,7 @@ void UI::draw_side_panel(const Rect& rect) {
         close_popup_on_escape();
         ImGui::PushFont(regular_, 13 * scale_);
         ImGui::TextUnformatted(L("QSY 頻率（kHz）").c_str());
+        ImGui::TextUnformatted(L("短波請填 USB 模式下的電台顯示頻率。").c_str());
         const auto field = ImGui::GetCursorScreenPos();
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         input_text("##qsyfrequency", Rect{field.x, field.y, S(152), S(30)}, qsy_khz_, "7128.5", true);
