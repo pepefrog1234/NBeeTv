@@ -361,6 +361,75 @@ void test_narrow_weak_header() {
     }
 }
 
+// 窄分頻錄音中途重複了一小段。第 4 幀晚到的尾巴曾讓接收機太早尋找第 5 幀，
+// 把仍在送的模式 10 當成沒有標頭的模式 11。第 6 幀才是真的切換模式。
+void test_narrow_timing_steps() {
+    constexpr auto layout = DuplexLayout::Narrow;
+    constexpr int lead = 3000;
+    constexpr int hq_frames = 5;
+    const Mode& mode11 = *find_mode(11);
+    const auto& model11 = models()[static_cast<std::size_t>(&mode11 - kModes.data())];
+    Rng rng(701);
+    std::vector<float> picture(lead, 0.0f);
+    for (int i = 0; i <= hq_frames; ++i) {
+        const Mode& mode = i < hq_frames ? kHqMode : mode11;
+        FrameHeader h;
+        h.format = i < hq_frames ? kHqFrameFormat : kLearnedFrameFormat;
+        h.version = mode.single_group_version;
+        const auto model_id = i == hq_frames && model11 ? model11->model_id() : mode.single_group_model_id;
+        h.model_tag = static_cast<int>(model_id & 255u);
+        h.sequence = (10 + i) << 4;
+        h.callsign = "N0CALL";
+        std::vector<float> values(mode.group_values());
+        for (auto& v : values) v = static_cast<float>(rng.gauss() * 0.70710678);
+        const auto wave = ofdm_modulate(mode, learned_pack_group(mode, h, values), kDefaultPaprDb);
+        picture.insert(picture.end(), wave.begin(), wave.end());
+    }
+    picture.insert(picture.end(), 6000, 0.0f);
+    const double seconds = static_cast<double>(picture.size()) / kDuplexPictureRate * duplex_slow_factor(layout);
+    auto air = combine(layout, picture, stand_in_voice(static_cast<std::size_t>(seconds * kDuplexVoiceRate)));
+    // 在分頻之前插入，從後往前做。幀、符號從 0 起算，重複長度以 12 kHz 錄音的取樣數表示。
+    auto repeat = [&](int frame, int symbol, int samples) {
+        const int start = lead + frame * kHqMode.frame_samples() + symbol * kSymbolSamples;
+        const auto at = std::llround(start * duplex_slow_factor(layout) * kDuplexRate / kDuplexPictureRate);
+        const auto first = air.begin() + at;
+        const std::vector<float> copy(first, first + samples * kDuplexRate / kSampleRate);
+        air.insert(first, copy.begin(), copy.end());
+    };
+    repeat(3, 22, 256);
+    repeat(1, 7, 128);
+    const auto signal = separate(layout, air);
+    for (std::size_t chunk : {73, 1024}) {
+        Receiver rx;
+        rx.tuning().band_shift_hz = duplex_band_shift_hz(layout);
+        const auto frames = run_receiver(rx, signal.picture, chunk);
+        CHECK_EQ(frames.size(), static_cast<std::size_t>(hq_frames + 1));
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            const auto& f = frames[i];
+            CHECK(f.header_ok && f.callsign == "N0CALL");
+            CHECK_EQ(f.mode_id, i < hq_frames ? 10 : 11);
+            CHECK_EQ(f.sequence, (10 + static_cast<int>(i)) << 4);
+            CHECK_EQ(f.hq_groups, i < hq_frames ? 1 : 0);
+        }
+    }
+    // 關閉對時補救，單獨檢查模式切換時的 S1 防護。只裝模式 11 的模型，
+    // 就算第 5 幀誤鎖到模式 11，也只有第 6 幀可以交出畫面。
+    if (!model11) return;
+    Receiver rx;
+    rx.set_model(model11);
+    rx.tuning().band_shift_hz = duplex_band_shift_hz(layout);
+    rx.tuning().mend_steps = false;
+    int pictures = 0;
+    for (const auto& f : run_receiver(rx, signal.picture)) {
+        if (!f.decoded) continue;
+        CHECK(f.header_ok && f.callsign == "N0CALL");
+        CHECK_EQ(f.mode_id, 11);
+        CHECK_EQ(f.sequence, (10 + hq_frames) << 4);
+        ++pictures;
+    }
+    CHECK_EQ(pictures, 1);
+}
+
 // 畫面和語音一起送：每一幀都收到，畫質和不經過這一層直接收的幾乎一樣；語音也原樣回來
 void test_together(DuplexLayout layout, int mode_id, int frames) {
     const Mode& mode = *find_mode(mode_id);
@@ -653,6 +722,7 @@ int main() {
     test_band_mover();
     test_streaming();
     test_narrow_weak_header();
+    test_narrow_timing_steps();
     if (!have_models()) {
         std::printf("  找不到權重檔，略過要收發畫面的測試\n");
         return check::finish("duplex");

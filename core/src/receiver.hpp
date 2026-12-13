@@ -200,10 +200,10 @@ private:
     const cf& flat_sample(std::int64_t index) const { return flat_[static_cast<std::size_t>(index - base_)]; }
     void flatten(std::size_t from);
 
-    // 捕獲到的一幀：前導符號通過了 try_acquire 的兩道檢查（前導符號的分數、酬載開頭的導頻）
+    // 捕獲到的一幀。搜尋時核對前導符號與酬載開頭的導頻，追蹤時也可由 retime_hq 重新對時。
     struct Acquisition {
         const Mode* mode = nullptr;
-        double cfo = 0.0;      // 頻偏，每個取樣的週數（已經加上導頻驗證時估出的修正）
+        double cfo = 0.0;      // 頻偏，每個取樣的週數（搜尋時含導頻修正，追蹤時沿用已鎖定的頻偏）
         std::int64_t t0 = 0;   // S0 循環字首的起點
         double score = 0.0;    // 前導符號的分數
         double metric = 0.0;   // S0 滑動相關的值，用來在解出第一幀之前粗估訊雜比
@@ -231,7 +231,7 @@ private:
     void process_frame();
     std::int64_t mend_limit() const;
     bool mend_frame(const Acquisition& next);
-    bool try_mend_frame(const Acquisition& next, int guard, bool recover_start = false);
+    bool try_mend_frame(const Acquisition& next, int guard, bool recover_start = false, int adjustment = 0);
     void realign_head(SymbolGrid& grid, int count, int step, double cfo) const;
     void release_held();
     void drop_mend();
@@ -248,6 +248,7 @@ private:
     const LearnedMerge* find_merge(std::uint32_t model_id) const;
     void decode_with_history(const LearnedCodec& model, const LearnedMerge* merge, const Mode& mode,
                              const LearnedUnpacked& input, RxFrame& frame);
+    bool retime_hq(const PreambleCheck& expected);
     void confirm_next();
     void enter_search(std::int64_t from);
     void start_scan(std::int64_t from, std::int64_t limit);

@@ -36,9 +36,10 @@ constexpr int kAcquireMinDelay = -64;
 constexpr int kAcquireMaxDelay = 96;
 constexpr int kAcquireMargin = 4 * kCyclicPrefix;
 static_assert(kAcquireMargin >= kAcquireMaxOffset + kAcquireMaxDelay - kAcquireBackoff - kTrackBackoff);
+constexpr int kConfirmMargin = 3 * kCyclicPrefix;  // 追蹤時預留的取樣，也是重找 S0 的最大偏移量
 // 追蹤時確認下一幀的前導符號：延遲視窗（長 32 點）起點的範圍，相對於 FFT 視窗起點。第一條路徑理應在 +16，
 // 這個範圍容許它前後各差 40 點——process_frame 的定時修正處理得了這麼多。差得更遠的（對方的音效卡掉了一小段、
-// 或是另一次發射剛好在附近開始）不算確認到，交給搜尋重新捕獲，那邊的定時不受這個限制。
+// 或是另一次發射剛好在附近開始）不算確認到，交給 retime_hq 或搜尋重新捕獲。
 constexpr int kTrackDetectFirst = -24;
 constexpr int kTrackDetectLast = 24;
 constexpr int kTailSegment = 18;      // 解出來的幀：以這麼多個符號為一段，從尾端往回看導頻在不在
@@ -255,6 +256,10 @@ PilotSpread pilot_spread(const SymbolGrid& grid, int payload_symbols) {
     }
     out.top_share = sum / total;
     return out;
+}
+
+bool is_narrow_split(const RxTuning& tuning) {
+    return std::abs(tuning.band_shift_hz - duplex_band_shift_hz(DuplexLayout::Narrow)) < 0.01;
 }
 
 // 這一幀的 S1 是不是目前這個模式的：用整幀估出的通道把 S1 那一列和 16 條 S1 序列逐一做相干相關。
@@ -698,7 +703,7 @@ bool Receiver::step() {
         case State::Confirm: {
             // 上一幀沒解出來（或沒送完）的話，還要用酬載開頭的導頻驗證（和捕獲時一樣），所以多等幾個符號
             const int symbols = last_complete_ ? kPreambleSymbols : kPreambleSymbols + kVerifySymbols;
-            if (end() < t0_ + static_cast<std::int64_t>(symbols) * kSymbolSamples + 3 * kCyclicPrefix) return false;
+            if (end() < t0_ + static_cast<std::int64_t>(symbols) * kSymbolSamples + kConfirmMargin) return false;
             confirm_next();
             return true;
         }
@@ -1106,7 +1111,7 @@ bool Receiver::try_acquire(std::int64_t s0_start, cd corr, double metric) {
     return true;
 }
 
-// 開始收一幀。它的前導符號已經通過 try_acquire 的檢查。
+// 開始收一幀。前導符號已經通過 try_acquire 或 retime_hq 的檢查。
 void Receiver::begin_frame(const Acquisition& found) {
     // 上一幀沒有交出去（或留著還沒交），而這一幀的起點不在它之後整數幀的位置：它可能是中途斷開了，先回頭補救
     // （要趁這一幀還沒處理）。沒補救成的話，留著的照原樣交出去。
@@ -2123,7 +2128,11 @@ bool Receiver::mend_frame(const Acquisition& next) {
         if (known >= 0) return try_mend_frame(next, known);
         if (try_mend_frame(next, mode.picture_guard_samples)) return true;
     }
-    return try_mend_frame(next, 0);
+    if (try_mend_frame(next, 0)) return true;
+    // 路徑延遲與累積時脈差各自取整後，估計的跳動可能剛好差一個取樣。
+    // 只在模式 10 分頻已知原標頭、正常拼接沒有成功時才試相鄰兩點。
+    return mode.id == kHqMode.id && is_narrow_split(tuning_) && mend_.held && guard_after_group(mode, mend_.unpacked) == 0 &&
+           (try_mend_frame(next, 0, false, -1) || try_mend_frame(next, 0, false, 1));
 }
 
 // 前導符號和酬載之間先斷一次，開頭幾個符號內又斷一次。用循環字首在兩種對時之間找前段的位置，
@@ -2150,12 +2159,12 @@ void Receiver::realign_head(SymbolGrid& grid, int count, int step, double cfo) c
     if (trace_) std::fprintf(stderr, "[rx]   前 %d 個酬載符號另校正 %+d 個取樣\n", count, shift);
 }
 
-bool Receiver::try_mend_frame(const Acquisition& next, int guard, bool recover_start) {
+bool Receiver::try_mend_frame(const Acquisition& next, int guard, bool recover_start, int adjustment) {
     const Mode& mode = *mend_.mode;
     const std::int64_t length = mode.frame_samples();
     // 兩邊的取樣時脈差一點的話，下一幀的起點本來就會偏幾個取樣（最近幾幀定時修正的平均，見 process_frame）
     const double drift = trend_weight_ >= kTrendMinWeight ? trend_sum_ / trend_weight_ * static_cast<double>(length + guard) : 0.0;
-    const std::int64_t step = next.t0 - (mend_.t0 + length + guard) - std::llround(drift);
+    const std::int64_t step = next.t0 - (mend_.t0 + length + guard) - std::llround(drift) + adjustment;
     if (std::llabs(step) < kMendMinStep || std::llabs(step) > kMendMaxStep) return false;
     const int rows = mode.frame_symbols(), payload = mode.payload_symbols;
     const int pairs = payload - 3;  // 第 j 對是第 j 與第 j+3 個酬載符號，j = 0..pairs−1
@@ -2268,7 +2277,8 @@ bool Receiver::try_mend_frame(const Acquisition& next, int guard, bool recover_s
         const LearnedCodec* model = groups ? models_.find(mode, groups) : nullptr;
         if (!model || !learned_model_matches(l, *model)) return false;
     }
-    if (mode.picture_guard_samples > 0 && (guard > 0 || l.header_ok)) {
+    if (adjustment != 0 && !clear) return false;
+    if (adjustment != 0 || (mode.picture_guard_samples > 0 && (guard > 0 || l.header_ok))) {
         if (guard_after_group(mode, l) != guard) return false;
         if (mend_.held && guard_after_group(mode, mend_.unpacked) >= 0) {
             const auto& old = mend_.unpacked.header;
@@ -2408,10 +2418,10 @@ void Receiver::process_frame() {
     // 中途也沒有出現別的前導符號；或是照幀的節拍接在一幀導頻很清楚的幀後面（見下面）。
     // 否則多半只是雜訊、送到一半就停的幀，或是對到別的訊號上；這時頂多回報「有一幀沒解出來」。
     LearnedUnpacked l = unpack(est);
+    const bool narrow = is_narrow_split(tuning_);
     // 僅在窄頻分頻 V2、模式 10、原估計低於 12 dB 時嘗試。沿用原本的定時、SNR 與 S1 核對。
     // 候選須有正確的單組格式、模型標記、呼號與 CRC。已有有效標頭時，絕不改寫其身分。
-    constexpr double kNarrowShift = duplex_band_shift_hz(DuplexLayout::Narrow);
-    if (mode.id == kHqMode.id && std::abs(tuning_.band_shift_hz - kNarrowShift) < 0.01 &&
+    if (mode.id == kHqMode.id && narrow &&
         est.snr_db < 12.0f && (!l.header_ok || hq_group_count(mode, l.header) == 1)) {
         const auto next = chanest_.refine_narrow(grid, tuning_.quiet_carriers);
         if (!next.h.empty()) {
@@ -2434,19 +2444,25 @@ void Receiver::process_frame() {
     // 照節拍接著收的候選（RxTuning::follow）：訊號弱時最先撐不住的是標頭與前導符號（3 kHz 訊雜比 −4 dB 時標頭只剩 4% 解得出來），
     // 畫面其實還解得出來。上一幀的導頻從頭到尾都很清楚、這一幀照幀長接在它後面而且導頻同樣清楚，那麼對方就是還在送。
     const bool chained = !l.header_ok && !(by_preamble && spread) && previous_clear && clear;
-    // 這兩種情形要再用整幀估出的通道核對 S1 確實是目前這個模式的：
+    // 短波分頻切換模式時，上一幀的尾巴可能落在預期的前導位置。即使導頻分散，
+    // 沒有有效標頭也要用未參與通道估計的 S1 奇數格交叉核對。有效標頭仍可直接切換。
+    const bool switched = narrow && last_mode_ && last_mode_->id != mode.id &&
+                          std::llabs(t0_before - last_end_) <= kMendMaxStep;
+    // 以下情形要再用整幀估出的通道核對 S1 確實是目前這個模式的：
     //   - 導頻的能量集中在少數幾個載波上（有強的單頻載波）而靠前導符號的幀。只有載波與雜訊的地方，前導符號的分數與導頻的
     //     相干值都可能被載波騙過（發射結束後多交出一張不存在的畫面）；真的幀就算疊著載波，S1 仍然對得上。門檻取得比較高。
     //   - 照節拍接著收的幀。對方換了模式、後面緊接著別種模式的幀、或這裡根本不是一幀的開頭時對不上。
     //     S1 沒對上的那一幀不交出去，但只有一次的話先不放棄，下一幀再看（見下面 last_clear_ 的更新）。
-    const bool suspect = by_preamble && !spread;
+    const bool suspect = by_preamble && (!spread || switched);
     const S1Match s1 = (chained || suspect || trace_) ? s1_agreement(mode, grid, est) : S1Match{};
     const bool s1_margin = s1.other - s1.own <= kFollowS1Margin;
     const bool followed = chained && s1.own >= kFollowS1 && s1_margin;
-    const bool usual = l.header_ok || (by_preamble && (spread || (s1.own >= kCarrierS1 && s1_margin)));
+    const double required_s1 = spread ? kFollowS1 : kCarrierS1;
+    const bool usual = l.header_ok || (by_preamble && (!suspect || (s1.own >= required_s1 && s1_margin)));
     if (trace_) {
         std::fprintf(stderr, "[rx]   S1 的核對：目前的模式 %.2f，其餘最高的是模式 %d 的 %.2f%s\n", s1.own, s1.other_id, s1.other,
                      chained ? (followed ? "；照節拍接著收，算一幀" : "；照節拍接著收，但 S1 對不上，不算")
+                             : suspect && switched ? (usual ? "；切換模式，S1 對得上" : "；切換模式，S1 對不上，不算")
                              : suspect ? (usual ? "；有強的載波，S1 對得上，算一幀" : "；有強的載波，S1 對不上，不算") : "");
     }
     const bool whole = usual || followed;
@@ -2516,7 +2532,7 @@ void Receiver::process_frame() {
         mend_.mode = mode_;
         mend_.t0 = frame_start;
         mend_.cfo = cfo_;
-        mend_.trusted = confirmed_ && (previous_ok || !tentative());
+        mend_.trusted = confirmed_ && (previous_ok || !tentative()) && (!switched || usual);
         if (hold) {
             mend_.frame = std::move(frame);
             mend_.unpacked = l;
@@ -2559,16 +2575,67 @@ void Receiver::process_frame() {
     state_ = State::Confirm;
 }
 
+// 已鎖定的模式 10 若在預定位置看不到原來的 S1，先排除取樣跳動。
+// 只讀 confirm_next 已備妥的範圍，分批餵入與整段餵入的搜尋窗一致。
+bool Receiver::retime_hq(const PreambleCheck& expected) {
+    static constexpr std::array<int, 1> no_shift = {0};
+    if (!tuning_.mend_steps || mode_->id != kHqMode.id || !is_narrow_split(tuning_) ||
+        (expected.mode_id == mode_->id && expected.score_mode >= tuning_.acquire_score)) return false;
+
+    // S0 的兩半必須明顯相似（正規化相關至少 0.5）。否則交給原本的搜尋及
+    // 導頻驗證，讓它重估頻偏，避免在弱訊號上沿用前一幀的頻偏。
+    constexpr int radius = kConfirmMargin;
+    double best = 0.25;
+    std::int64_t peak = -1;
+    for (int delta = -radius; delta <= radius; delta += kCyclicPrefix / 4) {
+        const auto t = t0_ + delta;
+        if (t < base_) continue;
+        cd sum{};
+        double left = 0.0, right = 0.0;
+        for (int i = 0; i < kScLength; ++i) {
+            const cd a = flat_sample(t + i), b = flat_sample(t + i + kScLag);
+            sum += std::conj(a) * b;
+            left += std::norm(a);
+            right += std::norm(b);
+        }
+        const double metric = std::norm(sum) / std::max(left * right, 1e-30);
+        if (metric > best) {
+            peak = t;
+            best = metric;
+        }
+    }
+    if (peak < 0) return false;
+    // 用 S1 的第一條路徑精調後，重新比較全部模式。新位置的原模式須同時
+    // 通過 S1、兩倍捕獲門檻，且分數至少是預定位置最佳假設的 1.5 倍。
+    const auto window = peak + kCyclicPrefix - kAcquireBackoff;
+    const auto paths = s1_path_delays(window + kSymbolSamples, cfo_, mode_->id);
+    const auto start = window + std::llround(paths.first) - kCyclicPrefix;
+    if (std::llabs(start - t0_) < kMendMinStep || std::llabs(start - t0_) > radius ||
+        start < done_start_ + kCyclicPrefix || start + kCyclicPrefix - kTrackBackoff < base_) return false;
+    const auto aligned = check_preamble(start + kCyclicPrefix - kTrackBackoff, cfo_, no_shift,
+                                        mode_->id, kTrackDetectFirst, kTrackDetectLast);
+    if (aligned.mode_id != mode_->id || aligned.score < std::max(2.0 * tuning_.acquire_score, 1.5 * expected.score) ||
+        aligned.score_s1 < tuning_.acquire_score) return false;
+    if (trace_) std::fprintf(stderr, "[rx] 重新對時 @%lld → %lld，模式 %d 分數 %.2f，S1 %.2f\n",
+                             static_cast<long long>(t0_), static_cast<long long>(start), mode_->id, aligned.score, aligned.score_s1);
+    // 前幾個酬載符號也可能跨過斷點。沿用已鎖定的頻偏，交給 begin_frame
+    // 修補上一幀，接下來仍由整幀導頻和標頭驗證內容。
+    begin_frame({mode_, cfo_, start, aligned.score, best});
+    return true;
+}
+
 void Receiver::confirm_next() {
     static const std::array<int, 1> no_shift = {0};
-    // 追蹤時定時已知：第一條路徑在視窗起點之後 kTrackBackoff 個取樣，其餘路徑在它之後 4 ms 內。
-    // 延遲的範圍取得比捕獲時窄；位置差太多的前導符號不是這次發射的下一幀，留給搜尋去處理。
+    // 追蹤時先測試預定位置，第一條路徑在視窗起點之後 kTrackBackoff 個取樣，其餘路徑在它之後 4 ms 內。
+    // 延遲的範圍取得比捕獲時窄，超出範圍的前導符號需要重新對時或捕獲。
     const PreambleCheck chk = check_preamble(t0_ + kCyclicPrefix - kTrackBackoff, cfo_, no_shift, mode_->id, kTrackDetectFirst, kTrackDetectLast);
     sync_quality_ = std::max(chk.score_mode, chk.score);
     if (trace_) {
         std::fprintf(stderr, "[rx] 下一幀 @%lld 的前導符號：目前模式分數 %.2f，最佳模式 %d 分數 %.2f（S1 %.2f）\n",
                      static_cast<long long>(t0_), chk.score_mode, chk.mode_id, chk.score, chk.score_s1);
     }
+
+    if (retime_hq(chk)) return;
 
     // 上一幀解出來了、導頻也一直到幀尾都在，對方多半還在送，門檻可以低；上一幀沒解出來，或是後面一截
     // 沒有導頻（對方中途停了），就要和捕獲時一樣確定才算數——否則在別人的酬載或雜訊裡偶爾超過低門檻，
