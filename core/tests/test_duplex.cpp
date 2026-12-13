@@ -361,16 +361,31 @@ void test_narrow_weak_header() {
     }
 }
 
+// 對合成後、尚未分頻的音訊模擬取樣跳動。幀、符號從 0 起算，長度以 12 kHz 錄音的
+// 取樣數表示，正值重複、負值刪除。多處跳動要從後往前做，位置才不會互相影響。
+constexpr int kNarrowLead = 3000;
+void narrow_step(std::vector<float>& air, int frame, int symbol, int samples) {
+    const int start = kNarrowLead + frame * kHqMode.frame_samples() + symbol * kSymbolSamples;
+    const auto at = std::llround(start * duplex_slow_factor(DuplexLayout::Narrow) * kDuplexRate / kDuplexPictureRate);
+    const auto first = air.begin() + at;
+    const int length = samples * kDuplexRate / kSampleRate;
+    if (length < 0) {
+        air.erase(first, first - length);
+    } else {
+        const std::vector<float> copy(first, first + length);
+        air.insert(first, copy.begin(), copy.end());
+    }
+}
+
 // 窄分頻錄音中途重複了一小段。第 4 幀晚到的尾巴曾讓接收機太早尋找第 5 幀，
 // 把仍在送的模式 10 當成沒有標頭的模式 11。第 6 幀才是真的切換模式。
 void test_narrow_timing_steps() {
     constexpr auto layout = DuplexLayout::Narrow;
-    constexpr int lead = 3000;
     constexpr int hq_frames = 5;
     const Mode& mode11 = *find_mode(11);
     const auto& model11 = models()[static_cast<std::size_t>(&mode11 - kModes.data())];
     Rng rng(701);
-    std::vector<float> picture(lead, 0.0f);
+    std::vector<float> picture(kNarrowLead, 0.0f);
     for (int i = 0; i <= hq_frames; ++i) {
         const Mode& mode = i < hq_frames ? kHqMode : mode11;
         FrameHeader h;
@@ -388,16 +403,8 @@ void test_narrow_timing_steps() {
     picture.insert(picture.end(), 6000, 0.0f);
     const double seconds = static_cast<double>(picture.size()) / kDuplexPictureRate * duplex_slow_factor(layout);
     auto air = combine(layout, picture, stand_in_voice(static_cast<std::size_t>(seconds * kDuplexVoiceRate)));
-    // 在分頻之前插入，從後往前做。幀、符號從 0 起算，重複長度以 12 kHz 錄音的取樣數表示。
-    auto repeat = [&](int frame, int symbol, int samples) {
-        const int start = lead + frame * kHqMode.frame_samples() + symbol * kSymbolSamples;
-        const auto at = std::llround(start * duplex_slow_factor(layout) * kDuplexRate / kDuplexPictureRate);
-        const auto first = air.begin() + at;
-        const std::vector<float> copy(first, first + samples * kDuplexRate / kSampleRate);
-        air.insert(first, copy.begin(), copy.end());
-    };
-    repeat(3, 22, 256);
-    repeat(1, 7, 128);
+    narrow_step(air, 3, 22, 256);
+    narrow_step(air, 1, 7, 128);
     const auto signal = separate(layout, air);
     for (std::size_t chunk : {73, 1024}) {
         Receiver rx;
@@ -428,6 +435,85 @@ void test_narrow_timing_steps() {
         ++pictures;
     }
     CHECK_EQ(pictures, 1);
+}
+
+// 模式 10 單組，同一幀內有好幾個斷點。第 2 張模擬福山錄音的三次跳動，第 4 張的兩次跳動
+// 正好抵消，從下一幀的位置看不出來。原本這兩張的標頭都能通過 CRC，畫面卻已嚴重失真。
+// 第 5 張兩次都晚到，最後一個符號超出收幀時保證能讀到的範圍。把它當作遺失仍能救回這張。
+void test_narrow_multiple_steps() {
+    constexpr auto layout = DuplexLayout::Narrow;
+    const Mode& mode = kHqMode;
+    std::vector<std::uint8_t> bytes;
+    CHECK(tools::read_file(tools::default_model_path(mode.id, 1), bytes));
+    const std::shared_ptr<const LearnedCodec> model = LearnedCodec::load(bytes);
+    CHECK(model != nullptr);
+    if (!model) return;
+    Transmitter tx;
+    tx.set_model(model);
+    CHECK(tx.set_picture_groups(mode.id, 1));
+    tx.set_callsign("N0CALL");
+    tx.set_sequence(1);
+    std::array<std::vector<std::uint8_t>, 5> originals;
+    const auto frame_samples = static_cast<std::size_t>(mode.frame_samples());
+    std::vector<float> picture(kNarrowLead, 0.0f);
+    for (std::size_t i = 0; i < originals.size(); ++i) {
+        originals[i] = test_images::load(test_images::kNames[(i + 2) % 3], mode.image_width, mode.image_height);
+        const auto wave = tx.learned_frame(mode, originals[i]);
+        CHECK_EQ(wave.size(), frame_samples);
+        if (wave.size() != frame_samples) return;
+        picture.insert(picture.end(), wave.begin(), wave.end());
+    }
+    picture.insert(picture.end(), 6000, 0.0f);
+    const double seconds = static_cast<double>(picture.size()) / kDuplexPictureRate * duplex_slow_factor(layout);
+    auto air = combine(layout, picture, stand_in_voice(static_cast<std::size_t>(seconds * kDuplexVoiceRate)));
+    narrow_step(air, 4, 70, 256);
+    narrow_step(air, 4, 27, 128);
+    narrow_step(air, 3, 70, -192);
+    narrow_step(air, 3, 27, 192);
+    narrow_step(air, 1, 92, 64);
+    narrow_step(air, 1, 47, -256);
+    narrow_step(air, 1, 39, 128);
+    const auto signal = separate(layout, air);
+    auto decode = [&](std::size_t chunk, bool mend) {
+        Receiver rx;
+        rx.set_model(model);
+        rx.set_mode_family(ModeFamily::Shortwave);
+        rx.tuning().band_shift_hz = duplex_band_shift_hz(layout);
+        rx.tuning().mend_steps = mend;
+        return run_receiver(rx, signal.picture, chunk);
+    };
+    const auto off = decode(1024, false);
+    const auto on = decode(1024, true);
+    const auto small = decode(73, true);
+    CHECK(off.size() >= originals.size() - 1);  // 關閉補救時末張可能收不到
+    CHECK_EQ(on.size(), originals.size());
+    CHECK_EQ(small.size(), originals.size());
+    if (off.size() < originals.size() - 1) return;
+    const auto count = std::min({originals.size(), on.size(), small.size()});
+    for (std::size_t i = 0; i < count; ++i) {
+        for (const auto* f : {&on[i], &small[i]}) {
+            CHECK(f->decoded && f->header_ok && f->callsign == "N0CALL");
+            CHECK_EQ(f->mode_id, mode.id);
+            CHECK_EQ(f->sequence, (static_cast<int>(i) + 1) << 4);
+            CHECK_EQ(f->decoded_model_id, model->model_id());
+            CHECK_EQ(f->hq_groups, 1);
+        }
+        CHECK_EQ(on[i].start_sample, small[i].start_sample);
+        CHECK(on[i].rgb == small[i].rgb);
+        const double after = test_images::psnr(on[i].rgb, originals[i]);
+        if (i + 1 == originals.size()) {
+            CHECK(after > 21.0);
+            continue;
+        }
+        CHECK(off[i].decoded && off[i].header_ok && off[i].sequence == on[i].sequence);
+        const double before = test_images::psnr(off[i].rgb, originals[i]);
+        if (i == 1 || i == 3) {
+            std::printf("  窄分頻多處斷點：第 %zu 張 PSNR %.2f → %.2f dB\n", i + 1, before, after);
+            CHECK(after > 21.0 && after > before + 2.0);
+        } else {
+            CHECK(after > before - 0.1);
+        }
+    }
 }
 
 // 畫面和語音一起送：每一幀都收到，畫質和不經過這一層直接收的幾乎一樣；語音也原樣回來
@@ -727,6 +813,7 @@ int main() {
         std::printf("  找不到權重檔，略過要收發畫面的測試\n");
         return check::finish("duplex");
     }
+    test_narrow_multiple_steps();
     test_isolation_and_levels();
     test_together(DuplexLayout::Standard, 3, 3);   // 最快的：96×72、沒有散佈導頻
     test_together(DuplexLayout::Narrow, 3, 3);

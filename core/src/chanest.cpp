@@ -117,7 +117,8 @@ double ChannelEstimator::residual_phase_per_symbol(const Mode& mode, const Symbo
     return std::abs(acc) > 0.0 ? std::arg(acc) / 3.0 : 0.0;
 }
 
-ChannelEstimator::TimeWeights ChannelEstimator::time_weights(const Mode& mode, int cut_from, int cut_to, double doppler, double eta, int span) {
+ChannelEstimator::TimeWeights ChannelEstimator::time_weights(const Mode& mode, double doppler, double eta, int span,
+                                                              std::span<const Cut> cuts) {
     TimeWeights tw;
     tw.row_count = mode.frame_symbols();
     tw.entries.resize(static_cast<std::size_t>(tw.row_count) * 3);
@@ -126,9 +127,12 @@ ChannelEstimator::TimeWeights ChannelEstimator::time_weights(const Mode& mode, i
     for (int row = kPreambleSymbols; row < tw.row_count; ++row) {
         // 這一列可以參考的範圍：整幀；斷開過的幀（見 estimate）只參考自己那一段
         int lo = 0, hi = tw.row_count - 1;
-        if (cut_from >= 0) {
-            if (row < cut_from) hi = cut_from - 1;
-            else lo = cut_to;
+        for (const Cut& cut : cuts) {
+            if (row < cut.from) {
+                hi = cut.from - 1;
+                break;
+            }
+            lo = cut.to;
         }
         for (int cls = 0; cls < 3; ++cls) {
             TimeWeights::Entry& e = tw.entries[static_cast<std::size_t>(row * 3 + cls)];
@@ -190,7 +194,7 @@ std::vector<cf> ChannelEstimator::interpolate_time(const Mode& mode, const std::
 
 double ChannelEstimator::first_path_delay(const Mode& mode, const SymbolGrid& grid) const {
     assert(grid.rows == mode.frame_symbols());
-    const TimeWeights tw = time_weights(mode, -1, -1, kChanestDopplerHz, kTimeNoise, kTimeSpan);
+    const TimeWeights tw = time_weights(mode, kChanestDopplerHz, kTimeNoise, kTimeSpan);
     const std::vector<cf> he = interpolate_time(mode, known_cell_estimates(mode, grid), tw);
 
     // 偶數格相隔 2 格，所以用 128 點反 FFT，延遲的範圍是 ±64 個取樣。
@@ -228,10 +232,12 @@ double ChannelEstimator::first_path_delay(const Mode& mode, const SymbolGrid& gr
     return delay;
 }
 
-ChannelEstimate ChannelEstimator::estimate(const Mode& mode, const SymbolGrid& grid, int cut_from, int cut_to, bool quiet_carriers) const {
+ChannelEstimate ChannelEstimator::estimate(const Mode& mode, const SymbolGrid& grid, bool quiet_carriers, std::span<const Cut> cuts) const {
     assert(grid.rows == mode.frame_symbols());
-    assert(cut_from < 0 || (cut_from >= kPreambleSymbols && cut_from <= cut_to && cut_to <= grid.rows));
-    const TimeWeights tw = time_weights(mode, cut_from, cut_to, kChanestDopplerHz, kTimeNoise, kTimeSpan);
+    assert(std::all_of(cuts.begin(), cuts.end(), [&](const Cut& cut) {
+        return cut.from >= kPreambleSymbols && cut.from <= cut.to && cut.to <= grid.rows;
+    }));
+    const TimeWeights tw = time_weights(mode, kChanestDopplerHz, kTimeNoise, kTimeSpan, cuts);
     return finish(mode, grid, tw, interpolate_time(mode, known_cell_estimates(mode, grid), tw), quiet_carriers);
 }
 
@@ -444,10 +450,10 @@ ChannelEstimate ChannelEstimator::refine_narrow(const SymbolGrid& grid, bool qui
     // 畫面在發射時放慢 1.8 倍，還原後路徑延遲縮短，都卜勒加快。保留原始窗，
     // 讓短延遲的通道能多平均幾個載波；變化快的通道則能縮短時間內插跨度。
     static const ChannelEstimator narrow(-10., 30., .03), mid(-8., 18., .045), close(-6., 8., .055);
-    static const TimeWeights standard = time_weights(kHqMode, -1, -1, kChanestDopplerHz, kTimeNoise, kTimeSpan);
-    static const TimeWeights regular = time_weights(kHqMode, -1, -1, 1.55, .65, 10);
-    static const TimeWeights slow = time_weights(kHqMode, -1, -1, .65, .65, 18);
-    static const TimeWeights fast = time_weights(kHqMode, -1, -1, 3.1, .65, 8);
+    static const TimeWeights standard = time_weights(kHqMode, kChanestDopplerHz, kTimeNoise, kTimeSpan);
+    static const TimeWeights regular = time_weights(kHqMode, 1.55, .65, 10);
+    static const TimeWeights slow = time_weights(kHqMode, .65, .65, 18);
+    static const TimeWeights fast = time_weights(kHqMode, 3.1, .65, 8);
 
     const auto ls = known_cell_estimates(kHqMode, grid);
     double best = 0.0;

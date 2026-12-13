@@ -50,6 +50,7 @@ constexpr int kMendMinRows = 4;       // 斷開之後至少還有這麼多個酬
 // 接起來之後，各對導頻的相關值加起來至少要比整幀都照原來的對時多這麼多才算數（完整的一對約 0.5–0.9，只有雜訊的約 0.35、方向隨機）。
 // 斷開的長度不到一個循環字首時，照原來的對時解，斷開前後各自的導頻都還相干，差別只在跨過斷點的那三對。
 constexpr double kMendGain = 1.5;
+constexpr float kMendSnrMargin = 0.3f;  // 兩個結果的標頭都正確時，避免因估計值的小幅波動換掉原本的結果
 constexpr double kDipShare = 0.5;     // 導頻中間有連著三對對不上：它們加起來不到平常三對的這個比例（pilot_dip）
 constexpr double kTrendKeep = 0.9;    // 取樣時脈差的估計：每過一幀，之前的份量乘上這個數
 constexpr double kTrendMinWeight = 2.5;  // 累積到三幀左右才用
@@ -1156,7 +1157,8 @@ void Receiver::begin_frame(const Acquisition& found) {
     snr_valid_ = true;
 }
 
-SymbolGrid Receiver::demodulate(std::int64_t t0, double cfo, int rows, bool flat) const {
+SymbolGrid Receiver::demodulate(std::int64_t t0, double cfo, int rows, bool flat, std::span<const int> shifts) const {
+    assert(shifts.empty() || static_cast<int>(shifts.size()) == rows);
     SymbolGrid grid(rows);
     // 視窗提前 kTrackBackoff 個取樣，會讓第 k 格多出 exp(−j2πk·提前量/N) 的相位，這裡乘回去
     std::array<cf, kCarriers> derotate;
@@ -1165,7 +1167,8 @@ SymbolGrid Receiver::demodulate(std::int64_t t0, double cfo, int rows, bool flat
     }
     cf y[kFftSize];
     for (int r = 0; r < rows; ++r) {
-        fft_window(t0 + static_cast<std::int64_t>(r) * kSymbolSamples + kCyclicPrefix - kTrackBackoff, cfo, y, flat);
+        const int shift = shifts.empty() ? 0 : shifts[static_cast<std::size_t>(r)];
+        fft_window(t0 + static_cast<std::int64_t>(r) * kSymbolSamples + kCyclicPrefix - kTrackBackoff + shift, cfo, y, flat);
         for (int c = 0; c < kCarriers; ++c) grid.at(r, c) = y[kFirstBin + c] * derotate[static_cast<std::size_t>(c)];
     }
     return grid;
@@ -2159,6 +2162,100 @@ void Receiver::realign_head(SymbolGrid& grid, int count, int step, double cfo) c
     if (trace_) std::fprintf(stderr, "[rx]   前 %d 個酬載符號另校正 %+d 個取樣\n", count, shift);
 }
 
+// 同一幀裡幾次跳動可能互相抵消，光靠下一幀的起點看不出來。用循環字首找出
+// 共用同一個對時的連續區段。只看本幀內部的列，結果不依賴後續音訊已送進來多少。
+bool Receiver::realign_segments(std::int64_t start, double cfo, SymbolGrid& grid, std::vector<ChannelEstimator::Cut>& cuts) const {
+    constexpr int rows = kHqMode.frame_symbols();
+    constexpr int step = 4, bins = kSymbolSamples / step;
+    constexpr int margin = 4, width = kCyclicPrefix - 2 * margin;  // 兩端各留幾點給濾波器的過渡
+    constexpr int max_cuts = 4;
+    constexpr int min_run = 5;
+    constexpr double penalty = 2.2;  // 新增一段至少要抵得過兩列完全相符的字首
+    constexpr double min_correlation = 0.36;
+    // prefix[n][k] 為第 1 到第 n 列，在第 k 個偏移量下的累計相關。先消除頻偏，
+    // 固定相位可避免不相干的雜訊因取絕對值而得分。滑動時只更新窗的兩端。
+    using Scores = std::array<double, bins>;
+    std::vector<Scores> prefix(rows - 1);
+    const cd turn = std::polar(1.0, -kTwoPi * kFftSize * cfo);
+    for (int r = 1; r < rows - 1; ++r) {
+        const auto t = start + r * kSymbolSamples - kSymbolSamples / 2 + margin;
+        double dot = 0, power = 0;
+        auto add = [&](int i, double sign) {
+            const cd a = sample(t + i), b = sample(t + i + kFftSize);
+            dot += sign * (b * std::conj(a) * turn).real();
+            power += sign * (std::norm(a) + std::norm(b));
+        };
+        for (int i = 0; i < width; ++i) add(i, 1);
+        for (int k = 0; k < bins; ++k) {
+            prefix[r][k] = prefix[r - 1][k] + (power > 1e-20 ? std::clamp(2 * dot / power, -1.0, 1.0) : 0);
+            for (int i = k * step; i < (k + 1) * step; ++i) {
+                add(i, -1);
+                add(i + width, 1);
+            }
+        }
+    }
+
+    // 動態規劃：每增加一段扣固定分數。對每個偏移量，記下最好的「前段總分
+    // 減去本段起點前的累計相關」，便不必重掃所有起點。
+    struct Path {
+        double score = -1e6;
+        int previous = 0;
+        int bin = 0;
+    };
+    std::array<Path, rows - 1> best{};
+    std::array<Path, bins> head{};
+    best[0].score = penalty;
+    for (int n = min_run; n < rows - 1; ++n) {
+        const int p = n - min_run;
+        for (int k = 0; k < bins; ++k) {
+            const double score_before = best[p].score - prefix[p][k] - penalty;
+            if (score_before > head[k].score) head[k] = {score_before, p, k};
+            const double score = head[k].score + prefix[n][k];
+            if (score > best[n].score) best[n] = {score, head[k].previous, k};
+        }
+    }
+
+    // 至少兩個斷點才採用，其餘留給原來的單斷點補救。每段都必須有可信的循環字首。
+    std::array<int, rows> offsets{};
+    for (int n = rows - 2; n > 0;) {
+        const int p = best[n].previous, k = best[n].bin;
+        if (prefix[n][k] - prefix[p][k] < min_correlation * (n - p) || cuts.size() > max_cuts) return false;
+        const int offset = k * step - kSymbolSamples / 2;
+        std::fill(offsets.begin() + (p ? p + 1 : 0), offsets.begin() + n + 1, offset);
+        if (p) cuts.push_back({p + 1, p + 1});
+        n = p;
+    }
+    if (cuts.size() < 2 || std::abs(offsets.front()) > kCyclicPrefix) return false;
+    std::reverse(cuts.begin(), cuts.end());
+    offsets.back() = offsets[rows - 2];
+    // 循環字首只能分辨一個符號內的位置，每個斷點取離上一段最近的解。
+    for (const auto& cut : cuts) {
+        const int r = cut.from;
+        const int delta = offsets[r] - offsets[r - 1];
+        const int wrap = static_cast<int>(std::round(static_cast<double>(delta) / kSymbolSamples)) * kSymbolSamples;
+        if (std::abs(delta - wrap) < kCyclicPrefix / 2) return false;
+        for (int i = r; i < rows; ++i) offsets[i] -= wrap;
+    }
+    // 只用 State::Receive 保證已到齊的範圍。最後一列可能還沒到，這一列當作
+    // 遺失；若連前面幾列都不完整就放棄，不多等也不借下一批音訊。
+    constexpr int available = 2 * kCyclicPrefix + kTrackBackoff;
+    if (start + offsets.front() + kCyclicPrefix - kTrackBackoff < base_ || offsets.back() > kSymbolSamples + available)
+        return false;
+    const bool lost_tail = offsets.back() > available;
+    if (lost_tail) offsets.back() = 0;
+    grid = demodulate(start, cfo, rows, false, offsets);
+    if (trace_) {
+        std::fprintf(stderr, "[rx] 多段對時 @%lld：%+d", static_cast<long long>(start), offsets.front());
+        for (const auto& cut : cuts) std::fprintf(stderr, "，第 %d 列 %+d", cut.from, offsets[cut.from]);
+        std::fprintf(stderr, "%s\n", lost_tail ? "，末列未到" : "");
+    }
+    if (lost_tail) {
+        cuts.push_back({rows - 1, rows});
+        for (int c = 0; c < kCarriers; ++c) grid.at(rows - 1, c) = cf{};
+    }
+    return true;
+}
+
 bool Receiver::try_mend_frame(const Acquisition& next, int guard, bool recover_start, int adjustment) {
     const Mode& mode = *mend_.mode;
     const std::int64_t length = mode.frame_samples();
@@ -2240,7 +2337,8 @@ bool Receiver::try_mend_frame(const Acquisition& next, int guard, bool recover_s
         const SymbolGrid& from = r < cut_from ? a : b;
         for (int c = 0; c < kCarriers; ++c) grid.at(r, c) = from.at(r, c);
     }
-    const ChannelEstimate est = chanest_.estimate(mode, grid, cut_from, cut_to, tuning_.quiet_carriers);
+    const ChannelEstimator::Cut cut{cut_from, cut_to};
+    const ChannelEstimate est = chanest_.estimate(mode, grid, tuning_.quiet_carriers, {&cut, 1});
     const double coherence = std::abs(joined) / std::max(count, 1);
     const PilotSpread pilots = pilot_spread(grid, mode.payload_symbols);
     const bool clear = coherence > kFollowThreshold && pilots.top_share < kPilotTopShare;
@@ -2277,8 +2375,12 @@ bool Receiver::try_mend_frame(const Acquisition& next, int guard, bool recover_s
         const LearnedCodec* model = groups ? models_.find(mode, groups) : nullptr;
         if (!model || !learned_model_matches(l, *model)) return false;
     }
-    if (adjustment != 0 && !clear) return false;
-    if (adjustment != 0 || (mode.picture_guard_samples > 0 && (guard > 0 || l.header_ok))) {
+    // 多段對時有整個符號的週期歧義。下一幀若能直接量到總偏移，仍試原本的拼接。
+    // 只有同一張、導頻清楚且估計訊雜比較高，才改用這個結果。
+    const bool multiple = mend_.held && mend_.multiple;
+    if (multiple && est.snr_db <= mend_.frame.snr_db + kMendSnrMargin) return false;
+    if ((multiple || adjustment != 0) && !clear) return false;
+    if (multiple || adjustment != 0 || (mode.picture_guard_samples > 0 && (guard > 0 || l.header_ok))) {
         if (guard_after_group(mode, l) != guard) return false;
         if (mend_.held && guard_after_group(mode, mend_.unpacked) >= 0) {
             const auto& old = mend_.unpacked.header;
@@ -2349,7 +2451,7 @@ void Receiver::process_frame() {
         }
     }
 
-    const ChannelEstimate est = chanest_.estimate(mode, grid, -1, -1, tuning_.quiet_carriers);
+    const ChannelEstimate est = chanest_.estimate(mode, grid, tuning_.quiet_carriers);
     snr_db_ = est.snr_db;
     snr_valid_ = true;
     // 整幀的導頻在不在。前導符號偶爾會被雜訊（或別的訊號）騙過，這時解出來的只是雜訊，不能當成一幀送出去。
@@ -2393,13 +2495,18 @@ void Receiver::process_frame() {
     const std::vector<CellPos> positions = data_cell_positions(mode.payload_symbols);
     std::vector<cf> cells(positions.size());
     std::vector<float> noise(positions.size());
-    auto unpack = [&](const ChannelEstimate& channel) {
+    auto unpack = [&](const ChannelEstimate& channel, const SymbolGrid& input, bool lost_tail = false) {
         for (std::size_t n = 0; n < positions.size(); ++n) {
             const int row = positions[n].symbol + kPreambleSymbols;
             const int c = positions[n].bin - kFirstBin;
+            if (lost_tail && row == rows - 1) {
+                cells[n] = cf{};
+                noise[n] = kLostNoise;
+                continue;
+            }
             const cf h = channel.at(row, c);
             const float h2 = std::max(std::norm(h), 1e-20f);
-            cells[n] = grid.at(row, c) * std::conj(h) / h2;
+            cells[n] = input.at(row, c) * std::conj(h) / h2;
             noise[n] = (tuning_.noise_map ? channel.noise_at(row, c) : channel.noise_var) * (1.0f + channel.gain_at(row, c)) / h2;
         }
         return learned_unpack(mode, cells, noise, tuning_.header_list, tuning_.noise_map && tuning_.hq_tone_suppression);
@@ -2417,7 +2524,7 @@ void Receiver::process_frame() {
     // 標頭正確，或是前導符號很明確（或緊接在一張好的後面）、從頭到尾都有導頻（而且不是單頻載波冒充的）、
     // 中途也沒有出現別的前導符號；或是照幀的節拍接在一幀導頻很清楚的幀後面（見下面）。
     // 否則多半只是雜訊、送到一半就停的幀，或是對到別的訊號上；這時頂多回報「有一幀沒解出來」。
-    LearnedUnpacked l = unpack(est);
+    LearnedUnpacked l = unpack(est, grid);
     const bool narrow = is_narrow_split(tuning_);
     // 僅在窄頻分頻 V2、模式 10、原估計低於 12 dB 時嘗試。沿用原本的定時、SNR 與 S1 核對。
     // 候選須有正確的單組格式、模型標記、呼號與 CRC。已有有效標頭時，絕不改寫其身分。
@@ -2425,11 +2532,38 @@ void Receiver::process_frame() {
         est.snr_db < 12.0f && (!l.header_ok || hq_group_count(mode, l.header) == 1)) {
         const auto next = chanest_.refine_narrow(grid, tuning_.quiet_carriers);
         if (!next.h.empty()) {
-            auto candidate = unpack(next);
+            auto candidate = unpack(next, grid);
             const auto& h = candidate.header;
             if (candidate.header_ok && h.callsign_valid && hq_group_count(mode, h) == 1 &&
                 (!l.header_ok || (l.header.callsign_valid && h.sequence == l.header.sequence && h.callsign == l.header.callsign))) {
                 l = std::move(candidate);
+            }
+        }
+    }
+    // 以導頻和標頭獨立核對循環字首找出的多個斷點。整段通過才替換這一張，
+    // 後續追蹤仍以原幀頭為基準，避免把幀內的跳動算成取樣時脈漂移。
+    bool realigned = false;
+    if (tuning_.mend_steps && mode.id == kHqMode.id && narrow && pending_start_ < 0 &&
+        (!l.header_ok || hq_group_count(mode, l.header) == 1)) {
+        SymbolGrid joined;
+        std::vector<ChannelEstimator::Cut> cuts;
+        if (realign_segments(t0_before, cfo_, joined, cuts)) {
+            const auto pilots_after = pilot_spread(joined, mode.payload_symbols);
+            const double after = pilot_coherence(joined, 0, mode.payload_symbols, &pilots_after.top);
+            if (after > kFollowThreshold && pilots_after.top_share < kPilotTopShare) {
+                const auto fixed = chanest_.estimate(mode, joined, tuning_.quiet_carriers, cuts);
+                auto candidate = unpack(fixed, joined, cuts.back().to == rows);
+                const auto& h = candidate.header;
+                const bool same = !l.header_ok || (h.sequence == l.header.sequence && h.callsign == l.header.callsign &&
+                                                   h.version == l.header.version && h.model_tag == l.header.model_tag);
+                if (trace_) std::fprintf(stderr, "[rx] 多段核對：導頻 %.2f，訊雜比 %.2f → %.2f，標頭 %d\n",
+                                         after, est.snr_db, fixed.snr_db, candidate.header_ok);
+                if (same && candidate.header_ok && h.callsign_valid && hq_group_count(mode, h) == 1 &&
+                    (!l.header_ok || fixed.snr_db > est.snr_db + kMendSnrMargin || after > coherence + 0.02)) {
+                    l = std::move(candidate);
+                    frame.snr_db = snr_db_ = fixed.snr_db;
+                    realigned = true;
+                }
             }
         }
     }
@@ -2469,9 +2603,9 @@ void Receiver::process_frame() {
     // 可疑的幀先留著不交（RxTuning::mend_steps）：標頭沒解出來、有一段沒有導頻，或導頻中間有連著幾對對不上（pilot_dip）。
     // 這一幀可能收到一半時音訊斷開過——斷開之後的符號錯位了，照這個對時解出來的畫面有一截是壞的，而導頻「還在」、
     // 標頭有重複與迴旋碼保護也常常還解得出來，所以從這一幀自己看不出來。等下一幀的位置確定：就在原來的節拍上的話
-    // 照原樣交出去（confirm_next），不在的話回頭補救（begin_frame → mend_frame）。
+    // 交出目前最佳結果（confirm_next），不在的話回頭補救（begin_frame → mend_frame）。
     const bool dip = tuning_.mend_steps && whole && l.header_ok && intact && pilot_dip(grid, mode.payload_symbols);
-    const bool hold = tuning_.mend_steps && whole && (!l.header_ok || !intact || dip);
+    const bool hold = tuning_.mend_steps && whole && (realigned || !l.header_ok || !intact || dip);
     if (trace_ && dip) std::fprintf(stderr, "[rx]   導頻中間有連著三對對不上\n");
     if (!hold) decode_picture(mode, l, whole, frame);
     // 沒有畫面的幀：前導符號確認過、從頭到尾都有導頻、中途也沒有出現別的前導符號，才回報「有一幀沒解出來」。
@@ -2534,6 +2668,7 @@ void Receiver::process_frame() {
         mend_.cfo = cfo_;
         mend_.trusted = confirmed_ && (previous_ok || !tentative()) && (!switched || usual);
         if (hold) {
+            mend_.multiple = realigned;
             mend_.frame = std::move(frame);
             mend_.unpacked = l;
         }
@@ -2673,7 +2808,7 @@ void Receiver::confirm_next() {
     }
 
     if (confirmed) {
-        drop_mend();  // 下一幀就在原來的節拍上：上一幀沒有斷開過。留著沒交的照原樣交出去；沒解出來的就是沒解出來
+        drop_mend();  // 下一幀在原來的節拍上，無法再推算單一斷點，交出留著的最佳結果
         hq_.set_mode(*mode_);
         confirmed_ = true;
         presence_checked_ = true;

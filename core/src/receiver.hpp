@@ -221,7 +221,8 @@ private:
         double peak = 0.0;   // 最強的路徑
     };
     PathDelays s1_path_delays(std::int64_t s1_window, double cfo, int mode_id) const;
-    SymbolGrid demodulate(std::int64_t t0, double cfo, int rows, bool flat = false) const;
+    SymbolGrid demodulate(std::int64_t t0, double cfo, int rows, bool flat = false, std::span<const int> shifts = {}) const;
+    bool realign_segments(std::int64_t start, double cfo, SymbolGrid& grid, std::vector<ChannelEstimator::Cut>& cuts) const;
     bool pilots_present(std::int64_t t0, double cfo, const Mode& mode) const;
     struct PilotCheck {
         double rho = 0.0;        // 正規化相關
@@ -352,6 +353,7 @@ private:
         bool trusted = false;   // 它的前導符號確認過，而且很明確或緊接在一張好的後面：補救之後標頭還是沒解出來時，導頻清楚也算數
         // 第一次解出來了、但可疑的幀：結果（還沒解成畫面）留在這裡沒有交出去。補救成了就換成補救的，不成就照原樣交（release_held）。
         bool held = false;
+        bool multiple = false;  // 留著的是多段校正結果，單斷點補救需優於這一份
         RxFrame frame;
         LearnedUnpacked unpacked;
     };

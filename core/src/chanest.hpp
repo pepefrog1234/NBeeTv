@@ -3,6 +3,7 @@
 // → 沿頻率做 Wiener 內插到每一格（等同於在延遲域只留下一段視窗）。
 #pragma once
 
+#include <span>
 #include <vector>
 
 #include "modes.hpp"
@@ -65,12 +66,12 @@ public:
     // 由整幀導頻平均出的延遲功率分布求得，比單看 S1 可靠。
     double first_path_delay(const Mode& mode, const SymbolGrid& grid) const;
 
-    // cut_from、cut_to 是格點陣列的列號（kPreambleSymbols ≤ cut_from ≤ cut_to）：這一幀在這兩列之間斷開過——音訊中途停了一下
-    // 或少了一段，之後的符號整批晚到或早到，接收端把前後兩段各自對時之後接成一個陣列（Receiver::mend_frame）。
-    // 兩段的時間基準差了幾個取樣就是整個頻帶上不同的相位斜率，所以第 cut_from 列之前與第 cut_to 列起各自估、互不參考；
-    // 中間的列（沒有可用的訊號）借後面那一段的估計，呼叫端不該用它們的格點。cut_from < 0 表示沒有斷開。
+    // 斷點按列號由小到大排列。每個斷點之前（row < from）與之後（row >= to）分開估計，
+    // 避免跨過取樣跳動，把兩種不同的通道相位斜率混在一起。中間缺失的列不使用。
+    // from == to 表示兩段緊接，沒有整列遺失。空清單表示整幀連續。
+    struct Cut { int from, to; };
     // quiet_carriers：頻帶兩端明顯比一般的載波乾淨的載波，也照量到的給（見 RxTuning::quiet_carriers）；關掉時只標出比較吵的。
-    ChannelEstimate estimate(const Mode& mode, const SymbolGrid& grid, int cut_from = -1, int cut_to = -1, bool quiet_carriers = true) const;
+    ChannelEstimate estimate(const Mode& mode, const SymbolGrid& grid, bool quiet_carriers = true, std::span<const Cut> cuts = {}) const;
 
     // 模式 10 分頻 V2 單組，僅限未拼接的完整格點。舊估計較好時傳回空結果。
     ChannelEstimate refine_narrow(const SymbolGrid& grid, bool quiet_carriers) const;
@@ -80,7 +81,7 @@ private:
     struct TimeWeights;
     // 已知格點的最小平方估計，只取偶數格：ls[row·25 + i]，沒有已知值的位置不使用。
     std::vector<cf> known_cell_estimates(const Mode& mode, const SymbolGrid& grid) const;
-    static TimeWeights time_weights(const Mode& mode, int cut_from, int cut_to, double doppler, double eta, int span);
+    static TimeWeights time_weights(const Mode& mode, double doppler, double eta, int span, std::span<const Cut> cuts = {});
     ChannelEstimate finish(const Mode& mode, const SymbolGrid& grid, const TimeWeights& tw,
                            const std::vector<cf>& he, bool quiet_carriers) const;
     double pilot_error(const SymbolGrid& grid, const TimeWeights& tw, const std::vector<cf>& he) const;
