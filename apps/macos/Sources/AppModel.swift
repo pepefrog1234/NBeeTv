@@ -139,12 +139,26 @@ final class AppModel: ObservableObject {
 
     @Published var setupWizardOpen = false
     var canOpenSetup: Bool {
-        !setupWizardOpen && txPhase == .idle && !pttTesting && !scheduleArmed && !scheduledRun && pttWarning == nil
+        !setupWizardOpen && txPhase == .idle && !pttTesting && !catBusy && !scheduleArmed && !scheduledRun && pttWarning == nil
     }
 
     let settings: AppSettings
     /// false 時不碰任何裝置（算示範圖用）。
     let live: Bool
+    private let allowReporting: Bool
+    private var reporter: OpaquePointer?
+    private var reporterSleeping = false
+    var reporterEditing = false
+    @Published private var reporterStatus = NBTV_REPORTER_OFF
+    @Published private(set) var reporterPublicMessage = ""
+    @Published private var reporterCAT: (target: CATTarget, hz: Int64)?
+    var reporterSettingsOpen = false
+    var reporterFrequencyFocused = false
+    private var reporterRead: Progress?
+    private var reporterTarget: CATTarget?
+    private var reporterVoice = false
+    private var reporterNeedsRead = false
+    private var reporterReadAfter = 0.0
 
     // 接收
     @Published var synced = false
@@ -176,6 +190,14 @@ final class AppModel: ObservableObject {
     @Published var txFrameNumber = 0
     @Published var txFrameProgress = 0.0
     @Published var txPreview: CGImage?
+    private enum PictureTransmission { case sending, draining, paused }
+    @Published private var pictureTransmission = PictureTransmission.sending
+    var picturePausePending: Bool { pictureTransmission == .draining }
+    var picturePaused: Bool { pictureTransmission == .paused }
+    var canPausePicture: Bool {
+        txPhase == .transmitting && !scheduledRun && txVoiceLayout == .hfSplitV2 &&
+            txVoiceSource == .microphone && voiceTxOn && !picturePausePending
+    }
 
     // 發射來源
     @Published var sourcePreview: CGImage?
@@ -225,6 +247,8 @@ final class AppModel: ObservableObject {
     /// PTT 的指令沒有成功、電台可能還按著發射時的警告（主視窗疊一條顯示，要使用者自己按掉，見 PTTWarningBanner）；平常是 nil。
     @Published var pttWarning: String?
     @Published private(set) var pttTesting = false
+    @Published private(set) var catBusy = false
+    @Published private var pendingPTTReleases = 0
     @Published private(set) var pttTestStatus: String?
     private var pttTestCancel: DispatchSemaphore?
     /// 發射模式的選單是否開著
@@ -300,7 +324,7 @@ final class AppModel: ObservableObject {
     private struct OnAirFrame {
         let tag: ContactTag?
         let start: Int64
-        let end: Int64
+        var end: Int64
         let samples: [Float]
         var preview: CGImage?   // 預覽另外解的模式（ModeInfo.previewApart）排進來時還沒有，解好了才補上
         let number: Int
@@ -335,6 +359,9 @@ final class AppModel: ObservableObject {
     private var txNextNumber = 1
     private var txPreparing = false
     private var txTailState = 0         // 0：還沒排尾巴，1：正在取，2：已排入
+    private var txShortenedPicture = false
+    private var resumeVideoAfterPause = false
+    private var pictureGeneration = 0   // 暫停前仍在讀圖的工作，不可在恢復後排入舊圖
     private var txLastRGB: Data?        // 這次發射最近送出的那一格；來源一時沒有畫面時重送它
     private var txPendingImage: URL?    // 圖片序列：已經取走、正在編碼，還沒排進輸出佇列的那一張（見 putBackImage）
     private var txLastImageQueued = false  // 圖片序列最後一張排好了，輪到它播時自動收尾
@@ -387,9 +414,10 @@ final class AppModel: ObservableObject {
     /// 「最近收到」最多留幾張（都在記憶體裡，一張約 23 KB）；超過就丟掉最舊的。
     static let historyLimit = 5000
 
-    init(settings: AppSettings, live: Bool) {
+    init(settings: AppSettings, live: Bool, allowReporting: Bool = false) {
         self.settings = settings
         self.live = live
+        self.allowReporting = live && allowReporting
         engine = live ? RadioEngine() : nil
         txModeID = settings.txModeID
         // 設定改了，用到設定的畫面也要重畫
@@ -398,19 +426,14 @@ final class AppModel: ObservableObject {
         settings.$scheduleIntervalMinutes.dropFirst().sink { [weak self] value in self?.rescheduleNext(interval: value) }.store(in: &cancellables)
         guard live, let engine else { return }
 
-        engine.setVoiceReception(pureVoiceSelected ? settings.voiceLayout : .narrow)
-        settings.$voiceEnabled.combineLatest(settings.$voiceLayout)
-            .map { enabled, layout in Voice.available && enabled && layout.voiceOnly ? layout : VoiceLayout.narrow }
-            .removeDuplicates().dropFirst()
+        settings.$voiceOnly.combineLatest(settings.$voiceOnlyLayout)
+            .map { enabled, layout in Voice.available && enabled ? layout : VoiceLayout.narrow }
+            .removeDuplicates()
             .sink { [weak self] layout in
                 engine.setVoiceReception(layout)
                 self?.clearSyncState()
                 self?.clearVoiceState()
                 if layout.voiceOnly { self?.selectedID = nil }
-                DispatchQueue.main.async {
-                    guard let self, self.settings.sourceKind == .camera, self.uiTimer != nil else { return }
-                    self.restartSource()
-                }
             }.store(in: &cancellables)
         engine.onRxUpdate = { [weak self] update in self?.queuedUpdates.append(update) }
         engine.onMonitorRows = { [weak self] rows in self?.queuedMonitorRows += rows }
@@ -427,6 +450,8 @@ final class AppModel: ObservableObject {
         // 電腦要睡眠了（蓋上筆電、選「睡眠」）：見 systemWillSleep
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
             .sink { [weak self] _ in self?.systemWillSleep() }.store(in: &cancellables)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .sink { [weak self] _ in self?.reporterSleeping = false }.store(in: &cancellables)
 
         // 換了輸入裝置：refreshDevices 發現該用的裝置和正在用的不同，會改從新的裝置接收
         settings.$inputDeviceUID.dropFirst().sink { [weak self] _ in
@@ -484,6 +509,10 @@ final class AppModel: ObservableObject {
 
     /// app 結束前呼叫：停止輸出並放開 PTT（同步做完才回來）。
     func shutdown() {
+        uiTimer?.invalidate()
+        uiTimer = nil
+        cancelReporterRead()
+        disconnectReporter()
         finishPTTTestBeforeExit()
         txSession += 1
         txTimer?.invalidate()
@@ -499,6 +528,10 @@ final class AppModel: ObservableObject {
         recordingStop?.set()   // 正在解錄音檔：讀檔的那條佇列不再交（接收機下面就停了）
         recordingOpenGeneration += 1   // 還在開檔的那一個：晚一點回來也不接手
         engine?.stopReceiving()
+        if let reporter {
+            nbtv_reporter_destroy(reporter)
+            self.reporter = nil
+        }
         if let engine {
             nbtv_signal_finish(engine.rxSignalRecording.handle)
             nbtv_signal_finish(engine.output.signalRecording.handle)
@@ -515,6 +548,9 @@ final class AppModel: ObservableObject {
     /// 電台會空著發射到電腦醒來為止：所以正在發射的話立刻停止，而且等 PTT 真的放開了才回來
     /// （系統會等這個通知處理完才睡）。
     func systemWillSleep() {
+        reporterSleeping = true
+        cancelReporterRead()
+        disconnectReporter()
         finishPTTTestBeforeExit()
         guard txPhase != .idle else { return }
         failTransmit(L("電腦進入睡眠，已停止發射並放開 PTT"))
@@ -528,9 +564,35 @@ final class AppModel: ObservableObject {
         pttWarning = L("PTT 的指令沒有成功（%@），電台可能還在發射。請看一下電台；還在發射的話，直接用電台上的按鍵或開關停下來。", reason)
     }
 
+    // 與 PTT 共用序列佇列。上次放開 PTT 的結果回來前不接受調頻，避免先前的發射還沒結束。
+    var canControlCAT: Bool { live && settings.pttMode.usesCAT && canOpenSetup && pendingPTTReleases == 0 }
+
+    func runCAT(_ target: CATTarget, previous: nbtv_cat_state? = nil, hz: Int64 = 0, mode: Int = 0,
+                completion: @escaping (CATReply) -> Void) {
+        guard canControlCAT, CATTarget(settings) == target else { return }
+        let writing = hz != 0 || mode != 0
+        if writing {
+            guard let previous, Int(previous.status) == NBTV_CAT_OK, previous.model > 0,
+                  (hz > 0 && mode == 0 && previous.can_set_freq != 0) ||
+                  (hz == 0 && CATTarget.modes.contains(mode) && Int(previous.modes) & mode != 0) else { return }
+        }
+        cancelReporterRead()
+        catBusy = true
+        pttQueue.async {
+            let reply = target.perform(previous: previous, hz: hz, mode: mode)
+            DispatchQueue.main.async {
+                self.catBusy = false
+                guard CATTarget(self.settings) == target else { return }
+                self.updateReporterCAT(target, reply: reply)
+                if writing { self.notice = reply.message }
+                completion(reply)
+            }
+        }
+    }
+
     var canTestPTT: Bool {
-        live && (settings.pttMode == .cat || settings.pttMode == .rigctld)
-            && txPhase == .idle && !scheduleArmed && !pttTesting && !setupWizardOpen
+        live && settings.pttMode.usesCAT
+            && txPhase == .idle && !scheduleArmed && !pttTesting && !setupWizardOpen && !catBusy
     }
 
     func testPTT() {
@@ -539,6 +601,7 @@ final class AppModel: ObservableObject {
         let externalDaemon = settings.pttMode == .rigctld
         let cancel = DispatchSemaphore(value: 0)
         pttTestCancel = cancel
+        cancelReporterRead()
         pttTesting = true
         pttTestStatus = L("正在測試 CAT PTT…")
         pttQueue.async {
@@ -656,18 +719,47 @@ final class AppModel: ObservableObject {
 
     // MARK: - 同時送語音
 
-    /// 「同時送語音」現在有沒有作用：app 裡有語音的編解碼器，而且開關開著。
-    var voiceOn: Bool { Voice.available && settings.voiceEnabled }
+    var canSwitchVoice: Bool { Voice.available && txPhase == .idle && !scheduledRun }
+    var pureVoiceSelected: Bool { Voice.available && settings.voiceOnly }
+
+    /// 只切換收發方式，不按 PTT。切回影像時保留影片位置，等使用者播放或發射。
+    func setVoiceOnly(_ enabled: Bool) {
+        guard canSwitchVoice, enabled != settings.voiceOnly else { return }
+        showModeMenu = false
+        if enabled, settings.sourceKind == .video {
+            video.pause()
+            videoPlaying = false
+            if !scrubbing { videoPosition = video.position }
+        }
+        settings.voiceOnly = enabled
+        if settings.sourceKind == .camera, uiTimer != nil { restartSource() }
+    }
+
+    func setVoiceOnlyLayout(_ layout: VoiceLayout) {
+        guard canSwitchVoice, layout.voiceOnly, layout != settings.voiceOnlyLayout else { return }
+        settings.voiceOnlyLayout = layout
+    }
+
+    func setPictureVoiceEnabled(_ enabled: Bool) {
+        guard canSwitchVoice, !pureVoiceSelected else { return }
+        if enabled, let mode = Modes.find(settings.txModeID), !settings.voiceLayout.supports(mode) {
+            settings.voiceLayout = mode.fm ? .standard : .hfSplitV2
+        }
+        settings.voiceEnabled = enabled
+    }
 
     /// 現在按下發射的話會不會和語音一起送：開關開著，而且選的模式配得上選的版面。
     /// 定時發射一律不送語音：沒有人在的時候不開麥克風。
-    var requestedTransmitVoiceLayout: VoiceLayout? { voiceOn && !scheduledRun && movieVoiceProblem == nil ? settings.voiceLayout : nil }
+    var requestedTransmitVoiceLayout: VoiceLayout? {
+        guard Voice.available, !scheduledRun else { return nil }
+        if pureVoiceSelected { return settings.voiceOnlyLayout }
+        return settings.voiceEnabled && movieVoiceProblem == nil ? settings.voiceLayout : nil
+    }
     var displayedTransmitVoiceLayout: VoiceLayout? { txPhase == .idle ? requestedTransmitVoiceLayout : txVoiceLayout }
-    var pureVoiceSelected: Bool { voiceOn && settings.voiceLayout.voiceOnly }
     var voiceWithTransmit: Bool { requestedTransmitVoiceLayout?.supports(Modes.find(settings.txModeID)) == true }
 
     var movieVoiceProblem: String? {
-        guard !settings.voiceLayout.voiceOnly, settings.voiceSource == .video else { return nil }
+        guard !pureVoiceSelected, settings.voiceSource == .video else { return nil }
         guard settings.sourceKind == .video else {
             return L("影片音軌需要選擇影片檔作為發射來源")
         }
@@ -794,6 +886,11 @@ final class AppModel: ObservableObject {
         }
         let voiceSnr = voice ? update.voiceSnrDb.rounded() : nil
         if voiceSnr != voiceRxSnrDb { voiceRxSnrDb = voiceSnr }
+        if let reporter, reporterStatus == NBTV_REPORTER_ONLINE, reporterActivity(receiving: true) == .receiving {
+            for (callsign, snr) in Self.reporterSpots(update, pure: pureVoiceSelected) {
+                nbtv_reporter_rx(reporter, callsign, snr)
+            }
+        }
         for frame in update.frames { add(frame, time: update.recording ? recordingTime(of: frame) : Date()) }
         if update.synced {
             synced = true
@@ -870,6 +967,16 @@ final class AppModel: ObservableObject {
 
     func chooseAllFrames() { chosenFrameIDs = Set(history.map(\.id)) }
     func clearChosenFrames() { chosenFrameIDs.removeAll() }
+
+    var canClearRecent: Bool { !history.isEmpty && txPhase == .idle && !decodingRecording && !exportingVideo }
+
+    /// 僅清除開啟確認視窗時已有的圖片。即時接收不中斷，等待確認時收到的新圖要留下。
+    func clearRecent(_ ids: Set<UUID>) {
+        guard canClearRecent, !ids.isEmpty else { return }
+        setChoosingFrames(false)
+        selectedID = nil
+        history.removeAll { ids.contains($0.id) }
+    }
 
     /// 一張收到的畫面存成檔案時的內容與檔名：和收到的畫面一樣大的 PNG（96×72，模式 4–7 與 15 是 192×144），像素完全相同。
     static func exportFile(for frame: ReceivedFrame) -> (data: Data, name: String)? {
@@ -1293,6 +1400,7 @@ final class AppModel: ObservableObject {
 
     func setSourceKind(_ kind: SourceKind) {
         guard settings.sourceKind != kind else { return }
+        resumeVideoAfterPause = false
         if settings.sourceKind == .images { invalidateImageLookahead(selectionChanged: true) }
         scheduleRestoreSource = nil   // 定時發射中使用者自己換了來源：結束後就不再換回去
         settings.sourceKind = kind
@@ -1325,7 +1433,7 @@ final class AppModel: ObservableObject {
             camera.stop()
             if video.url == nil {
                 sourceMessage = L("還沒選擇影片檔")
-            } else if settings.loopVideo {
+            } else if settings.loopVideo && !pureVoiceSelected && pictureTransmission == .sending {
                 video.play()   // 不循環的影片停在原來的位置，按下發射才開始播（見 goOnAir）
             }
         case .images:
@@ -1426,6 +1534,7 @@ final class AppModel: ObservableObject {
     /// autoplay 是 nil 時照「循環播放」的設定：循環的影片開了就播；不循環的停在開頭，按下發射才開始播、播完自動停止發射。
     /// 來源不是影片檔的時候（從定時發射的面板選影片）只開啟，不播放。
     func openVideo(_ url: URL, autoplay: Bool? = nil, completion: ((Bool) -> Void)? = nil) {
+        resumeVideoAfterPause = false
         if settings.sourceKind == .video {
             sourceMessage = nil
             clearSourceFrame()
@@ -1438,7 +1547,7 @@ final class AppModel: ObservableObject {
                 self.videoDuration = self.video.duration
                 self.videoPosition = 0
                 let isSource = self.settings.sourceKind == .video
-                if autoplay ?? (self.settings.loopVideo && isSource) {
+                if !self.pureVoiceSelected, self.pictureTransmission == .sending, autoplay ?? (self.settings.loopVideo && isSource) {
                     self.video.play()
                 } else if autoplay == nil, isSource {
                     self.video.seek(to: 0)   // 停在開頭；移一下位置，開頭那一格才會送出來當預覽
@@ -1458,7 +1567,7 @@ final class AppModel: ObservableObject {
     }
 
     func toggleVideoPlayback() {
-        guard video.url != nil else { return }
+        guard video.url != nil, pictureTransmission == .sending, !pureVoiceSelected || scheduledRun else { return }
         if video.isPlaying { video.pause() } else { video.play() }
         videoPlaying = video.isPlaying
     }
@@ -1713,6 +1822,7 @@ final class AppModel: ObservableObject {
     }
 
     private func uiTick() {
+        refreshReporter()
         checkSignalRecordings()
         applyQueuedUpdates()
         scheduleTick()   // 定時發射：到時間了嗎（排在接收的更新後面，「正在收別人的畫面」才是最新的）
@@ -1817,13 +1927,67 @@ final class AppModel: ObservableObject {
     }
 
     /// 有來源畫面可以發射嗎？
-    var canTransmit: Bool { live && !setupWizardOpen && !pttTesting && txPhase == .idle && (pureVoiceSelected || lastSourceRGB != nil || latestFrame.get().buffer != nil) }
+    var canTransmit: Bool { live && !setupWizardOpen && !pttTesting && !catBusy && txPhase == .idle && (pureVoiceSelected || lastSourceRGB != nil || latestFrame.get().buffer != nil) }
 
     // MARK: - 發射
     //
     // 流程：取來源的一格 → 編碼（txQueue）→ 按下 PTT（pttQueue）→ 開輸出裝置、排入 0.3 秒靜音與第一張
     // → 每張依來源準備下一張，緊接著排進去 → 按停止後送完目前這張、補上尾巴 → 放開 PTT → 回到接收。
     // 這些步驟分散在幾條佇列上，每一步回到主執行緒時都要先確認這次發射還沒被取消（txSession 沒變）。
+
+    /// 分頻語音繼續走同一個編碼器、音訊輸出與 PTT。只有影像會結束一段串流。
+    func togglePicturePause() {
+        guard canPausePicture, let engine else { return }
+        if picturePaused {
+            pictureGeneration += 1
+            pictureTransmission = .sending
+            txShortenedPicture = false
+            txTailState = 0
+            txDrySince = -1
+            if resumeVideoAfterPause, settings.sourceKind == .video, video.url != nil {
+                video.play()
+                videoPlaying = video.isPlaying
+            }
+            resumeVideoAfterPause = false
+            prepareNextFrame()
+            return
+        }
+
+        pictureTransmission = .draining
+        resumeVideoAfterPause = settings.sourceKind == .video && video.isPlaying
+        pauseVideoWithTransmit()
+        // 開頭 PTT 的前置靜音期間，第一張仍須傳送。只退回尚未開始的下一張。
+        let dropped = onAir.count > 1 ? dropQueuedFrame() : nil
+        putBackImage(dropped?.image ?? txPendingImage)
+        txPendingImage = nil
+        txImageStyle = nil
+        txLastImageQueued = false
+        txShortenedPicture = finishCurrentGroup(output: engine.output)
+        txVoicePlayed = engine.output.voicePlayedSamples
+        txVoiceProgressAt = ProcessInfo.processInfo.systemUptime
+        if !txPreparing { queueTail() }
+    }
+
+    /// HQ 每組都可獨立解碼。保留搬頻、重取樣濾波器約 20 ms 的延遲，
+    /// 在邊界淡出最後 4 ms。最後一組保留原本的完整尾端（含模式 9 保護間隔）。
+    private func finishCurrentGroup(output: AudioOutput) -> Bool {
+        guard let mode = txMode, mode.progressive, let frame = onAir.last else { return false }
+        let rate = NBTV.sampleRate
+        let group = Int64((mode.frameSeconds * VoiceLayout.hfSplitV2.slowFactor * Double(rate)).rounded())
+        let elapsed = max(0, output.playedSamples - frame.start)
+        var end = frame.start + (elapsed / group + 1) * group
+        while end + group / 2 < frame.end {
+            let cut = end + Int64(rate / 50)
+            if output.discardQueued(from: cut, fadeSamples: rate / 250) {
+                txEnd = cut
+                onAir[onAir.count - 1].end = cut
+                return true
+            }
+            // 音效裝置在讀取位置與截短之間已經越過邊界，改等下一組。
+            end += group
+        }
+        return false
+    }
 
     func toggleTransmit() {
         switch txPhase {
@@ -1847,7 +2011,7 @@ final class AppModel: ObservableObject {
     /// fromStart：來源是影片檔時先回到開頭再開始（定時發射用）；平常是從影片目前的位置接著播。
     func startTransmit(fromStart: Bool = false) {
         let pictureMode = Modes.find(settings.txModeID)
-        guard live, !setupWizardOpen, !pttTesting, txPhase == .idle, pictureMode != nil || (pureVoiceSelected && !scheduledRun) else { return }
+        guard live, !setupWizardOpen, !pttTesting, !catBusy, txPhase == .idle, pictureMode != nil || (pureVoiceSelected && !scheduledRun) else { return }
         guard !settings.callsign.isEmpty else {
             notice = L("還沒設定呼號，不能發射")
             return
@@ -1864,6 +2028,7 @@ final class AppModel: ObservableObject {
         showModeMenu = false
         txSession += 1
         let session = txSession
+        if reporterTarget?.network == false { cancelReporterRead() }
         txPhase = .starting
         txModeID = settings.txModeID
         txElapsed = 0
@@ -1883,8 +2048,8 @@ final class AppModel: ObservableObject {
         txLastImageQueued = false
         txImageStyle = nil
         // 這一次是不是和語音一起送，按下去的時候就定了：發射中改開關不影響這一次
-        let duplex = voiceWithTransmit ? settings.voiceLayout : nil
-        if voiceOn, !scheduledRun, let problem = movieVoiceProblem { notice = problem }
+        let duplex = voiceWithTransmit ? requestedTransmitVoiceLayout : nil
+        if Voice.available, settings.voiceEnabled, !scheduledRun, let problem = movieVoiceProblem { notice = problem }
         txVoiceSource = duplex?.voiceOnly == true ? .microphone : settings.voiceSource
         txVoiceLayout = duplex
         txVoiceActive = false
@@ -2074,6 +2239,7 @@ final class AppModel: ObservableObject {
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.txTick() }
         RunLoop.main.add(timer, forMode: .common)
         txTimer = timer
+        refreshReporter()
         txTick()
         publishTransmitDisplay()   // 第一張的預覽馬上顯示，不等下一次 uiTick
         AppModel.trace?("開始送出音訊")
@@ -2170,11 +2336,8 @@ final class AppModel: ObservableObject {
                 if engine.output.voiceQueuedSamples > 0 { txDrySince = -1 }
                 else if txDrySince < 0 { txDrySince = now }
                 else if now - txDrySince >= 0.1 { finishTransmit() }
-            } else if engine.output.voicePlayedSamples != txVoicePlayed {
-                txVoicePlayed = engine.output.voicePlayedSamples
-                txVoiceProgressAt = now
-            } else if now - txVoiceProgressAt > AppModel.deadAirSeconds {
-                failTransmit(L("語音來源中斷，已停止發射並放開 PTT"))
+            } else {
+                checkVoiceProgress(engine.output, now: now)
             }
             return
         }
@@ -2224,14 +2387,16 @@ final class AppModel: ObservableObject {
         // 目前正在播的那一張（還在開頭的靜音時是第一張）。這裡只記下來，畫面上的數字由 uiTick 更新。
         if let current = onAir.last(where: { $0.start <= position }) ?? onAir.first {
             let rate = Double(NBTV.sampleRate)
+            // 分頻時影像可以暫停，但語音與發射時鐘仍繼續前進。
+            let clock = txVoiceLayout == .hfSplitV2 ? pulled : position
             txDisplay = TransmitDisplay(tag: current.tag, number: current.number, preview: current.preview,
                                         progress: Double(max(0, min(position, current.end) - current.start)) / rate,
                                         sent: position >= current.end ? current.number : current.number - 1,
-                                        elapsed: max(0, Double(position - txLead) / rate))
+                                        elapsed: max(0, Double(clock - txLead) / rate))
         }
         while onAir.count > 1, let first = onAir.first, first.end <= position { onAir.removeFirst() }
 
-        if txPhase == .transmitting {
+        if txPhase == .transmitting && pictureTransmission == .sending {
             // 來源一直不給下一張，電台空著發射太久了：不等了，停止並放開 PTT。
             // 和語音一起送、語音還在送的時候不算（電台送的是語音，不是空的）。
             if txDrySince >= 0, now - txDrySince > AppModel.deadAirSeconds, !(txVoiceActive && !txVoiceFinished) {
@@ -2253,7 +2418,7 @@ final class AppModel: ObservableObject {
                 if ready { prepareNextFrame() }
             }
         } else if txPreparing {
-            // 已經按了停止，還在準備的那一張本來就不會送。目前這張播完之後它還是沒有回來：不等了，直接收尾
+            // 按了停止或暫停，還在準備的那一張不會送。目前這張播完之後它還是沒有回來：不等了，直接收尾
             // （它之後才回來的話，看到已經不在發射就自己放棄，見 prepareNextFrame）
             if txDrySince >= 0, now - txDrySince > AppModel.stopGraceSeconds {
                 DebugTap.log("停止時下一張一直沒有準備好：不等了，直接收尾")
@@ -2263,9 +2428,17 @@ final class AppModel: ObservableObject {
         } else {
             if txTailState == 0 {
                 queueTail()
+            } else if txTailState == 2, txPhase == .transmitting {
+                // 影像排空時，聲音仍由音訊回呼混入。發射時間看裝置取樣數，影像進度停在邊界。
+                if position >= txEnd, !picturePaused {
+                    pictureTransmission = .paused
+                    publishTransmitDisplay()
+                }
+                if picturePaused { checkVoiceProgress(engine.output, now: now) }
             } else if txTailState == 2 {
-                // 和語音一起送：剩下不到半秒時讓語音收尾（送出「結束」的標記），放開 PTT 之前它才送得完
-                if txVoiceActive, !txVoiceFinished, let layout = txVoiceLayout, Double(txEnd - position) / Double(NBTV.sampleRate) < layout.endSeconds {
+                // 一般停止已預留語音收尾的空白。暫停中按停止則沒有預留，要等影像送完再結束語音。
+                if txVoiceActive, !txVoiceFinished, let layout = txVoiceLayout,
+                   picturePausePending ? position >= txEnd : Double(txEnd - position) / Double(NBTV.sampleRate) < layout.endSeconds {
                     txVoiceFinished = true
                     voicePath.finish()
                     // 語音剩下的（最後一小段語音與「結束」的標記，加上中途停過時對齊語音數據幀所需的等待）
@@ -2287,15 +2460,25 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func checkVoiceProgress(_ output: AudioOutput, now: Double) {
+        let played = output.voicePlayedSamples
+        if played != txVoicePlayed {
+            txVoicePlayed = played
+            txVoiceProgressAt = now
+        } else if now - txVoiceProgressAt > AppModel.deadAirSeconds {
+            failTransmit(L("語音來源中斷，已停止發射並放開 PTT"))
+        }
+    }
+
     private func prepareNextFrame() {
         txPreparing = true
         let image = settings.sourceKind == .images, revision = imageSelectionRevision
         txImageStyle = image ? (settings.scaleMode, canvasVersion) : nil
-        let session = txSession
+        let session = txSession, generation = pictureGeneration
         let started = Date()
         captureSourceFrame { [weak self] capture in
-            guard let self, session == self.txSession else { return }
-            guard self.txPhase == .transmitting, !image || self.txImageStyle != nil else {
+            guard let self, session == self.txSession, generation == self.pictureGeneration else { return }
+            guard self.txPhase == .transmitting, self.pictureTransmission == .sending, !image || self.txImageStyle != nil else {
                 DebugTap.log("準備下一張：已經不在發射")
                 self.txPreparing = false
                 return
@@ -2332,10 +2515,10 @@ final class AppModel: ObservableObject {
                 let frame = self.transmitter.encode(rgb: picture, previewApart: apart, tag: tag)
                 let spent = Date().timeIntervalSince(began)
                 DispatchQueue.main.async {
-                    guard session == self.txSession else { return }
+                    guard session == self.txSession, generation == self.pictureGeneration else { return }
                     // 下一次要提早多久：以這次從取畫面到編好的時間為準；比上次快的話慢慢降回來
                     self.txPrepareSeconds = max(Date().timeIntervalSince(started), self.txPrepareSeconds * 0.8)
-                    if let frame, self.txPhase == .transmitting, !image || self.txImageStyle != nil {
+                    if let frame, self.txPhase == .transmitting, self.pictureTransmission == .sending, !image || self.txImageStyle != nil {
                         guard self.enqueue(frame) else { return }
                         DebugTap.log(String(format: "準備這一張花了 %.0f 毫秒，下一張提早 %.2f 秒開始準備", self.txPrepareSeconds * 1000, self.prepareLead))
                         AppModel.trace?(String(format: "第 %d 張編好排入（編碼 %.0f 毫秒，前一張還剩 %.2f 秒）", self.txNextNumber - 1, spent * 1000,
@@ -2391,6 +2574,8 @@ final class AppModel: ObservableObject {
                 txDrySince = -1
                 return
             }
+            // 暫停時已撤回預排影像，且可能已取出濾波器尾端，讓 txTick 接手剩下的收尾。
+            if pictureTransmission != .sending { return }
             pauseVideoWithTransmit()   // 之後不會再取新的畫面，影片不必等這一張送完才停
             let dropped = dropQueuedFrame()
             // 圖片序列：取走了卻不會送出去的退回去，下一次發射從它開始——已經排進佇列又被拿掉的那一張；
@@ -2428,8 +2613,9 @@ final class AppModel: ObservableObject {
         videoPlaying = false
         guard wasPlaying else { return }
         if !scrubbing { videoPosition = video.position }
-        DebugTap.log(String(format: "發射停止：影片暫停在 %.1f 秒", video.position))
-        AppModel.trace?("發射停止：影片跟著暫停")
+        let reason = picturePausePending ? "暫停影像" : "發射停止"
+        DebugTap.log(String(format: "%@：影片暫停在 %.1f 秒", reason, video.position))
+        AppModel.trace?("\(reason)：影片跟著暫停")
     }
 
     /// 「送完目前這張」就停：下一張如果已經排進輸出佇列、但還沒開始播，把它拿掉。回傳拿掉的那一張；沒有拿掉任何東西時是 nil。
@@ -2453,20 +2639,29 @@ final class AppModel: ObservableObject {
     /// 要先用 nbtv_tx_discard_last 取消它（見 dropQueuedFrame 與 prepareNextFrame），
     /// 這裡取到的才是最後送出那一張的尾巴；一張都沒送的話，取到的是空的。
     private func queueTail() {
+        guard txTailState == 0 else { return }
         txTailState = 1
         let session = txSession
         txQueue.async {
             let tail = self.transmitter.finish()   // 同時把發射機清回初始狀態
             DispatchQueue.main.async {
-                guard session == self.txSession, self.txPhase == .stopping, let engine = self.engine else { return }
+                guard session == self.txSession, self.txPhase == .stopping || self.picturePausePending, let engine = self.engine else { return }
                 // 尾巴要緊接在最後一張後面才有意義；佇列已經空了（來不及）就只補靜音
                 let late = engine.output.playedSamples >= self.txEnd
-                let quiet = self.txVoiceLayout.map { Int($0.endSeconds * Double(NBTV.sampleRate)) } ?? NBTV.sampleRate / 10
-                let block = (late ? [] : tail) + [Float](repeating: 0, count: quiet)
-                self.txTap?.write(block)
-                DebugTap.log("排入尾巴 \(block.count) 個取樣\(late ? "（佇列已經空了，只補靜音）" : "")")
-                engine.output.enqueue(block)
-                self.txEnd += Int64(block.count)
+                // 截短 HQ 圖片時濾波器留下的是已丟棄的最後一組，不能再送。
+                var block = late || self.txShortenedPicture ? [] : tail
+                if self.txPhase == .stopping && !self.picturePausePending {
+                    let quiet = self.txVoiceLayout.map { Int($0.endSeconds * Double(NBTV.sampleRate)) } ?? NBTV.sampleRate / 10
+                    block += [Float](repeating: 0, count: quiet)
+                }
+                if !block.isEmpty {
+                    self.txTap?.write(block)
+                    guard engine.output.enqueue(block) else {
+                        self.failTransmit(L("輸出佇列放不下這一張，已停止發射"))
+                        return
+                    }
+                    self.txEnd += Int64(block.count)
+                }
                 self.txTailState = 2
             }
         }
@@ -2515,6 +2710,9 @@ final class AppModel: ObservableObject {
         releasePTT()
         txVoiceLayout = nil
         txVoiceActive = false
+        pictureTransmission = .sending
+        txShortenedPicture = false
+        resumeVideoAfterPause = false
         if voiceTxOn { voiceTxOn = false }
         voiceTxLevelDb = nil
         txContactTag = nil
@@ -2526,12 +2724,15 @@ final class AppModel: ObservableObject {
         // 接收在開始送音訊時停掉了（還沒走到那一步就取消的話，接收一直沒停）
         if engine?.isReceiving == false { startReceiving() }
         if scheduledRun { finishScheduledRun(failure: failure) }
+        refreshReporter()
     }
 
     private func releasePTT() {
         guard let driver = pttDriver else { return }
         pttDriver = nil
+        pendingPTTReleases += 1
         pttQueue.async {
+            defer { DispatchQueue.main.async { self.pendingPTTReleases -= 1 } }
             do {
                 try driver.key(false)
                 DebugTap.log("PTT 已放開")
@@ -2556,7 +2757,7 @@ final class AppModel: ObservableObject {
     // 就知道那一次該不該發，醒來之後不會補發。
 
     func setScheduleArmed(_ on: Bool) {
-        guard on != scheduleArmed, !on || !setupWizardOpen else { return }
+        guard on != scheduleArmed, !on || (!setupWizardOpen && !catBusy) else { return }
         scheduleArmed = on
         scheduleCountdown = nil
         scheduleNextFire = on ? TransmitSchedule.nextFire(after: clock(), intervalMinutes: settings.scheduleIntervalMinutes) : nil
@@ -2628,15 +2829,14 @@ final class AppModel: ObservableObject {
             if let buffer = video.copyCurrentFrame() ?? video.lastFrame { latestFrame.set(buffer, turns: video.quarterTurns) }
         }
         video.loop = false   // 不管有沒有勾循環播放，定時發射只播一次；結束時改回來
-        // 和語音一起送的時候每一張比較久
-        let slow = voiceWithTransmit ? settings.voiceLayout.slowFactor : 1
-        scheduleLimit = video.duration + 2 * mode.pictureSeconds(groups: settings.hqGroups) * slow + AppModel.scheduleMarginSeconds
+        // 定時發射只送畫面，不套用疊加語音的時間倍率。
+        scheduleLimit = video.duration + 2 * mode.pictureSeconds(groups: settings.hqGroups) + AppModel.scheduleMarginSeconds
         startTransmit(fromStart: true)
         // 不應該發生（能不能發射上面都檢查過了）：真的沒有開始的話，把狀態收乾淨
         if txPhase == .idle { finishScheduledRun(failure: notice ?? L("沒有開始"), sent: 0) }
     }
 
-    var radioBusyForUpdate: Bool { txPhase != .idle || scheduledRun || pttTesting || pttWarning != nil || receivingSomeone || voiceRxSynced }
+    var radioBusyForUpdate: Bool { txPhase != .idle || scheduledRun || pttTesting || catBusy || pttWarning != nil || receivingSomeone || voiceRxSynced }
     // 接收音訊裝置平時也會一直開著；有收到訊號時才延後。排程只在記憶體中，保留到使用者關閉。
     var busyForUpdate: Bool { radioBusyForUpdate || scheduleArmed || exportingVideo || decodingRecording }
 
@@ -2726,5 +2926,170 @@ final class AppModel: ObservableObject {
     static func dbText(_ db: Double) -> String {
         let value = Int(db.rounded())
         return (value < 0 ? "−\(-value)" : "\(value)") + " dB"
+    }
+}
+
+// MARK: - FreeDV Reporter
+
+extension AppModel {
+    var reporterOnline: Bool { reporterStatus == NBTV_REPORTER_ONLINE }
+
+    // 草稿只在主畫面編輯。已套用的內容保留到本次執行結束，不存入電台設定。
+    static func validReporterMessage(_ text: String) -> Bool {
+        !text.utf8.contains(0) && nbtv_reporter_message_valid(text) != 0
+    }
+
+    @discardableResult
+    func applyReporterMessage(_ draft: String) -> Bool {
+        let text = draft.trimmingCharacters(in: .whitespaces)
+        guard settings.reporterEnabled, Self.validReporterMessage(text) else { return false }
+        reporterPublicMessage = text
+        return true
+    }
+
+    var reporterUsingCAT: Bool {
+        if let reporterCAT { return reporterCAT.target == CATTarget(settings) }
+        return false
+    }
+
+    /// 只有目前電台的確認讀值可蓋過手動備用頻率，且不寫回使用者設定。
+    var reporterFrequency: String {
+        get {
+            if let reporterCAT, reporterCAT.target == CATTarget(settings) { return CATTarget.kHz(reporterCAT.hz) }
+            return settings.reporterKHz
+        }
+        set {
+            cancelReporterRead()
+            reporterCAT = nil
+            settings.reporterKHz = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            reporterNeedsRead = reporterTarget != nil
+            reporterReadAfter = ProcessInfo.processInfo.systemUptime + 0.5
+        }
+    }
+
+    private func cancelReporterRead() {
+        reporterRead?.cancel()
+        reporterRead = nil
+    }
+
+    private func acceptReporterFrequency(_ target: CATTarget, hz: Int64) {
+        reporterTarget = target
+        reporterVoice = voiceWithTransmit
+        reporterNeedsRead = false
+        reporterReadAfter = ProcessInfo.processInfo.systemUptime + (hz > 0 ? 2 : 10)
+        if hz > 0 {
+            if reporterCAT?.target != target || reporterCAT?.hz != hz { reporterCAT = (target, hz) }
+        } else if reporterCAT != nil {
+            reporterCAT = nil
+        }
+    }
+
+    func updateReporterCAT(_ target: CATTarget, reply: CATReply) {
+        guard settings.reporterEnabled, CATTarget(settings) == target else { return }
+        cancelReporterRead()
+        let hz = reply.state.flatMap { Int($0.status) == NBTV_CAT_OK ? $0.hz : nil } ?? 0
+        acceptReporterFrequency(target, hz: hz)
+    }
+
+    /// 初次讀取完成前不以舊的手動頻率上線。rigctld 持續跟隨旋鈕，直接連接的序列埠只在需要時開一次。
+    @discardableResult
+    func pollReporterCAT(now: Double = ProcessInfo.processInfo.systemUptime) -> Bool {
+        let target = Voice.available && settings.reporterEnabled ? CATTarget(settings) : nil
+        let voice = voiceWithTransmit
+        defer { reporterVoice = voice }
+        if target != reporterTarget {
+            cancelReporterRead()
+            reporterTarget = target
+            reporterCAT = nil
+            reporterNeedsRead = target != nil
+            reporterReadAfter = now + 0.5   // 避免輸入位址或埠號的途中就連線
+        } else if target != nil && voice && !reporterVoice && reporterRead == nil && !reporterNeedsRead {
+            reporterNeedsRead = true
+            reporterReadAfter = now
+        }
+        guard let target, reporterRead == nil, now >= reporterReadAfter,
+              reporterNeedsRead || (target.network && (voice || reporterSettingsOpen)),
+              canControlCAT, !reporterSleeping, !reporterEditing, !reporterFrequencyFocused,
+              !decodingRecording else { return !reporterNeedsRead }
+        let token = Progress(totalUnitCount: 1)
+        reporterRead = token
+        // 網路查詢不佔用 PTT 佇列。直連電台的查詢與 PTT 排在同一條佇列，不會搶序列埠。
+        let queue = target.network ? DispatchQueue.global(qos: .utility) : pttQueue
+        queue.async { [weak self] in
+            let hz = target.readFrequency(token)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.reporterRead === token else { return }
+                self.reporterRead = nil
+                guard self.settings.reporterEnabled, target == CATTarget(self.settings),
+                      !self.reporterFrequencyFocused, !self.reporterEditing else { return }
+                self.acceptReporterFrequency(target, hz: hz)
+            }
+        }
+        return !reporterNeedsRead
+    }
+
+    var reporterMessage: String {
+        let invalid = Int(nbtv_reporter_validate(settings.callsign, settings.reporterGrid, nbtv_cat_parse_khz(reporterFrequency)))
+        switch invalid == NBTV_REPORTER_OFF ? reporterStatus : invalid {
+        case NBTV_REPORTER_CALLSIGN: return L("請設定有效的電台呼號")
+        case NBTV_REPORTER_GRID: return L("請輸入有效的網格")
+        case NBTV_REPORTER_FREQUENCY: return L("請輸入通報頻率")
+        case NBTV_REPORTER_CONNECTING: return L("正在連線到 FreeDV Reporter…")
+        case NBTV_REPORTER_ONLINE: return L("已連線，TX Mode 為 NBeeTV")
+        case NBTV_REPORTER_RETRY: return L("連線失敗，稍後重試")
+        case NBTV_REPORTER_REFUSED: return L("伺服器拒絕通報，請檢查呼號與網格")
+        default: return L("等待語音啟用")
+        }
+    }
+
+    enum ReporterActivity { case off, receiving, transmitting }
+
+    /// 按 PTT 或只送影像不算 FreeDV 發射。暫停影像時麥克風仍在送，直到語音尾端播完。
+    func reporterActivity(receiving: Bool) -> ReporterActivity {
+        guard settings.reporterEnabled, !reporterSleeping, !reporterEditing, !scheduledRun, !pttTesting,
+              !setupWizardOpen, !decodingRecording else { return .off }
+        switch txPhase {
+        case .idle: return receiving && voiceWithTransmit ? .receiving : .off
+        case .starting: return txVoiceLayout != nil ? .receiving : .off
+        case .transmitting, .stopping: return voiceTxOn && txVoiceLayout != nil ? .transmitting : .off
+        }
+    }
+
+    /// 純語音沒有影像標頭，不猜測對方呼號。分頻圖只用與該圖重疊、且語音已同步的樣本。
+    static func reporterSpots(_ update: RxUpdate, pure: Bool) -> [(String, Double)] {
+        guard !update.recording else { return [] }
+        if pure {
+            return update.voiceSynced == true && update.voiceSnrDb.isFinite ? [("", update.voiceSnrDb)] : []
+        }
+        return update.frames.compactMap { frame in
+            guard frame.decoded, frame.headerOK, !frame.callsign.isEmpty, frame.airtimeFactor > 1,
+                  let snr = frame.radeV2SnrDb, snr.isFinite else { return nil }
+            return (frame.callsign, snr)
+        }
+    }
+
+    private func disconnectReporter() {
+        guard let reporter, reporterStatus != NBTV_REPORTER_OFF else { return }
+        _ = nbtv_reporter_update(reporter, 0, "", "", 0, 0)
+        reporterStatus = NBTV_REPORTER_OFF
+    }
+
+    /// 這裡只交付最新狀態。網路連線、重試和重複通報的限制由共用的背景工作處理。
+    private func refreshReporter() {
+        guard allowReporting, let engine else { return }
+        guard !engine.output.simulated, !engine.speaker.simulated, settings.debugPTTDriver == nil,
+              pollReporterCAT() else {
+            disconnectReporter()
+            return
+        }
+        let activity = reporterActivity(receiving: engine.isReceiving)
+        guard activity != .off else { disconnectReporter(); return }
+        if reporter == nil { reporter = nbtv_reporter_create() }
+        let status = reporter.map {
+            nbtv_reporter_set_message($0, reporterPublicMessage)
+            return Int(nbtv_reporter_update($0, 1, settings.callsign, settings.reporterGrid, nbtv_cat_parse_khz(reporterFrequency),
+                                            activity == .transmitting ? 1 : 0))
+        } ?? NBTV_REPORTER_RETRY
+        if status != reporterStatus { reporterStatus = status }
     }
 }

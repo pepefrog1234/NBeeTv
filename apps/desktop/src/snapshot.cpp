@@ -71,10 +71,16 @@ Settings demo_settings(SourceKind source) {
     }
     settings.show_frame_snr = std::getenv("NBTV_SNAPSHOT_SNR") != nullptr;
     // 開發用：NBTV_SNAPSHOT_VOICE=1 時「同時送語音」是勾著的（程式裡要有語音的編解碼器；配 NBTV_SNAPSHOT_FM=1 看 FM 用的模式下的樣子）；
-    // 給 narrow 或 hf-split-v2 時用那個版面，其他的值（例如 1）用標準。
+    // 可指定語音版面或純語音版本，其他的值（例如 1）用標準。
     if (const char* voice = std::getenv("NBTV_SNAPSHOT_VOICE")) {
-        settings.voice_enabled = true;
-        settings.voice_layout = voice::layout_from_key(voice);
+        const auto layout = voice::layout_from_key(voice);
+        if (voice_only(layout)) {
+            settings.voice_only_enabled = true;
+            settings.voice_only_layout = layout;
+        } else {
+            settings.voice_enabled = true;
+            settings.voice_layout = layout;
+        }
     }
     return settings;
 }

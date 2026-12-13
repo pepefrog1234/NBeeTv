@@ -198,6 +198,10 @@
 
 // 主視窗：最近收到、音訊頻譜
 "最近收到" = "Recibidas";
+"清除…" = "Borrar…";
+"清除最近收到的所有圖片？" = "¿Borrar todas las imágenes de Recibidas?";
+"清除後無法復原。已儲存的檔案和等待確認時收到的新圖片會保留。" = "Esta acción no se puede deshacer. Se conservarán los archivos guardados y las imágenes que lleguen mientras este diálogo esté abierto.";
+"清除全部" = "Borrar todo";
 "共 %d 張，往下捲看更早的" = "%d en total; desplaza para ver más";
 "收到的畫面會依時間排在這裡" = "Las imágenes recibidas aparecerán aquí por orden de llegada";
 "%@ 收到的畫面，%@，訊雜比 %@，目前顯示中" = "Imagen recibida a las %@, %@, SNR %@, en pantalla";
@@ -248,6 +252,24 @@
 "電台" = "Estación";
 "音訊" = "Audio";
 "PTT 控制" = "Control del PTT";
+"CAT 電台控制" = "Control CAT";
+"讀取電台" = "Leer equipo";
+"電台頻率（kHz）" = "Frecuencia del dial (kHz)";
+"設定頻率" = "Fijar frecuencia";
+"只能讀取" = "Solo lectura";
+"請在「PTT 控制」中完成 CAT 連線設定。" = "Completa la configuración de la conexión CAT en «Control del PTT».";
+"請在接收時操作，並先關閉定時發射。" = "Pasa a recepción y desactiva la transmisión programada.";
+"請先讀取電台，再調整頻率或模式。" = "Lee los ajustes del equipo antes de cambiar la frecuencia o el modo.";
+"短波數據模式請使用 USB-D／DATA-U。" = "Para datos en HF, usa USB-D o DATA-U.";
+"請輸入有效的 kHz 頻率，最多三位小數。" = "Introduce una frecuencia en kHz con hasta tres decimales.";
+"正在與電台通訊…" = "Comunicando con el equipo…";
+"電台已確認設定。" = "El equipo confirmó los ajustes.";
+"電台不支援這項操作。" = "El equipo no admite esta operación.";
+"電台或 Slice 已變更，請重新讀取。" = "Cambió el equipo o el Slice. Vuelve a leer los ajustes.";
+"無法確認變更。請檢查 SmartSDR 的調頻權限，再重新讀取電台。" = "No se pudo confirmar el cambio. Comprueba los permisos de sintonía en SmartSDR y vuelve a leer los ajustes.";
+"無法確認電台是否已套用設定，請重新讀取。" = "No se pudo confirmar el cambio. Vuelve a leer los ajustes.";
+"電台正在發射，無法調整。" = "Espera a que el equipo deje de transmitir.";
+"電台未回覆，請檢查 CAT 連線。" = "El equipo no responde. Comprueba la conexión CAT.";
 "顯示" = "Visualización";
 "寫進每張畫面的標頭，最多 9 個字元" = "Se envía con cada imagen; máx. 9 caracteres";
 "在收到的畫面上標示訊雜比" = "Mostrar la SNR en las imágenes recibidas";
@@ -301,7 +323,7 @@
 "等待來源畫面" = "Esperando la imagen de la fuente";
 "畫布" = "Lienzo";
 "在送出去的每一張畫面上印字，例如「CQ %@」。上面的預覽就是送出去的樣子" = "Estampa un texto en cada imagen que se envía, por ejemplo «CQ %@». La vista previa de arriba es lo que se envía";
-"呼號" = "indicativo";
+"呼號" = "Indicativo";
 "要印的字" = "Texto";
 "畫布要印的字" = "Texto del lienzo";
 "上" = "↑";
@@ -641,8 +663,46 @@
 "語音來源中斷，已停止發射並放開 PTT" = "Se interrumpió la entrada de voz. Se detuvo la transmisión y se liberó el PTT.";
 "訊號錄音中" = "Grabando señal";
 "訊號錄音已提早結束，已保留 %@（%@）" = "La grabación terminó antes de tiempo. Se conservó %@ (%@).";
-"啟用語音" = "Activar voz";
+"影像" = "Imagen";
+"純語音版本" = "Versión de solo voz";
+"暫停影像" = "Pausar imagen";
+"影像暫停中…" = "Pausando imagen…";
+"恢復影像" = "Reanudar imagen";
+"影像已暫停，語音持續發射" = "Imagen en pausa. Se sigue transmitiendo la voz.";
+"送完目前這一組後暫停影像" = "La imagen se pausará al terminar este grupo";
+"送完這張後暫停影像" = "Se terminará de enviar esta imagen antes de la pausa";
+"影像疊加語音" = "Añadir voz";
 "用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。" = "Transmite solo la voz del micrófono. Para recibir en directo o decodificar una grabación, elige la versión que usó el emisor.";
 "語音模式" = "Modo de voz";
 "純語音發射中" = "Transmitiendo solo voz";
 "語音收尾中" = "Finalizando la transmisión de voz";
+
+/* FreeDV Reporter */
+"啟用 FreeDV Reporter" = "Activar FreeDV Reporter";
+"開啟語音時，在 qso.freedv.org 公開呼號、網格、頻率、收發狀態、收訊報告與自訂訊息。" = "Con la voz activa, qso.freedv.org publica tu indicativo, localizador, frecuencia, estado de TX/RX, informes de recepción y mensaje.";
+"FreeDV 公開訊息" = "Mensaje público de FreeDV";
+"更新" = "Actualizar";
+"清除" = "Borrar";
+"按 Enter 更新公開訊息，離線時會在下次連線後送出。" = "Pulsa Enter para actualizar tu mensaje público. Si no hay conexión, se enviará al conectarte.";
+"請輸入單行訊息，最多 80 個字。" = "Escribe una sola línea de hasta 80 caracteres.";
+"網格（4 或 6 碼）" = "Localizador (4 o 6 caracteres)";
+"通報頻率（kHz）" = "Frecuencia anunciada (kHz)";
+"請設定有效的電台呼號" = "Introduce un indicativo de estación válido";
+"請輸入有效的網格" = "Introduce un localizador válido";
+"請輸入通報頻率" = "Introduce la frecuencia que quieres anunciar";
+"等待語音啟用" = "Esperando a que se active la voz";
+"正在連線到 FreeDV Reporter…" = "Conectando a FreeDV Reporter…";
+"已連線，TX Mode 為 NBeeTV" = "Conectado · Modo de TX NBeeTV";
+"連線失敗，稍後重試" = "Error de conexión. Se volverá a intentar en breve.";
+"伺服器拒絕通報，請檢查呼號與網格" = "El servidor rechazó el informe. Comprueba tu indicativo y localizador.";
+
+/* NBeeTV Spots */
+"網格" = "Localizador";
+"頻率（kHz）" = "Frecuencia (kHz)";
+"狀態" = "Estado";
+"訊息" = "Mensaje";
+"目前沒有使用 NBeeTV 的電台。" = "No hay estaciones usando NBeeTV en este momento.";
+"伺服器拒絕連線，請重新開啟 Spots。" = "El servidor rechazó la conexión. Vuelve a abrir Spots para intentarlo de nuevo.";
+"連按兩下電台可用 CAT 切換頻率。" = "Haz doble clic en una estación para sintonizar su frecuencia por CAT.";
+"未啟用 CAT，僅供查看。" = "CAT está desactivado. La lista es de solo lectura.";
+"電台狀態已變更，請重新選擇。" = "El estado de la estación ha cambiado. Vuelve a seleccionarla.";

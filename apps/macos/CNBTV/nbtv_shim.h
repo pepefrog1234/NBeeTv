@@ -9,6 +9,8 @@
 #define NBTV_SHIM_H
 
 #include <stdlib.h>
+#include "../../shared/cat_control.h"
+#include "../../shared/freedv_reporter.h"
 #include "../../shared/signal_recorder.h"
 #include <sys/ioctl.h>
 

@@ -5,6 +5,8 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var showSetup = false
+    private enum ReporterField { case callsign, grid, frequency, host, port }
+    @FocusState private var reporterField: ReporterField?
     var placeholderControls = false
     /// 整個設定視窗的高度：版面稿是 700，後來多了「顯示」一組，PTT 多了用 CAT 指令的那一種（電台型號、序列速率兩列）。
     /// app 裡有語音的編解碼器時，「音訊」還有語音用的麥克風與喇叭，可捲動檢視。
@@ -20,7 +22,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     section(L("電台")) { station }
                     section(L("音訊")) { audio }
-                    section(L("PTT 控制")) { ptt.disabled(model.pttTesting) }
+                    section(L("PTT 控制")) { ptt.disabled(model.pttTesting || model.catBusy) }
                     section(L("顯示")) { display }
                 }
                 .padding(.horizontal, 24)
@@ -33,8 +35,21 @@ struct SettingsView: View {
         .foregroundColor(Theme.text)
         .background(Theme.background)
         .environment(\.colorScheme, .dark)
-        .onAppear { model.refreshDevices() }
-        .onDisappear { model.cancelPTTTest() }
+        .onAppear {
+            model.refreshDevices()
+            model.reporterSettingsOpen = true
+        }
+        .onChange(of: reporterField) { _, focus in
+            model.reporterFrequencyFocused = focus == .frequency
+            if focus == .host || focus == .port { model.reporterEditing = true }
+            if focus == nil { model.reporterEditing = false }
+        }
+        .onDisappear {
+            model.reporterSettingsOpen = false
+            model.reporterFrequencyFocused = false
+            model.reporterEditing = false
+            model.cancelPTTTest()
+        }
         .sheet(isPresented: $showSetup, onDismiss: { model.setupWizardOpen = false }) {
             SetupWizard(settings: model.settings, invitation: false)
         }
@@ -107,9 +122,15 @@ struct SettingsView: View {
     @ViewBuilder private var station: some View {
         let settings = model.settings
         row(L("我的呼號"), L("寫進每張畫面的標頭，最多 9 個字元"), first: true) {
-            field(Binding(get: { settings.callsign }, set: { settings.callsign = NBTV.normalizeCallsign($0) }),
+            field(Binding(get: { settings.callsign }, set: {
+                model.reporterEditing = true
+                settings.callsign = NBTV.normalizeCallsign($0)
+            }),
                   width: 150, font: Theme.mono(13, .semibold), tracking: 0.52, label: L("我的呼號"))
+                .focused($reporterField, equals: .callsign)
+                .onSubmit { reporterField = nil }
         }
+        if Voice.available { reporterSettings }
         row(L("設定精靈")) {
             Button(L("開始設定")) {
                 model.setupWizardOpen = true
@@ -117,6 +138,48 @@ struct SettingsView: View {
             }
             .buttonStyle(SmallButtonStyle(enabled: model.canOpenSetup))
             .disabled(!model.canOpenSetup)
+        }
+    }
+
+    @ViewBuilder private var reporterSettings: some View {
+        let settings = model.settings
+        VStack(alignment: .leading, spacing: 6) {
+            CheckBox(isOn: Binding(get: { settings.reporterEnabled }, set: {
+                reporterField = nil
+                model.reporterEditing = false
+                settings.reporterEnabled = $0
+            }), title: L("啟用 FreeDV Reporter"))
+            Text(L("開啟語音時，在 qso.freedv.org 公開呼號、網格、頻率、收發狀態、收訊報告與自訂訊息。"))
+                .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.separator).frame(height: 1) }
+        if settings.reporterEnabled {
+            row(L("網格（4 或 6 碼）")) {
+                field(Binding(get: { settings.reporterGrid }, set: {
+                    model.reporterEditing = true
+                    settings.reporterGrid = $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                }), width: 150, font: Theme.mono(13), label: L("網格（4 或 6 碼）"))
+                    .focused($reporterField, equals: .grid)
+                    .onSubmit { reporterField = .frequency }
+            }
+            row(L("通報頻率（kHz）")) {
+                HStack(spacing: 8) {
+                    if model.reporterUsingCAT { Text("CAT").font(Theme.ui(12, .semibold)).foregroundColor(Theme.rx) }
+                    field(Binding(get: { model.reporterFrequency }, set: {
+                        model.reporterEditing = true
+                        model.reporterFrequency = $0
+                    }), width: 150, font: Theme.mono(13), label: L("通報頻率（kHz）"))
+                        .focused($reporterField, equals: .frequency)
+                        .onSubmit { reporterField = nil }
+                }
+            }
+            Text(model.reporterMessage).font(Theme.ui(12)).foregroundColor(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14).padding(.bottom, 10)
         }
     }
 
@@ -229,12 +292,16 @@ struct SettingsView: View {
             HStack(spacing: 6) {
                 field(Binding(get: { settings.rigHost }, set: { settings.rigHost = $0.trimmingCharacters(in: .whitespaces) }),
                       width: 150, font: Theme.mono(12), label: L("rigctld 位址"))
+                    .focused($reporterField, equals: .host)
+                    .onSubmit { reporterField = nil }
                 Text(verbatim: ":").foregroundColor(Theme.secondary).accessibilityHidden(true)
                 field(Binding(get: { settings.rigPort }, set: { settings.rigPort = $0.filter(\.isNumber) }),
                       width: 64, font: Theme.mono(12), label: L("rigctld 連接埠"))
+                    .focused($reporterField, equals: .port)
+                    .onSubmit { reporterField = nil }
             }
         }
-        if settings.pttMode == .cat || settings.pttMode == .rigctld {
+        if settings.pttMode.usesCAT {
             HStack(spacing: 12) {
                 Text(!model.pttTesting && (model.txPhase != .idle || model.scheduleArmed)
                      ? L("請先停止發射並關閉定時發射") : model.pttTestStatus ?? L("按下 PTT 半秒後自動放開"))

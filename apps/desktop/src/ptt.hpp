@@ -2,6 +2,7 @@
 // 對應 macOS 版的 PTT.swift，行為照它的。key() 可能會卡住一下（開序列埠、連線、等電台回應），要在背景的 Worker 上呼叫。
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -12,6 +13,7 @@
 
 #include "process.hpp"
 #include "serial.hpp"
+#include "cat_control.h"
 
 namespace nbtvgui {
 
@@ -142,6 +144,9 @@ public:
     HamlibPTT(int model, std::string port, int baud) : model_(model), port_(std::move(port)), baud_(baud) {}
     ~HamlibPTT() override { stop(); }
     PTTResult key(bool on) override;
+    /// 用獨立、短暫的本機連線讀寫 CAT。這個連線不會操作 PTT。
+    static PTTResult control(int model, const std::string& port, int baud, int64_t hz, int mode, nbtv_cat_state& state);
+    static int64_t read_frequency(int model, const std::string& port, int baud, const std::atomic_bool& cancel);
 
     /// rigctld 聽的本機連接埠；沒有在執行時是空的（測試時用它查詢 PTT 的狀態）
     std::optional<int> tcp_port() const;
@@ -159,7 +164,7 @@ public:
     static double start_timeout;
 
 private:
-    PTTResult start(int& tcp_port);
+    PTTResult start(int& tcp_port, bool for_ptt = true, const std::atomic_bool* cancel = nullptr);
     void stop();
     std::string error_text() const;
 

@@ -287,6 +287,8 @@ void test_settings(Check& c, const std::string& work) {
     SDL_RemovePath(path.c_str());
     Settings fresh = Settings::load(path);
     c.expect(!fresh.setup_prompt_handled && fresh.setup_model == -1, "首次啟動要邀請使用者設定無線電");
+    c.expect(!fresh.voice_only_enabled && fresh.voice_only_layout == VoiceLayout::voice_only_v2, "首次啟動用影像，純語音預選 V2");
+    c.expect(!fresh.reporter_enabled && fresh.reporter_grid.empty() && fresh.reporter_khz.empty(), "首次啟動不公開回報電台");
     fresh.setup_prompt_handled = true;
     fresh.setup_model = 3073;
     fresh.setup_network = true;
@@ -299,6 +301,9 @@ void test_settings(Check& c, const std::string& work) {
     fresh.setup_icom_user = "station";
     c.expect(fresh.callsign.empty() && fresh.source_kind == SourceKind::video && fresh.ptt_mode == PTTMode::none && fresh.tx_mode_id == modes::default_id(), "沒有設定檔時的預設值");
     fresh.callsign = "BX4ACP";
+    fresh.reporter_enabled = true;
+    fresh.reporter_grid = "PL05";
+    fresh.reporter_khz = "7140.125";
     fresh.input_device = "USB Audio CODEC";
     fresh.output_device = "喇叭 (USB Audio)";
     fresh.output_level_db = -12;
@@ -331,6 +336,8 @@ void test_settings(Check& c, const std::string& work) {
     fresh.voice_enabled = true;
     fresh.voice_layout = VoiceLayout::narrow;
     fresh.voice_source = VoiceSource::video;
+    fresh.voice_only_enabled = true;
+    fresh.voice_only_layout = VoiceLayout::voice_only_v1;
     fresh.loop_images = true;
     fresh.image_paths = {work + "/相片 photos/IMG_0002.jpg", work + "/相片 photos/IMG_0010.jpg", "C:\\Users\\me\\Pictures\\a=b.png"};
     fresh.stamp_video_snr = true;
@@ -343,12 +350,14 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(back.setup_prompt_handled && back.setup_model == 3073 && back.setup_network &&
              back.setup_network_host == "wfview.local" && back.setup_network_port == "4580", "重新開啟時保留精靈的網路電台選擇");
     c.expect(back.callsign == "BX4ACP" && back.input_device == "USB Audio CODEC" && back.output_device == "喇叭 (USB Audio)", "呼號、裝置");
+    c.expect(back.reporter_enabled && back.reporter_grid == "PL05" && back.reporter_khz == "7140.125", "記住回報開關、網格與手動頻率");
     c.expect(back.output_level_db == -12 && back.ptt_mode == PTTMode::cat && back.serial_port == "COM7" && back.serial_line == SerialLine::dtr, "音量、PTT、序列埠");
     c.expect(back.rig_host == "radio.local" && back.rig_port == "4533" && back.rig_model == 3073 && back.rig_model_name == "Icom IC-7300" && back.serial_baud == 19200, "電台");
     c.expect(back.hq_groups == 6 && back.tx_mode_id == 13 && back.source_kind == SourceKind::camera && back.scale_mode == ScaleMode::fit && back.camera_name == "HD Webcam", "模式、來源");
     c.expect(!back.loop_video && back.video_path == work + "/影片 video.mp4" && back.schedule_interval_minutes == 30 && !back.schedule_skip_when_busy, "影片、定時");
     c.expect(back.show_frame_snr && back.canvas_enabled && back.canvas_text == "CQ CQ de BX4ACP" && back.canvas_position == CanvasPosition::bottom, "顯示、畫布");
     c.expect(back.voice_enabled && back.voice_layout == VoiceLayout::narrow && back.voice_source == VoiceSource::video, "窄版面與影片音軌的設定存檔後讀回");
+    c.expect(back.voice_only_enabled && back.voice_only_layout == VoiceLayout::voice_only_v1, "純語音選擇和版本與影像設定分別儲存");
     c.expect(back.language == "ja" && back.window_width == 1400 && back.window_height == 900, "語言、視窗大小");
     c.expect(back.loop_images && back.stamp_video_snr && back.image_paths == fresh.image_paths, "圖片序列的循環播放與那一批路徑、存影片時印上訊雜比");
     Settings pictures = back;
@@ -396,6 +405,13 @@ void test_settings(Check& c, const std::string& work) {
         }
         return Settings::load(path);
     };
+    for (int enabled : {0, 1}) {
+        const auto legacy = corrupt("voiceLayout=voice-only-v1\ntxModeID=10\nvoiceEnabled=" + std::to_string(enabled) + "\n");
+        c.expect(legacy.voice_only_enabled == (enabled != 0) && legacy.voice_only_layout == VoiceLayout::voice_only_v1 &&
+                     !legacy.voice_enabled && !voice_only(legacy.voice_layout), "升級沿用純語音版本和開關，切回影像時預設不疊加語音");
+    }
+    const auto invalid = corrupt("voiceOnly=xxx\nvoiceOnlyLayout=narrow\n");
+    c.expect(!invalid.voice_only_enabled && invalid.voice_only_layout == VoiceLayout::voice_only_v2, "純語音選項無效時回到預設值");
     const Settings wild = corrupt("outputLevelDb=nan\nrigModel=1e300\nserialBaud=-1e300\ntxModeID=1e99\nhqGroups=inf\nscheduleIntervalMinutes=nan\n"
                                   "windowWidth=1e300\nwindowHeight=-1e300\nhfSplitGroups=nan\n");
     c.expect(wild.output_level_db == -6 && std::isfinite(wild.output_gain()), "設定檔裡的輸出音量是 nan：要照預設（−6 dB），得到 " + std::to_string(wild.output_level_db));
@@ -1502,6 +1518,18 @@ void test_file_sources(Check& c, const std::string& work) {
     looping.app->open_video(clip, false, std::nullopt, [&again](bool ok) { again = ok; });
     c.expect(looping.wait(30, [&] { return again.has_value(); }) && again.value_or(false), "影片再開一次");
     c.expect(looping.wait(5, [&] { return looping.app->video_playing; }), "勾了循環播放：開了就播");
+    if (voice::available()) {
+        auto& app = *looping.app;
+        c.expect(looping.wait(5, [&] { return app.video_position > 0.3; }), "來源影片開始往前播放");
+        app.select_pure_voice(true);
+        const auto paused = app.video_position;
+        const auto until = uptime_seconds() + 0.4;
+        looping.wait(1, [&] { return uptime_seconds() >= until; });
+        app.select_pure_voice(false);
+        c.expect(!app.video_playing && paused > 0 && std::fabs(app.video_position - paused) < 0.02 && looping.ptt->keys().empty(),
+                 "快切純語音再回到影像應停在同一位置，期間不按 PTT");
+        app.toggle_video_playback();
+    }
     looping.app->toggle_video_playback();
     c.expect(!looping.app->video_playing, "暫停");
     looping.app->shutdown();
@@ -1630,6 +1658,17 @@ void test_history(Check& c, const std::string& work) {
     failed.model_missing = true;
     app.add(failed, base + 101);
     c.expect(app.last_result == App::LastResult::model_missing, "模型不符");
+    std::set<std::uint64_t> pending;
+    for (const auto& item : app.history) pending.insert(item.id);
+    add(base + 102, "K1ABC");
+    app.select(app.history[1]);
+    app.selecting_video_frames = true;
+    app.video_frame_ids.insert(app.history[1].id);
+    app.clear_recent(pending);
+    c.expect(app.history.size() == 1 && app.displayed_frame() && app.displayed_frame()->callsign == "K1ABC" &&
+             !app.selected_id && !app.selecting_video_frames && app.video_frame_ids.empty(),
+             "清除最近收到時保留等待確認時收到的新圖，重設影片選取");
+    c.expect(load_image_file(png) != nullptr, "清除不影響已存檔的圖片");
     // 存影片
     if (!FileSource::ffmpeg_available()) return c.skip("這台電腦沒有 ffmpeg，存影片的部分沒有測", "ffmpeg");
     const std::string movie = work + "/收到 received.mp4";
@@ -1873,11 +1912,14 @@ void test_schedule_run(Check& c, const std::string& work) {
     rig.app->clock = [fire, began] { return fire - 0.8 + (uptime_seconds() - began); };
     rig.app->settings.schedule_interval_minutes = 5;
     rig.app->set_schedule_armed(true);
+    rig.app->select_pure_voice(true);
     c.expect(rig.app->schedule_next_fire && *rig.app->schedule_next_fire == fire && !rig.app->schedule_problem(), "下一次的時刻");
     c.expect(rig.wait(1, [&] { return rig.app->schedule_countdown.has_value(); }), "最後一分鐘裡要倒數");
     c.expect(rig.wait(5, [&] { return rig.app->scheduled_run; }), "到了時間要自己開始發射");
     c.expect(rig.wait(40, [&] { return rig.app->is_on_air(); }), "應該開始送了");
+    c.expect(!rig.app->voice_with_transmit() && !rig.app->voice_tx_on, "即使已切到純語音，定時發射也不開麥克風");
     c.expect(rig.wait_idle(40), "圖片送滿指定的時間後要自己停止");
+    c.expect(rig.app->pure_voice_selected() == voice::available(), "定時發射不改變手動選擇的模式");
     c.expect(!rig.app->scheduled_run && rig.app->schedule_last_event.has_value() && rig.app->tx_frames_sent >= 2, "要記下這一次的結果，送出 " + std::to_string(rig.app->tx_frames_sent) + " 張");
     c.expect(rig.ptt->keys() == std::vector<bool>({true, false}), "定時發射結束要放開 PTT");
     c.expect(rig.app->schedule_armed && rig.app->schedule_next_fire && *rig.app->schedule_next_fire > fire, "開關還開著，排好了下一次");
@@ -3303,13 +3345,15 @@ void test_ui_render(Check& c, const std::string& work) {
                         images->settings.voice_enabled = true;
                         images->settings.voice_layout = VoiceLayout::standard;
                         side.frames(3);
-                        c.expect(side.click("##voicelayout") && !side.ui().rect_of("##voicelayout/overlay") && !side.ui().rect_of("##voicelayout/overlay-v2") &&
+                        c.expect(side.click("##voicelayout") && !side.ui().rect_of("##voicelayout/standard") && !side.ui().rect_of("##voicelayout/voice-only-v1") &&
                                      side.click("##voicelayout/hf-split-v2") && images->settings.voice_layout == VoiceLayout::hf_split_v2,
-                                 where + "：語音選單沒有疊加，能從標準切換到短波分頻 V2");
+                                 where + "：短波影像選單只提供短波分頻 V2");
                         side.frames(2);
                         const auto layout = side.ui().rect_of("##voicelayout"), note = side.ui().rect_of("##voicenote"), level = side.ui().rect_of("##level");
-                        c.expect(layout && note && level && layout->y + layout->h <= note->y && note->y + note->h + 4 <= level->y && side.ui().rect_of("##hqgroups"),
-                                 where + "：顯示 HQ 組數及語音說明時也能調音量");
+                        const auto quick = side.ui().rect_of("##purevoice"), tag = side.ui().rect_of("##tagcq");
+                        c.expect(layout && note && level && quick && tag && layout->y + layout->h <= note->y && note->y + note->h + 4 <= tag->y &&
+                                     tag->y + tag->h <= quick->y && quick->y + quick->h <= level->y && side.ui().rect_of("##hqgroups"),
+                                 where + "：顯示 HQ 組數及語音說明時也能操作標記、快切和音量");
                         if (const auto source = side.ui().rect_of("##sourcearea")) {
                             side.move_mouse(source->x + source->w / 2, source->y + source->h / 2);
                             side.scroll(-5);
@@ -3978,6 +4022,186 @@ void test_setup_direct(Check& c, const std::string& work) {
     c.expect(wizard.has("network-wfview") && !wizard.has("icom-host"), "IC-7300 的網路流程使用轉接服務");
 }
 
+void test_cat_control(Check& c) {
+    net::LineServer radio([hz = 7128000, mode = std::string("FM")](const std::string& cmd) mutable -> std::string {
+        if (cmd == "+1") return "dump_caps:\nCaps dump for model: 3073\nCan get Frequency: Y\nCan set Frequency: Y\n"
+                                "Can get Mode: Y\nCan set Mode: Y\nMode list: USB LSB FM PKTUSB PKTFM\nCan get PTT: Y\nRPRT 0\n";
+        if (cmd == "+f") return "get_freq:\nFrequency: " + std::to_string(hz) + "\nRPRT 0\n";
+        if (cmd == "+m") return "get_mode:\nMode: " + mode + "\nPassband: 2700\nRPRT 0\n";
+        if (cmd == "+t") return "get_ptt:\nPTT: 0\nRPRT 0\n";
+        if (cmd == "+F 7128005" || cmd == "+F 7128007") {
+            hz = cmd == "+F 7128005" ? 7128005 : 7128007;
+            return "set_freq: " + std::to_string(hz) + "\nRPRT 0\n";
+        }
+        if (cmd == "+M PKTUSB 0" || cmd == "+M PKTFM 0") {
+            mode = cmd == "+M PKTUSB 0" ? "PKTUSB" : "PKTFM";
+            return "set_mode: " + mode + " 0\nRPRT 0\n";
+        }
+        return "RPRT -11\n";
+    });
+    if (!radio.port()) return c.expect(false, "CAT 模擬電台無法啟動");
+    Rig rig;
+    App& app = *rig.app;
+    OffscreenUI screen(app, 1120, 720, 1);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    screen.frames();
+    c.expect(!screen.ui().rect_of("##cat") && !app.can_control_cat(), "VOX 隱藏 CAT 按鈕");
+    keep_screen(screen, "cat-vox");
+    app.settings.ptt_mode = PTTMode::cat;
+    screen.frames();
+    c.expect(screen.click("##cat") && screen.ui().rect_of("##catsettings") && !screen.ui().rect_of("##catread"),
+             "序列埠 CAT 尚未設定完成時可前往設定");
+    app.settings.ptt_mode = PTTMode::serial;
+    screen.frames();
+    c.expect(!screen.ui().rect_of("##cat") && !screen.ui().rect_of("##catsettings") && !app.can_control_cat(),
+             "改用 RTS 或 DTR 時關閉 CAT 面板並隱藏按鈕");
+    app.settings.ptt_mode = PTTMode::rigctld;
+    app.settings.rig_host = "127.0.0.1";
+    app.settings.rig_port = std::to_string(radio.port());
+    app.settings.reporter_enabled = true;
+    app.set_reporter_frequency("7140");
+    app.set_schedule_armed(true);
+    screen.frames();
+    c.expect(screen.click("##cat") && !app.cat_busy && radio.received().empty(), "排程中開啟面板不可連線");
+    screen.press_escape();
+    app.set_schedule_armed(false);
+    app.run_cat(7128005);
+    c.expect(!app.cat_busy, "未讀取電台時不能寫入");
+    screen.frames();
+    c.expect(!screen.ui().rect_of("##catread") && screen.click("##cat"), "切回 rigctld 時只恢復 CAT 按鈕");
+    auto finish = [&] {
+        if (!rig.wait(6, [&] { return !app.cat_busy; })) return false;
+        screen.frames();
+        return app.cat_reading() && app.cat_reading()->state.status == NBTV_CAT_OK;
+    };
+    if (!finish()) return c.expect(false, "開啟 CAT 未自動讀取電台");
+    c.expect(app.reporter_uses_cat() && app.reporter_frequency() == "7128.000" && app.settings.reporter_khz == "7140",
+             "CAT 讀回頻率可用於通報，不能覆寫手動設定");
+    app.set_reporter_frequency("7140.25");
+    c.expect(!app.reporter_uses_cat() && app.reporter_frequency() == "7140.25", "手動通報不應調整電台");
+    const std::vector<std::string> one_read{"+1", "+f", "+m"};
+    c.expect(radio.received() == one_read, "開啟 CAT 只讀取一次，重繪不重送");
+    screen.press_escape();
+    if (!screen.click("##cat") || !finish()) return c.expect(false, "重開 CAT 應自動更新讀值");
+    c.expect(radio.received().size() == 2 * one_read.size(), "重開面板只多讀取一次");
+    if (!screen.click("##catread") || !finish()) return c.expect(false, "無法手動更新電台讀值");
+    c.expect(radio.received().size() == 3 * one_read.size(), "手動更新只多讀取一次");
+    const auto& initial = app.cat_reading()->state;
+    c.expect(initial.mode == NBTV_CAT_FM && initial.modes == (NBTV_CAT_PKTUSB | NBTV_CAT_PKTFM) &&
+             screen.ui().rect_of("##catkhz") && screen.ui().rect_of("##catmode/0") &&
+             screen.ui().rect_of("##catmode/1") && !screen.ui().rect_of("##catmode/2"), "顯示 FM，只能切換 USB-D 和 FM-D");
+    for (int read_only : {NBTV_CAT_USB, NBTV_CAT_FM}) {
+        app.run_cat(0, read_only);
+        c.expect(!app.cat_busy, "USB 和 FM 只能讀取");
+    }
+    auto edit_frequency = [&](const std::string& value) {
+        c.expect(screen.click("##catkhz"), "點選 CAT 頻率欄");
+        screen.type_text(value);
+    };
+    auto enter = [&](ImGuiKey key) {
+        ImGui::GetIO().AddKeyEvent(key, true);
+        screen.frames(1);
+        ImGui::GetIO().AddKeyEvent(key, false);
+        screen.frames(2);
+    };
+    edit_frequency("7128.0005");
+    enter(ImGuiKey_Enter);
+    c.expect(!app.cat_busy && radio.received().size() == 3 * one_read.size(), "無效的頻率按 Enter 不應調頻");
+    edit_frequency("7128.008");
+    c.expect(!screen.ui().rect_of("##catapply") && screen.click("##catmode/0"), "點選 USB-D 直接套用");
+    app.set_schedule_armed(true);
+    c.expect(app.cat_busy && !app.can_test_ptt() && !app.can_transmit() && !app.schedule_armed, "CAT 作業與發射互斥");
+    if (!finish()) return c.expect(false, "無法讀回模式");
+    c.expect(app.cat_reading()->state.mode == NBTV_CAT_PKTUSB && app.cat_reading()->state.hz == 7128000,
+             "點選 USB-D 不送出仍在編輯的頻率");
+    const auto after_mode = radio.received();
+    c.expect(screen.click("##catmode/0") && !app.cat_busy && radio.received() == after_mode, "再按當前模式不重送");
+    edit_frequency("7128.005");
+    enter(ImGuiKey_Enter);
+    if (!finish()) return c.expect(false, "無法讀回頻率");
+    c.expect(app.cat_reading()->state.hz == 7128005, "CAT 頻率應保留到 1 Hz");
+    c.expect(app.reporter_uses_cat() && app.reporter_frequency() == "7128.005", "已確認的頻率變更應更新通報");
+    app.settings.rig_port = "0";
+    c.expect(!app.reporter_uses_cat() && app.reporter_frequency() == "7140.25", "更換電台不能沿用前一台的頻率");
+    app.settings.rig_port = std::to_string(radio.port());
+    keep_screen(screen, "cat-control");
+    edit_frequency("7128.005");
+    enter(ImGuiKey_Enter);
+    c.expect(!app.cat_busy, "相同頻率按 Enter 不重送");
+    edit_frequency("7128.007");
+    enter(ImGuiKey_KeypadEnter);
+    if (!finish() || app.cat_reading()->state.hz != 7128007) return c.expect(false, "數字鍵盤 Enter 應套用頻率");
+    c.expect(screen.click("##catmode/1") && app.cat_busy, "點選 FM-D 直接套用");
+    if (!finish()) return c.expect(false, "無法讀回 FM-D");
+    c.expect(app.cat_reading()->state.mode == NBTV_CAT_PKTFM, "電台應回報 FM-D");
+    edit_frequency("7128.006");
+    c.expect(screen.click("##catfreq") && !finish(), "滑鼠設定頻率遇電台拒絕應顯示失敗");
+    c.expect(!app.reporter_uses_cat() && app.reporter_frequency() == "7140.25", "變更未確認時回到手動通報頻率");
+    screen.frames();
+    c.expect(!app.cat_busy && !screen.ui().rect_of("##catkhz") && screen.ui().rect_of("##catread"),
+             "失敗只提供手動重讀，不自動重試");
+    app.settings.rig_port = "0";
+    app.run_cat(7128006);
+    c.expect(!app.cat_reading() && !app.cat_busy, "連線設定改變後不能沿用前一台的讀值");
+    auto commands = radio.received();
+    std::erase_if(commands, [](const std::string& cmd) { return cmd == "+1" || cmd == "+f" || cmd == "+m" || cmd == "+t"; });
+    c.expect(commands == std::vector<std::string>{"+M PKTUSB 0", "+F 7128005", "+F 7128007", "+M PKTFM 0", "+F 7128006"} &&
+             rig.ptt->keys().empty(),
+             "只寫指定的數據模式與頻率，不操作 PTT");
+
+    // SmartSDR for Mac 的精簡規格沒有 Can get／Can set 欄位。
+    net::LineServer flex([](const std::string& cmd) -> std::string {
+        if (cmd == "+1") return "dump_caps:\nCaps dump for model: 2\nModel name:\tFLEX-6600\n"
+                                "Mfg name:\tSmartSDR for Mac — Common Radio Interface\nReceiver:\tA\n"
+                                "Mode list:\tAM CW USB LSB RTTY FM PKTLSB PKTUSB PKTFM SAM FMN PKTAM\nRPRT 0\n";
+        if (cmd == "+f") return "get_freq:\nFrequency: 14236000\nRPRT 0\n";
+        if (cmd == "+m") return "get_mode:\nMode: PKTUSB\nPassband: 3094\nRPRT 0\n";
+        if (cmd == "+t") return "get_ptt:\nPTT: 0\nRPRT 0\n";
+        return "RPRT -11\n";
+    });
+    app.settings.rig_port = std::to_string(flex.port());
+    screen.frames();
+    if (!screen.click("##catread") || !finish()) return c.expect(false, "無法讀取 SmartSDR 模擬電台");
+    const auto& slice = app.cat_reading()->state;
+    c.expect(slice.receiver == 'A' && slice.hz == 14236000 && slice.mode == NBTV_CAT_PKTUSB && slice.width == 3094,
+             "讀回 FLEX-6600 Slice A 的頻率、模式與頻寬");
+    c.expect(slice.can_set_freq && slice.modes == (NBTV_CAT_PKTUSB | NBTV_CAT_PKTFM) &&
+             screen.ui().rect_of("##catkhz") && screen.ui().rect_of("##catmode/0") &&
+             screen.ui().rect_of("##catmode/1") && !screen.ui().rect_of("##catmode/2"),
+             "SmartSDR 面板提供調頻、USB-D 和 FM-D");
+    const auto queries = flex.received();
+    c.expect(std::all_of(queries.begin(), queries.end(), [](const std::string& cmd) {
+        return cmd == "+1" || cmd == "+f" || cmd == "+m" || cmd == "+t";
+    }) && rig.ptt->keys().empty(), "讀取 SmartSDR 時不寫入、不按 PTT");
+    keep_screen(screen, "cat-flex-6600");
+
+    net::LineServer analog([](const std::string& cmd) -> std::string {
+        if (cmd == "+1") return "dump_caps:\nCaps dump for model: 1\nCan get Frequency: Y\nCan set Frequency: Y\n"
+                                "Can get Mode: Y\nCan set Mode: Y\nMode list: USB FM\nRPRT 0\n";
+        if (cmd == "+f") return "get_freq:\nFrequency: 7128005\nRPRT 0\n";
+        if (cmd == "+m") return "get_mode:\nMode: USB\nPassband: 2700\nRPRT 0\n";
+        return "RPRT -11\n";
+    });
+    app.settings.rig_port = std::to_string(analog.port());
+    screen.frames();
+    if (!screen.click("##catread") || !finish()) return c.expect(false, "無法讀取只有 USB、FM 的電台");
+    c.expect(app.cat_reading()->state.mode == NBTV_CAT_USB && screen.ui().rect_of("##catkhz") &&
+             !screen.ui().rect_of("##catmode/0") && !screen.ui().rect_of("##catapply"), "無數據模式時只提供調頻");
+    keep_screen(screen, "cat-frequency-only");
+    const auto before = analog.received();
+    app.settings.ptt_mode = PTTMode::none;
+    screen.frames();
+    app.run_cat(7128006);
+    c.expect(!screen.ui().rect_of("##cat") && !screen.ui().rect_of("##catkhz") && !app.cat_busy,
+             "改用 VOX 時立即隱藏已讀取的 CAT 面板");
+    app.settings.ptt_mode = PTTMode::rigctld;
+    screen.frames();
+    c.expect(!screen.ui().rect_of("##catread") && !app.cat_reading() && analog.received() == before,
+             "切回 rigctld 不沿用舊讀值，也不在開啟面板前連線");
+    c.expect(screen.click("##cat") && finish() && screen.ui().rect_of("##catkhz") &&
+             analog.received().size() == before.size() + one_read.size(), "重新開啟面板後自動讀取一次");
+}
+
 void test_ui_click(Check& c) {
     const std::unique_ptr<App> app = snapshot::make_receiving_app(true);
     OffscreenUI screen(*app, 1280, 840, 1.0f);
@@ -4123,6 +4347,20 @@ void test_ui_click(Check& c) {
         screen.frames(2);
         c.expect(!screen.ui().rect_of("##stampsnr").has_value() && !app->exporting_video, "按了「儲存…」之後那一小塊要關掉");
     }
+
+    // 清除先詢問。取消與 Esc 都保留原來選看的圖片。
+    const auto count = app->history.size();
+    c.expect(screen.click("##thumb/2") && app->selected_id.has_value(), "選擇一張舊圖");
+    const auto selected_id = app->selected_id;
+    c.expect(screen.click("##clearrecent") && app->history.size() == count && screen.ui().rect_of("##confirmclearrecent"),
+             "按清除只會開啟確認視窗");
+    keep_screen(screen, "clear-recent");
+    c.expect(screen.click("##cancelclearrecent") && app->history.size() == count && app->selected_id == selected_id, "取消後保留所有圖片和選取");
+    screen.click("##clearrecent");
+    screen.press_escape();
+    c.expect(!screen.ui().rect_of("##confirmclearrecent") && app->history.size() == count && app->selected_id == selected_id, "Esc 不清除");
+    c.expect(screen.click("##clearrecent") && screen.click("##confirmclearrecent") && app->history.empty() && !app->selected_id &&
+             !app->displayed_frame() && !screen.ui().rect_of("##clearrecent"), "確認後清空最近收到與主畫面");
 }
 
 /// 介面：圖片序列的控制元件（上一張、下一張、滑桿、循環播放）真的有作用，預覽跟著換。
@@ -4158,6 +4396,11 @@ void test_ui_images(Check& c, const std::string& work) {
     c.expect(screen.click("##nextimage") && app.image_index == 1 && frames_until(5, [&] { return shows(1); }), "按「下一張」：換到第二張，預覽跟著換");
     c.expect(screen.click("##nextimage") && screen.click("##nextimage") && app.image_index == 3, "再按兩次：第四張");
     c.expect(screen.click("##previmage") && app.image_index == 2 && frames_until(5, [&] { return shows(2); }), "按「上一張」：回到第三張");
+    if (voice::available()) {
+        c.expect(screen.click("##purevoice") && app.pure_voice_selected() && screen.click("##picturemode") &&
+                     !app.pure_voice_selected() && !app.settings.voice_enabled && app.image_index == 2 && shows(2) && rig.ptt->keys().empty(),
+                 "無語音的圖片序列快切來回仍停在第三張，不按 PTT");
+    }
     // 滑桿：按在最右邊是最後一張，最左邊是第一張，正中間是第三張
     if (const std::optional<UI::HitRect> bar = screen.ui().rect_of("##imageposition")) {
         screen.click(bar->x + bar->w - 1, bar->y + bar->h / 2);
@@ -4376,10 +4619,13 @@ void test_video_voice(Check& c, const std::string& work) {
         c.expect(app.voice_with_transmit(), test_case + " 應可發射影片音軌");
         app.start_transmit();
         double loudest_input_db = -120;
+        bool pause_offered = false;
         c.expect(rig.wait(25, [&] {
+            pause_offered |= app.can_pause_picture();
             if (app.voice_tx_on) loudest_input_db = std::max(loudest_input_db, app.voice_tx_level_db.value_or(-120));
             return app.tx_phase == App::TxPhase::idle;
         }) && loudest_input_db > -30, "發射期間沒有取得影片裡的音訊");
+        c.expect(!pause_offered, "使用影片音軌時不提供影像暫停");
         c.expect(loudest_input_db <= -27, "實際影片發射的表頭峰值應在 −27 dBFS 以內");
         c.expect(rig.wait_idle(3) && rig.ptt->keys() == std::vector<bool>({true, false}), "影片播完後應正常收尾並放開 PTT");
         auto air = rig.sink->drain();
@@ -4929,6 +5175,452 @@ bool write_test_wav(const std::vector<float>& audio, const std::string& path, in
 ///   * 選的發射模式是短波的，FM 的錄音照樣解得出來（解錄音檔時搜尋全部的模式）；資料夾裡不是聲音檔的略過、讀不了的說明原因
 ///   * 和語音一起送的錄音：開著「同時送語音」時畫面與語音都解得出來（和同一段訊號直接解的一樣多），語音存成 WAV、時間和錄音對得上
 ///   * 解的時候不能發射；按停止之後排著的不再解；只有錄音檔的資料夾拖進視窗是解碼
+void test_reporter_frequency(Check& c) {
+    if (!voice::available()) return;
+    std::atomic<int> hz{7128005};
+    std::atomic_bool slow{false};
+    net::LineServer radio([&](const auto& cmd) -> std::string {
+        if (cmd != "+f" || !hz) return "RPRT -1\n";
+        const int captured = hz.load();
+        if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(320));
+        return "get_freq:\nFrequency: " + std::to_string(captured) + "\nRPRT 0\n";
+    });
+    if (!radio.port()) return c.expect(false, "無法建立本機讀頻服務");
+    Rig rig(10);
+    auto& app = *rig.app;
+    auto& s = app.settings;
+    s.ptt_mode = PTTMode::rigctld;
+    s.rig_host = "127.0.0.1";
+    s.rig_port = std::to_string(radio.port());
+    s.reporter_enabled = true;
+    app.set_reporter_frequency("7140");
+    app.debug_reporter_cat_port = radio.port();
+    app.reporter_editing = true;
+    rig.wait(0.6, [] { return false; });
+    c.expect(radio.received().empty(), "輸入設定期間不應查詢電台");
+    app.reporter_editing = false;
+    if (!rig.wait(2, [&] { return app.reporter_frequency() == "7128.005"; })) return c.expect(false, "未開啟 CAT 也應讀取頻率");
+    c.expect(app.reporter_uses_cat() && s.reporter_khz == "7140" && !app.cat_busy && !app.cat_reading() && !app.reporter_settings_open,
+             "通報讀頻不應佔用控制面板或改寫手動值");
+    hz = 7129000;
+    app.reporter_settings_open = true;
+    c.expect(rig.wait(3.5, [&] { return app.reporter_frequency() == "7129.000"; }), "開啟設定期間持續更新通報頻率");
+    app.reporter_settings_open = false;
+    hz = 14236000;
+    s.voice_only_enabled = true;
+    c.expect(rig.wait(1.8, [&] { return app.reporter_frequency() == "14236.000"; }), "啟用語音後立即讀頻");
+    hz = 14237000;
+    c.expect(rig.wait(3.5, [&] { return app.reporter_frequency() == "14237.000"; }), "語音啟用後跟隨電台旋鈕");
+    c.expect(radio.received() == std::vector<std::string>(4, "+f"), "只可送出四次讀頻");
+    hz = 0;
+    c.expect(rig.wait(3.5, [&] { return !app.reporter_uses_cat() && app.reporter_frequency() == "7140"; }),
+             "讀取失敗後使用手動頻率");
+    const auto count = radio.received().size();
+    s.reporter_enabled = false;
+    rig.wait(0.3, [] { return false; });
+    slow = true;
+    hz = 7007000;
+    s.reporter_enabled = true;
+    c.expect(rig.wait(2, [&] { return radio.received().size() > count; }), "重新啟用後再次要求讀頻");
+    s.ptt_mode = PTTMode::none;
+    rig.wait(0.6, [] { return false; });
+    c.expect(!app.reporter_uses_cat() && app.reporter_frequency() == "7140", "切換至 VOX 後忽略舊讀值");
+    for (const auto& cmd : radio.received()) c.expect(cmd == "+f" || cmd == "f", "不得寫入頻率、操作 PTT 或查詢其他參數");
+}
+
+void test_reporter_spots(Check& c) {
+    Rig rig(10);
+    auto& app = *rig.app;
+    OffscreenUI screen(app, 1040, 700, 1);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    screen.frames();
+    if (!voice::available()) return c.expect(!screen.ui().rect_of("##spots"), "未編入語音時隱藏 Spots");
+    std::atomic_bool writable{true}, keyed{false};
+    net::LineServer radio([&, hz = 7128000](const std::string& cmd) mutable -> std::string {
+        if (cmd == "+1") return std::string("dump_caps:\nCaps dump for model: 3073\nCan get Frequency: Y\nCan set Frequency: ") +
+            (writable ? "Y" : "N") + "\nCan get PTT: Y\nRPRT 0\n";
+        if (cmd == "+f") return "get_freq:\nFrequency: " + std::to_string(hz) + "\nRPRT 0\n";
+        if (cmd == "+m") return "get_mode:\nMode: USB\nPassband: 2700\nRPRT 0\n";
+        if (cmd == "+t") return std::string("get_ptt:\nPTT: ") + (keyed ? "1" : "0") + "\nRPRT 0\n";
+        if (cmd == "+F 14236125") {
+            hz = 14236125;
+            return "set_freq: 14236125\nRPRT 0\n";
+        }
+        return "RPRT -11\n";
+    });
+    if (!radio.port()) return c.expect(false, "Spots 模擬電台無法啟動");
+    app.settings.rig_host = "127.0.0.1";
+    app.settings.rig_port = std::to_string(radio.port());
+    app.debug_spots = {{7, 14236125, 1, "K1ABC", "FN31", "CQ NBeeTV 台灣"},
+                       {8, 7140000, 0, "N0CALL", "PL05", "100% #Test"},
+                       {9, 0, 0, "W1AW", "FN31", ""}};
+    c.expect(!app.settings.reporter_enabled && screen.click("##spots"), "未開啟個人通報也能讀取 Spots");
+    screen.frames();
+    const auto click = [&] { return screen.click("##spot/7"); };
+    c.expect(click() && click() && !app.cat_busy && radio.received().empty(), "VOX 雙擊不調頻");
+    app.settings.ptt_mode = PTTMode::rigctld;
+    screen.frames();
+    keep_screen(screen, "reporter-spots");
+    c.expect(screen.click("##spot/9") && screen.click("##spot/9") && !app.cat_busy, "沒有頻率的列不調頻");
+    c.expect(click(), "點選第一列");
+    app.debug_spots[0].id = 12;
+    screen.frames(1);
+    c.expect(screen.click("##spot/12") && !app.cat_busy && radio.received().empty(), "兩下之間換成另一台不調頻");
+    app.debug_spots[0].id = 7;
+    screen.frames(10);
+    c.expect(click() && !app.cat_busy && radio.received().empty(), "單擊不應查詢或更改電台");
+    const auto done = [&] { return rig.wait(8, [&] { return !app.cat_busy; }); };
+    if (!click() || !done() || !app.cat_reading()) return c.expect(false, "未完成 Spots 雙擊調頻");
+    c.expect(app.cat_reading()->state.status == NBTV_CAT_OK && app.cat_reading()->state.hz == 14236125 &&
+             app.cat_reading()->state.mode == NBTV_CAT_USB, "雙擊後由 CAT 確認對方的精確頻率，模式不變");
+    const auto before = radio.received();
+    app.tx_phase = App::TxPhase::transmitting;
+    app.tune_spot(8, 7140000);
+    app.tx_phase = App::TxPhase::idle;
+    app.tune_spot(8, 7140010);
+    c.expect(!app.cat_busy && radio.received() == before, "發射中或頻率過期不調頻");
+    app.tune_spot(8, 7140000);
+    app.debug_spots[1].hz = 7140005;
+    c.expect(done() && app.spot_notice == L("電台狀態已變更，請重新選擇。"), "CAT 讀取期間轉台不可再寫舊值");
+    writable = false;
+    app.tune_spot(8, 7140005);
+    c.expect(done() && app.spot_notice == L("電台不支援這項操作。"), "僅支援讀取的電台不應調頻");
+    writable = true;
+    keyed = true;
+    app.tune_spot(8, 7140005);
+    c.expect(done() && app.cat_reading() && app.cat_reading()->state.status == NBTV_CAT_TRANSMITTING, "硬體發射中不調頻");
+    keyed = false;
+    app.tune_spot(8, 7140005);
+    app.set_spots_open(false);
+    c.expect(done() && app.spot_list().rows.empty(), "關閉 Spots 後不再套用等待中的調頻");
+    const auto commands = radio.received();
+    c.expect(std::count(commands.begin(), commands.end(), "+F 14236125") == 1 &&
+             std::all_of(commands.begin(), commands.end(), [](const auto& cmd) {
+                 return cmd == "+1" || cmd == "+m" || cmd == "+f" || cmd == "+t" || cmd == "+F 14236125";
+             }) && rig.ptt->keys().empty(), "只寫一次頻率，不改模式、不按 PTT");
+}
+
+void test_freedv_reporter(Check& c) {
+    // Rig 不開實體裝置，也不會啟用網路。
+    Rig rig(10);
+    auto& app = *rig.app;
+    auto& prefs = app.settings;
+    using State = App::ReporterActivity;
+    OffscreenUI screen(app, 1280, 840, 1.0f);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    screen.frames();
+    c.expect(!screen.ui().rect_of("##reportermessage") && app.reporter_message().empty(), "預設隱藏公開訊息欄");
+    c.expect(screen.click("##settings"), "開啟設定");
+    screen.frames();
+    if (!voice::available()) {
+        c.expect(!screen.ui().rect_of("##reporter"), "未編入語音時不顯示通報設定");
+        return;
+    }
+    c.expect(app.reporter_activity(true) == State::off && !screen.ui().rect_of("##reportergrid"), "預設不回報");
+    c.expect(screen.click("##reporter") && prefs.reporter_enabled && app.reporter_status() == NBTV_REPORTER_GRID, "通報需有網格");
+    c.expect(screen.click("##reportergrid"), "輸入網格");
+    screen.type_text("pl05");
+    c.expect(prefs.reporter_grid == "PL05" && app.reporter_status() == NBTV_REPORTER_FREQUENCY, "通報需有有效頻率");
+    c.expect(screen.click("##reporterfrequency"), "輸入手動頻率");
+    screen.type_text("7140.125");
+    c.expect(app.reporter_editing && prefs.reporter_khz == "7140.125", "編輯通報資料時不連線");
+    keep_screen(screen, "reporter-settings");
+    c.expect(screen.click("##closesettings"), "關閉設定");
+    screen.frames();
+    c.expect(!app.reporter_editing && app.reporter_activity(true) == State::off, "純影像不通報");
+    auto enter = [&] {
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+        screen.frames(1);
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+        screen.frames(2);
+    };
+    c.expect(screen.click("##reportermessage"), "主畫面可編輯 FreeDV 公開訊息");
+    screen.type_text("  CQ 台灣 📻　");
+    c.expect(app.reporter_message().empty() && !app.reporter_editing, "草稿不公開，也不中斷通報");
+    enter();
+    c.expect(app.reporter_message() == "CQ 台灣 📻" && app.reporter_activity(true) == State::off, "離線按 Enter 套用訊息，不啟動語音");
+    keep_screen(screen, "reporter-message");
+    std::string limit;
+    for (int i = 0; i < NBTV_REPORTER_MESSAGE_MAX; ++i) limit += "📻";
+    c.expect(screen.click("##reportermessage"), "重新編輯訊息");
+    screen.type_text(limit + "x");
+    enter();
+    c.expect(app.reporter_message() == "CQ 台灣 📻", "超長草稿不可截斷或覆寫原訊息");
+    c.expect(screen.click("##reportermessage"), "測試超過固定緩衝長度的輸入");
+    screen.type_text("CQ" + std::string(600, ' ') + "x");
+    enter();
+    c.expect(app.reporter_message() == "CQ 台灣 📻", "不可截掉尾部字元而意外通過長度檢查");
+    c.expect(screen.click("##reportermessage"), "重新輸入有效訊息");
+    screen.type_text("  " + limit + "  ");
+    c.expect(screen.click("##reporterupdate") && app.reporter_message() == limit, "支援 80 個四位元組字元");
+    c.expect(screen.click("##reporterclear") && app.reporter_message().empty(), "清除已套用的訊息");
+    prefs.voice_enabled = true;
+    prefs.voice_layout = VoiceLayout::hf_split_v2;
+    c.expect(app.reporter_activity(true) == State::receiving && app.reporter_status() == NBTV_REPORTER_OFF, "短波分頻可回報，模擬電台不連線");
+    prefs.voice_layout = VoiceLayout::standard;
+    c.expect(app.reporter_activity(true) == State::off, "語音版面不相容不能通報");
+    for (auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2}) {
+        app.select_pure_voice(true);
+        app.set_pure_voice_layout(layout);
+        c.expect(app.reporter_activity(true) == State::receiving, "純語音 V1／V2 可回報");
+    }
+    app.ptt_testing = true;
+    c.expect(app.reporter_activity(true) == State::off, "測試 PTT 不通報");
+    app.ptt_testing = false;
+    app.scheduled_run = true;
+    c.expect(app.reporter_activity(true) == State::off, "定時發射不通報");
+    app.scheduled_run = false;
+    app.recording_decode.emplace().current = "sample.wav";
+    c.expect(app.reporter_activity(true) == State::off, "離線解檔不通報");
+    app.recording_decode.reset();
+    app.tx_phase = App::TxPhase::transmitting;
+    c.expect(app.reporter_activity(true) == State::off, "實際未啟動語音不能回報發射");
+    app.tx_phase = App::TxPhase::idle;
+    app.start_transmit();
+    c.expect(rig.wait(4, [&] { return app.reporter_activity(false) == State::transmitting; }), "語音發射期間回報發射");
+    screen.frames();
+    c.expect(screen.click("##reportermessage"), "發射中可編輯公開訊息");
+    screen.type_text("CQ NBeeTV");
+    c.expect(app.reporter_activity(false) == State::transmitting && app.reporter_message().empty(), "打字期間仍在發射，草稿不公開");
+    c.expect(screen.click("##reporterupdate") && app.reporter_message() == "CQ NBeeTV" &&
+             app.reporter_activity(false) == State::transmitting && app.reporter_frequency() == "7140.125", "更新訊息不打斷發射或改變頻率");
+    c.expect(screen.click("##reportermessage"), "編輯後清空文字");
+    screen.type_text(" ");
+    enter();
+    c.expect(app.reporter_message().empty() && app.reporter_activity(false) == State::transmitting, "空白訊息按 Enter 即清除");
+    app.stop_transmit();
+    c.expect(rig.wait_idle(4), "語音發射結束");
+    c.expect(app.reporter_activity(false) == State::off, "沒有開輸入裝置不回報接收");
+    prefs.reporter_enabled = false;
+    screen.frames();
+    c.expect(!screen.ui().rect_of("##reportermessage"), "取消通報時隱藏公開訊息欄");
+    c.expect(app.reporter_activity(true) == State::off, "取消勾選就停止通報");
+
+    RxUpdate update;
+    update.has_status = true;
+    update.voice_synced = true;
+    update.voice_snr_db = 4.5;
+    auto& frame = update.frames.emplace_back();
+    frame.header_ok = frame.decoded = true;
+    frame.callsign = "N0ABC";
+    c.expect(update.voice_spots(false).empty(), "純影像不沿用當下語音的同步資訊");
+    frame.voice_snr_db = 7.5;
+    frame.air_time_factor = 1.8;
+    using Spots = std::vector<std::pair<std::string, double>>;
+    c.expect(update.voice_spots(false) == Spots{{frame.callsign, 7.5}}, "分頻採用同一張圖片內的語音 SNR");
+    c.expect(update.voice_spots(true) == Spots{{"", 4.5}}, "純語音不猜對方呼號");
+    frame.header_ok = false;
+    update.voice_synced = false;
+    c.expect(update.voice_spots(true).empty() && update.voice_spots(false).empty(), "語音未同步或呼號未驗證時不回報");
+    frame.header_ok = true;
+    update.voice_synced = true;
+    update.recording = true;
+    c.expect(update.voice_spots(true).empty() && update.voice_spots(false).empty(), "離線錄音不通報");
+}
+
+void test_voice_switch(Check& c) {
+    Rig rig(10);
+    auto& app = *rig.app;
+    auto& prefs = app.settings;
+    OffscreenUI screen(app, 1040, 700, 1.0f);
+    if (!screen.ok()) return c.expect(false, "離屏繪圖起不來：" + screen.error());
+    screen.frames();
+    if (!voice::available()) {
+        app.select_pure_voice(true);
+        c.expect(!screen.ui().rect_of("##purevoice") && !screen.ui().rect_of("##voice") && !app.pure_voice_selected(),
+                 "沒編入語音時只提供影像模式");
+        return;
+    }
+    c.expect(screen.click("##voice") && prefs.voice_enabled && prefs.voice_layout == VoiceLayout::hf_split_v2, "啟用疊加時依短波模式選擇相容版面");
+    prefs.hq_groups = 7;
+    prefs.hf_split_mode10_single = true;
+    prefs.voice_source = VoiceSource::video;
+    screen.frames();
+    keep_screen(screen, "voice-switch-picture");
+    c.expect(screen.click("##voiceversion") && screen.click("##voiceversion/voice-only-v1") &&
+                 prefs.voice_only_layout == VoiceLayout::voice_only_v1 && !app.pure_voice_selected(),
+             "在影像模式選擇 V1 只設定版本");
+    c.expect(screen.click("##purevoice") && app.pure_voice_selected() && app.voice_with_transmit() &&
+                 !screen.ui().rect_of("##tagcq") && !screen.ui().rect_of("##voice") && !screen.ui().rect_of("##mode"),
+             "點擊純語音直接切換，隱藏影像設定");
+    keep_screen(screen, "voice-switch-only");
+    c.expect(screen.click("##voiceversion") && screen.click("##voiceversion/voice-only-v2") &&
+                 app.pure_voice_selected() && prefs.voice_only_layout == VoiceLayout::voice_only_v2, "純語音模式可直接變更版本");
+    c.expect(screen.click("##picturemode") && !app.pure_voice_selected() && screen.ui().rect_of("##tagcq") &&
+                 prefs.voice_enabled && prefs.voice_layout == VoiceLayout::hf_split_v2 && prefs.voice_source == VoiceSource::video &&
+                 prefs.tx_mode_id == 10 && prefs.hq_groups == 7 && prefs.hf_split_mode10_single, "切回影像保留短波分頻、影片音軌與 HQ 組數");
+    app.choose_mode(3);
+    screen.frames();
+    c.expect(screen.click("##voicelayout") && !screen.ui().rect_of("##voicelayout/hf-split-v2") &&
+                 screen.click("##voicelayout/narrow") && screen.click("##purevoice") && screen.click("##picturemode") &&
+                 prefs.voice_layout == VoiceLayout::narrow && prefs.voice_enabled, "切回影像保留 FM 窄版面");
+    // 模擬各階段的畫面，不要讓離屏繪圖的 tick 真的開始處理發射。
+    App locked(prefs, false);
+    OffscreenUI locked_screen(locked, 1040, 700, 1.0f);
+    for (const auto phase : {App::TxPhase::starting, App::TxPhase::transmitting, App::TxPhase::stopping}) {
+        locked.tx_phase = phase;
+        locked_screen.frames();
+        c.expect(locked_screen.click("##purevoice") && locked_screen.click("##voiceversion") && !locked_screen.ui().rect_of("##voiceversion/voice-only-v1"),
+                 "準備、發射與收尾期間不能打開版本選單");
+        locked.select_pure_voice(true);
+        locked.set_pure_voice_layout(VoiceLayout::voice_only_v1);
+        c.expect(!locked.pure_voice_selected() && locked.settings.voice_only_layout == VoiceLayout::voice_only_v2, "發射各階段都不接受切換");
+    }
+    c.expect(rig.ptt->keys().empty() && !app.voice_tx_on, "切換本身不操作 PTT，也不啟動語音發射");
+}
+
+void test_picture_pause(Check& c, const std::string& work) {
+    if (!voice::available()) return c.skip("這份程式沒有編入語音", "voice");
+    const auto layout = VoiceLayout::hf_split_v2;
+    const ModeInfo* mode = modes::find(10);
+    if (!mode) return c.expect(false, "沒有模式 10");
+    Rig rig(mode->id);
+    auto& app = *rig.app;
+    app.settings.voice_enabled = true;
+    app.settings.voice_layout = layout;
+    app.settings.set_picture_groups(10, true, 4);
+    app.settings.reporter_enabled = true;
+    app.set_source_kind(SourceKind::images);
+    std::vector<std::string> paths;
+    for (const char* name : {"rocket", "cat", "coffee"}) {
+        paths.push_back(work + "/pause-" + name + ".png");
+        if (!demo::write_picture_png(picture_or_gray(name), paths.back(), 3)) return c.expect(false, "無法建立測試圖");
+    }
+    if (app.open_images(paths, false) != 3 || !rig.wait(5, [&] { return app.can_transmit(); })) return c.expect(false, "無法開啟三張圖片");
+    OffscreenUI screen(app, 1040, 700, 1.0f);
+    if (!screen.ok()) return c.expect(false, "離屏繪圖起不來：" + screen.error());
+    screen.frames();
+    c.expect(!screen.ui().rect_of("##pausepicture"), "尚未發射時沒有暫停按鈕");
+    app.start_transmit();
+    if (!rig.wait(10, [&] { return app.can_pause_picture(); })) return c.expect(false, "短波分頻 V2 麥克風未啟動");
+
+    // 模擬連續講話。用和裝置相同的時鐘補語音，讓發射實際經過組邊界與暫停時段。
+    const auto speech = speech_like(25);
+    const double began = uptime_seconds();
+    std::size_t spoken = 0;
+    const auto talk_until = [&](double timeout, const std::function<bool()>& done) {
+        return rig.wait(timeout, [&] {
+            const auto due = std::min(speech.size(), static_cast<std::size_t>((uptime_seconds() - began + 0.6) * kSampleRate));
+            if (due > spoken) {
+                app.debug_speak(std::vector<float>(speech.begin() + spoken, speech.begin() + due));
+                spoken = due;
+            }
+            return done();
+        });
+    };
+    const auto paused = [&] { return app.picture_pause() == App::PicturePause::paused; };
+    const auto pending = [&] { return app.picture_pause() == App::PicturePause::pending; };
+    c.expect(talk_until(4, [&] { return app.image_index == 2 && app.tx_elapsed > 0.8; }), "應已取出第二張預排");
+    screen.frames();
+    if (!screen.click("##pausepicture") || !pending()) return c.expect(false, "按暫停後應等待第一組送完");
+    c.expect(screen.click("##pausepicture") && pending(), "等待組邊界的按鈕應停用");
+    if (!talk_until(7, paused)) return c.expect(false, "沒有在第一組送完後暫停");
+    c.expect(app.reporter_activity(false) == App::ReporterActivity::transmitting, "影像暫停不改變發射狀態");
+    const double at = app.tx_elapsed;
+    const double group = mode->frame_seconds * voice::slow_factor(layout);
+    c.expect(std::abs(at - group) < 0.35 && app.image_index == 1, "第一組送完應撤回預排的第二張");
+    c.expect(talk_until(3, [&] { return app.tx_elapsed > at + 1.3; }) && app.tx_frames_sent == 1 && app.voice_tx_on &&
+             rig.ptt->keys() == std::vector<bool>{true}, "暫停時語音、計時與 PTT 應保持，送出張數不動");
+    screen.frames();
+    keep_screen(screen, "picture-paused");
+    app.toggle_picture_pause();
+    app.toggle_picture_pause();   // 還沒再取圖就要求暫停
+    c.expect(talk_until(1, paused) && app.tx_frames_sent == 1 && app.image_index == 1, "立即再暫停不可跳圖");
+    c.expect(screen.click("##pausepicture") && app.picture_pause() == App::PicturePause::off, "再次點按應恢復影像");
+    if (!talk_until(4, [&] { return app.tx_frame_number == 2 && app.tx_frame_progress > 0.4; })) return c.expect(false, "恢復後未送出下一張");
+    app.toggle_picture_pause();
+    c.expect(talk_until(7, paused) && app.image_index == 2 && rig.ptt->keys() == std::vector<bool>{true}, "再次暫停後應保留第三張，PTT 一直按著");
+    app.stop_transmit();
+    c.expect(rig.wait_idle(5) && rig.ptt->keys() == std::vector<bool>({true, false}) && app.tx_frames_sent == 2 &&
+             app.picture_pause() == App::PicturePause::off, "暫停中停止應只放開一次 PTT 並清除暫停狀態");
+
+    auto audio = rig.sink->drain();
+    audio.resize(audio.size() + kSampleRate / 2, 0.0f);
+    CoreReceiver rx;
+    auto listener = VoiceReceiver::create(layout);
+    if (!listener || !rx.set_duplex(layout)) return c.expect(false, "無法建立短波分頻接收器");
+    std::vector<DecodedFrame> frames;
+    bool audible = false;
+    for (std::size_t pos = 0; pos < audio.size(); pos += 960) {
+        const int count = static_cast<int>(std::min<std::size_t>(960, audio.size() - pos));
+        rx.push(audio.data() + pos, count);
+        while (auto frame = rx.poll_frame()) frames.push_back(std::move(*frame));
+        const auto pcm = listener->process(audio.data() + pos, count);
+        const double seconds = static_cast<double>(pos) / kSampleRate - App::kPttLeadSeconds;
+        if (seconds > group + 0.2 && seconds < group + 1.1) audible |= demo::power(pcm) > 1e-7;
+    }
+    const int overs = listener->status().overs_ended;
+    c.expect(audible && overs == 1 && app.debug_voice_gaps() == 0, "暫停期間應解出語音、全程無缺音、只收到一次語音結束標記");
+    c.expect(frames.size() == 2 && std::all_of(frames.begin(), frames.end(), [](const auto& f) {
+        return f.decoded && f.header_ok && f.callsign == "BX4ACP" && f.mode_id == 10 && f.hq_groups == 4 && f.hq_received == 1;
+    }) && frames[0].sequence != frames[1].sequence, "應解出不同的兩張模式 10，各收到四組中的第一組");
+    c.info("模式 10：第一組約 " + number(at, 2) + " 秒暫停，解出 " + std::to_string(frames.size()) + " 張，語音中斷 " +
+           std::to_string(app.debug_voice_gaps()) + " 次，結束標記 " + std::to_string(overs) + " 次");
+
+    // 模式 14 送完一幀才暫停。恢復後再要求暫停，還沒到邊界就按停止。
+    app.choose_mode(14);
+    app.set_source_kind(SourceKind::video);
+    const bool with_video = FileSource::ffmpeg_available();
+    if (with_video) {
+        const auto path = work + "/pause.mp4";
+        if (!demo::make_video(path, picture_or_gray("cat"), 5, 10, 320, 180)) return c.expect(false, "無法建立暫停測試影片");
+        app.open_video(path, false, false);
+        if (!rig.wait(10, [&] { return app.can_transmit(); })) return c.expect(false, "無法開啟暫停測試影片");
+    } else rig.set_still(picture_or_gray("cat"));
+    rig.ptt->take();
+    app.start_transmit();
+    if (!rig.wait(10, [&] { return app.can_pause_picture(); })) return c.expect(false, "模式 14 未啟動");
+    app.debug_speak(speech_like(1.8));
+    if (with_video) c.expect(rig.wait(1, [&] { return app.video_position > 0.25; }), "影片應開始播放");
+    app.toggle_picture_pause();
+    const auto stopped_at = app.video_position;
+    if (!rig.wait(4, paused)) return c.expect(false, "模式 14 未暫停");
+    if (with_video) c.expect(!app.video_playing && std::abs(app.video_position - stopped_at) < 0.02, "暫停應保留影片位置");
+    app.debug_speak(speech_like(1.4));
+    app.toggle_picture_pause();
+    if (with_video) c.expect(app.video_playing, "恢復影像應接著播放影片");
+    c.expect(rig.wait(3, [&] { return app.tx_frame_number == 2; }), "模式 14 恢復後未送下一幀");
+    app.toggle_picture_pause();
+    app.stop_transmit();
+    c.expect(rig.wait_idle(5) && rig.ptt->keys() == std::vector<bool>({true, false}) && app.tx_frames_sent == 2, "等待暫停時按停止應只放開一次 PTT");
+    auto signal = rig.sink->drain();
+    signal.resize(signal.size() + kSampleRate / 2, 0.0f);
+    listener = VoiceReceiver::create(layout);
+    if (!listener) return c.expect(false, "無法建立語音接收器");
+    rx.reset();
+    int pictures = 0;
+    for (std::size_t pos = 0; pos < signal.size(); pos += 960) {
+        const int count = static_cast<int>(std::min<std::size_t>(960, signal.size() - pos));
+        rx.push(signal.data() + pos, count);
+        while (auto frame = rx.poll_frame()) pictures += frame->decoded && frame->mode_id == 14;
+        listener->process(signal.data() + pos, count);
+    }
+    c.expect(pictures == 2 && listener->status().overs_ended == 1, "模式 14 應解出兩幀和一次結束標記");
+
+    // 暫停後沒有影像可判斷存活，仍要偵測麥克風斷線與裝置不再取樣。
+    for (const bool stall : {false, true}) {
+        Rig fault(14, stall ? std::optional<double>(2.0) : std::nullopt);
+        auto& tx = *fault.app;
+        tx.settings.voice_enabled = true;
+        tx.settings.voice_layout = layout;
+        fault.set_still(picture_or_gray("cat"));
+        tx.start_transmit();
+        if (!fault.wait(5, [&] { return tx.can_pause_picture(); })) return c.expect(false, "故障測試無法啟動發射");
+        tx.debug_speak(speech_like(1.8));
+        tx.toggle_picture_pause();
+        if (!fault.wait(5, [&] { return tx.picture_pause() == App::PicturePause::paused; })) return c.expect(false, "故障測試未暫停影像");
+        const auto dead_air = App::dead_air_seconds, output_stall = App::output_stall_seconds;
+        if (stall) App::output_stall_seconds = 0.6;
+        else App::dead_air_seconds = 0.6;
+        const bool released = fault.wait_idle(5);
+        App::dead_air_seconds = dead_air;
+        App::output_stall_seconds = output_stall;
+        c.expect(released && fault.ptt->keys() == std::vector<bool>({true, false}) && tx.notice ==
+            (stall ? L("音訊輸出裝置沒有回應（可能被拔掉了），已停止發射並放開 PTT") : L("語音來源中斷，已停止發射並放開 PTT")),
+            "暫停時裝置故障應顯示原因並放開 PTT");
+    }
+}
+
 void test_voice_only(Check& c, const std::string& work) {
     if (!voice::available()) return c.skip("這份程式沒有編入語音", "voice-only");
     const auto* mode = modes::find(12);
@@ -4950,11 +5642,10 @@ void test_voice_only(Check& c, const std::string& work) {
     for (const auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2}) {
         Rig rig;
         auto& app = *rig.app;
-        app.settings.voice_enabled = true;
-        app.settings.voice_layout = layout;
         app.settings.tx_mode_id = 99;  // No image model is needed to talk.
         app.settings.voice_source = VoiceSource::video;
-        app.update_voice_reception();
+        app.set_pure_voice_layout(layout);
+        app.select_pure_voice(true);
         const auto label = voice::layout_title(layout);
         c.expect(!app.source_preview && app.can_transmit(), label + " 應在沒有圖片時可發射");
         const std::string path = work + "/" + voice::layout_key(layout) + ".wav";
@@ -4991,9 +5682,8 @@ void test_voice_only(Check& c, const std::string& work) {
         }
         const auto previous = rx.history.front().id;
         rx.select(rx.history.back());
-        rx.settings.voice_enabled = true;
-        rx.settings.voice_layout = layout;
-        rx.update_voice_reception();
+        rx.set_pure_voice_layout(layout);
+        rx.select_pure_voice(true);
         c.expect(!rx.displayed_frame(), label + " 應清除原先選取的圖片");
         rx.select(rx.history.front());
         c.expect(rx.displayed_frame() && rx.displayed_frame()->id == previous, label + " 仍可手動查看歷史");
@@ -5015,8 +5705,7 @@ void test_voice_only(Check& c, const std::string& work) {
                  label + " 接收或匯入有效圖像訊號時仍應只解語音、保留歷史、不自動顯圖");
         c.info(label + "：錄音解出 " + number(seconds, 2) + " 秒語音，" + std::to_string(pictures) +
                " 張圖片，" + std::to_string(decoder->status().overs_ended) + " 次結束標記");
-        rx.settings.voice_enabled = false;
-        rx.update_voice_reception();
+        rx.select_pure_voice(false);
         rx.decode_recordings({picture_path});
         c.expect(receiving.wait(15, [&] { return !rx.decoding_recording(); }) && rx.recording_decode && rx.recording_decode->pictures() == 2,
                  label + " 切回圖像後應重新解出兩張");
@@ -5898,7 +6587,7 @@ void test_extreme_images(Check& c, const std::string& work) {
         c.info("發射中六張圖片檔全部刪掉：序列剩下讀過的 " + std::to_string(app.image_files.size()) + " 張繼續輪著送，按停止正常結束，一共送出 " + std::to_string(app.tx_frames_sent) + " 張");
     }
 
-    // 二到四：讀圖卡在系統裡不回來。閘門接在讀圖的最前面，在沒有任何 app 開著的時候裝上、拿掉
+    // 讀圖卡在系統裡不回來。閘門接在讀圖的最前面，在沒有任何 app 開著的時候裝上、拿掉
     const std::shared_ptr<ReadGate> gate = std::make_shared<ReadGate>();
     struct HookGuard {
         explicit HookGuard(std::shared_ptr<ReadGate> gate_) : gate(std::move(gate_)) {
@@ -5989,6 +6678,32 @@ void test_extreme_images(Check& c, const std::string& work) {
             app.stop_transmit();
         }
         c.expect(wait_transmit_end(c, rig, 15, "讀取回來之後再發射") == once, "讀取回來之後再發射：PTT 不是按下一次、放開一次");
+    }
+    if (voice::available()) {
+        guard.step("暫停影像不等卡住的讀圖");
+        if (make_test_images(folder + "/stuck4", 6).empty()) return c.expect(false, "測試用的圖片檔做不出來");
+        Rig rig(14);
+        Unblock unblock{*gate};
+        auto& app = *rig.app;
+        app.settings.voice_enabled = true;
+        app.settings.voice_layout = VoiceLayout::hf_split_v2;
+        if (!ready(rig, folder + "/stuck4", true) || !on_air(rig, "暫停影像不等卡住的讀圖")) return;
+        gate->block(true);
+        app.select_image(4);   // 下一張尚未讀過
+        app.debug_speak(speech_like(1.8));
+        c.expect(rig.wait(5, [&] { return gate->stuck() > 0 && app.tx_elapsed > 0.5; }), "預讀下一張時應卡住");
+        app.toggle_picture_pause();
+        c.expect(rig.wait(3, [&] { return app.picture_pause() == App::PicturePause::paused; }) &&
+                 rig.ptt->keys() == std::vector<bool>{true}, "暫停影像須在本幀結束時完成，不等讀圖");
+        app.debug_speak(speech_like(1.5));
+        app.select_image(3);
+        app.toggle_picture_pause();
+        demo::spin(&app, 0.1);
+        gate->block(false);
+        c.expect(rig.wait(5, [&] { return app.tx_frame_number == 2 && app.tx_frame_progress > 0.1; }), "恢復後應重新取圖");
+        app.stop_transmit();
+        c.expect(wait_transmit_end(c, rig, 5, "暫停後恢復讀圖") == once && app.image_index == 4 && app.tx_frames_sent == 2,
+                 "遲到的舊圖不能插隊或改變下一張的位置");
     }
 }
 
@@ -6672,7 +7387,12 @@ void test_monkey(Check& c, const std::string& work) {
                 remember("語音的開關、版面或來源");
                 const std::size_t kind = pick(4);
                 if (kind == 0) app.settings.voice_enabled = !app.settings.voice_enabled;
-                else if (kind == 1) app.settings.voice_layout = voice::kLayouts[pick(voice::kLayouts.size())];
+                else if (kind == 1) {
+                    const auto layout = voice::kLayouts[pick(voice::kLayouts.size())];
+                    if (voice_only(layout)) app.set_pure_voice_layout(layout);
+                    else app.settings.voice_layout = layout;
+                    app.select_pure_voice(voice_only(layout));
+                }
                 else if (kind == 2) app.settings.voice_source = app.settings.voice_source == VoiceSource::video ? VoiceSource::microphone : VoiceSource::video;
                 else app.debug_speak(speech_like(0.2));
             } else if (what < 97) {
@@ -6793,6 +7513,7 @@ int run(const Options& options) {
         {"net", "TCP 連線", test_net},
         {"rigctld", "rigctld 的 PTT", test_rigctld},
         {"cat-pulse", "設定裡測試 CAT PTT", test_cat_pulse},
+        {"cat-control", "CAT 頻率與模式", test_cat_control},
         {"hamlib-parse", "Hamlib 的型號清單與參數", test_hamlib_parse},
         {"process", "啟動別的程式、看門的程序", [&options](Check& c) { test_process(c, options); }},
         {"hamlib-ptt", "用 Hamlib 的假電台按 PTT", [&options](Check& c) { test_hamlib_ptt(c, options); }},
@@ -6822,6 +7543,11 @@ int run(const Options& options) {
         {"contact-tags", "CQ、QSY、73 逐幀發射與重新接收", test_contact_tags},
         {"voice", "同時送語音：發射、接收、開關", test_voice},
         {"video-voice", "影片 AAC 音軌經 RADE V2 發射與接收", [&work](Check& c) { test_video_voice(c, work); }},
+        {"voice-switch", "影像和純語音快切、版本與發射互鎖", test_voice_switch},
+        {"freedv-reporter", "FreeDV Reporter 通報設定與收發狀態", test_freedv_reporter},
+        {"reporter-spots", "NBeeTV Spots 電台列表與雙擊調頻", test_reporter_spots},
+        {"reporter-frequency", "FreeDV Reporter 自動讀取 CAT 頻率", test_reporter_frequency},
+        {"picture-pause", "短波分頻 V2 發射中暫停與恢復影像", [&work](Check& c) { test_picture_pause(c, work); }},
         {"voice-only", "純語音 V1/V2 收發與錄音", [&work](Check& c) { test_voice_only(c, work); }},
         {"voice-source", "切到鏡頭或圖片序列時，語音來源換成麥克風", test_voice_source_switch},
         {"recordings", "解錄音檔：各種格式、畫面與語音、停止、解的時候不能發射", [&work](Check& c) { test_recordings(c, work); }},

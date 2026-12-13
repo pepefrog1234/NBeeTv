@@ -119,12 +119,19 @@ final class FloatRing {
 
     /// 把位置在 position（從開始算起第幾個取樣）之後、還沒被讀走的部分丟掉。
     /// position 之前的已經被讀走了（來不及）或 position 超過目前寫到的地方時不動，回傳 false。
-    func truncate(at position: Int64) -> Bool {
+    func truncate(at position: Int64, fadeSamples: Int = 0) -> Bool {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
         let keep = position - totalRead
         guard keep >= 0, keep <= Int64(stored) else { return false }
         stored = Int(keep)
+        // 只在 HQ 組間提前結束影像時淡出。與截短在同一把鎖內完成，語音另有獨立的佇列。
+        let fade = min(stored, fadeSamples)
+        if fade > 0 {
+            for i in 0..<fade {
+                storage[(readIndex + stored - 1 - i) % capacity] *= Float(i) / Float(fade)
+            }
+        }
         return true
     }
 
@@ -580,7 +587,9 @@ final class AudioOutput {
     }
 
     /// 把排在 position（從 start 起算第幾個取樣）之後的都丟掉。裝置已經取到 position 之後了就不動，回傳 false。
-    func discardQueued(from position: Int64) -> Bool { ring.truncate(at: position) }
+    func discardQueued(from position: Int64, fadeSamples: Int = 0) -> Bool {
+        ring.truncate(at: position, fadeSamples: fadeSamples)
+    }
 
     /// 裝置已經取走的取樣數（從 start 起算）。
     var playedSamples: Int64 { ring.consumed }

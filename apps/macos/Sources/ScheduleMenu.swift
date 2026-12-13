@@ -49,6 +49,7 @@ struct ScheduleMenuView: View {
 
             CheckBox(isOn: Binding(get: { model.scheduleArmed }, set: { model.setScheduleArmed($0) }), title: L("開啟定時發射"))
                 .frame(height: 18)
+                .disabled(model.catBusy)
 
             VStack(alignment: .leading, spacing: 6) {
                 label(L("每隔幾分鐘"))

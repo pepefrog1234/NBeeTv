@@ -33,6 +33,10 @@ final class AppSettings: ObservableObject {
 
     /// 我的呼號（寫進每張畫面的標頭）
     @Published var callsign: String { didSet { store?.set(callsign, forKey: "callsign") } }
+    /// 公開通報須另行開啟。只儲存使用者輸入的頻率，不保留上次開機時電台的讀值。
+    @Published var reporterEnabled: Bool { didSet { store?.set(reporterEnabled, forKey: "reporterEnabled") } }
+    @Published var reporterGrid: String { didSet { store?.set(reporterGrid, forKey: "reporterGrid") } }
+    @Published var reporterKHz: String { didSet { store?.set(reporterKHz, forKey: "reporterKHz") } }
     /// 音訊裝置的 UID；空字串表示用系統預設
     @Published var inputDeviceUID: String { didSet { store?.set(inputDeviceUID, forKey: "inputDeviceUID") } }
     @Published var outputDeviceUID: String { didSet { store?.set(outputDeviceUID, forKey: "outputDeviceUID") } }
@@ -79,8 +83,10 @@ final class AppSettings: ObservableObject {
     @Published var canvasEnabled: Bool { didSet { store?.set(canvasEnabled, forKey: "canvasEnabled") } }
     @Published var canvasText: String { didSet { store?.set(canvasText, forKey: "canvasText") } }
     @Published var canvasPosition: CanvasPosition { didSet { store?.set(canvasPosition.rawValue, forKey: "canvasPosition") } }
-    /// 同時送語音（app 裡有語音的編解碼器才有）：發射時把麥克風的語音和畫面一起送，
-    /// 接收時也收對方這樣送的訊號，語音從喇叭播出來。預設關著。
+    /// 純語音與影像疊加分開記憶。切換時不改影像的版面、語音來源或組數。
+    @Published var voiceOnly: Bool { didSet { store?.set(voiceOnly, forKey: "voiceOnly") } }
+    @Published var voiceOnlyLayout: VoiceLayout { didSet { store?.set(voiceOnlyLayout.rawValue, forKey: "voiceOnlyLayout") } }
+    /// 影像發射時疊加語音，預設關閉。
     @Published var voiceEnabled: Bool { didSet { store?.set(voiceEnabled, forKey: "voiceEnabled") } }
     /// 和語音一起送時的版面：FM 分頻（標準或窄），或短波分頻 V2。舊設定的短波疊加讀成短波分頻 V2（VoiceLayout.stored）。
     @Published var voiceLayout: VoiceLayout { didSet { store?.set(voiceLayout.rawValue, forKey: "voiceLayout") } }
@@ -114,6 +120,9 @@ final class AppSettings: ObservableObject {
         let existingSettings = domain?.keys.contains { $0.first?.isLowercase == true } ?? false
         shouldOfferSetup = store != nil && store?.bool(forKey: "setupInvitationSeen") != true && !existingSettings
         callsign = store?.string(forKey: "callsign") ?? ""
+        reporterEnabled = store?.bool(forKey: "reporterEnabled") ?? false
+        reporterGrid = store?.string(forKey: "reporterGrid") ?? ""
+        reporterKHz = store?.string(forKey: "reporterKHz") ?? ""
         inputDeviceUID = store?.string(forKey: "inputDeviceUID") ?? ""
         outputDeviceUID = store?.string(forKey: "outputDeviceUID") ?? ""
         // 存著的值不在滑桿的範圍裡（被別的程式或 defaults 指令改過）：夾回範圍；不是數字的不用。
@@ -152,8 +161,24 @@ final class AppSettings: ObservableObject {
         canvasEnabled = (store?.object(forKey: "canvasEnabled") as? Bool) ?? false
         canvasText = store?.string(forKey: "canvasText") ?? ""
         canvasPosition = CanvasPosition(rawValue: store?.string(forKey: "canvasPosition") ?? "") ?? .top
-        voiceEnabled = (store?.object(forKey: "voiceEnabled") as? Bool) ?? false
-        voiceLayout = VoiceLayout.stored(store?.string(forKey: "voiceLayout")) ?? .standard
+        let enabled = store?.bool(forKey: "voiceEnabled") ?? false
+        let layout = VoiceLayout.stored(store?.string(forKey: "voiceLayout")) ?? .standard
+        if layout.voiceOnly {
+            // 舊版把純語音存在疊加選單。沒有先前的疊加設定可還原，回到影像時先只送畫面。
+            voiceOnly = enabled
+            voiceOnlyLayout = layout
+            voiceEnabled = false
+            voiceLayout = .standard
+            store?.set(enabled, forKey: "voiceOnly")
+            store?.set(layout.rawValue, forKey: "voiceOnlyLayout")
+            store?.set(false, forKey: "voiceEnabled")
+            store?.set(VoiceLayout.standard.rawValue, forKey: "voiceLayout")
+        } else {
+            voiceOnly = store?.bool(forKey: "voiceOnly") ?? false
+            voiceOnlyLayout = VoiceLayout.stored(store?.string(forKey: "voiceOnlyLayout")) == .voiceOnlyV1 ? .voiceOnlyV1 : .voiceOnlyV2
+            voiceEnabled = enabled
+            voiceLayout = layout
+        }
         voiceSource = VoiceSource(rawValue: store?.string(forKey: "voiceSource") ?? "") ?? .microphone
         microphoneUID = store?.string(forKey: "microphoneUID") ?? ""
         speakerUID = store?.string(forKey: "speakerUID") ?? ""

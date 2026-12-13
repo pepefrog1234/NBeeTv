@@ -112,9 +112,12 @@ enum SnapshotRunner {
         // 開發用：NBTV_SNAPSHOT_VOICE=1 時「同時送語音」是勾著的（換成 FM 用的模式 5，右側欄多一行說明）；
         // hf-split-v2 選模式 8 短波分頻。
         if let voice = environment["NBTV_SNAPSHOT_VOICE"], Voice.available {
-            if let layout = VoiceLayout(rawValue: voice), layout.receiveFamily == .shortwave {
-                if layout == .hfSplitV2 { idle.settings.txModeID = 8 }
-                idle.settings.voiceLayout = layout
+            if let layout = VoiceLayout(rawValue: voice), layout.voiceOnly {
+                idle.setVoiceOnlyLayout(layout)
+                idle.setVoiceOnly(true)
+            } else if voice == VoiceLayout.hfSplitV2.rawValue {
+                idle.settings.txModeID = 8
+                idle.settings.voiceLayout = .hfSplitV2
                 idle.settings.voiceEnabled = true
             } else if let fm = Modes.find(5) {
                 idle.settings.txModeID = fm.id

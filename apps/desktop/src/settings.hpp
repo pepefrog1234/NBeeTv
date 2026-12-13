@@ -35,6 +35,10 @@ struct Settings {
     std::string setup_device_port;
     /// 我的呼號（寫進每張畫面的標頭）
     std::string callsign;
+    /// FreeDV Reporter 會公開電台資訊，預設不連線。手動回報頻率獨立於調整電台頻率的 CAT。
+    bool reporter_enabled = false;
+    std::string reporter_grid;
+    std::string reporter_khz;
     /// 音訊裝置的名稱；空字串表示用系統預設
     std::string input_device;
     std::string output_device;
@@ -89,6 +93,9 @@ struct Settings {
     /// 和語音一起送時的版面：FM 分頻（標準或窄）或短波分頻 V2
     VoiceLayout voice_layout = VoiceLayout::standard;
     VoiceSource voice_source = VoiceSource::microphone;
+    /// 純語音另存開關和版本，切換時不動影像的語音版面、開關與來源。
+    bool voice_only_enabled = false;
+    VoiceLayout voice_only_layout = VoiceLayout::voice_only_v2;
     /// 語音用的麥克風與喇叭的名稱；空字串表示用系統預設
     std::string microphone;
     std::string speaker;
@@ -106,6 +113,7 @@ struct Settings {
     /// 和上次存的不一樣才寫檔。
     void save();
 
+    bool uses_cat() const { return ptt_mode == PTTMode::cat || ptt_mode == PTTMode::rigctld; }
     /// 底列與設定視窗顯示的 PTT 說明
     std::string ptt_summary() const;
     /// 選的電台型號的名稱；還沒選的時候是空的

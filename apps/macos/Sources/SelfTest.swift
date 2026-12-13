@@ -271,7 +271,20 @@ enum SelfTest {
         run("extreme-video") { testExtremeVideo(rocket) }
         run("extreme-recordings") { testExtremeRecordings(coffee, rocket) }
         run("cat-pulse") { testCATPulse() }
+        run("cat-control") { testCATControl() }
+        run("reporter") { testReporter() }
+        run("reporter-cat") { testAutomaticReporterCAT() }
+        run("reporter-spots") { testReporterSpots() }
         run("voice-picture") { testVoice(rocket) }
+        run("voice-toggle") { testVoiceToggle() }
+        run("picture-pause") { testPicturePause(rocket, modeID: 14) }
+        run("picture-pause-hq") { testPicturePause(rocket, modeID: 10) }
+        // 一般自測涵蓋短幀與多組 HQ。--only picture-pause 會把其餘短波模式也跑過一遍。
+        if only != nil {
+            for modeID in [8, 9, 11, 12, 13] {
+                run("picture-pause-\(modeID)") { testPicturePause(rocket, modeID: modeID) }
+            }
+        }
         run("voice-only") { testVoiceOnly(rocket) }
         run("split-preferences") { testSplitPreferences() }
         run("stored-level") { testStoredLevel() }
@@ -382,6 +395,7 @@ enum SelfTest {
         settings.voiceEnabled = true
         settings.voiceSource = .video
         settings.voiceLayout = .hfSplitV2
+        settings.reporterEnabled = true
         let model = AppModel(settings: settings, live: false)
         defer { model.shutdown() }
         var opened: Bool?
@@ -1640,6 +1654,20 @@ enum SelfTest {
         }
         report("收到的畫面：有新的進來就換成最新的那一張", problems.isEmpty,
                problems.isEmpty ? "點選第 4 張 → 收到新的一張 → 主畫面是新的那一張" : problems.joined(separator: "；"))
+
+        let pending = Set(model.history.map(\.id))
+        model.add(frames[1], time: Date())
+        let newestID = model.history.first?.id
+        model.clearRecent(pending)
+        let keptNew = model.history.count == 1 && model.displayedFrame?.id == newestID
+        model.setChoosingFrames(true)
+        if let only = model.history.first { model.toggleChosenFrame(only) }
+        model.clearRecent(Set(model.history.map(\.id)))
+        let cleared = model.history.isEmpty && model.displayedFrame == nil && model.selectedID == nil && !model.canClearRecent
+            && !model.choosingFrames && model.chosenFrameIDs.isEmpty && !model.canExportVideo
+        model.add(frames[0], time: Date())
+        report("清除最近收到的圖片", keptNew && cleared && model.canClearRecent && model.displayedFrame?.id != newestID,
+               "保留等待確認時收到的新圖、重設主畫面與選取、清除後繼續收圖")
     }
 
     // MARK: 把一段畫面存成影片
@@ -2786,6 +2814,13 @@ enum SelfTest {
         if !Demo.wait(timeout: 5, until: { bytes(of: model.sourcePreview).map { difference($0, references[2]) < 0.5 } == true }) {
             problems.append("位置移到第三張，預覽沒有跟著換")
         }
+        if Voice.available {
+            model.setVoiceOnly(true)
+            model.setVoiceOnly(false)
+            if model.imageIndex != 2 || model.nextImage?.lastPathComponent != fileNames[2] || model.requestedTransmitVoiceLayout != nil {
+                problems.append("從純語音切回影像後，圖片序列位置或語音開關改變了")
+            }
+        }
         model.selectImage(99)
         if model.imageIndex != 3 { problems.append("位置超出範圍時沒有停在最後一張") }
         model.selectImage(0)
@@ -3308,6 +3343,7 @@ enum SelfTest {
             if loudBeforeLoop, (0.25..<0.90).contains(t), db > -35 { loudAfterLoop = true }
             return loudAfterLoop && t > 2.5
         }
+        guard !model.canPausePicture else { return report(name, false, "影片音軌不應提供發射中暫停影像") }
         model.toggleVideoPlayback()
         let pausedAt = model.videoPosition
         let paused = Demo.wait(timeout: 3) { !model.videoPlaying && (model.voiceTxLevelDb ?? 0) < -65 }
@@ -3902,13 +3938,230 @@ enum SelfTest {
         report(name, ok, "模式 8 舊設定、8–10 組數選擇與 11–14 原版模型；舊設定的短波疊加換成短波分頻 V2")
     }
 
-    /// 同時送語音（app 裡有語音的編解碼器時）。用的是 app 真正的狀態物件，音訊輸出、麥克風、喇叭都換成模擬的：
-    ///   * 開關開著、選 FM 用的模式：送出去的是合成的訊號——平常的接收機收不到，照同一種版面收的接收機每一張都收得到，
-    ///     每張的時間是放慢之後的；語音那一路解得出語音，結尾有「結束」的標記；語音在 360–1220 Hz、畫面在 1335 Hz 以上
-    ///   * 把那一段音訊當成收到的交給 app：畫面進了「最近收到」，右側欄知道收到了語音，喇叭有聲音
-    ///   * 開關關掉、或選的不是 FM 用的模式：照平常的送
-    ///   * split：版面選「短波分頻 V2」、短波的模式 8–14：畫面放慢 1.8 倍，語音與畫面分開——語音解得出來，
-    ///     交給 app 接收時每張畫面只進「最近收到」一次
+    /// 同一次 PTT 內送圖、暫停、再送圖，最後在暫停時停止。用實際送往模擬裝置的混音驗證兩次切換。
+    private static func testPicturePause(_ image: Data, modeID: Int) {
+        let name = "模式 \(modeID) 短波分頻 V2：暫停與恢復影像"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        setenv("NBTV_NO_DEVICES", "1", 1)
+        let hq = Modes.find(modeID)?.progressive == true
+        let settings = AppSettings(store: nil), ptt = RecordingPTT(), air = SampleCollector()
+        settings.callsign = "N0CALL"
+        settings.txModeID = modeID
+        settings.hqGroups = 4
+        settings.sourceKind = hq ? .video : .images
+        settings.loopImages = true
+        settings.loopVideo = true
+        settings.voiceEnabled = true
+        settings.voiceLayout = .hfSplitV2
+        settings.voiceSource = .microphone
+        settings.reporterEnabled = true  // 只驗證狀態，自測模式不能連網
+        settings.debugPTTDriver = { ptt }
+        let model = AppModel(settings: settings, live: true)
+        let rate = NBTV.sampleRate
+        // 麥克風跟著模擬輸出的取樣數走，預墊半秒，避免 CI 計時器延遲被當成切換造成的斷音。
+        let speech = speechLike(seconds: 20)
+        var spoken = 0
+        model.debugUseSimulatedOutput { [weak model] block in
+            air.append(block)
+            let end = min(speech.count, spoken + block.count + (spoken == 0 ? rate / 2 : 0))
+            if end > spoken { model?.debugSpeak(Array(speech[spoken..<end])) }
+            spoken = end
+        }
+        model.start()
+        defer { model.shutdown() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("nbtv-pause-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let originals = [image, colorBars()]
+        if hq {
+            guard let url = Bundle.main.url(forResource: "voice-track", withExtension: "mp4") else {
+                return report(name, false, "找不到測試影片")
+            }
+            model.openVideo(url, autoplay: false)
+        } else {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (i, rgb) in originals.enumerated() {
+                guard let cg = NBTV.image(fromRGB: rgb), Demo.writeImage(cg, to: folder.appendingPathComponent("\(i).png")) else {
+                    return report(name, false, "無法建立測試圖片")
+                }
+            }
+            guard model.openImages([folder]) == 2 else { return report(name, false, "無法開啟測試圖片") }
+        }
+        guard Demo.wait(timeout: 10, until: { model.canTransmit }), !model.canPausePicture else {
+            return report(name, false, "來源未就緒，或待機時可暫停")
+        }
+        model.startTransmit()
+        func pause(_ number: Int, stopWhileDraining: Bool = false) -> Bool {
+            guard Demo.wait(timeout: 10, until: {
+                model.txFrameNumber == number && model.txFrameProgress > 0.25 && model.voiceTxOn && model.canPausePicture
+            }), !hq || model.videoPlaying else { return false }
+            model.togglePicturePause()
+            guard model.picturePausePending && !model.canPausePicture else { return false }
+            if stopWhileDraining {
+                Demo.spin(0.15)
+                guard model.picturePausePending else { return false }
+                model.stopTransmit()
+                return model.txPhase == .stopping
+            }
+            return Demo.wait(timeout: 7) {
+                model.picturePaused && !model.picturePausePending && model.txFramesSent == number
+            }
+        }
+        guard pause(1) else { return report(name, false, "第一張未在預期邊界暫停，已送 \(model.txFramesSent) 張，\(model.notice ?? "")") }
+        let first = air.take(), elapsed = model.txElapsed, position = model.videoPosition
+        Demo.spin(1.7)
+        let held = air.take()
+        guard model.picturePaused, model.canPausePicture, model.txFramesSent == 1, model.txElapsed > elapsed + 1,
+              model.voiceTxOn, model.reporterActivity(receiving: false) == .transmitting, ptt.take() == [true],
+              hq ? (!model.videoPlaying && abs(model.videoPosition - position) < 0.15) : model.imageIndex == 1 else {
+            return report(name, false, "暫停時來源、計時、張數、語音或 PTT 異常")
+        }
+        model.togglePicturePause()
+        if modeID == 12 {
+            // 恢復後，下一張尚未編好就立刻又按暫停，不應跳過這一張。
+            model.togglePicturePause()
+            guard Demo.wait(timeout: 2, until: { model.picturePaused }) else { return report(name, false, "快速再次暫停失敗") }
+            model.togglePicturePause()
+        }
+        let stopEarly = modeID == 9 || modeID == 11
+        guard pause(2, stopWhileDraining: stopEarly) else { return report(name, false, "未續送第二張或無法再次暫停，已送 \(model.txFramesSent) 張，\(model.notice ?? "")") }
+        if !stopEarly { model.stopTransmit() }
+        guard Demo.wait(timeout: 8, until: { model.txPhase == .idle }) else { return report(name, false, "暫停中停止未收尾") }
+        Demo.spin(0.3)
+        guard ptt.take() == [false], !model.picturePaused, !model.picturePausePending, !model.canPausePicture, model.notice == nil else {
+            return report(name, false, "停止後 PTT 或暫停狀態有誤，\(model.notice ?? "")")
+        }
+        let captured = first + held + air.take() + Demo.silence(seconds: 1)
+        let picture = CoreReceiver()
+        picture.setDuplex(.hfSplitV2)
+        let frames = Demo.receive(captured, receiver: picture).flatMap(\.frames).filter { $0.decoded && $0.headerOK && $0.modeID == modeID }
+        guard frames.count == 2, frames[0].sequence != frames[1].sequence else {
+            return report(name, false, "應有兩張不同圖號，實收 \(frames.map(\.sequence))")
+        }
+        if hq {
+            let expected = modeID == 8 ? 2 : 4
+            guard frames.allSatisfy({ $0.hqGroups == expected && $0.hqReceived == 1 }) else {
+                return report(name, false, "多組模式未在第一組後暫停")
+            }
+        } else {
+            for (i, frame) in frames.enumerated() {
+                guard let rgb = frame.rgb, difference(rgb, originals[i]) < difference(rgb, originals[1 - i]) else {
+                    return report(name, false, "恢復時已預排的圖片重複或跳過")
+                }
+            }
+        }
+        // 暫停區間的高頻段應空白，分頻語音在兩個邊界及整段暫停中都須保持同步。
+        var high = 0.0, total = 0.0
+        for row in Demo.monitorRows(held) {
+            for (bin, db) in row.enumerated() {
+                let power = pow(10.0, Double(db) / 10)
+                total += power
+                if Double(bin) * NBTV.spectrumMaxHz / Double(NBTV.spectrumBins - 1) >= 1335 { high += power }
+            }
+        }
+        guard let rx = VoiceReceiver(layout: .hfSplitV2) else { return report(name, false, "無法建立分頻接收器") }
+        var heard = [Float]()
+        for start in stride(from: 0, to: captured.count, by: rate / 50) {
+            let pcm = rx.process(Array(captured[start..<min(start + rate / 50, captured.count)]))
+            if (first.count - rate / 5 ..< first.count + held.count + rate / 2).contains(start) {
+                guard rx.status.synced, rx.status.oversEnded == 0 else { return report(name, false, "切換期間語音失鎖或提前結束") }
+                heard += pcm
+            }
+        }
+        // 再交給 App 的自動接收流程，確認不用切到純語音也能繼續出聲，恢復後的圖片會進入「最近收到」。
+        let speaker = SampleCollector()
+        model.debugStartReceiving { speaker.append($0) }
+        let step = rate / 5
+        for start in stride(from: 0, to: captured.count, by: step) {
+            model.debugReceive(Array(captured[start..<min(start + step, captured.count)]))
+            Demo.spin(0.015)
+        }
+        model.debugReceive(Demo.silence(seconds: 4))
+        Demo.spin(0.3)
+        guard model.history.count == 2, model.history.allSatisfy({ $0.modeID == modeID && $0.callsign == settings.callsign }),
+              Demo.power(speaker.take()) > 1e-7 else {
+            return report(name, false, "App 自動接收只收到 \(model.history.count) 張或喇叭沒有聲音")
+        }
+        let ok = high < total * 0.01 && heard.count >= held.count && Demo.power(heard) > 1e-7
+            && model.debugVoiceGaps == 0 && rx.status.oversEnded == 1
+        report(name, ok, String(format: "App 自動收回兩張，暫停 %.2f 秒，影像頻段佔 %.3f%%，語音缺料 %d 次，結束標記 %d 次，PTT 按下及放開各一次",
+                                Double(held.count) / Double(rate), high / max(total, 1e-12) * 100, model.debugVoiceGaps, rx.status.oversEnded))
+
+        // 再次發射後，讓模擬麥克風在暫停影像時斷線。佇列排空後必須自動放開 PTT。
+        guard modeID == 14 else { return }
+        let safety = "暫停影像時麥克風失去輸入"
+        model.debugUseSimulatedOutput(sink: nil)
+        model.startTransmit()
+        guard Demo.wait(timeout: 5, until: { model.voiceTxOn }) else { return report(safety, false, "重新發射失敗") }
+        model.debugSpeak(Array(speech.prefix(rate * 7 / 4)))
+        guard pause(1) else { return report(safety, false, "無法暫停影像") }
+        let limit = AppModel.deadAirSeconds
+        defer { AppModel.deadAirSeconds = limit }
+        AppModel.deadAirSeconds = 0.6
+        let stopped = Demo.wait(timeout: 5) { model.txPhase == .idle }
+        Demo.spin(0.3)
+        report(safety, stopped && !model.picturePaused && model.notice == L("語音來源中斷，已停止發射並放開 PTT")
+               && ptt.take() == [true, false], model.notice ?? "沒有中斷提示")
+    }
+
+    private static func testVoiceToggle() {
+        let name = "影像與純語音快切"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        let suite = "nbtv-selftest-voice-toggle-\(UUID())"
+        guard let store = UserDefaults(suiteName: suite) else { return report(name, false, "無法建立測試設定") }
+        defer { store.removePersistentDomain(forName: suite) }
+        for enabled in [false, true] {
+            store.set("voice-only-v1", forKey: "voiceLayout")
+            store.set(enabled, forKey: "voiceEnabled")
+            let legacy = AppSettings(store: store)
+            guard legacy.voiceOnly == enabled, legacy.voiceOnlyLayout == .voiceOnlyV1, !legacy.voiceEnabled, !legacy.voiceLayout.voiceOnly else {
+                return report(name, false, "舊版純語音 V1 設定移轉錯誤")
+            }
+            store.removePersistentDomain(forName: suite)
+        }
+        guard let url = Bundle.main.url(forResource: "voice-track", withExtension: "mp4") else { return report(name, false, "找不到測試影片") }
+        setenv("NBTV_NO_DEVICES", "1", 1)
+        let settings = AppSettings(store: store), ptt = RecordingPTT()
+        settings.callsign = "N0CALL"
+        settings.debugPTTDriver = { ptt }
+        settings.txModeID = 10
+        settings.hqGroups = 6
+        settings.hfSplitSingleModes = [9, 10]
+        settings.sourceKind = .video
+        settings.voiceSource = .video
+        settings.loopVideo = true
+        let model = AppModel(settings: settings, live: true)
+        model.debugUseSimulatedOutput(sink: nil)
+        model.start()
+        defer { model.shutdown() }
+        model.openVideo(url)
+        guard Demo.wait(timeout: 8, until: { model.videoPlaying && model.videoPosition > 0.3 }) else {
+            return report(name, false, "測試影片無法播放")
+        }
+        guard !model.pureVoiceSelected, settings.voiceOnlyLayout == .voiceOnlyV2 else { return report(name, false, "初始模式有誤") }
+        model.setPictureVoiceEnabled(true)
+        model.setVoiceOnlyLayout(.voiceOnlyV1)
+        guard model.requestedTransmitVoiceLayout == .hfSplitV2, model.videoPlaying else { return report(name, false, "選擇純語音版本影響了影像") }
+        model.setVoiceOnly(true)
+        let paused = model.videoPosition
+        guard model.requestedTransmitVoiceLayout == .voiceOnlyV1, !model.videoPlaying else { return report(name, false, "未切換到 V1 或未暫停影片") }
+        model.setVoiceOnlyLayout(.voiceOnlyV2)
+        guard model.requestedTransmitVoiceLayout == .voiceOnlyV2 else { return report(name, false, "純語音時切換版本未生效") }
+        model.setVoiceOnlyLayout(.voiceOnlyV1)
+        let saved = AppSettings(store: store)
+        guard saved.voiceOnly, saved.voiceOnlyLayout == .voiceOnlyV1, saved.voiceEnabled, saved.voiceLayout == .hfSplitV2 else {
+            return report(name, false, "重新載入後沒有保留兩組設定")
+        }
+        Demo.spin(0.3)
+        model.setVoiceOnly(false)
+        Demo.spin(0.3)
+        let restored = AppSettings(store: store)
+        let ok = !restored.voiceOnly && restored.voiceOnlyLayout == .voiceOnlyV1 && model.requestedTransmitVoiceLayout == .hfSplitV2
+            && settings.txModeID == 10 && settings.hqGroups == 6 && settings.hfSplitSingleModes == [9, 10]
+            && settings.sourceKind == .video && settings.voiceSource == .video && !model.videoPlaying && abs(model.videoPosition - paused) < 0.15
+            && model.txPhase == .idle && !model.voiceTxOn && ptt.take().isEmpty
+        report(name, ok, "版本選擇、舊設定移轉、短波分頻與影片音軌、HQ 組數、影片暫停位置與 PTT")
+    }
+
     private static func testVoiceOnly(_ picture: Data) {
         guard Voice.available else { return report("純語音 V1/V2", true, "未編入語音") }
         setenv("NBTV_NO_DEVICES", "1", 1)
@@ -3929,8 +4182,6 @@ enum SelfTest {
             settings.sourceKind = .images
             settings.txModeID = 99  // No image model in either voice-only mode.
             settings.voiceSource = .video  // A previous soundtrack preference must not affect microphone-only operation.
-            settings.voiceEnabled = true
-            settings.voiceLayout = layout
             let ptt = RecordingPTT()
             settings.debugPTTDriver = { ptt }
             let model = AppModel(settings: settings, live: true)
@@ -3938,15 +4189,24 @@ enum SelfTest {
             model.debugUseSimulatedOutput { sent.append($0) }
             model.start()
             defer { model.shutdown() }
+            model.setVoiceOnlyLayout(layout)
+            model.setVoiceOnly(true)
             guard model.canTransmit, model.sourcePreview == nil else { report(name, false, "缺少圖片時無法發射"); continue }
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("nbtv-voice-only-\(UUID()).wav")
             defer { try? FileManager.default.removeItem(at: file) }
             model.startSignalRecording(transmit: true, url: file)
             guard model.signalFiles[true] == file else { report(name, false, "發射訊號錄音沒有開始"); continue }
+            func locked() -> Bool {
+                model.setVoiceOnly(false)
+                model.setVoiceOnlyLayout(layout == .voiceOnlyV1 ? .voiceOnlyV2 : .voiceOnlyV1)
+                return model.pureVoiceSelected && !model.canPausePicture && settings.voiceOnlyLayout == layout && model.displayedTransmitVoiceLayout == layout
+            }
             model.startTransmit()
+            guard model.txPhase == .starting, locked() else { report(name, false, "發射準備中未鎖定快切"); continue }
             guard Demo.wait(timeout: 5, until: { model.voiceTxOn }), model.txVoiceSource == .microphone else {
                 report(name, false, "麥克風沒有開始"); continue
             }
+            guard locked() else { report(name, false, "發射中未鎖定快切"); continue }
             let speech = speechLike(seconds: 3.2)
             let block = NBTV.sampleRate / 10
             for start in stride(from: 0, to: speech.count, by: block) {
@@ -3954,6 +4214,7 @@ enum SelfTest {
                 Demo.spin(0.1)
             }
             model.stopTransmit()
+            guard model.txPhase == .stopping, locked() else { report(name, false, "語音收尾時未鎖定快切"); continue }
             guard Demo.wait(timeout: 6, until: { model.txPhase == .idle }) else { report(name, false, "發射沒有停止"); continue }
             Demo.spin(0.1)
             let signal = sent.take()
@@ -3975,8 +4236,8 @@ enum SelfTest {
             }
             let previous = receiver.history.map(\.id)
             receiver.select(receiver.history[1])
-            receiverSettings.voiceEnabled = true
-            receiverSettings.voiceLayout = layout
+            receiver.setVoiceOnly(true)
+            receiver.setVoiceOnlyLayout(layout)
             let hidPrevious = receiver.displayedFrame == nil
             receiver.select(receiver.history[0])
             let canBrowse = receiver.displayedFrame?.id == previous[0]
@@ -3992,7 +4253,7 @@ enum SelfTest {
             let seconds = receiver.recordingDecode?.voiceSeconds ?? 0
             let pictures = receiver.recordingDecode?.pictures ?? -1
             let untouched = receiver.history.map(\.id) == previous && receiver.displayedFrame == nil
-            receiverSettings.voiceEnabled = false
+            receiver.setVoiceOnly(false)
             receiver.decodeRecordings([pictureFile])
             let resumed = Demo.wait(timeout: 15, until: { !receiver.decodingRecording }) && receiver.recordingDecode?.pictures == 2
             let ok = hidPrevious && canBrowse && untouched && resumed && liveAudible && finished && seconds > 1 && pictures == 0 && model.txFramesSent == 0 &&
@@ -4001,6 +4262,13 @@ enum SelfTest {
         }
     }
 
+    /// 同時送語音（app 裡有語音的編解碼器時）。用的是 app 真正的狀態物件，音訊輸出、麥克風、喇叭都換成模擬的：
+    ///   * 開關開著、選 FM 用的模式：送出去的是合成的訊號——平常的接收機收不到，照同一種版面收的接收機每一張都收得到，
+    ///     每張的時間是放慢之後的；語音那一路解得出語音，結尾有「結束」的標記；語音在 360–1220 Hz、畫面在 1335 Hz 以上
+    ///   * 把那一段音訊當成收到的交給 app：畫面進了「最近收到」，右側欄知道收到了語音，喇叭有聲音
+    ///   * 開關關掉、或選的不是 FM 用的模式：照平常的送
+    ///   * split：版面選「短波分頻 V2」、短波的模式 8–14：畫面放慢 1.8 倍，語音與畫面分開——語音解得出來，
+    ///     交給 app 接收時每張畫面只進「最近收到」一次
     private static func testVoice(_ image: Data, modeID: Int = 3, split: Bool = false, simulateHF: Bool = false) {
         let name = split ? "模式 \(modeID) 分頻 RADE V2 的發射與接收" : "同時送語音：發射、接收、開關"
         guard Voice.available else {
@@ -5697,6 +5965,7 @@ enum SelfTest {
         if model.videoPlaying { problems.append("來源換成鏡頭之後影片還在播") }
 
         // 3. 到了時間自動發射：從頭播、只播一次、播完自動停止、來源換回鏡頭
+        if Voice.available { model.setVoiceOnly(true) }
         rearm(12, 29, 59.0)
         _ = sent.take()
         _ = ptt.take()
@@ -5708,8 +5977,10 @@ enum SelfTest {
             }
             var onAirLate: Double?
             var played = false
+            var sentVoice = false
             let finished = Demo.wait(timeout: 25) {
                 if onAirLate == nil, model.isOnAir { onAirLate = model.clock().timeIntervalSince(moment(12, 30)) }
+                if model.txPhase != .idle, model.voiceTxOn || model.displayedTransmitVoiceLayout != nil { sentVoice = true }
                 if model.txPhase != .idle, model.videoPlaying { played = true }
                 return model.txPhase == .idle
             }
@@ -5719,6 +5990,7 @@ enum SelfTest {
                 _ = Demo.wait(timeout: 10) { model.txPhase == .idle }
             }
             if !played { problems.append("開始之後影片沒有播放") }
+            if sentVoice || (Voice.available && !model.pureVoiceSelected) { problems.append("定時發射開啟了語音，或結束後未恢復純語音") }
             Demo.spin(0.3)   // PTT 的放開在背景佇列上做
             if ptt.take() != [true, false] { problems.append("PTT 不是「按下一次、放開一次」") }
             let frames = Demo.receive(sent.take() + Demo.silence(seconds: 0.5)).flatMap(\.frames)
@@ -5742,6 +6014,7 @@ enum SelfTest {
             problems.append("到了 12:30 沒有開始發射（\(model.scheduleLastEvent ?? "沒有記下結果")）")
         }
 
+        if Voice.available { model.setVoiceOnly(false) }
         // 3b. 影片停在開頭、那一格先前已經當預覽取過了（沒有勾循環播放的影片開了之後就是這樣），來源再換成鏡頭：
         //     到了時間手上沒有影片的畫面，影片也不必移動位置，照樣要從開頭那一格送起。順便換一個間隔（每 5 分鐘）
         settings.loopVideo = false
@@ -6175,6 +6448,327 @@ enum SelfTest {
             held.removeAll()
             lock.unlock()
         }
+    }
+
+    /// 僅測試設定與收發判斷，沒有建立通報連線。
+    private static func testReporter() {
+        let name = "FreeDV Reporter 設定與通報條件"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        let suite = "nbtv-reporter-test-\(UUID())"
+        guard let store = UserDefaults(suiteName: suite) else { return report(name, false, "無法建立測試設定") }
+        defer { store.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(store: store)
+        let model = AppModel(settings: settings, live: false)
+        guard !settings.reporterEnabled, settings.reporterGrid.isEmpty, settings.reporterKHz.isEmpty else {
+            return report(name, false, "通報應預設關閉且不預填網格或頻率")
+        }
+        settings.callsign = "W1AW"
+        settings.reporterGrid = "FN31"
+        model.reporterFrequency = "7140.125"
+        settings.voiceOnly = true
+        var ok = model.reporterActivity(receiving: true) == .off
+        ok = ok && !model.applyReporterMessage("disabled") && model.reporterPublicMessage.isEmpty
+        settings.reporterEnabled = true
+        let message = "CQ 台灣 📻 \"V2\""
+        ok = ok && model.applyReporterMessage("  \(message)  ") && model.reporterPublicMessage == message
+        for invalid in ["a\nb", "a\0b", String(repeating: "台", count: 81)] {
+            ok = ok && !model.applyReporterMessage(invalid) && model.reporterPublicMessage == message
+        }
+        let loaded = AppSettings(store: store)
+        ok = ok && AppModel(settings: loaded, live: false).reporterPublicMessage.isEmpty
+        ok = ok && model.applyReporterMessage(String(repeating: "📻", count: 80))
+        ok = ok && model.applyReporterMessage("  ") && model.reporterPublicMessage.isEmpty
+        ok = ok && loaded.reporterEnabled && loaded.reporterGrid == "FN31" && loaded.reporterKHz == "7140.125"
+        for layout in [VoiceLayout.voiceOnlyV1, .voiceOnlyV2] {
+            settings.voiceOnlyLayout = layout
+            ok = ok && model.reporterActivity(receiving: true) == .receiving && model.reporterActivity(receiving: false) == .off
+        }
+        settings.voiceOnly = false
+        settings.txModeID = 10
+        ok = ok && model.reporterActivity(receiving: true) == .off
+        model.setPictureVoiceEnabled(true)
+        ok = ok && model.reporterActivity(receiving: true) == .receiving
+        model.reporterEditing = true
+        ok = ok && model.reporterActivity(receiving: true) == .off
+        model.reporterEditing = false
+        settings.voiceLayout = .standard   // FM 與短波模式 10 不相容
+        ok = ok && model.reporterActivity(receiving: true) == .off
+        settings.txModeID = 3
+        ok = ok && model.reporterActivity(receiving: true) == .receiving
+        model.txPhase = .transmitting
+        ok = ok && model.reporterActivity(receiving: false) == .off
+
+        var rx = RxUpdate(voiceSynced: true, voiceSnrDb: 5.25)
+        let voice = AppModel.reporterSpots(rx, pure: true)
+        ok = ok && voice.count == 1 && voice[0].0.isEmpty && voice[0].1 == 5.25
+        rx.voiceSynced = false
+        ok = ok && AppModel.reporterSpots(rx, pure: true).isEmpty
+        var frame = DecodedFrame(modeID: 10, decoded: true, modelMissing: false, headerOK: true,
+                                 callsign: "K1ABC", sequence: 0, snrDb: 12, offsetHz: 0, airtimeFactor: 1.8, rgb: nil)
+        rx.frames = [frame]
+        ok = ok && AppModel.reporterSpots(rx, pure: false).isEmpty
+        frame.radeV2SnrDb = -2.25
+        rx.frames = [frame]
+        let spot = AppModel.reporterSpots(rx, pure: false)
+        ok = ok && spot.count == 1 && spot[0].0 == "K1ABC" && spot[0].1 == -2.25
+        rx.voiceSynced = true
+        rx.recording = true
+        ok = ok && AppModel.reporterSpots(rx, pure: false).isEmpty && AppModel.reporterSpots(rx, pure: true).isEmpty
+        report(name, ok, "預設關閉、公開訊息套用與清除、語音與影像、離線錄音排除、已同步的語音 SNR 與呼號")
+    }
+
+    /// 不開 CAT 面板，不建立 Reporter 連線。只向本機模擬的 rigctld 查頻率。
+    private static func testAutomaticReporterCAT() {
+        let name = "FreeDV Reporter 自動帶入 CAT 頻率"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        var query = 0
+        guard let rig = FakeRigctld(dropFirst: 0, reply: nil, respond: { command in
+            guard command == "+f" else { return "RPRT -4\n" }
+            query += 1
+            if query == 3 { return "RPRT -4\n" }
+            if query == 5 { Thread.sleep(forTimeInterval: 0.2) }
+            let hz = query == 1 ? 7_140_125 : query == 2 ? 14_236_000 : 21_340_001
+            return "get_freq:\nFrequency: \(hz)\nRPRT 0\n"
+        }) else { return report(name, false, "開不了假電台") }
+        defer { rig.stop() }
+        let settings = AppSettings(store: nil)
+        settings.pttMode = .rigctld
+        settings.rigHost = "127.0.0.1"
+        settings.rigPort = String(rig.port)
+        settings.reporterKHz = "7100"
+        let model = AppModel(settings: settings, live: true)
+        defer { model.shutdown() }
+        let now = ProcessInfo.processInfo.systemUptime
+        func tick(_ delta: Double) -> Bool { model.pollReporterCAT(now: now + delta) }
+        var ok = tick(0)
+        settings.reporterEnabled = true
+        model.reporterSettingsOpen = true
+        ok = ok && !tick(0) && !tick(0.1) && rig.commands.isEmpty
+        ok = ok && !tick(1) && !tick(1) && !model.catBusy
+        guard ok, Demo.wait(timeout: 3, until: { model.reporterFrequency == "7140.125" }) else {
+            return report(name, false, "未自動讀取，或初次查詢未完成便使用手動頻率")
+        }
+        ok = tick(1) && model.reporterUsingCAT && settings.reporterKHz == "7100"
+        model.reporterFrequencyFocused = true
+        _ = tick(4)
+        model.reporterFrequencyFocused = false
+        model.txPhase = .transmitting
+        _ = tick(4)
+        model.txPhase = .idle
+        Demo.spin(0.1)
+        ok = ok && rig.commands == ["+f"]
+        _ = tick(4)
+        ok = ok && Demo.wait(timeout: 3) { model.reporterFrequency == "14236.000" }
+        model.reporterSettingsOpen = false
+        _ = tick(5)
+        Demo.spin(0.1)
+        ok = ok && rig.commands == ["+f", "+f"]
+        settings.voiceOnly = true
+        _ = tick(6)
+        ok = ok && Demo.wait(timeout: 3) { !model.reporterUsingCAT && model.reporterFrequency == "7100" }
+        ok = ok && tick(7) && rig.commands == ["+f", "+f", "+f", "f"]
+        _ = tick(15)
+        ok = ok && Demo.wait(timeout: 3) { model.reporterFrequency == "21340.001" }
+        _ = tick(18)
+        ok = ok && Demo.wait(timeout: 2) { rig.commands.count == 6 }
+        settings.pttMode = .none
+        _ = tick(19)
+        Demo.spin(0.3)
+        settings.pttMode = .serial
+        _ = tick(21)
+        ok = ok && !model.reporterUsingCAT && model.reporterFrequency == "7100"
+            && rig.commands == ["+f", "+f", "+f", "f", "+f", "+f"]
+        report(name, ok, "免開面板、跟隨轉台、發射與編輯時停止查詢、手動備援、恢復、丟棄過期讀值，指令 \(rig.commands)")
+    }
+
+    /// 整條雙擊調頻路徑只接本機的假 rigctld，不開啟公開通報或瀏覽連線。
+    private static func testReporterSpots() {
+        let name = "NBeeTV Spots 雙擊調頻"
+        var hz = 7_100_000, writable = false, transmitting = false
+        guard let rig = FakeRigctld(dropFirst: 0, reply: nil, respond: { command in
+            switch command {
+            case "+1":
+                return "dump_caps:\nCaps dump for model: 3073\nCan get Frequency: Y\n" +
+                    "Can set Frequency: \(writable ? "Y" : "N")\nCan get PTT: Y\nRPRT 0\n"
+            case "+f": return "get_freq:\nFrequency: \(hz)\nRPRT 0\n"
+            case "+m": return "get_mode:\nMode: PKTUSB\nPassband: 2800\nRPRT 0\n"
+            case "+t": return "get_ptt:\nPTT: \(transmitting ? 1 : 0)\nRPRT 0\n"
+            case "+F 7140125":
+                hz = 7_140_125
+                return "set_freq: \(hz)\nRPRT 0\n"
+            default: return "RPRT -4\n"
+            }
+        }) else { return report(name, false, "開不了假電台") }
+        defer { rig.stop() }
+        let settings = AppSettings(store: nil)
+        settings.rigHost = "127.0.0.1"
+        settings.rigPort = String(rig.port)
+        let model = AppModel(settings: settings, live: true)
+        defer { model.shutdown() }
+        var reply: CATReply?
+        func tune(_ hz: Int64 = 7_140_125, current: @escaping () -> Bool = { true }) {
+            reply = nil
+            model.tuneSpot(hz: hz, current: { _ in current() }) { reply = $0 }
+        }
+        func finished() -> Bool { Demo.wait(timeout: 12) { !model.catBusy && reply != nil } }
+        settings.pttMode = .none
+        tune()
+        settings.pttMode = .rigctld
+        model.txPhase = .transmitting
+        tune()
+        model.txPhase = .idle
+        tune(0)
+        tune(current: { false })
+        var valid = !model.catBusy && rig.connections == 0
+        tune() // 唯讀電台
+        valid = finished() && reply?.state == nil && valid
+        writable = true
+        var online = true
+        tune(current: { online })
+        online = false   // 第一輪能力讀取尚未完成，電台已下線
+        valid = finished() && reply?.state == nil && valid
+        transmitting = true
+        tune() // 電台由外部按住 PTT
+        valid = finished() && reply?.state == nil && valid
+        valid = valid && rig.commands.contains("+t") && !rig.commands.contains("+F 7140125")
+        transmitting = false
+        tune()
+        valid = finished() && reply?.state?.hz == 7_140_125 && valid
+        tune() // 已經在該頻率，讀回即可
+        valid = finished() && reply?.state?.hz == 7_140_125 && valid
+        valid = valid && !settings.reporterEnabled && rig.commands.filter { !["+1", "+f", "+m", "+t"].contains($0) } == ["+F 7140125"]
+        report(name, valid, "免公開通報、VOX、發射、唯讀及過期資料保護、僅調頻並讀回 7140.125 kHz")
+    }
+
+    private static func testCATControl() {
+        let name = "CAT 頻率與模式"
+        var hz = 7_100_000, mode = "USB"
+        guard let fake = FakeRigctld(dropFirst: 0, reply: nil, respond: { command in
+            switch command {
+            case "+1":
+                return "dump_caps:\nCaps dump for model: 3073\nCan get Frequency: Y\nCan set Frequency: Y\n" +
+                    "Can get Mode: Y\nCan set Mode: Y\nMode list: USB LSB FM PKTUSB PKTFM\nCan get PTT: Y\nRPRT 0\n"
+            case "+f": return "get_freq:\nFrequency: \(hz)\nRPRT 0\n"
+            case "+m": return "get_mode:\nMode: \(mode)\nPassband: 2800\nRPRT 0\n"
+            case "+t": return "get_ptt:\nPTT: 0\nRPRT 0\n"
+            case "+F 7128005":
+                hz = 7_128_005
+                return "set_freq: \(hz)\nRPRT 0\n"
+            case "+M PKTUSB 0", "+M PKTFM 0":
+                mode = command == "+M PKTUSB 0" ? "PKTUSB" : "PKTFM"
+                return "set_mode: \(mode) 0\nRPRT 0\n"
+            default: return "RPRT -4\n"
+            }
+        }) else { report(name, false, "開不了假電台"); return }
+        defer { fake.stop() }
+        let settings = AppSettings(store: nil)
+        let model = AppModel(settings: settings, live: true)
+        defer { model.shutdown() }
+        var valid = true
+        for manual in [PTTMode.none, .serial] {
+            settings.pttMode = manual
+            valid = valid && !settings.pttMode.usesCAT && !model.canControlCAT && CATTarget(settings) == nil
+        }
+        settings.pttMode = .cat
+        valid = valid && settings.pttMode.usesCAT
+        settings.pttMode = .rigctld
+        settings.rigHost = "127.0.0.1"
+        settings.rigPort = String(fake.port)
+        guard settings.pttMode.usesCAT, let target = CATTarget(settings) else { report(name, false, "無法設定 rigctld"); return }
+        settings.reporterEnabled = true
+        model.reporterFrequency = "7140"
+        var reply: CATReply?
+        func finished() -> Bool { Demo.wait(timeout: 12) { !model.catBusy } }
+        model.setScheduleArmed(true)
+        model.runCAT(target) { reply = $0 }
+        valid = valid && !model.catBusy && fake.connections == 0
+        model.setScheduleArmed(false)
+        model.runCAT(target) { reply = $0 }
+        model.testPTT()
+        model.setScheduleArmed(true)
+        valid = valid && model.catBusy && !model.canTransmit && !model.canOpenSetup && !model.canTestPTT &&
+            !model.pttTesting && !model.scheduleArmed && model.busyForUpdate
+        guard finished(), let initial = reply?.state, initial.hz == 7_100_000, initial.width == 2800,
+              Int(initial.mode) == NBTV_CAT_USB, Int(initial.modes) == NBTV_CAT_PKTUSB | NBTV_CAT_PKTFM,
+              CATTarget.modes == [NBTV_CAT_PKTUSB, NBTV_CAT_PKTFM] else {
+            report(name, false, "讀取與能力偵測失敗"); return
+        }
+        valid = valid && model.reporterUsingCAT && model.reporterFrequency == "7100.000"
+        model.reporterFrequency = "7120"
+        valid = valid && !model.reporterUsingCAT && model.reporterFrequency == "7120"
+        for readOnly in [NBTV_CAT_USB, NBTV_CAT_FM] {
+            model.runCAT(target, previous: initial, mode: readOnly) { reply = $0 }
+            valid = valid && !model.catBusy
+        }
+        model.runCAT(target, previous: initial, hz: nbtv_cat_parse_khz("7128.005")) { reply = $0 }
+        guard finished(), let tuned = reply?.state, CATTarget.kHz(tuned.hz) == "7128.005",
+              Int(tuned.mode) == NBTV_CAT_USB else {
+            report(name, false, "調頻或讀回失敗"); return
+        }
+        valid = valid && model.reporterUsingCAT && model.reporterFrequency == "7128.005"
+        model.runCAT(target, previous: tuned, mode: NBTV_CAT_PKTUSB) { reply = $0 }
+        guard finished(), let changed = reply?.state, Int(changed.mode) == NBTV_CAT_PKTUSB else {
+            report(name, false, "模式切換或讀回失敗"); return
+        }
+        model.runCAT(target, previous: changed, mode: NBTV_CAT_PKTFM) { reply = $0 }
+        guard finished(), let fm = reply?.state, Int(fm.mode) == NBTV_CAT_PKTFM else {
+            report(name, false, "FM-D 切換或讀回失敗"); return
+        }
+        settings.pttMode = .none
+        valid = valid && !model.reporterUsingCAT && model.reporterFrequency == "7120"
+        model.runCAT(target, previous: fm, hz: 7_128_006) { reply = $0 }
+        valid = valid && !settings.pttMode.usesCAT && !model.canControlCAT && !model.catBusy &&
+            fake.commands.filter { !["+1", "+f", "+m", "+t"].contains($0) }
+            == ["+F 7128005", "+M PKTUSB 0", "+M PKTFM 0"]
+        report(name, valid, "VOX 與 RTS／DTR 隱藏 CAT、調頻至 1 Hz、USB 與 FM 唯讀、USB-D 與 FM-D 切換、過期設定與 PTT 互斥")
+
+        let smart = "SmartSDR for Mac 的 FLEX-6600"
+        var flexHz = 14_236_000
+        guard let flex = FakeRigctld(dropFirst: 0, reply: nil, respond: { command in
+            switch command {
+            case "+1":
+                return "dump_caps:\nCaps dump for model: 2\nModel name:\tFLEX-6600\n" +
+                    "Mfg name:\tSmartSDR for Mac — Common Radio Interface\nReceiver:\tA\n" +
+                    "Mode list:\tAM CW USB LSB RTTY FM PKTLSB PKTUSB PKTFM SAM FMN PKTAM\nRPRT 0\n"
+            case "+f": return "get_freq:\nFrequency: \(flexHz)\nRPRT 0\n"
+            case "+m": return "get_mode:\nMode: PKTUSB\nPassband: 3094\nRPRT 0\n"
+            case "+t": return "get_ptt:\nPTT: 0\nRPRT 0\n"
+            case "+F 14236005":
+                flexHz = 14_236_005
+                return "RPRT 0\n"
+            default: return "RPRT -4\n"
+            }
+        }) else { report(smart, false, "開不了假電台"); return }
+        defer { flex.stop() }
+        settings.rigPort = String(flex.port)
+        settings.pttMode = .rigctld
+        guard let link = CATTarget(settings) else { report(smart, false, "無法設定 rigctld"); return }
+        // 實際掛上 SwiftUI 面板。開啟和重開各讀一次，重畫不重讀，也不送出寫入指令。
+        func openPanel() -> Bool {
+            let before = flex.commands.count
+            let host = NSHostingView(rootView: CATPanel(target: link).environmentObject(model))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 370, height: 410),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.contentView = host
+            defer { window.contentView = nil }
+            host.layoutSubtreeIfNeeded()
+            guard Demo.wait(timeout: 5, until: { flex.commands.count > before && !model.catBusy }) else { return false }
+            model.objectWillChange.send()
+            Demo.spin(0.1)
+            host.layoutSubtreeIfNeeded()
+            return !model.catBusy && Array(flex.commands.dropFirst(before)) == ["+1", "+f", "+m"]
+        }
+        report("CAT 面板自動讀取", openPanel() && openPanel(), "每次開啟讀取一次，重畫不重送")
+        reply = nil
+        model.runCAT(link) { reply = $0 }
+        guard finished(), let slice = reply?.state, slice.receiver == Int32(UInt8(ascii: "A")), slice.can_set_freq != 0,
+              Int(slice.modes) == NBTV_CAT_PKTUSB | NBTV_CAT_PKTFM else {
+            report(smart, false, "沒有辨識出 Slice A 或數據模式"); return
+        }
+        model.runCAT(link, previous: slice, hz: 14_236_005) { reply = $0 }
+        let verified = finished() && reply?.state?.hz == 14_236_005 && reply?.state?.receiver == slice.receiver &&
+            flex.commands.filter { !["+1", "+f", "+m"].contains($0) } == ["+t", "+F 14236005"]
+        report(smart, verified, "模擬 Slice A、寫入前確認 PTT、調頻後讀回驗證")
     }
 
     private static func testCATPulse() {

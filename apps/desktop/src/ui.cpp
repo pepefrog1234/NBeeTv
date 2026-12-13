@@ -10,6 +10,7 @@
 #include "recording.hpp"
 #include "voice.hpp"
 #include "imgui.h"
+#include "misc/cpp/imgui_stdlib.h"
 
 namespace nbtvgui {
 
@@ -78,6 +79,7 @@ UI::UI(App& app, SDL_Renderer* renderer, SDL_Window* window) : app_(app), render
     io.LogFilename = nullptr;
     apply_style();
     canvas_buffer_ = app_.settings.canvas_text;
+    reporter_draft_ = app_.reporter_message();
 }
 
 /// Dear ImGui 自己的元件（選單的項目、輸入框、捲軸）用的間距與顏色。每次都從預設值算起：放大倍率改了也不會愈乘愈大。
@@ -94,6 +96,7 @@ void UI::apply_style() {
 }
 
 UI::~UI() {
+    if (show_spots_) app_.set_spots_open(false);
     for (auto& [picture, cached] : textures_) SDL_DestroyTexture(cached.texture);
     if (waterfall_texture_ != nullptr) SDL_DestroyTexture(waterfall_texture_);
 }
@@ -308,6 +311,13 @@ void UI::icon(ImDrawList* dl, Icon kind, float x, float y, float w, float h, std
         dl->AddRect(p(1.5f, 4), p(10.5f, 12), color, 1.5f * scale, t);
         poly({p(10.5f, 7), p(14.5f, 5), p(14.5f, 11), p(10.5f, 9)}, true);
         break;
+    case Icon::microphone:
+        dl->AddRect(p(5.5f, 1), p(10.5f, 9.5f), color, 2.5f * scale, t);
+        dl->PathArcTo(p(8, 7), 5 * scale, 0, 3.14159265f);
+        dl->PathStroke(color, t);
+        line(8, 12, 8, 15);
+        line(5, 15, 11, 15);
+        break;
     case Icon::chevrons:
         poly({p(3, 5.5f), p(6, 2.5f), p(9, 5.5f)}, false);
         poly({p(3, 8.5f), p(6, 11.5f), p(9, 8.5f)}, false);
@@ -497,11 +507,10 @@ void UI::level_bar(ImDrawList* dl, const Rect& rect, double fraction, std::uint3
     if (w > 1) dl->AddRectFilled(ImVec2(rect.x, rect.y), ImVec2(rect.x + w, rect.bottom()), color, rect.h / 2);
 }
 
-/// 輸入框。回傳內容有沒有改。
-bool UI::input_text(const char* id, const Rect& rect, std::string& value, const std::string& hint, bool mono, bool uppercase, std::size_t max_length) {
+/// 回傳內容有沒有改。需要區分 Enter 與移開焦點時，用 submitted 取出送出事件。
+bool UI::input_text(const char* id, const Rect& rect, std::string& value, const std::string& hint, bool mono,
+                    bool uppercase, std::size_t max_length, bool* submitted) {
     note_hit(id, rect);
-    char buffer[256];
-    std::snprintf(buffer, sizeof buffer, "%s", value.c_str());
     const float font_size = 13.0f;
     ImGui::PushFont(mono ? mono_ : regular_, font_size * scale_);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(9), std::max(0.0f, (rect.h - ImGui::GetFontSize()) / 2)));
@@ -514,13 +523,25 @@ bool UI::input_text(const char* id, const Rect& rect, std::string& value, const 
     ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, rgb(0x44D6D6, 90));
     ImGui::SetCursorScreenPos(ImVec2(rect.x, rect.y));
     ImGui::SetNextItemWidth(rect.w);
-    const ImGuiInputTextFlags flags = uppercase ? ImGuiInputTextFlags_CharsUppercase : ImGuiInputTextFlags_None;
-    const std::size_t capacity = max_length > 0 ? std::min(sizeof buffer, max_length + 1) : sizeof buffer;
-    const bool changed = ImGui::InputTextWithHint(id, hint.c_str(), buffer, capacity, flags);
+    ImGuiInputTextFlags flags = uppercase ? ImGuiInputTextFlags_CharsUppercase : ImGuiInputTextFlags_None;
+    if (submitted) flags |= ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll;
+    char buffer[256];
+    const bool dynamic = max_length == std::string::npos;
+    bool result;
+    if (dynamic) {
+        // 需要按字數驗證的欄位要保留完整草稿，避免貼上超長文字時套用被截斷的內容。
+        result = ImGui::InputTextWithHint(id, hint.c_str(), &value, flags);
+    } else {
+        std::snprintf(buffer, sizeof buffer, "%s", value.c_str());
+        const std::size_t capacity = max_length > 0 ? std::min(sizeof buffer, max_length + 1) : sizeof buffer;
+        result = ImGui::InputTextWithHint(id, hint.c_str(), buffer, capacity, flags);
+    }
+    if (submitted) *submitted = result;
+    const bool changed = submitted ? ImGui::IsItemEdited() : result;
     ImGui::PopStyleColor(5);
     ImGui::PopStyleVar(3);
     ImGui::PopFont();
-    if (changed) value = buffer;
+    if (changed && !dynamic) value = buffer;
     return changed;
 }
 
@@ -628,11 +649,16 @@ void UI::draw(float width, float height) {
     const float signal_h = std::min(S(224), picture_panel.h * 0.47f);
     const Rect signal_panel{column_x, picture_panel.y, column_w, signal_h};
     const Rect recent_panel{column_x, picture_panel.y + signal_h + S(12), column_w, picture_panel.h - signal_h - S(12)};
-    const Rect spectrum{main.x + pad, picture_panel.bottom() + gap, content_w, main.y + main.h - pad - (picture_panel.bottom() + gap)};
+    const Rect message{main.x + pad, picture_panel.bottom() + gap, content_w, S(28)};
+    const bool show_message = app_.settings.reporter_enabled && voice::available();
+    const float spectrum_y = show_message ? message.bottom() + gap : message.y;
+    const Rect spectrum{main.x + pad, spectrum_y, content_w, main.bottom() - pad - spectrum_y};
 
     draw_picture_panel(picture_panel);
     draw_signal_panel(signal_panel);
     draw_recent_panel(recent_panel);
+    if (show_message) draw_reporter_message(message);
+    else reporter_draft_ = app_.reporter_message();
     draw_spectrum(spectrum);
     draw_recording_banner(spectrum);
     draw_side_panel(aside);
@@ -644,6 +670,7 @@ void UI::draw(float width, float height) {
 
     draw_mode_menu();
     draw_schedule_menu();
+    draw_cat_menu();
     draw_save_video_menu();
     draw_settings();
     if (setup_wizard_.active()) {
@@ -661,6 +688,7 @@ void UI::draw(float width, float height) {
         }
     }
     ImGui::End();
+    if (show_spots_) draw_spots();
     if (!update_offer.empty() && !show_settings && !setup_wizard_.active()) draw_update_offer(width, height);
 }
 
@@ -692,6 +720,15 @@ void UI::draw_top_bar(const Rect& rect) {
     dl->AddLine(ImVec2(rect.x, rect.bottom() - 0.5f), ImVec2(rect.right(), rect.bottom() - 0.5f), kBarBorder);
     const float cy = rect.y + rect.h / 2;
     text(dl, bold_, 14.5f, rect.x + S(20), cy - S(9.5f), kText, window_title());
+    if (voice::available()) {
+        const float left = rect.x + S(34) + text_width(bold_, 14.5f, window_title());
+        if (button("##spots", {left, cy - S(15), S(68), S(30)}, "Spots")) {
+            show_spots_ = !show_spots_;
+            spot_click_ = {};
+            app_.set_spots_open(show_spots_);
+        }
+        tooltip("NBeeTV Spots · qso.freedv.org");
+    }
 
     // 中間的狀態：接收中／準備發射／發射中
     std::string state, detail;
@@ -721,7 +758,7 @@ void UI::draw_top_bar(const Rect& rect) {
         detail = std::to_string(static_cast<int>(std::floor(app_.recording_decode->progress * 100))) + "%";
     } else {
         state = L("接收中");
-        if (app_.pure_voice_selected() && app_.voice_rx_synced) detail = voice::layout_title(app_.settings.voice_layout);
+        if (app_.pure_voice_selected() && app_.voice_rx_synced) detail = voice::layout_title(app_.settings.voice_only_layout);
         else detail = !app_.synced ? L("等待訊號") : app_.sync_callsign.empty() ? L("已同步") : LF("已同步 %@", {app_.sync_callsign});
     }
     const bool on_air = app_.is_on_air();
@@ -735,7 +772,7 @@ void UI::draw_top_bar(const Rect& rect) {
     text(dl, bold_, 13.5f, px + S(14) + S(16), cy - S(9), ink, state);
     if (!detail.empty()) text(dl, on_air ? mono_bold_ : regular_, 13.5f, px + S(14) + S(16) + state_w + S(8), cy - S(9), on_air ? kTxInk : kText, detail);
 
-    // 右邊：設定鈕、定時發射鈕、我的呼號
+    // 右邊：設定、定時發射、CAT、我的呼號
     float x = rect.right() - S(16);
     const Rect settings_button{x - S(36), cy - S(15), S(36), S(30)};
     note_hit("##settings", settings_button);
@@ -762,13 +799,28 @@ void UI::draw_top_bar(const Rect& rect) {
     if (!armed) dl->AddRect(ImVec2(schedule_button.x + 0.5f, schedule_button.y + 0.5f), ImVec2(schedule_button.right() - 0.5f, schedule_button.bottom() - 0.5f), kButtonRing, S(7));
     icon(dl, Icon::clock, schedule_button.x + S(12), cy - S(7), S(14), S(14), armed ? kTxInk : kSecondary);
     text(dl, armed ? bold_ : regular_, 12.5f, schedule_button.x + S(12) + S(20), cy - S(8), armed ? kTxInk : kText, summary);
-    x = schedule_button.x - S(16);
+    x = schedule_button.x;
+    if (app_.settings.uses_cat()) {
+        cat_anchor_ = Rect{x - S(62), cy - S(15), S(52), S(30)};
+        if (button("##cat", cat_anchor_, "CAT")) {
+            ImGui::OpenPopup("##catmenu");
+            // 只在使用者開啟面板時查詢，重繪與連線失敗都不會自動重試。
+            if (!setup_wizard_.active()) app_.run_cat();
+        }
+        tooltip(L("CAT 電台控制"));
+        x = cat_anchor_.x;
+    }
+    x -= S(16);
 
     const std::string call = app_.settings.callsign.empty() ? L("未設定") : app_.settings.callsign;
     const float call_w = text_width(mono_bold_, 13.5f, call);
+    const float available = x - (px + pill_w) - S(10);
+    if (available < call_w) return;
     text(dl, mono_bold_, 13.5f, x - call_w, cy - S(9), app_.settings.callsign.empty() ? kTertiary : kText, call);
     const std::string mine = L("我的呼號");
-    text(dl, regular_, 12, x - call_w - S(9) - text_width(regular_, 12, mine), cy - S(8), kSecondary, mine);
+    const float mine_w = text_width(regular_, 12, mine);
+    if (available >= call_w + S(9) + mine_w)
+        text(dl, regular_, 12, x - call_w - S(9) - mine_w, cy - S(8), kSecondary, mine);
 }
 
 void UI::draw_bottom_bar(const Rect& rect) {
@@ -981,8 +1033,12 @@ void UI::draw_picture_panel(const Rect& rect) {
     if (on_air || starting) {
         // 發射：正在送出的那一張（壓縮後對方會看到的樣子）
         const bool speech_only = app_.pure_voice_selected() && !app_.scheduled_run;
-        if (speech_only) {
-            placeholder(voice::layout_title(app_.settings.voice_layout), starting ? L("準備發射") :
+        const bool paused = app_.picture_pause() == App::PicturePause::paused;
+        if (paused) {
+            placeholder(L("短波分頻 V2"), fitted(regular_, 12,
+                app_.tx_phase == App::TxPhase::stopping ? L("語音收尾中") : L("影像已暫停，語音持續發射"), image.w - S(16)));
+        } else if (speech_only) {
+            placeholder(voice::layout_title(app_.settings.voice_only_layout), starting ? L("準備發射") :
                         app_.tx_phase == App::TxPhase::stopping ? L("語音收尾中") : L("純語音發射中"));
         } else if (app_.tx_preview) {
             picture(dl, app_.tx_preview, image, radius, ImDrawFlags_RoundTop);
@@ -993,11 +1049,11 @@ void UI::draw_picture_panel(const Rect& rect) {
         float x = rect.x + S(14);
         text(dl, mono_bold_, 17, x, text_y, kText, app_.settings.callsign);
         x += text_width(mono_bold_, 17, app_.settings.callsign) + S(14);
-        if (const ModeInfo* mode = app_.tx_mode(); mode && !speech_only) {
+        if (const ModeInfo* mode = app_.tx_mode(); mode && !speech_only && !paused) {
             const std::string info = app_.tx_frame_number > 0 ? mode->label() + " · " + LF("第 %d 張", {app_.tx_frame_number}) : mode->label();
             text(dl, regular_, 12, x, caption_y + (caption - S(12)) / 2 - S(1.5f), kSecondary, info);
         }
-        if (!speech_only) {
+        if (!speech_only && !paused) {
             const std::string note = L("對方收到的樣子（沒有雜訊時）");
             text(dl, regular_, 12, rect.right() - S(14) - text_width(regular_, 12, note), caption_y + (caption - S(12)) / 2 - S(1.5f), kSecondary, note);
         }
@@ -1009,7 +1065,7 @@ void UI::draw_picture_panel(const Rect& rect) {
         picture(dl, frame->picture, image, radius, ImDrawFlags_RoundTop);
         if (app_.settings.show_frame_snr) draw_snr_badge(dl, image.x + S(10), image.y + S(10), *frame, 13, false);
     } else if (app_.pure_voice_selected()) {
-        placeholder(voice::layout_title(app_.settings.voice_layout), app_.voice_rx_synced ? L("收到語音") : L("等待訊號"));
+        placeholder(voice::layout_title(app_.settings.voice_only_layout), app_.voice_rx_synced ? L("收到語音") : L("等待訊號"));
         if (app_.voice_rx_snr_db) {
             text(dl, regular_, 12.5f, rect.x + S(14), text_y, kSecondary, L("訊雜比") + "  " + App::db_text(*app_.voice_rx_snr_db));
         }
@@ -1105,7 +1161,7 @@ void UI::draw_signal_panel(const Rect& rect) {
         status(starting ? L("準備中") : app_.settings.ptt_mode == PTTMode::none ? L("發射中（VOX）") : L("PTT 已按下"), kTx, !starting);
         row(1, L("已發射"), App::clock_text(app_.tx_elapsed), true, true);
         if (app_.pure_voice_selected() && !app_.scheduled_run) {
-            row(2, L("語音模式"), voice::layout_title(app_.settings.voice_layout), false);
+            row(2, L("語音模式"), voice::layout_title(app_.settings.voice_only_layout), false);
         } else {
             row(2, L("已送出"), LF("%d 張", {app_.tx_frames_sent}), false);
             row(3, L("模式"), app_.tx_mode() != nullptr ? mode_text(L("模式"), app_.tx_mode(), app_.tx_mode_id) : std::string("—"), false);
@@ -1123,7 +1179,7 @@ void UI::draw_signal_panel(const Rect& rect) {
     std::snprintf(offset, sizeof offset, "%+.0f Hz", app_.offset_hz.value_or(0));
     row(2, L("頻率偏移"), !voice && app_.offset_hz ? std::string(offset) : std::string("—"), true);
     if (voice) {
-        row(3, L("語音模式"), voice::layout_title(app_.settings.voice_layout), false);
+        row(3, L("語音模式"), voice::layout_title(app_.settings.voice_only_layout), false);
     } else {
         const std::string mode = app_.rx_mode_id ? mode_text(L("模式（自動偵測）"), modes::find(*app_.rx_mode_id), *app_.rx_mode_id) : std::string("—");
         row(3, L("模式（自動偵測）"), mode, false);
@@ -1167,12 +1223,23 @@ void UI::draw_recent_panel(const Rect& rect) {
                 want_save_video_menu_ = true;
             }
             grid_y += S(34);
-        } else if (app_.history.size() > 6) {
-            const std::string total = LF("%d 張", {static_cast<int>(app_.history.size())});
-            const float x = edit_rect.x - S(8) - text_width(regular_, 11, total);
-            if (x > rect.x + S(14) + text_width(bold_, 13, L("最近收到"))) text(dl, regular_, 11, x, rect.y + S(15), kTertiary, total);
+        } else {
+            const std::string clear = L("清除…");
+            const float cw = text_width(regular_, 12.5f, clear) + S(18);
+            const Rect clear_rect{edit_rect.x - S(6) - cw, edit_rect.y, cw, edit_rect.h};
+            if (button("##clearrecent", clear_rect, clear, app_.can_clear_recent())) {
+                pending_clear_ids_.clear();
+                for (const auto& frame : app_.history) pending_clear_ids_.insert(frame.id);
+                ImGui::OpenPopup("##clearrecentdialog");
+            }
+            if (app_.history.size() > 6) {
+                const std::string total = LF("%d 張", {static_cast<int>(app_.history.size())});
+                const float x = clear_rect.x - S(8) - text_width(regular_, 11, total);
+                if (x > rect.x + S(14) + text_width(bold_, 13, L("最近收到"))) text(dl, regular_, 11, x, rect.y + S(15), kTertiary, total);
+            }
         }
     }
+    if (ImGui::IsPopupOpen("##clearrecentdialog")) draw_clear_recent_dialog();
     const Rect list{rect.x + S(12), rect.y + grid_y, rect.w - S(24), rect.h - grid_y - S(6)};
     if (app_.history.empty()) {
         dl->AddRect(ImVec2(list.x + 0.5f, list.y + 0.5f), ImVec2(list.right() - 0.5f, list.bottom() - 0.5f), kSeparator, S(7));
@@ -1236,6 +1303,76 @@ void UI::draw_recent_panel(const Rect& rect) {
     ImGui::EndChild();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
+}
+
+void UI::draw_clear_recent_dialog() {
+    const auto size = ImGui::GetIO().DisplaySize;
+    const float w = std::min(S(460), size.x - S(32)), pad = S(18), inner = w - 2 * pad;
+    const std::string title = L("清除最近收到的所有圖片？");
+    const std::string hint = L("清除後無法復原。已儲存的檔案和等待確認時收到的新圖片會保留。");
+    const float title_h = paragraph_height(bold_, 15, title, inner);
+    const float h = 2 * pad + title_h + S(8) + paragraph_height(regular_, 13, hint, inner) + S(48);
+    ImGui::SetNextWindowPos({(size.x - w) / 2, (size.y - h) / 2});
+    ImGui::SetNextWindowSize({w, h});
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kPanel);
+    ImGui::PushStyleColor(ImGuiCol_Border, kButtonRing);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(12));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    const bool open = ImGui::BeginPopupModal("##clearrecentdialog", nullptr,
+                                           ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    if (!open) return;
+    const ImVec2 pos = ImGui::GetWindowPos();
+    auto* dl = ImGui::GetWindowDrawList();
+    paragraph(dl, bold_, 15, pos.x + pad, pos.y + pad, inner, kText, title);
+    paragraph(dl, regular_, 13, pos.x + pad, pos.y + pad + title_h + S(8), inner, kSecondary, hint);
+    const float bw = (inner - S(10)) / 2, y = pos.y + h - pad - S(30);
+    const bool cancel = button("##cancelclearrecent", {pos.x + pad, y, bw, S(30)}, L("取消"));
+    const bool clear = button("##confirmclearrecent", {pos.x + w - pad - bw, y, bw, S(30)}, L("清除全部"), app_.can_clear_recent(), nullptr, {}, true);
+    const bool dismiss = cancel || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || !app_.can_clear_recent();
+    if (dismiss || clear) {
+        if (!dismiss) app_.clear_recent(pending_clear_ids_);
+        pending_clear_ids_.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+void UI::draw_reporter_message(const Rect& rect) {
+    const auto title = L("FreeDV 公開訊息"), update = L("更新"), clear = L("清除");
+    const float gap = S(8), y = rect.y + (rect.h - S(12)) / 2 - S(1);
+    const float clear_w = text_width(regular_, 12.5f, clear) + S(22);
+    const float update_w = text_width(regular_, 12.5f, update) + S(22);
+    const Rect erase{rect.right() - clear_w, rect.y, clear_w, rect.h};
+    const Rect apply{erase.x - gap - update_w, rect.y, update_w, rect.h};
+    const float count_w = text_width(mono_, 12, "9999/80");
+    const float field_end = apply.x - count_w - 2 * gap;
+    const float label_x = rect.x + S(13);
+    const auto label = fitted(bold_, 12, title, std::max(0.0f, field_end - label_x - S(160)));
+    const bool online = app_.reporter_status() == NBTV_REPORTER_ONLINE;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddCircleFilled(ImVec2(rect.x + S(3.5f), rect.y + rect.h / 2), S(3.5f), online ? kRx : kTertiary);
+    text(dl, bold_, 12, label_x, y, kSecondary, label);
+    const float field_x = label_x + text_width(bold_, 12, label) + gap;
+
+    // 編輯公開訊息不會讓通報斷線，只有按下 Enter、更新或清除才改變通報內容。
+    bool submitted = false;
+    input_text("##reportermessage", Rect{field_x, rect.y, field_end - field_x, rect.h}, reporter_draft_, "qso.freedv.org",
+               false, false, std::string::npos, &submitted);
+    const auto value = App::trim_reporter_message(reporter_draft_);
+    const bool valid = nbtv_reporter_message_valid(value.c_str());
+    const auto hint = valid ? L("按 Enter 更新公開訊息，離線時會在下次連線後送出。") : L("請輸入單行訊息，最多 80 個字。");
+    tooltip(hint);
+    const auto count = std::to_string(SDL_utf8strlen(value.c_str())) + "/" + std::to_string(NBTV_REPORTER_MESSAGE_MAX);
+    text(dl, mono_, 12, apply.x - gap - text_width(mono_, 12, count), y, valid ? kTertiary : kTx, count);
+    const bool clicked = button("##reporterupdate", apply, update, valid && value != app_.reporter_message());
+    tooltip(hint);
+    if ((submitted || clicked) && app_.set_reporter_message(reporter_draft_)) reporter_draft_ = app_.reporter_message();
+    if (button("##reporterclear", erase, clear, !reporter_draft_.empty() || !app_.reporter_message().empty())) {
+        reporter_draft_.clear();
+        app_.set_reporter_message("");
+    }
 }
 
 void UI::draw_spectrum(const Rect& rect) {
@@ -1303,6 +1440,98 @@ void UI::draw_spectrum(const Rect& rect) {
 
 // ---------------------------------------------------------------- 右側欄
 
+void UI::draw_voice_switch(const Rect& rect, bool pure, bool busy) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float pad = S(2);
+    const Rect arrow{rect.right() - pad - S(30), rect.y + pad, S(30), rect.h - 2 * pad};
+    const float cell_w = (arrow.x - rect.x - pad) / 2;
+    dl->AddRectFilled({rect.x, rect.y}, {rect.right(), rect.bottom()}, kWell, S(7));
+    const auto choice = [&](const char* id, bool voice, Icon symbol, const std::string& label) {
+        const Rect cell{rect.x + pad + (voice ? cell_w : 0), rect.y + pad, cell_w, rect.h - 2 * pad};
+        note_hit(id, cell);
+        ImGui::SetCursorScreenPos({cell.x, cell.y});
+        ImGui::BeginDisabled(busy);
+        const bool clicked = ImGui::InvisibleButton(id, {cell.w, cell.h});
+        const bool hover = ImGui::IsItemHovered();
+        ImGui::EndDisabled();
+        if (clicked) app_.select_pure_voice(voice);
+        const bool active = pure == voice;
+        const ImU32 ink = busy ? kTertiary : active ? kRx : kSecondary;
+        const float end = voice ? arrow.right() : cell.right();
+        if (active) {
+            dl->AddRectFilled({cell.x, cell.y}, {end, cell.bottom()}, kRxPill, S(6));
+            dl->AddRect({cell.x, cell.y}, {end, cell.bottom()}, kRxPillRing, S(6));
+        } else if (hover) {
+            dl->AddRectFilled({cell.x, cell.y}, {end, cell.bottom()}, kButtonHover, S(6));
+        }
+        ImFont* font = active ? bold_ : regular_;
+        const float w = text_width(font, 12.5f, label);
+        const float x = cell.x + (cell.w - w - S(20)) / 2;
+        icon(dl, symbol, x, cell.y + (cell.h - S(15)) / 2, S(15), S(15), ink);
+        text(dl, font, 12.5f, x + S(20), cell.y + (cell.h - S(12.5f)) / 2 - S(1.5f), ink, label);
+    };
+    choice("##picturemode", false, Icon::image_file, L("影像"));
+    choice("##purevoice", true, Icon::microphone, voice::layout_title(app_.settings.voice_only_layout));
+    draw_voice_menu(arrow, true, !busy);
+}
+
+/// 版面選單與快切旁的版本選單共用外觀，兩者只會改各自的設定。
+void UI::draw_voice_menu(const Rect& anchor, bool version, bool enabled) {
+    auto& settings = app_.settings;
+    const auto selected = version ? settings.voice_only_layout : settings.voice_layout;
+    const char* key = version ? "##voiceversion" : "##voicelayout";
+    const char* popup = version ? "##voiceversionmenu" : "##voicelayoutmenu";
+    if (version) {
+        note_hit(key, anchor);
+        ImGui::SetCursorScreenPos({anchor.x, anchor.y});
+        ImGui::BeginDisabled(!enabled);
+        if (ImGui::InvisibleButton(key, {anchor.w, anchor.h})) ImGui::OpenPopup(popup);
+        ImGui::EndDisabled();
+        auto* dl = ImGui::GetWindowDrawList();
+        const bool active = app_.pure_voice_selected() && !app_.scheduled_run;
+        const float x = anchor.x + anchor.w / 2, y = anchor.y + anchor.h / 2;
+        dl->AddLine({anchor.x, y - S(9)}, {anchor.x, y + S(9)}, active ? kRxPillRing : kButtonRing);
+        const auto color = !enabled ? kTertiary : ImGui::IsItemHovered() ? kText : active ? kRx : kSecondary;
+        dl->AddLine({x - S(4), y - S(2)}, {x, y + S(2)}, color, S(1.6f));
+        dl->AddLine({x, y + S(2)}, {x + S(4), y - S(2)}, color, S(1.6f));
+        tooltip(L("純語音版本"));
+    } else {
+        const auto layout = settings.voice_enabled ? selected : app_.compatible_picture_voice_layout();
+        if (popup_button(key, anchor, voice::layout_title(layout), enabled)) ImGui::OpenPopup(popup);
+        tooltip(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"));
+    }
+    const float width = version ? S(140) : anchor.w;
+    ImGui::SetNextWindowPos({anchor.right() - width, anchor.bottom() + S(4)});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(6), S(6)));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, S(8));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kMenu);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, kMenuSelected);
+    ImGui::PushStyleColor(ImGuiCol_Header, kMenuSelected);
+    ImGui::PushStyleColor(ImGuiCol_Text, kText);
+    if (ImGui::BeginPopup(popup)) {
+        close_popup_on_escape();
+        if (!enabled) ImGui::CloseCurrentPopup();
+        ImGui::PushFont(regular_, 12.5f * scale_);
+        for (const auto each : voice::kLayouts) {
+            if (voice_only(each) != version || !voice::supports(modes::find(settings.tx_mode_id), each)) continue;
+            if (ImGui::Selectable(voice::layout_title(each).c_str(), each == selected, ImGuiSelectableFlags_None, ImVec2(width - S(12), 0)) &&
+                enabled && each != selected) {
+                if (version) app_.set_pure_voice_layout(each);
+                else {
+                    settings.voice_layout = each;
+                    settings.save();
+                }
+            }
+            const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            note_hit(std::string(key) + "/" + voice::layout_key(each), Rect{a.x, a.y, b.x - a.x, b.y - a.y});
+        }
+        ImGui::PopFont();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar(2);
+}
+
 void UI::draw_side_panel(const Rect& rect) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(ImVec2(rect.x, rect.y), ImVec2(rect.right(), rect.bottom()), kAside);
@@ -1311,6 +1540,8 @@ void UI::draw_side_panel(const Rect& rect) {
     const bool busy = app_.tx_phase != App::TxPhase::idle;
     Settings& settings = app_.settings;
     const bool pure = app_.pure_voice_selected() && !app_.scheduled_run;
+    const bool paused = app_.picture_pause() == App::PicturePause::paused;
+    const bool pending = app_.picture_pause() == App::PicturePause::pending;
     const std::string pure_hint = L("用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。");
     const bool is_video = settings.source_kind == SourceKind::video && app_.video_name && !app_.video_is_image;
     const bool is_images = settings.source_kind == SourceKind::images && !app_.image_files.empty();
@@ -1318,7 +1549,7 @@ void UI::draw_side_panel(const Rect& rect) {
     // 先把會折行的兩段字準備好：它們有多高，決定預覽可以多大
     const ModeInfo* mode = busy ? app_.tx_mode() : modes::find(settings.tx_mode_id);
     const std::string mode_label = mode != nullptr ? mode->label() : L("沒有可以用的模式");
-    const bool hf_split = mode && !mode->fm() && app_.voice_on() && settings.voice_layout == VoiceLayout::hf_split_v2;
+    const bool hf_split = !pure && !app_.scheduled_run && mode && !mode->fm() && app_.voice_on() && settings.voice_layout == VoiceLayout::hf_split_v2;
     const bool hf_split_hq = hf_split && mode->progressive();
     const bool split_tx = hf_split && app_.voice_with_transmit();
     const double slow = split_tx ? voice::slow_factor(settings.voice_layout) : 1.0;
@@ -1331,9 +1562,11 @@ void UI::draw_side_panel(const Rect& rect) {
     const float scope_extra = scope_below ? paragraph_height(regular_, 12, scope, width) + S(3) : 0;
     const float summary_h = pure ? 0 : paragraph_height(regular_, 12, summary, width);
     std::string hint;
-    if (app_.tx_phase == App::TxPhase::stopping) hint = app_.pure_voice_selected() && !app_.scheduled_run ? L("語音收尾中") : L("正在送完這張；再按一次立刻停止（這張不完整）");
+    if (app_.tx_phase == App::TxPhase::stopping) hint = pure || paused ? L("語音收尾中") : L("正在送完這張；再按一次立刻停止（這張不完整）");
     else if (busy && app_.scheduled_run) hint = L("定時發射：影片播完會自動停止，也可以隨時按停止");
-    else if (busy && app_.pure_voice_selected() && !app_.scheduled_run) hint = L("純語音發射中");
+    else if (busy && pure) hint = app_.tx_phase == App::TxPhase::starting ? L("準備發射") : L("純語音發射中");
+    else if (paused) hint = L("影像已暫停，語音持續發射");
+    else if (pending) hint = hf_split_hq && groups > 1 ? L("送完目前這一組後暫停影像") : L("送完這張後暫停影像");
     else if (busy && app_.video_plays_once()) hint = L("影片播完會自動停止，也可以隨時按停止");
     else if (busy && app_.images_play_once()) hint = L("圖片送完會自動停止，也可以隨時按停止");
     else if (busy) hint = L("送完目前這張後放開 PTT，自動回到接收");
@@ -1348,7 +1581,7 @@ void UI::draw_side_panel(const Rect& rect) {
     // 「同時送語音」那一列與它下面的說明（程式裡有語音的編解碼器才有）：正在和語音一起送、正在收對方的語音，或現在按下發射會怎麼送
     const bool voice_row = voice::available();
     std::string voice_note;
-    if (voice_row && (settings.voice_enabled || app_.voice_rx_synced)) {
+    if (voice_row && (pure || settings.voice_enabled || app_.voice_rx_synced)) {
         const ModeInfo* chosen = modes::find(settings.tx_mode_id);
         if (app_.voice_tx_on) {
             if (!app_.voice_tx_level_db) voice_note = L("語音發射中");
@@ -1380,10 +1613,11 @@ void UI::draw_side_panel(const Rect& rect) {
         }
     }
     const float voice_note_h = voice_note.empty() ? 0 : paragraph_height(regular_, 12, voice_note, width);
-    const float voice_input_h = voice_row && settings.voice_enabled && !app_.pure_voice_selected() ? S(32) : 0;
+    const float voice_input_h = voice_row && !pure && settings.voice_enabled ? S(32) : 0;
     const float voice_h = voice_row ? S(10) + S(30) + voice_input_h + (voice_note.empty() ? 0 : S(4) + voice_note_h) : 0;
-    // 底下那一塊（輸出音量、發射鈕、說明）與預覽以外的每一列加起來要多高
-    const float bottom_block = S(36) + S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
+    // 通聯標記、影像／純語音快切、音量和發射按鈕固定在底部，只有來源區可以捲動。
+    const float switch_h = voice_row ? S(42) : 0;
+    const float bottom_block = (pure ? 0 : S(36)) + switch_h + S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
     const bool adjustable_groups = (mode && mode->id == 10) || hf_split_hq;
     const float mode_h = S(24) + scope_extra + S(40) + (adjustable_groups ? S(32) : 0) + summary_h + voice_h + S(14);
     const float source_h = std::max(S(1), rect.h - bottom_block - mode_h);
@@ -1401,10 +1635,11 @@ void UI::draw_side_panel(const Rect& rect) {
         y += S(24);
     } else {
         if (scroll_source) {
-            note_hit("##sourcearea", Rect{rect.x, rect.y, rect.w, source_h});
+            const float scroll_h = std::max(S(1), source_h - S(8));
+            note_hit("##sourcearea", Rect{rect.x, rect.y, rect.w, scroll_h});
             ImGui::SetCursorScreenPos(ImVec2(rect.x, rect.y));
             ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, S(8));
-            ImGui::BeginChild("##sourcearea", ImVec2(rect.w, source_h), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+            ImGui::BeginChild("##sourcearea", ImVec2(rect.w, scroll_h), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
             y -= ImGui::GetScrollY();
             dl = ImGui::GetWindowDrawList();
         }
@@ -1516,12 +1751,14 @@ void UI::draw_side_panel(const Rect& rect) {
             const Rect play{left, y, S(26), S(26)};
             note_hit("##play", play);
             ImGui::SetCursorScreenPos(ImVec2(play.x, play.y));
+            ImGui::BeginDisabled(paused || pending);
             if (ImGui::InvisibleButton("##play", ImVec2(play.w, play.h))) app_.toggle_video_playback();
             const bool hovered = ImGui::IsItemHovered();
+            ImGui::EndDisabled();
             tooltip(app_.video_playing ? L("暫停") : L("播放"));
             dl->AddRectFilled(ImVec2(play.x, play.y), ImVec2(play.right(), play.bottom()), hovered ? kButtonHover : kButton, S(6));
             dl->AddRect(ImVec2(play.x + 0.5f, play.y + 0.5f), ImVec2(play.right() - 0.5f, play.bottom() - 0.5f), kButtonRing, S(6));
-            icon(dl, app_.video_playing ? Icon::pause : Icon::play, play.x + S(7.5f), play.y + S(7.5f), S(11), S(11), kText);
+            icon(dl, app_.video_playing ? Icon::pause : Icon::play, play.x + S(7.5f), play.y + S(7.5f), S(11), S(11), paused || pending ? kTertiary : kText);
             const std::string time = App::clock_text(app_.video_position) + " / " + App::clock_text(app_.video_duration);
             const float time_w = text_width(mono_, 11.5f, time);
             double position = app_.video_position;
@@ -1657,51 +1894,26 @@ void UI::draw_side_panel(const Rect& rect) {
         paragraph(dl, regular_, 12, left, y, width, kTertiary, summary);
     }
 
-    // ---- 同時送語音：開關與版面，下面一行說明。模式要配得上版面才有作用；
-    //      發射中不能改（這一次怎麼送，按下發射時就定了）。版面是下拉選單：所有選項排成一列的話，名稱比較長的語言放不下
-    if (voice_row) {
+    // ---- 影像疊加語音。純語音使用獨立的版本選單，不改變影像設定。
+    if (voice_row && !pure) {
         y += summary_h + S(10);
         float layout_w = 0;   // 照最長的那個名稱留寬度：換版面時這個鈕不會忽大忽小
-        for (const VoiceLayout each : voice::kLayouts) layout_w = std::max(layout_w, text_width(regular_, 12.5f, voice::layout_title(each)));
+        for (const auto each : voice::kLayouts) {
+            if (!voice_only(each)) layout_w = std::max(layout_w, text_width(regular_, 12.5f, voice::layout_title(each)));
+        }
         layout_w += S(10) + S(8) + S(12) + S(10);
         const Rect layout_rect{rect.right() - S(16) - layout_w, y, layout_w, S(28)};
-        ImGui::BeginDisabled(busy);
-        if (checkbox("##voice", left, y + S(5), fitted(regular_, 12.5f, L("啟用語音"), layout_rect.x - left - S(34)), settings.voice_enabled)) {
+        const bool can_edit = app_.can_switch_voice() && mode;
+        ImGui::BeginDisabled(!can_edit);
+        if (checkbox("##voice", left, y + S(5), fitted(regular_, 12.5f, L("影像疊加語音"), layout_rect.x - left - S(34)), settings.voice_enabled)) {
             settings.voice_enabled = !settings.voice_enabled;
-            app_.update_voice_reception();
+            if (settings.voice_enabled) settings.voice_layout = app_.compatible_picture_voice_layout();
             settings.save();
         }
         ImGui::EndDisabled();
-        tooltip(voice_only(settings.voice_layout) ? pure_hint : L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"));
-        if (popup_button("##voicelayout", layout_rect, voice::layout_title(settings.voice_layout), !busy && settings.voice_enabled)) ImGui::OpenPopup("##voicelayoutmenu");
-        tooltip(voice_only(settings.voice_layout) ? pure_hint : L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"));
-        ImGui::SetNextWindowPos(ImVec2(layout_rect.x, layout_rect.bottom() + S(4)));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(6), S(6)));
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, S(8));
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, kMenu);
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, kMenuSelected);
-        ImGui::PushStyleColor(ImGuiCol_Header, kMenuSelected);
-        ImGui::PushStyleColor(ImGuiCol_Text, kText);
-        if (ImGui::BeginPopup("##voicelayoutmenu")) {
-            close_popup_on_escape();
-            ImGui::PushFont(regular_, 12.5f * scale_);
-            for (const VoiceLayout each : voice::kLayouts) {
-                if (each == VoiceLayout::hf_split_v2 && !voice::supports(mode, each)) continue;
-                if (ImGui::Selectable(voice::layout_title(each).c_str(), each == settings.voice_layout, ImGuiSelectableFlags_None, ImVec2(layout_w - S(12), 0)) &&
-                    each != settings.voice_layout) {
-                    settings.voice_layout = each;
-                    app_.update_voice_reception();
-                    settings.save();
-                }
-                const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-                note_hit(std::string("##voicelayout/") + voice::layout_key(each), Rect{a.x, a.y, b.x - a.x, b.y - a.y});
-            }
-            ImGui::PopFont();
-            ImGui::EndPopup();
-        }
-        ImGui::PopStyleColor(4);
-        ImGui::PopStyleVar(2);
-        if (settings.voice_enabled && !app_.pure_voice_selected()) {
+        tooltip(L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"));
+        draw_voice_menu(layout_rect, false, can_edit && settings.voice_enabled);
+        if (voice_input_h > 0) {
             y += voice_input_h;
             const std::string label = L("語音來源");
             text(dl, regular_, 12, left, y + S(5), kSecondary, label);
@@ -1713,11 +1925,12 @@ void UI::draw_side_panel(const Rect& rect) {
                 settings.save();
             }
         }
-        if (!voice_note.empty()) {
-            const float note_y = y + S(30) + S(4);
-            paragraph(dl, regular_, 12, left, note_y, width, kTertiary, voice_note);
-            note_hit("##voicenote", Rect{left, note_y, width, voice_note_h});
-        }
+        y += S(30);
+    }
+    if (!voice_note.empty()) {
+        const float note_y = y + S(4);
+        paragraph(dl, regular_, 12, left, note_y, width, kTertiary, voice_note);
+        note_hit("##voicenote", Rect{left, note_y, width, voice_note_h});
     }
 
     // ---- 從底下往上排：說明、發射鈕、輸出音量
@@ -1733,7 +1946,7 @@ void UI::draw_side_panel(const Rect& rect) {
     if (ImGui::InvisibleButton("##transmit", ImVec2(tx_button.w, tx_button.h))) app_.toggle_transmit();
     const bool tx_hovered = ImGui::IsItemHovered();
     ImGui::EndDisabled();
-    const std::string tx_label = app_.tx_phase == App::TxPhase::idle ? L("開始發射") : app_.tx_phase == App::TxPhase::stopping ? (app_.pure_voice_selected() && !app_.scheduled_run ? L("語音收尾中") : L("這張送完就停止…")) : L("停止發射");
+    const std::string tx_label = app_.tx_phase == App::TxPhase::idle ? L("開始發射") : app_.tx_phase == App::TxPhase::stopping ? (pure || paused ? L("語音收尾中") : L("這張送完就停止…")) : L("停止發射");
     if (busy) {
         dl->AddRectFilled(ImVec2(tx_button.x, tx_button.y), ImVec2(tx_button.right(), tx_button.bottom()), tx_hovered ? rgb(0x2B2118) : kAside, S(9));
         dl->AddRect(ImVec2(tx_button.x + 1, tx_button.y + 1), ImVec2(tx_button.right() - 1, tx_button.bottom() - 1), kTx, S(9), S(2));
@@ -1742,9 +1955,30 @@ void UI::draw_side_panel(const Rect& rect) {
     }
     const std::string tx_shown = fitted(bold_, 15, tx_label, tx_button.w - S(16));
     text(dl, bold_, 15, tx_button.x + (tx_button.w - text_width(bold_, 15, tx_shown)) / 2, tx_button.y + (tx_button.h - S(15)) / 2 - S(2), busy ? kTx : enabled ? kTxInk : kTertiary, tx_shown);
+    by -= S(14) + S(22);
+    const std::string level_label = L("輸出音量"), level_value = App::db_text(settings.output_level_db);
+    text(dl, regular_, 12.5f, left, by + S(3), kSecondary, level_label);
+    const float level_value_w = text_width(mono_, 12, "−40 dB");
+    text(dl, mono_, 12, rect.right() - S(16) - text_width(mono_, 12, level_value), by + S(3), kText, level_value);
+    const float slider_x = left + text_width(regular_, 12.5f, level_label) + S(12);
+    double level = settings.output_level_db;
+    if (slider("##level", Rect{slider_x, by, rect.right() - S(16) - level_value_w - S(10) - slider_x, S(22)}, level, -40, 0, kTx)) settings.output_level_db = std::round(level);
+    tooltip(L("送去電台的聲音大小。發射中看著電台的 ALC 調：ALC 剛好不動或只動一點點"));
+    if (voice_row) {
+        by -= switch_h;
+        if (app_.can_pause_picture()) {
+            Icon symbol = paused ? Icon::play : Icon::pause;
+            const std::string label = paused ? L("恢復影像") : pending ? L("影像暫停中…") : L("暫停影像");
+            if (button("##pausepicture", {left, by, width, S(32)}, fitted(regular_, 12.5f, label, width - S(32)),
+                       !pending, &symbol, {}, paused)) app_.toggle_picture_pause();
+        } else {
+            draw_voice_switch({left, by, width, S(32)}, pure, !app_.can_switch_voice());
+        }
+    }
+    if (pure) return;
     by -= S(8) + S(28);
     const float tag_w = S(45), gap = S(5), tag_x = left + width - (3 * tag_w + 2 * gap);
-    const bool can_tag = !pure && app_.tx_phase != App::TxPhase::stopping;
+    const bool can_tag = app_.tx_phase != App::TxPhase::stopping;
     text(dl, regular_, 12.5f, left, by + S(6), kSecondary, fitted(regular_, 12.5f, L("通聯標記"), tag_x - left - gap));
     const auto tag_button = [&](const char* key, const char* label, int column, int tag_id) {
         const bool selected = app_.tx_contact_tag.id == tag_id;
@@ -1776,15 +2010,6 @@ void UI::draw_side_panel(const Rect& rect) {
         ImGui::PopFont();
         ImGui::EndPopup();
     }
-    by -= S(14) + S(22);
-    const std::string level_label = L("輸出音量"), level_value = App::db_text(settings.output_level_db);
-    text(dl, regular_, 12.5f, left, by + S(3), kSecondary, level_label);
-    const float level_value_w = text_width(mono_, 12, "−40 dB");
-    text(dl, mono_, 12, rect.right() - S(16) - text_width(mono_, 12, level_value), by + S(3), kText, level_value);
-    const float slider_x = left + text_width(regular_, 12.5f, level_label) + S(12);
-    double level = settings.output_level_db;
-    if (slider("##level", Rect{slider_x, by, rect.right() - S(16) - level_value_w - S(10) - slider_x, S(22)}, level, -40, 0, kTx)) settings.output_level_db = std::round(level);
-    tooltip(L("送去電台的聲音大小。發射中看著電台的 ALC 調：ALC 剛好不動或只動一點點"));
 }
 
 // ---------------------------------------------------------------- 浮在上面的面板
@@ -1912,6 +2137,221 @@ void UI::draw_mode_menu() {
     ImGui::PopStyleVar(3);
 }
 
+void UI::draw_spots() {
+    const auto size = ImGui::GetIO().DisplaySize;
+    const auto list = app_.spot_list();
+    const bool online = list.status == NBTV_REPORTER_ONLINE;
+    const bool ready = app_.can_control_cat() && !app_.reporter_editing && !setup_wizard_.active();
+    ImGui::SetNextWindowPos(ImVec2(S(20), S(64)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(S(710), S(330)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(size.x, S(600)), std::min(size.y, S(210))), size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(14), S(12)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(9));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(8), S(6)));
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(S(8), S(6)));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, kPanel);
+    ImGui::PushStyleColor(ImGuiCol_Border, kButtonRing);
+    ImGui::PushStyleColor(ImGuiCol_TitleBg, kButton);
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, kButton);
+    ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, kWell);
+    ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt, kMenu);
+    ImGui::PushStyleColor(ImGuiCol_Header, kRxPill);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, kButtonHover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, kTrack);
+    if (ImGui::Begin("NBeeTV Spots", &show_spots_, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse)) {
+        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            show_spots_ = false;
+        ImGui::PushStyleColor(ImGuiCol_Text, online ? kRx : kSecondary);
+        ImGui::TextUnformatted("qso.freedv.org");
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0, S(16));
+        std::string hint;
+        if (list.status == NBTV_REPORTER_REFUSED) hint = L("伺服器拒絕連線，請重新開啟 Spots。");
+        else if (list.status == NBTV_REPORTER_RETRY) hint = L("連線失敗，稍後重試");
+        else if (!online) hint = L("正在連線到 FreeDV Reporter…");
+        else if (list.rows.empty()) hint = L("目前沒有使用 NBeeTV 的電台。");
+        else if (!app_.cat_configured()) hint = L("未啟用 CAT，僅供查看。");
+        else if (app_.cat_busy) hint = L("正在與電台通訊…");
+        else if (!ready) hint = L("請在接收時操作，並先關閉定時發射。");
+        else hint = L("連按兩下電台可用 CAT 切換頻率。");
+        ImGui::TextUnformatted(hint.c_str());
+        ImGui::Spacing();
+        const auto previous = spot_click_;
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) spot_click_ = {};
+        const float footer = ImGui::GetTextLineHeightWithSpacing() + S(5);
+        if (ImGui::BeginTable("##spotlist", 5, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_NoSavedSettings,
+                              ImVec2(0, -footer))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn(L("呼號").c_str(), ImGuiTableColumnFlags_WidthFixed, S(105));
+            ImGui::TableSetupColumn(L("網格").c_str(), ImGuiTableColumnFlags_WidthFixed, S(70));
+            ImGui::TableSetupColumn(L("頻率（kHz）").c_str(), ImGuiTableColumnFlags_WidthFixed, S(124));
+            ImGui::TableSetupColumn(L("狀態").c_str(), ImGuiTableColumnFlags_WidthFixed, S(65));
+            ImGui::TableSetupColumn(L("訊息").c_str(), ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableHeadersRow();
+            ImGuiListClipper clipper;
+            clipper.Begin(static_cast<int>(list.rows.size()));
+            while (clipper.Step()) {
+                for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                    const auto& row = list.rows[static_cast<std::size_t>(i)];
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    const auto id = "##spot/" + std::to_string(row.id);
+                    const auto pos = ImGui::GetCursorScreenPos();
+                    const auto key = std::make_pair(row.id, row.hz);
+                    ImGui::Selectable(id.c_str(), previous == key, ImGuiSelectableFlags_SpanAllColumns);
+                    const auto min = ImGui::GetItemRectMin(), extent = ImGui::GetItemRectSize();
+                    note_hit(id, {min.x, min.y, extent.x, extent.y});
+                    if (ready && row.hz > 0 && ImGui::IsItemClicked()) {
+                        // 更新列表可能會讓同一位置換成別台，兩下必須點到同一連線、同一頻率。
+                        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && previous == key)
+                            app_.tune_spot(row.id, row.hz);
+                        spot_click_ = key;
+                    }
+                    if (text_width(mono_bold_, 13, row.callsign) > S(105)) tooltip(row.callsign);
+                    text(ImGui::GetWindowDrawList(), mono_bold_, 13, pos.x, pos.y, kText, row.callsign);
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::TextUnformatted(row.grid);
+                    ImGui::TableSetColumnIndex(2);
+                    const auto khz = std::to_string(row.hz / 1000) + "." + std::to_string(1000 + row.hz % 1000).substr(1);
+                    ImGui::PushFont(mono_, S(13));
+                    ImGui::TextUnformatted(row.hz > 0 ? khz.c_str() : "—");
+                    ImGui::PopFont();
+                    ImGui::TableSetColumnIndex(3);
+                    ImGui::PushStyleColor(ImGuiCol_Text, row.transmitting ? kTx : kRx);
+                    ImGui::TextUnformatted(row.transmitting ? "TX" : "RX");
+                    ImGui::PopStyleColor();
+                    ImGui::TableSetColumnIndex(4);
+                    const bool clipped = text_width(regular_, 13, row.message) > ImGui::GetContentRegionAvail().x;
+                    ImGui::TextUnformatted(row.message);
+                    if (clipped) tooltip(row.message);
+                }
+            }
+            ImGui::EndTable();
+        }
+        if (app_.cat_configured() && !app_.cat_busy && !app_.spot_notice.empty())
+            ImGui::TextUnformatted(app_.spot_notice.c_str());
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(9);
+    ImGui::PopStyleVar(5);
+    if (!show_spots_) app_.set_spots_open(false);
+}
+
+void UI::draw_cat_menu() {
+    if (!ImGui::IsPopupOpen("##catmenu")) return;
+    if (!app_.settings.uses_cat()) {
+        if (ImGui::BeginPopup("##catmenu")) {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        return;
+    }
+    const float w = S(390);
+    ImGui::SetNextWindowPos(ImVec2(cat_anchor_.right() - w, cat_anchor_.bottom() + S(8)));
+    ImGui::SetNextWindowSize(ImVec2(w, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(16), S(16)));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, S(11));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kMenu);
+    ImGui::PushStyleColor(ImGuiCol_Border, kButtonRing);
+    if (ImGui::BeginPopup("##catmenu")) {
+        close_popup_on_escape();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const float left = origin.x, inner = w - S(32);
+        float y = origin.y;
+        const bool configured = app_.cat_configured();
+        const bool ready = app_.can_control_cat() && !setup_wizard_.active();
+        const auto* reply = app_.cat_reading();
+        const auto line = [&](const std::string& s, ImU32 color = kSecondary) {
+            y += paragraph(dl, regular_, 12, left, y, inner, color, s) + S(8);
+        };
+        const auto action = [&](const std::string& label) {
+            const float width = std::max(S(90), text_width(regular_, 12.5f, label) + S(22));
+            return Rect{left + inner - width, y, width, S(30)};
+        };
+        const std::string read = configured ? L("讀取電台") : L("設定…");
+        const Rect top = action(read);
+        text(dl, bold_, 14, left, y, kText, L("CAT 電台控制"));
+        if (configured) {
+            text(dl, regular_, 12, left, y + S(20), kSecondary,
+                 fitted(regular_, 12, app_.settings.ptt_summary(), top.x - left - S(8)));
+            if (button("##catread", top, read, ready)) app_.run_cat();
+        } else if (button("##catsettings", top, read)) {
+            ImGui::CloseCurrentPopup();
+            show_settings = true;
+        }
+        y += S(44);
+        dl->AddLine(ImVec2(left, y), ImVec2(left + inner, y), kSeparator);
+        y += S(12);
+        if (reply && reply->state.status == NBTV_CAT_OK) {
+            const auto& state = reply->state;
+            if (state.receiver) line(std::string("SmartSDR · Slice ") + static_cast<char>(state.receiver));
+            const auto title = [](int mode) {
+                switch (mode) {
+                case NBTV_CAT_USB: return "USB";
+                case NBTV_CAT_PKTUSB: return "USB-D";
+                case NBTV_CAT_FM: return "FM";
+                case NBTV_CAT_PKTFM: return "FM-D";
+                case NBTV_CAT_LSB: return "LSB";
+                case NBTV_CAT_PKTLSB: return "LSB-D";
+                default: return "—";
+                }
+            };
+            const auto frequency = std::to_string(state.hz / 1000) + "." + std::to_string(1000 + state.hz % 1000).substr(1);
+            if (reset_cat_frequency_ || ImGui::IsWindowAppearing()) cat_khz_ = frequency;
+            text(dl, mono_bold_, 18, left, y, kRx, state.hz ? frequency + " kHz" : "—");
+            const std::string mode = title(state.mode) + (state.width > 0 ? "   " + std::to_string(state.width) + " Hz" : std::string());
+            text(dl, mono_bold_, 13, left + inner - text_width(mono_bold_, 13, mode), y + S(3), kText, mode);
+            y += S(36);
+            if (state.can_set_freq) {
+                line(L("電台頻率（kHz）"));
+                const std::string label = L("設定頻率");
+                const Rect apply = action(label);
+                bool submitted = false;
+                ImGui::BeginDisabled(!ready);
+                input_text("##catkhz", Rect{left, y, apply.x - left - S(10), apply.h}, cat_khz_, "kHz", true, false, 0, &submitted);
+                ImGui::EndDisabled();
+                const auto hz = nbtv_cat_parse_khz(cat_khz_.c_str());
+                const bool enabled = ready && hz && hz != state.hz;
+                const bool clicked = button("##catfreq", apply, label, enabled);
+                if (enabled && (submitted || clicked)) app_.run_cat(hz);
+                y += S(40);
+                if (!hz) line(L("請輸入有效的 kHz 頻率，最多三位小數。"), kTx);
+            }
+            if (state.modes) {
+                line(L("模式"));
+                std::vector<int> modes;
+                std::vector<std::string> labels;
+                int selected = -1;
+                for (int bit : {NBTV_CAT_PKTUSB, NBTV_CAT_PKTFM}) {
+                    if (!(bit & state.modes)) continue;
+                    if (bit == state.mode) selected = static_cast<int>(modes.size());
+                    modes.push_back(bit);
+                    labels.emplace_back(title(bit));
+                }
+                const Rect choices{left, y, inner, S(30)};
+                const int chosen = segmented("##catmode", choices, labels, selected, ready);
+                if (ready && chosen >= 0 && chosen != selected) app_.run_cat(0, modes[chosen]);
+                y += S(40);
+            } else if (!state.can_set_freq) line(L("只能讀取"));
+        }
+        reset_cat_frequency_ = app_.cat_busy;
+        if (app_.cat_busy) line(L("正在與電台通訊…"), kRx);
+        else if (!configured) line(L("請在「PTT 控制」中完成 CAT 連線設定。"));
+        else if (!ready) line(L("請在接收時操作，並先關閉定時發射。"), kTx);
+        else if (!reply) line(L("請先讀取電台，再調整頻率或模式。"));
+        else if (!reply->message.empty()) line(reply->message, reply->state.status == NBTV_CAT_OK ? kRx : kTx);
+        line(L("短波數據模式請使用 USB-D／DATA-U。"), kTertiary);
+        ImGui::SetCursorScreenPos(origin);
+        ImGui::Dummy(ImVec2(inner, y - origin.y));
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+}
+
 void UI::draw_schedule_menu() {
     if (want_schedule_menu_) {
         ImGui::OpenPopup("##schedulemenu");
@@ -1935,7 +2375,9 @@ void UI::draw_schedule_menu() {
         text(dl, bold_, 14, left, y, kText, L("定時發射"));
         y += S(22);
         y += paragraph(dl, regular_, 12, left, y, inner, kSecondary, L("到了時間自動把影片檔從頭發射一次，播完就停止")) + S(12);
+        ImGui::BeginDisabled(app_.cat_busy);
         if (checkbox("##armed", left, y, L("開啟定時發射"), app_.schedule_armed)) app_.set_schedule_armed(!app_.schedule_armed);
+        ImGui::EndDisabled();
         y += S(30);
         text(dl, regular_, 12, left, y, kSecondary, L("每隔幾分鐘"));
         y += S(22);
@@ -2040,6 +2482,8 @@ void UI::draw_save_video_menu() {
 void UI::draw_settings() {
     ImGuiIO& io = ImGui::GetIO();
     Settings& settings = app_.settings;
+    app_.reporter_editing = setup_wizard_.active();
+    app_.reporter_settings_open = show_settings;
     // 設定是一個蓋在主視窗上面的對話框：開著的時候底下的東西按不到、顏色壓暗；按到外面或按 Esc 就關掉
     if (show_settings && !ImGui::IsPopupOpen("##settingsdialog")) ImGui::OpenPopup("##settingsdialog");
     if (!show_settings && !ImGui::IsPopupOpen("##settingsdialog")) return;
@@ -2088,7 +2532,7 @@ void UI::draw_settings() {
     const Rect close{origin.x + w - S(40), y + S(8), S(28), S(28)};
     const std::string wizard_label = L("設定精靈");
     const float wizard_w = text_width(regular_, 12.5f, wizard_label) + S(22);
-    const bool radio_idle = app_.tx_phase == App::TxPhase::idle && !app_.ptt_testing && !app_.schedule_armed && !app_.scheduled_run && !app_.ptt_warning;
+    const bool radio_idle = app_.tx_phase == App::TxPhase::idle && !app_.ptt_testing && !app_.cat_busy && !app_.schedule_armed && !app_.scheduled_run && !app_.ptt_warning;
     if (button("##setupwizard", Rect{close.x - S(8) - wizard_w, y + S(7), wizard_w, S(30)}, wizard_label, radio_idle)) {
         show_settings = false;
         open_setup_wizard();
@@ -2143,11 +2587,54 @@ void UI::draw_settings() {
     // ---- 電台
     section(L("電台"));
     {
-        const float top = card(row_h);
+        const bool reporter = voice::available();
+        const bool expanded = reporter && settings.reporter_enabled;
+        const std::string notice = L("開啟語音時，在 qso.freedv.org 公開呼號、網格、頻率、收發狀態、收訊報告與自訂訊息。");
+        const float notice_w = inner - S(28);
+        const float notice_h = regular_->CalcTextSizeA(S(12), FLT_MAX, notice_w, notice.c_str()).y;
+        const float reporter_h = reporter ? S(47) + notice_h : 0;
+        const float height = row_h + reporter_h + (expanded ? 2 * row_h + S(35) : 0);
+        const float top = card(height);
         labels(top, L("我的呼號"), L("寫進每張畫面的標頭，最多 9 個字元"));
         std::string call = settings.callsign;
         if (input_text("##callsign", Rect{field_x, top + field_y, field_w, S(32)}, call, "", true, true, NBTV_CALLSIGN_MAX)) settings.callsign = normalize_callsign(call);
-        y += row_h + S(16);
+        app_.reporter_editing |= ImGui::IsItemActive();
+        if (reporter) {
+            const float ry = top + row_h;
+            divider(ry);
+            if (checkbox("##reporter", left + S(14), ry + S(10), L("啟用 FreeDV Reporter"), expanded))
+                settings.reporter_enabled = !expanded;
+            dl->AddText(regular_, S(12), ImVec2(left + S(14), ry + S(36)), kSecondary, notice.c_str(), nullptr, notice_w);
+            if (expanded) {
+                const float grid_y = ry + reporter_h, freq_y = grid_y + row_h;
+                divider(grid_y);
+                labels(grid_y, L("網格（4 或 6 碼）"), "Maidenhead");
+                input_text("##reportergrid", Rect{field_x, grid_y + field_y, field_w, S(32)}, settings.reporter_grid, "PL05", true, true, 6);
+                app_.reporter_editing |= ImGui::IsItemActive();
+                divider(freq_y);
+                std::string frequency = app_.reporter_frequency();
+                labels(freq_y, L("通報頻率（kHz）"), app_.reporter_uses_cat() ? "CAT · " + frequency + " kHz" : "qso.freedv.org");
+                if (input_text("##reporterfrequency", Rect{field_x, freq_y + field_y, field_w, S(32)}, frequency, "7140", true, false, 16))
+                    app_.set_reporter_frequency(std::move(frequency));
+                app_.reporter_editing |= ImGui::IsItemActive();
+                const int status = app_.reporter_status();
+                std::string message;
+                switch (status) {
+                case NBTV_REPORTER_CALLSIGN: message = L("請設定有效的電台呼號"); break;
+                case NBTV_REPORTER_GRID: message = L("請輸入有效的網格"); break;
+                case NBTV_REPORTER_FREQUENCY: message = L("請輸入通報頻率"); break;
+                case NBTV_REPORTER_CONNECTING: message = L("正在連線到 FreeDV Reporter…"); break;
+                case NBTV_REPORTER_ONLINE: message = L("已連線，TX Mode 為 NBeeTV"); break;
+                case NBTV_REPORTER_RETRY: message = L("連線失敗，稍後重試"); break;
+                case NBTV_REPORTER_REFUSED: message = L("伺服器拒絕通報，請檢查呼號與網格"); break;
+                default: message = L("等待語音啟用"); break;
+                }
+                const auto color = status == NBTV_REPORTER_ONLINE ? kRx :
+                    status == NBTV_REPORTER_OFF || status == NBTV_REPORTER_CONNECTING ? kSecondary : kTx;
+                text(dl, regular_, 12, left + S(14), freq_y + row_h + S(6), color, fitted(regular_, 12, message, notice_w));
+            }
+        }
+        y += height + S(16);
     }
 
     // ---- 音訊
@@ -2199,14 +2686,14 @@ void UI::draw_settings() {
     section(L("PTT 控制"));
     {
         const float radio_h = S(31);
-        const bool cat = settings.ptt_mode == PTTMode::cat || settings.ptt_mode == PTTMode::rigctld;
+        const bool cat = settings.uses_cat();
         const std::string pulse_hint = !app_.ptt_testing && (app_.tx_phase != App::TxPhase::idle || app_.schedule_armed)
             ? L("請先停止發射並關閉定時發射") : app_.ptt_test_status.value_or(L("按下 PTT 半秒後自動放開"));
         const float hint_w = field_x - left - S(24);
         const float pulse_h = std::max(row_h, regular_->CalcTextSizeA(S(12), FLT_MAX, hint_w, pulse_hint.c_str()).y + S(20));
         const float top = card(S(12) + radio_h * 4 + S(8) + row_h * 4 + (cat ? pulse_h : 0));
         float ry = top + S(12);
-        ImGui::BeginDisabled(app_.ptt_testing);
+        ImGui::BeginDisabled(app_.ptt_testing || app_.cat_busy);
         const std::pair<PTTMode, std::string> choices[] = {{PTTMode::none, L("不控制，使用電台的 VOX")}, {PTTMode::serial, L("序列埠的 RTS 或 DTR")},
                                                            {PTTMode::cat, L("電台的 CAT 指令（經序列埠，由 Hamlib 翻譯）")}, {PTTMode::rigctld, L("Hamlib rigctld（TCP）")}};
         for (const auto& [mode, label] : choices) {
@@ -2299,8 +2786,10 @@ void UI::draw_settings() {
         {
             const float port_w = S(74);
             input_text("##righost", Rect{field_x, ry + field_y, field_w - port_w - S(18), S(32)}, settings.rig_host, "127.0.0.1", true, false, 120);
+            app_.reporter_editing |= ImGui::IsItemActive() && settings.ptt_mode == PTTMode::rigctld;
             text(dl, mono_, 13, left + inner - S(14) - port_w - S(12), ry + field_y + S(7), kSecondary, ":");
             input_text("##rigport", Rect{left + inner - S(14) - port_w, ry + field_y, port_w, S(32)}, settings.rig_port, "4532", true, false, 5);
+            app_.reporter_editing |= ImGui::IsItemActive() && settings.ptt_mode == PTTMode::rigctld;
         }
         ry += row_h;
         ImGui::EndDisabled();

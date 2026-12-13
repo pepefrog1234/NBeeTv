@@ -1,0 +1,159 @@
+#include "freedv_reporter.h"
+#include "reporter_socket.hpp"
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <limits>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace {
+using namespace std::chrono_literals;
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "Reporter test failed at %d: %s\n", __LINE__, #x); std::abort(); } } while (false)
+
+std::mutex mutex;
+std::condition_variable event;
+std::deque<std::string> incoming;
+std::vector<std::string> sent;
+int connections = 0;
+
+struct LocalSocket : nbtv::reporter::Socket {
+    bool poll(std::string& packet) override {
+        std::lock_guard lock(mutex);
+        if (!incoming.empty()) {
+            packet = std::move(incoming.front());
+            incoming.pop_front();
+        }
+        return true;
+    }
+    bool send(const std::string& packet) override {
+        std::lock_guard lock(mutex);
+        sent.push_back(packet);
+        event.notify_one();
+        return true;
+    }
+};
+
+void receive(std::string packet) {
+    std::lock_guard lock(mutex);
+    incoming.push_back(std::move(packet));
+}
+
+std::string packet(size_t i) {
+    std::unique_lock lock(mutex);
+    CHECK(event.wait_for(lock, 5s, [&] { return sent.size() > i; }));
+    return sent[i];
+}
+
+void no_extra(size_t n, int count) {
+    std::this_thread::sleep_for(180ms);
+    std::lock_guard lock(mutex);
+    CHECK(connections == count && sent.size() == n);
+}
+} // namespace
+
+namespace nbtv::reporter {
+std::unique_ptr<Socket> connect(const char* url) {
+    CHECK(std::string(url) == "wss://qso.freedv.org/socket.io/?EIO=4&transport=websocket");
+    std::lock_guard lock(mutex);
+    ++connections;
+    return std::make_unique<LocalSocket>();
+}
+}
+
+int main() {
+    auto* r = nbtv_reporter_create();
+    auto update = [&](bool tx, int hz = 7140125) {
+        return nbtv_reporter_update(r, 1, "n0call", "fn31ab", hz, tx);
+    };
+    auto wait_status = [&](int state, bool tx) {
+        for (int i = 0; i < 200 && update(tx) != state; ++i) std::this_thread::sleep_for(10ms);
+        CHECK(update(tx) == state);
+    };
+    CHECK(nbtv_reporter_validate("BX4ACP/P", "PL05", 7140000) == 0);
+    CHECK(nbtv_reporter_validate("XX\"\n", "FN31", 7140000) == NBTV_REPORTER_CALLSIGN);
+    CHECK(nbtv_reporter_validate("N0CALL", "AS00", 7140000) == NBTV_REPORTER_GRID);
+    CHECK(nbtv_reporter_validate("N0CALL", "FN31AY", 7140000) == NBTV_REPORTER_GRID);
+    CHECK(nbtv_reporter_message_valid(""));
+    CHECK(!nbtv_reporter_message_valid(nullptr));
+    std::string limit;
+    for (int i = 0; i < NBTV_REPORTER_MESSAGE_MAX; ++i) limit += "📻";
+    CHECK(nbtv_reporter_message_valid(limit.c_str()));
+    CHECK(!nbtv_reporter_message_valid((limit + "台").c_str()));
+    for (auto invalid : {"a\nb", "a\rb", "a\tb", "\x7f", "\xc2\x85", "\xe2\x80\xa8", "\xc0\x80",
+                         "\xe0\x80\xaf", "\xf0\x80\x80\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xf0\x9f"}) {
+        CHECK(!nbtv_reporter_message_valid(invalid));
+    }
+    nbtv_reporter_set_message(r, "offline");
+    nbtv_reporter_set_message(r, "");
+    CHECK(nbtv_reporter_update(r, 0, "", "", 0, 1) == NBTV_REPORTER_OFF);
+    CHECK(update(false, 0) == NBTV_REPORTER_FREQUENCY);
+    no_extra(0, 0);
+    CHECK(update(false) == NBTV_REPORTER_CONNECTING);
+    receive("0{\"sid\":\"engine\",\"pingInterval\":25000,\"pingTimeout\":20000}");
+    auto auth = packet(0);
+    CHECK(auth.starts_with("40{") && auth.find("\"callsign\":\"N0CALL\"") != std::string::npos &&
+          auth.find("\"grid_square\":\"FN31AB\"") != std::string::npos &&
+          auth.find("\"role\":\"report_wo\"") != std::string::npos &&
+          auth.find("\"protocol_version\":2") != std::string::npos &&
+          auth.find("\"rx_only\":false") != std::string::npos);
+    receive("40{\"sid\":\"socket\"}");
+    no_extra(1, 1); // Acknowledgement alone is not authorization.
+    receive("42[\"connection_successful\",{}]");
+    const std::string freq = "42[\"freq_change\",{\"freq\":7140125}]";
+    const std::string off = "42[\"tx_report\",{\"mode\":\"NBeeTV\",\"transmitting\":false}]";
+    const std::string on = "42[\"tx_report\",{\"mode\":\"NBeeTV\",\"transmitting\":true}]";
+    CHECK(packet(1) == freq && packet(2) == off);
+    wait_status(NBTV_REPORTER_ONLINE, false);
+    receive("2");
+    CHECK(packet(3) == "3");
+    nbtv_reporter_rx(r, "N0CALL", 23);
+    nbtv_reporter_rx(r, "not a call", 23);
+    nbtv_reporter_rx(r, "W1AW", std::numeric_limits<double>::quiet_NaN());
+    nbtv_reporter_rx(r, "w1aw", -2.8);
+    CHECK(packet(4) == "42[\"rx_report\",{\"callsign\":\"W1AW\",\"mode\":\"NBeeTV\",\"snr\":-3}]");
+    nbtv_reporter_rx(r, "W1AW", 20);
+    for (int i = 0; i < 20; ++i) update(true);
+    nbtv_reporter_rx(r, "K2ABC", 12);
+    CHECK(packet(5) == on);
+    no_extra(6, 1);
+    update(false, 14236000);
+    CHECK(packet(6) == "42[\"freq_change\",{\"freq\":14236000}]" && packet(7) == off);
+    nbtv_reporter_rx(r, "", 4.4);
+    CHECK(packet(8) == "42[\"rx_report\",{\"callsign\":\"\",\"mode\":\"NBeeTV\",\"snr\":4}]");
+    update(true);
+    CHECK(packet(9) == freq && packet(10) == on);
+    constexpr auto text = "CQ 台灣 📻 \"V2\" \\ 73";
+    const std::string message = R"(42["message_update",{"message":"CQ 台灣 📻 \"V2\" \\ 73"}])";
+    for (int i = 0; i < 20; ++i) nbtv_reporter_set_message(r, text);
+    CHECK(packet(11) == message);
+    nbtv_reporter_set_message(r, "bad\nmessage");
+    no_extra(12, 1); // Updating a message during TX does not touch PTT, CAT or the socket.
+    receive("1"); // Lost connection. Reconnect with current radio state, never replay old spots.
+    receive("0{}");
+    CHECK(packet(12) == auth);
+    receive("40{}");
+    no_extra(13, 2);
+    receive("42[\"connection_successful\",{}]");
+    CHECK(packet(13) == freq && packet(14) == on && packet(15) == message);
+    nbtv_reporter_set_message(r, "");
+    CHECK(packet(16) == R"(42["message_update",{"message":""}])");
+    nbtv_reporter_set_message(r, "");
+    nbtv_reporter_update(r, 0, "", "", 0, 0);
+    CHECK(packet(17) == off && packet(18) == "41");
+    nbtv_reporter_set_message(r, "queued");
+    no_extra(19, 2);
+    update(true);
+    receive("0{}");
+    CHECK(packet(19) == auth);
+    receive("40{}");
+    receive("41{\"message\":\"Rejected\"}");
+    wait_status(NBTV_REPORTER_REFUSED, true);
+    no_extra(20, 3);
+    nbtv_reporter_destroy(r);
+    std::puts("FreeDV Reporter: opt-in, auth, frequency, TX edges, RX, message, ping, reconnect, stop, refusal passed");
+}

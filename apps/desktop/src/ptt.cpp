@@ -505,7 +505,23 @@ PTTResult HamlibPTT::key(bool on) {
     return result;
 }
 
-PTTResult HamlibPTT::start(int& tcp_port) {
+PTTResult HamlibPTT::control(int model, const std::string& port, int baud, int64_t hz, int mode, nbtv_cat_state& state) {
+    HamlibPTT session(model, port, baud);
+    int tcp = 0;
+    if (auto error = session.start(tcp, false)) return error;
+    nbtv_cat_run("127.0.0.1", std::to_string(tcp).c_str(), model, 0, hz, mode, &state);
+    return std::nullopt; // session 解構時會先關閉序列埠，下一次 PTT 才能接手。
+}
+
+int64_t HamlibPTT::read_frequency(int model, const std::string& port, int baud, const std::atomic_bool& cancel) {
+    HamlibPTT session(model, port, baud);
+    int tcp = 0;
+    if (cancel || session.start(tcp, false, &cancel)) return 0;
+    if (cancel) return 0;
+    return nbtv_cat_read_frequency("127.0.0.1", std::to_string(tcp).c_str());
+}
+
+PTTResult HamlibPTT::start(int& tcp_port, bool for_ptt, const std::atomic_bool* cancel) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (daemon_ && !daemon_->exited() && listening_) {
@@ -518,6 +534,9 @@ PTTResult HamlibPTT::start(int& tcp_port) {
     const std::string rigctld = hamlib::tool("rigctld");
     if (rigctld.empty()) return PTTError{L("這台電腦沒有裝 Hamlib（找不到 rigctld）")};
     const std::optional<hamlib::SerialCaps> caps = hamlib::serial_caps(model_);
+    if (cancel && cancel->load()) return PTTError{};
+    // 調頻前須知道串列埠是否使用 RTS/CTS，避免開埠時意外拉高控制線。型號 1 是無埠的 Dummy。
+    if (!for_ptt && model_ != 1 && !caps) return PTTError{L("電台不支援這項操作。")};
     if (caps && port_.empty()) return PTTError{L("還沒選擇序列埠")};
     const int tcp = net::free_local_port();
     if (tcp == 0) return PTTError{L("找不到可以用的本機連接埠")};
@@ -548,7 +567,8 @@ PTTResult HamlibPTT::start(int& tcp_port) {
     });
 
     // 看門的程序：這個執行檔自己。它的標準輸入接著我們手上的管線
-    std::unique_ptr<Process> dog = start_ptt_watchdog("127.0.0.1", std::to_string(tcp), process->pid());
+    std::unique_ptr<Process> dog;
+    if (for_ptt) dog = start_ptt_watchdog("127.0.0.1", std::to_string(tcp), process->pid());
     const bool guarded = dog != nullptr;
 
     Process* running = process.get();
@@ -565,7 +585,7 @@ PTTResult HamlibPTT::start(int& tcp_port) {
         error_buffers()[this] = buffer;
     }
     // 看門的程序啟動不了：不按 PTT（rigctld 收掉）。沒有它的話，這個 app 當掉之後電台會一直發射下去
-    if (!guarded) {
+    if (for_ptt && !guarded) {
         stop();
         return PTTError{L("看守 PTT 的程序啟動不了，為了安全沒有按下 PTT")};
     }
@@ -574,6 +594,8 @@ PTTResult HamlibPTT::start(int& tcp_port) {
     // 連得上不代表電台開起來了——開不起來它也照樣聽連線，要送了指令才知道（見 key）。
     const double deadline = now_seconds() + start_timeout;
     while (!net::can_connect_local(tcp)) {
+        // 背景通報讀頻和 PTT 共用序列埠。使用者要開始發射時不等 Hamlib 重試完畢。
+        if (cancel && cancel->load()) return PTTError{};
         if (running->exited()) {
             stop();
             const std::vector<std::string> lines = lines_of(error_text());

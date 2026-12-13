@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -35,6 +36,7 @@ void startup();
 Reply request(const std::string& host, const std::string& port, const std::string& text, int timeout_seconds);
 
 std::pair<std::string, std::string> normalized_endpoint(const std::string& host, const std::string& port);
+inline constexpr std::int64_t kMaxRigFrequencyHz = 1'000'000'000'000;
 struct RigReply {
     std::string text;         // extended 回覆已核對結尾的 RPRT 0；普通 f 的回覆只有一行。
     std::string numeric_host; // 實際連到的 IP，用來讓後續指令連回同一個端點。

@@ -8,6 +8,8 @@ enum PTTMode: String, CaseIterable {
     case serial    // 序列埠的 RTS 或 DTR
     case cat       // 電台的 CAT 指令，經序列埠（各廠牌的指令由這台電腦上的 Hamlib 翻譯）
     case rigctld   // Hamlib rigctld（TCP）：使用者自己開著的 rigctld
+
+    var usesCAT: Bool { self == .cat || self == .rigctld }
 }
 
 enum SerialLine: String {
@@ -532,8 +534,15 @@ final class HamlibPTT: PTTDriver {
         try? dog?.pipe.close()
     }
 
+    /// 只讀寫頻率和模式，獨立開啟序列埠，不與發射共用 driver，也不送 PTT 指令。
+    static func withCATPort<T>(model: Int, port: String, baud: Int, cancellation: Progress? = nil, _ work: (Int) -> T) throws -> T {
+        let radio = HamlibPTT(model: model, port: port, baud: baud)
+        defer { radio.stop() }
+        return work(try radio.start(forPTT: false, cancellation: cancellation))
+    }
+
     /// 啟動 rigctld（已經在執行就沿用），等它把電台開起來、開始聽連線。回傳它聽的連接埠。
-    private func start() throws -> Int {
+    private func start(forPTT: Bool = true, cancellation: Progress? = nil) throws -> Int {
         lock.lock()
         let running = daemon?.isRunning == true ? listening : nil
         lock.unlock()
@@ -544,6 +553,8 @@ final class HamlibPTT: PTTDriver {
             throw PTTError(message: L("這台電腦沒有裝 Hamlib（找不到 rigctld）；可以用 Homebrew 安裝：brew install hamlib"))
         }
         let caps = Hamlib.serialCaps(model: model)
+        // 調頻不能在不明的 RTS／DTR 狀態下開啟序列埠。Dummy（1）不使用序列埠。
+        if !forPTT && model != 1 && caps == nil { throw PTTError(message: L("電台不支援這項操作。")) }
         if caps != nil, port.isEmpty { throw PTTError(message: L("還沒選擇序列埠")) }
         guard let tcp = HamlibPTT.freePort() else { throw PTTError(message: L("找不到可以用的本機連接埠")) }
 
@@ -567,7 +578,7 @@ final class HamlibPTT: PTTDriver {
             errors.fileHandleForReading.readabilityHandler = nil
             throw PTTError(message: L("無法啟動 rigctld：%@", error.localizedDescription))
         }
-        let dog = HamlibPTT.makeWatchdog(tcpPort: tcp, pid: process.processIdentifier)
+        let dog = forPTT ? HamlibPTT.makeWatchdog(tcpPort: tcp, pid: process.processIdentifier) : nil
         lock.lock()
         daemon = process
         watchdog = dog
@@ -576,7 +587,7 @@ final class HamlibPTT: PTTDriver {
         lock.unlock()
         DebugTap.log("啟動 rigctld（行程 \(process.processIdentifier)）：" + (process.arguments ?? []).joined(separator: " "))
         // 看門的程序啟動不了：不按 PTT（rigctld 收掉）。沒有它的話，這個 app 當掉之後電台會一直發射下去
-        if dog == nil {
+        if forPTT && dog == nil {
             stop()
             throw PTTError(message: L("看守 PTT 的程序啟動不了，為了安全沒有按下 PTT"))
         }
@@ -585,6 +596,7 @@ final class HamlibPTT: PTTDriver {
         // 連得上不代表電台開起來了——開不起來它也照樣聽連線，要送了指令才知道（見 key）。
         let deadline = Date().addingTimeInterval(HamlibPTT.startTimeout)
         while !HamlibPTT.canConnect(tcp) {
+            if cancellation?.isCancelled == true { throw CancellationError() }
             if !process.isRunning {
                 stop()
                 let reason = lastErrorLine()

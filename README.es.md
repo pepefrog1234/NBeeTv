@@ -4,7 +4,7 @@
 
 NBeeTV es un programa de televisión de banda estrecha (NBTV) para radioaficionados: envía y recibe imágenes en color a través del audio de tu equipo, y además puedes hablar al mismo tiempo. En SSB de onda corta (HF) puede llegar una imagen cada 0,67 segundos como máximo, y en FM de VHF o UHF, una imagen de 192×144 aproximadamente cada segundo. Si quieres una foto nítida, también puede completar una imagen de 288×216 por etapas en 10 segundos. Tiene interfaz gráfica para macOS, Windows y Linux.
 
-[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.7.2](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.7.2)
+[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.8.0](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.0)
 
 ![NBeeTV recibiendo en macOS: la imagen recibida, los datos de la señal, las imágenes recibidas y la cascada de audio](docs/images/app-receiving.es.png)
 
@@ -13,7 +13,7 @@ NBeeTV es un programa de televisión de banda estrecha (NBTV) para radioaficiona
 - **Cuando la señal se debilita, la imagen se vuelve borrosa, pero no desaparece.** Una red neuronal codifica la imagen directamente como valores sobre las portadoras OFDM, sin cuantificación y sin un código de corrección de errores que descarte la imagen entera cuando no se puede decodificar. Cuanto menor es la relación señal/ruido, menos detalle hay, pero normalmente se sigue reconociendo el contenido. Cuando la escena no se mueve, el receptor combina las últimas tramas, lo que da una imagen más clara con señales débiles.
 - **Probado con radios reales.** Ocho grabaciones en HF de 7 y 14 MHz, recibidas con SDR web públicos (KiwiSDR) y de 13 minutos en total, dieron 734 imágenes. Dos horas de grabaciones en FM entre un par de equipos, con la estación receptora en movimiento, dieron más de 1200.
 - **Rapidez o nitidez, tú eliges.** En HF puede llegar una imagen de 96×72 cada 0,67 segundos, ideal para cámaras y vídeo. Los modos 8, 9 y 10 envían una foto de 192×144 o 288×216 por grupos: el primer grupo ya da una vista previa, cada grupo siguiente añade detalle y, si se pierden algunos, la imagen se reconstruye con los que llegan.
-- **Voz e imagen a la vez.** Al seleccionar «Activar voz», la voz digital RADE V2 de FreeDV y la imagen comparten un mismo canal de voz, cada una en su parte de la banda. El diálogo de un vídeo también puede ser la fuente de voz. Para hablar sin imágenes, puedes elegir RADE V1 o V2.
+- **Voz e imagen a la vez.** Al marcar «Añadir voz», la voz digital RADE V2 de FreeDV y la imagen comparten un mismo canal de voz, cada una en su parte de la banda. El diálogo de un vídeo también puede ser la fuente de voz. Para hablar sin imágenes, puedes elegir RADE V1 o V2.
 - **Decodifica grabaciones directamente (v0.6.0).** Arrastra a la ventana un archivo de audio grabado en la tarjeta SD de tu equipo o con un SDR web y la decodificación empieza. La app detecta el modo de imagen y convierte la frecuencia de muestreo.
 - **Todo lo necesario para salir al aire está en la app.** Puedes transmitir desde una cámara, un vídeo o una secuencia de imágenes. «Lienzo» pone tu indicativo en la imagen y «TX programada» fija las horas de emisión. El PTT funciona con el VOX del equipo, las líneas RTS/DTR del puerto serie, órdenes CAT enviadas con Hamlib o un `rigctld` que ya esté en marcha. Con CAT o `rigctld`, si la app se cierra inesperadamente, un proceso vigilante libera el PTT por ti.
 - **Tres plataformas, cinco idiomas.** La app para macOS está notarizada por Apple. Windows (x64, Arm64) y Linux (x86_64, arm64) tienen una app de escritorio con la misma disposición, además de las herramientas de línea de comandos. La interfaz está disponible en cinco idiomas: 繁體中文, 简体中文, 日本語, Español, English. La app avisa de las versiones nuevas y, si aceptas, las descarga y comprueba su SHA-256.
@@ -38,17 +38,23 @@ En la [página de versiones](https://github.com/pepefrog1234/NBeeTv/releases/lat
 Al abrir la app por primera vez tras una instalación nueva, el **Asistente de radio** te guía para conectar tu equipo, elegir la entrada y la salida de audio y ajustar el modo de funcionamiento según el modelo. También puedes abrirlo desde **Ajustes**.
 
 1. **Conecta el audio del equipo.** Introduce tu indicativo en «Ajustes». En «Audio», el dispositivo de entrada recibe el sonido de la radio y el de salida lo envía al equipo. En macOS, concede acceso al micrófono la primera vez que recibas. En SSB, [transmite y recibe en banda lateral superior (USB) en todas las bandas](docs/HF-SSB.md), incluidas las de 160, 80 y 40 m. Para datos, selecciona USB-D o DATA-U. Ajusta el filtro para que deje pasar de 352 a 2648 Hz y desactiva la compresión de voz y la reducción de ruido. Ajusta el nivel de transmisión para que no actúe el ALC del equipo. En **Ajustes → Audio** puedes elegir por separado la entrada y la salida de la radio, el micrófono con el que hablas y el altavoz donde escuchas la voz recibida. Elige **Predeterminado del sistema** solo para los dispositivos que deban seguir la configuración de la computadora. [Ver los cuatro dispositivos en Ajustes → Audio](docs/images/audio-settings.es.png).
-2. **Recibe primero.** Selecciona la entrada de audio de la radio. La app reconoce automáticamente las imágenes de HF y FM y la voz RADE V2. Las imágenes aparecen en la vista principal y en «Recibidas».
-3. **Configura el PTT.** Si usas el VOX del equipo, elige «Sin control (VOX)». También puedes usar las líneas RTS/DTR del puerto serie, enviar órdenes CAT con Hamlib o conectarte a un `rigctld` que ya esté en marcha. Con CAT, pulsa «Probar PTT por CAT»: el equipo transmite un momento y vuelve a recepción, lo que confirma que la conexión funciona.
+2. **Recibe primero.** Selecciona la entrada de audio de la radio y pulsa «Imagen» a la derecha. La app reconoce automáticamente las imágenes de HF y FM y la voz RADE V2. Las imágenes aparecen en la vista principal y en «Recibidas».
+3. **Configura el PTT.** Si usas el VOX del equipo, elige «Sin control (VOX)». También puedes usar las líneas RTS/DTR del puerto serie, enviar órdenes CAT con Hamlib o conectarte a un `rigctld` que ya esté en marcha. Al pulsar «Probar PTT por CAT», el equipo transmite brevemente y vuelve a recepción.
 4. **Transmite una imagen.** A la derecha, elige una cámara, un vídeo o una secuencia de imágenes, comprueba la vista previa y pulsa «Transmitir». Con una secuencia, la app prepara la imagen siguiente por adelantado para que la señal no se corte al cambiar de imagen. «Lienzo» añade texto a la imagen (el texto largo se ajusta solo) y «TX programada» fija la hora de emisión.
+
+**Ajusta el equipo por CAT.** Con VOX o RTS/DTR, el botón CAT queda oculto. Ajusta la frecuencia en el equipo. Para ver el botón, elige CAT por puerto serie o `rigctld` en «Control del PTT». Desactiva «TX programada» y abre «CAT» mientras el equipo esté en recepción. El panel lee el estado del equipo una vez al abrirse. Pulsa «Leer equipo» para actualizarlo. La lectura no envía órdenes de PTT. Introduce la frecuencia en kHz (por ejemplo, `7128,005`) y pulsa la tecla Enter o Return, o haz clic en «Fijar frecuencia». Si el equipo admite USB-D (DATA-U) o FM-D, basta con pulsar el modo deseado para cambiar al instante. Los modos USB y FM convencionales son de solo lectura. La aplicación vuelve a leer el ajuste para verificar cada cambio.
+
+**FLEX-6600 con [SmartSDR for Mac](https://documents.roskosch.de/smartsdr-mac/)** — Activa el servidor Hamlib (rigctld) y elige el Slice en VFO A. En el mismo Mac, usa `127.0.0.1` y el puerto indicado por el servidor (p. ej., `4532`). En «Programs may», elige «Read and tune» para sintonizar o «Read, tune and transmit» si también usas esta conexión para el PTT. Comprueba el Slice que aparece al abrir «CAT». Si cambias de Slice en SmartSDR, pulsa «Leer equipo» para actualizarlo.
 
 Antes o durante la transmisión se puede elegir una etiqueta de contacto. Los códigos son **1 = CQ, 2 = QSY y 3 = 73**. El 0 indica que no hay etiqueta. Para QSY, introduce la frecuencia de destino en kHz (p. ej., `7128.005`). Para los anuncios y los cambios de frecuencia (QSY) en SSB, usa la frecuencia del dial en USB sin sumar ni restar la frecuencia de audio. Desde la siguiente imagen que se codifique, la etiqueta se repite en cada imagen y grupo HQ hasta que vuelvas a pulsar la etiqueta activa para quitarla, elijas otra o termines la transmisión. El receptor la muestra junto al indicativo.
 
 Puedes guardar una imagen recibida como PNG, o pulsar «Seleccionar» en «Recibidas», marcar varias y guardarlas como MP4 en el orden de recepción. Para la vista principal y para el vídeo puedes elegir por separado si se muestran en la esquina superior izquierda la relación señal/ruido y el nombre del modelo de recepción de cada imagen. Si activas la etiqueta del vídeo, también se muestra la fecha local de recepción de cada imagen (AAAA-MM-DD).
 
+Para vaciar «Recibidas», pulsa «Borrar…» y confirma con «Borrar todo». Se conservan los archivos guardados y las imágenes recibidas mientras el diálogo está abierto.
+
 ## Modos de transmisión y recepción
 
-«Modo de transmisión» selecciona el modo de salida. El receptor detecta automáticamente los modos 8–14 de HF y 3–7 y 15 de FM. La tabla indica el tamaño y la duración de cada imagen cuando se transmite sin voz.
+En «Imagen», elige el modo de salida en «Modo de transmisión». El receptor detecta automáticamente los modos 8–14 de HF y 3–7 y 15 de FM. La tabla indica el tamaño y la duración de cada imagen cuando se transmite sin voz.
 
 | Canal | Modo | Imagen | Tiempo por imagen | Uso o diferencia |
 | --- | --- | --- | --- | --- |
@@ -67,7 +73,7 @@ Ambas estaciones necesitan los mismos modelos de imagen (todos los paquetes los 
 
 ## Voz e imagen a la vez
 
-Para transmitir imagen y voz a la vez, marca «Activar voz» y elige la disposición en la estación transmisora. Si la fuente de transmisión es un vídeo, puedes cambiar «Fuente de voz» de «Micrófono» a «Audio del vídeo» para enviar también su diálogo. Al cambiar la fuente de transmisión a una cámara o a una secuencia de imágenes, «Fuente de voz» vuelve sola a «Micrófono».
+En la estación transmisora, pulsa «Imagen», marca «Añadir voz» y elige la disposición. Desmarca «Añadir voz» para enviar solo imágenes. Si la fuente de transmisión es un vídeo, puedes cambiar «Fuente de voz» de «Micrófono» a «Audio del vídeo» para enviar también su diálogo. Al cambiar la fuente de transmisión a una cámara o a una secuencia de imágenes, «Fuente de voz» vuelve sola a «Micrófono».
 
 | Canal | Disposición | Reparto de frecuencias | Tiempo por imagen |
 | --- | --- | --- | --- |
@@ -78,9 +84,41 @@ Para transmitir imagen y voz a la vez, marca «Activar voz» y elige la disposic
 - En macOS, Windows y Linux puedes exportar las imágenes recibidas en formato MP4. Si se decodificó voz durante los intervalos de las imágenes seleccionadas, el vídeo incluye una pista de audio AAC.
 - v0.6.0 eliminó «Superpuesta V1» y «Superpuesta V2» para HF, que dieron malos resultados en pruebas reales. Los ajustes que las usaban pasan automáticamente a «Separada HF V2». Si la otra estación todavía transmite con la opción superpuesta de una versión anterior, recibirás la imagen, pero no la voz.
 
+### Pausar las imágenes y seguir hablando
+
+Durante una transmisión manual con «Separada HF V2» y «Micrófono», pulsa «Pausar imagen». La aplicación termina de enviar la imagen actual. En los modos HQ 8–10 solo espera a que termine el grupo en curso (hasta unos 4,9 segundos). Al omitir los grupos restantes se pierde algo de detalle. Pulsa «Reanudar imagen» para enviar la siguiente imagen o «Detener transmisión» para terminar. Esta función no está disponible en FM, con el audio del vídeo ni en transmisiones programadas.
+
+El micrófono sigue activo y la aplicación mantiene pulsado el PTT. Con VOX, la continuidad de la transmisión depende de los ajustes del equipo. La voz sigue en la misma banda, así que **deja el receptor en «Imagen»**. Si cambias a «Solo voz V2», dejarás de oírla.
+
 ## Llamadas de solo voz
 
-Para hablar solo por el micrófono, marca «Activar voz» en ambas estaciones y selecciona la misma disposición en las dos, «Solo voz V1» o «Solo voz V2». En ambas disposiciones se decodifica solo la voz, tanto en directo como al abrir grabaciones. Para las grabaciones, elige la versión usada al grabarlas. Sal del modo de solo voz para volver a recibir imágenes. Pulsa «Transmitir» para hablar y «Detener transmisión» cuando termines.
+Encima del botón de transmisión puedes alternar entre «Imagen» y «Solo voz». El cambio no activa el PTT. Los botones se bloquean durante la transmisión.
+
+1. Pulsa ▾ junto a «Solo voz» y elige la misma versión en ambas estaciones. La opción predeterminada es V2. La aplicación recuerda tu elección al reiniciarla. En «Imagen», elegir V1 o V2 solo configura el botón y sigues recibiendo imágenes.
+2. Pulsa «Solo voz V1» o «Solo voz V2». El vídeo se pausa. La aplicación decodifica solo la voz, tanto en directo como en las grabaciones, y conserva las imágenes de «Recibidas». Para las grabaciones, elige la versión usada al grabarlas.
+3. Pulsa «Transmitir» para hablar por el micrófono y «Detener transmisión» al terminar. Las transmisiones programadas siguen enviando solo las imágenes del vídeo, sin activar el micrófono.
+4. Pulsa «Imagen» para volver a recibir imágenes. Se recuperan la fuente de transmisión, el número de grupos por imagen en HQ, los ajustes de voz y la fuente de voz. El vídeo sigue en pausa en la misma posición.
+
+## FreeDV Reporter
+
+**El envío de informes está desactivado por defecto.** Si lo activas, [qso.freedv.org](https://qso.freedv.org/) publica tu indicativo, localizador, frecuencia, estado de transmisión o recepción, informes de recepción y el mensaje que hayas confirmado mientras usas la voz. La aplicación también envía el nombre del sistema operativo y la versión de NBeeTV.
+
+1. En «Ajustes → Estación», introduce un indicativo de radioaficionado válido, activa FreeDV Reporter y escribe tu localizador Maidenhead de 4 o 6 caracteres.
+2. La aplicación rellena la frecuencia por CAT aunque el panel CAT esté cerrado. No cambia la sintonía automáticamente. Con VOX, RTS/DTR o si falla la lectura por CAT, usa la frecuencia que guardaste a mano en **kHz** (p. ej., `7140`).
+3. Elige «Solo voz V1» o «Solo voz V2», o activa «Añadir voz». La aplicación anuncia **NBeeTV** en **TX Mode**. Si pausas las imágenes mientras hablas, la estación sigue figurando en transmisión.
+4. Para personalizar la columna **Message** de la web, escribe en «Mensaje público de FreeDV», encima del espectro en la ventana principal. Los cambios solo se aplican al pulsar Enter o hacer clic en «Actualizar». Para eliminar el mensaje, haz clic en «Borrar» o vacía el campo y pulsa Enter.
+
+NBeeTV admite una sola línea de hasta 80 puntos de código Unicode. Puedes confirmar el mensaje sin conexión. Con la voz activada, la aplicación envía el último mensaje confirmado al conectarse y lo vuelve a enviar cada vez que se reconecta. Solo lo conserva hasta que cierras la aplicación y no lo guarda en los ajustes.
+
+Con rigctld, si activas la voz o abres la ventana de ajustes, la aplicación consulta la frecuencia cada 2 segundos aproximadamente mientras el equipo está en reposo. Con un puerto serie conectado directamente mediante Hamlib, consulta la frecuencia una vez al activar los informes, cambiar de equipo o activar la voz.
+
+Con imagen y voz, la aplicación solo informa del indicativo de la otra estación y de la SNR de voz si verifica la cabecera de la imagen y sincroniza la voz durante esa imagen. En «Solo voz», comunica la SNR mientras hay sincronismo y deja vacío el indicativo de la otra estación. Al decodificar grabaciones no envía informes.
+
+### NBeeTV Spots
+
+Haz clic en **Spots** en la barra superior de la ventana principal para ver las estaciones conectadas cuyo **TX Mode** es **NBeeTV**. La lista muestra el indicativo, el localizador, la frecuencia (kHz), el estado (TX/RX) y el mensaje público de cada estación. La ventana consulta los datos en tiempo real de qso.freedv.org de forma anónima solo mientras está abierta. No hace falta activar el envío de informes.
+
+Si tu equipo permite cambiar de frecuencia por CAT, **haz doble clic en la fila de una estación** para sintonizar su frecuencia. NBeeTV solo solicita un cambio de frecuencia. No envía órdenes para cambiar el modo ni activar el PTT. No puedes cambiar de frecuencia mientras transmites. Con VOX o un equipo de sintonía manual, la lista es de solo lectura.
 
 ## Cómo comunicarte con una estación que usa Horizon FREEDV
 
@@ -92,8 +130,8 @@ En NBeeTV, detén la transmisión antes de cambiar los ajustes. En Horizon, det�
 
 | Tipo de contacto | NBeeTV | Horizon FREEDV |
 | --- | --- | --- |
-| Solo voz | Tanto para transmitir como para recibir, marca «Activar voz» y elige «Solo voz V2» | **RADEV2** |
-| Voz e imagen | Para transmitir, elige primero un modo del 8 al 14, marca «Activar voz» y selecciona «Separada HF V2». Para recibir, sal del modo de solo voz. NBeeTV detecta automáticamente el modo de imagen y el número de grupos | **Voice + image (NBeeTV)** |
+| Solo voz | Pulsa «Solo voz V2» tanto para transmitir como para recibir | **RADEV2** |
+| Voz e imagen | Pulsa «Imagen» tanto para transmitir como para recibir. Para transmitir, elige un modo del 8 al 14, marca «Añadir voz» y selecciona «Separada HF V2». Al recibir, NBeeTV detecta automáticamente el modo de imagen y el número de grupos | **Voice + image (NBeeTV)** |
 
 Horizon 3.0 puede recibir los modos del 8 al 14, incluido el 10. Sus preajustes para transmitir imágenes son **Fast** (modo 12), **High quality** (modo 8, un grupo) y **Max detail** (modo 9, cuatro grupos).
 
@@ -105,7 +143,7 @@ Para grabar la señal de radio, abre «Grabación de señal» sobre el espectro,
 
 Puedes decodificar señales grabadas dentro de la app: arrastra a la ventana principal un archivo de audio grabado en la tarjeta SD de tu equipo o con un SDR web, o pulsa «Decodificar grabación…» sobre el espectro. Puedes elegir varios archivos a la vez. En macOS también puedes elegir una carpeta entera; en la app para Windows y Linux, arrastra la carpeta a la ventana.
 
-- Se buscan todos los modos de HF y FM. Las frecuencias de muestreo como 8 kHz o 12 kHz no necesitan conversión, y la decodificación tarda mucho menos que la propia grabación.
+- Selecciona «Imagen» para buscar todos los modos de HF y FM. Las frecuencias de muestreo como 8 kHz o 12 kHz no necesitan conversión, y la decodificación tarda mucho menos que la propia grabación.
 - Las imágenes decodificadas se añaden a «Recibidas» con la hora de la grabación: la del nombre del archivo, si este indica la hora de inicio (por ejemplo, `20261127_113349.wav` de un IC-705 o `…_2026-11-25T12_48_26Z_…` de KiwiSDR), o, si no, una calculada hacia atrás desde la fecha de modificación del archivo.
 - La voz RADE V2 de las señales con bandas separadas se decodifica automáticamente. Al terminar, «Guardar voz…» permite guardar la voz decodificada en un WAV aparte.
 - Formatos: en macOS, cualquier archivo de audio que admita el sistema (WAV, AIFF, M4A, MP3, FLAC…). La app para Windows y Linux lee WAV por sí misma y deja los demás formatos a FFmpeg. El FFmpeg incluido en el paquete de Windows no lee FLAC, MP3 ni AIFF, así que conviértelos antes a WAV.
@@ -129,7 +167,7 @@ Registros de recepción reales por el aire (métodos y detalles en los [datos t�
 Ejecuta estas órdenes en la carpeta donde descomprimiste las herramientas de línea de comandos (aquí, en un terminal de macOS o Linux). Descargan la imagen de prueba de 96×72 del proyecto, la transmiten tres veces en el modo 14, añaden un desvanecimiento por multitrayecto de HF reproducible y guardan las imágenes decodificadas en formato PPM en `received/`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.7.2/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.0/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received
@@ -149,6 +187,8 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 Para compilar tú mismo la interfaz gráfica, añade `-DNBTV_BUILD_MACOS_APP=ON` en macOS (requiere Ninja; consulta la guía de la app para macOS más abajo) o `-DNBTV_BUILD_DESKTOP_APP=ON` en Windows y Linux. Para incluir la voz, añade también `-DNBTV_VOICE=ON`.
+
+Al compilar con voz para Windows o Linux se descarga y enlaza estáticamente libcurl 8.24.0. En Linux se necesitan las bibliotecas estáticas de OpenSSL para compilar y los certificados de CA del sistema para conectarse (`libssl-dev` y `ca-certificates` en Debian y Ubuntu). La aplicación para macOS usa Foundation.
 
 - [Uso y compilación de la app para macOS](apps/macos/README.md) · [Uso y compilación de la app para Windows y Linux](apps/desktop/README.md)
 - [Datos técnicos: OFDM, simulación de canales y datos de recepción](docs/TECHNICAL.md) · [Modelos de imagen, entrenamiento y pesos](tools/learned/README.md)

@@ -1,4 +1,5 @@
 // 主視窗：頂列、左側主區（畫面、訊號、最近收到、頻譜）、右側欄、底列。
+import CNBTV
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -219,6 +220,19 @@ struct HeaderBar: View {
                     Color.clear.frame(width: TitlebarMetrics.buttonsWidth, height: 12).accessibilityHidden(true)
                 }
                 Text(AppIdentity.windowTitle).font(Theme.ui(13, .semibold))
+                if Voice.available {
+                    Button { openWindow(id: "spots") } label: {
+                        Label("Spots", systemImage: "antenna.radiowaves.left.and.right")
+                            .font(Theme.ui(12, .semibold))
+                            .foregroundColor(Theme.secondary)
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.button))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("NBeeTV Spots · qso.freedv.org")
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -229,7 +243,11 @@ struct HeaderBar: View {
                 Text(model.settings.callsign.isEmpty ? L("未設定") : model.settings.callsign)
                     .font(Theme.mono(13, .semibold))
                     .foregroundColor(model.settings.callsign.isEmpty ? Theme.tertiary : Theme.text)
-                ScheduleButton().padding(.leading, 6)
+                    .padding(.trailing, 6)
+                if model.settings.pttMode.usesCAT {
+                    CATButton()
+                }
+                ScheduleButton()
                 Button {
                     openWindow(id: "settings")
                 } label: {
@@ -280,7 +298,7 @@ struct StatusPill: View {
 
     private var detail: String {
         if model.decodingRecording, let decode = model.recordingDecode { return "\(Int((decode.progress * 100).rounded(.down)))%" }
-        if model.pureVoiceSelected, model.voiceRxSynced { return model.settings.voiceLayout.title }
+        if model.pureVoiceSelected, model.voiceRxSynced { return model.settings.voiceOnlyLayout.title }
         guard model.synced else { return L("等待訊號") }
         return model.syncCallsign.isEmpty ? L("已同步") : L("已同步 %@", model.syncCallsign)
     }
@@ -330,7 +348,9 @@ struct MainColumn: View {
     var body: some View {
         GeometryReader { geo in
             // 最近收到一次看得到兩列（六張），更早的在那一塊裡面捲動，所以版面只看前六張
-            let metrics = Metrics(width: geo.size.width - 40, height: geo.size.height - 36,
+            let showMessage = Voice.available && model.settings.reporterEnabled
+            let messageHeight = showMessage ? ReporterMessageBar.height + 8 : 0
+            let metrics = Metrics(width: geo.size.width - 40, height: geo.size.height - 36 - messageHeight,
                                   frames: min(model.history.count, RecentPanel.visibleCount))
             VStack(spacing: 16) {
                 HStack(alignment: .top, spacing: 16) {
@@ -343,7 +363,10 @@ struct MainColumn: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: metrics.topHeight)
                 }
-                SpectrumSection().frame(maxHeight: .infinity)
+                VStack(spacing: 8) {
+                    if showMessage { ReporterMessageBar() }
+                    SpectrumSection().frame(maxHeight: .infinity)
+                }
             }
             .padding(.top, 20)
             .padding(.horizontal, 20)
@@ -386,5 +409,59 @@ struct MainColumn: View {
             topHeight = top
             thumbnailWidth = thumbnail
         }
+    }
+}
+
+/// qso.freedv.org 的 Message 欄。編輯時不改動設定頁的連線狀態，也不逐字送出草稿。
+private struct ReporterMessageBar: View {
+    static let height: CGFloat = 28
+    @EnvironmentObject private var model: AppModel
+    @State private var draft = ""
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        let text = draft.trimmingCharacters(in: .whitespaces)
+        let valid = AppModel.validReporterMessage(text)
+        let canUpdate = valid && text != model.reporterPublicMessage
+        let canClear = !draft.isEmpty || !model.reporterPublicMessage.isEmpty
+        let label = L("FreeDV 公開訊息")
+        let hint = valid ? L("按 Enter 更新公開訊息，離線時會在下次連線後送出。") : L("請輸入單行訊息，最多 80 個字。")
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Circle().fill(model.reporterOnline ? Theme.rx : Theme.tertiary).frame(width: 7, height: 7)
+                Text(label).font(Theme.ui(13, .semibold)).foregroundColor(Theme.secondary)
+            }
+            .fixedSize()
+            .help(model.reporterMessage)
+            TextField("", text: $draft, prompt: Text("qso.freedv.org"))
+                .textFieldStyle(.plain)
+                .focused($editing)
+                .onSubmit { apply(draft) }
+                .onExitCommand { draft = model.reporterPublicMessage; editing = false }
+                .accessibilityLabel(label)
+                .accessibilityHint(hint)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.height)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.well))
+                .overlay(RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(!valid ? Theme.tx : editing ? Theme.rx : Theme.buttonRing, lineWidth: 1))
+                .help(hint)
+            Text("\(text.unicodeScalars.count)/\(NBTV_REPORTER_MESSAGE_MAX)")
+                .font(Theme.mono(11)).foregroundColor(valid ? Theme.tertiary : Theme.tx)
+                .fixedSize().help(hint)
+            Button(L("更新")) { apply(draft) }
+                .buttonStyle(SmallButtonStyle(enabled: canUpdate)).disabled(!canUpdate).help(hint)
+            Button(L("清除")) { apply("") }
+                .buttonStyle(SmallButtonStyle(enabled: canClear)).disabled(!canClear)
+        }
+        .frame(height: Self.height)
+        .onAppear { draft = model.reporterPublicMessage }
+    }
+
+    private func apply(_ message: String) {
+        guard model.applyReporterMessage(message) else { return }
+        draft = model.reporterPublicMessage
+        editing = false
     }
 }

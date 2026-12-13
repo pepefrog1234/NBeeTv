@@ -1,0 +1,223 @@
+// qso.freedv.org 的唯讀連線和公開通報有各自的生命週期。只有開著 Spots 才接收清單。
+import CNBTV
+import Combine
+import SwiftUI
+
+private struct StationSpot: Identifiable, Equatable {
+    let id: UInt64
+    let callsign: String
+    let grid: String
+    let hz: Int64
+    let transmitting: Bool
+    let message: String
+}
+
+private final class SpotFeed: ObservableObject {
+    @Published private(set) var rows: [StationSpot] = []
+    @Published private(set) var status = NBTV_REPORTER_OFF
+    private var viewer: OpaquePointer?
+    private let demo = ProcessInfo.processInfo.environment["NBTV_DEBUG_SPOTS"] == "demo" &&
+        ProcessInfo.processInfo.environment["NBTV_DEBUG_SCRIPT"] != nil
+
+    func open() {
+        guard Voice.available else { return }
+        if demo {
+            status = NBTV_REPORTER_ONLINE
+            rows = [
+                StationSpot(id: 1, callsign: "N0CALL", grid: "FN31AB", hz: 7_140_125, transmitting: true, message: "CQ NBeeTV 📻"),
+                StationSpot(id: 2, callsign: "N0CALL/P", grid: "PL05", hz: 14_236_000, transmitting: false, message: "接收測試"),
+            ]
+            return
+        }
+        if viewer == nil { viewer = nbtv_spots_create() }
+        if let viewer { nbtv_spots_set_open(viewer, 1) }
+        refresh()
+    }
+
+    func close() {
+        if let viewer { nbtv_spots_set_open(viewer, 0) }
+        rows = []
+        status = NBTV_REPORTER_OFF
+    }
+
+    deinit {
+        if let viewer { nbtv_spots_destroy(viewer) }
+    }
+
+    func refresh() {
+        guard let viewer else { return }
+        var items: UnsafePointer<nbtv_spot>?
+        var count: Int32 = 0
+        let next = Int(nbtv_spots_snapshot(viewer, &items, &count))
+        // C 快照中的字串只保證有效到下次 refresh。雙擊時使用畫面當時的識別碼和頻率。
+        let snapshot = UnsafeBufferPointer(start: items, count: Int(count)).map { item in
+            StationSpot(id: item.id, callsign: String(cString: item.callsign), grid: String(cString: item.grid),
+                        hz: item.hz, transmitting: item.transmitting != 0, message: String(cString: item.message))
+        }
+        if next != status { status = next }
+        if rows != snapshot { rows = snapshot }
+    }
+
+    func current(_ spot: StationSpot, target: CATTarget) -> Bool {
+        guard status == NBTV_REPORTER_ONLINE else { return false }
+        if demo {
+            // 示範資料只可調整本機模擬的 rigctld。
+            guard case .rigctld("127.0.0.1", _) = target else { return false }
+            return rows.contains(spot)
+        }
+        guard let viewer else { return false }
+        return nbtv_spots_current(viewer, spot.id, spot.hz) != 0
+    }
+}
+
+extension AppModel {
+    /// 重用 CAT 面板的能力檢查、PTT 互鎖及寫入後讀回。第一次查詢期間對方可能已轉台或離線。
+    func tuneSpot(hz: Int64, current: @escaping (CATTarget) -> Bool, completion: @escaping (CATReply) -> Void) {
+        guard canControlCAT, let target = CATTarget(settings) else { return }
+        let stale = CATReply(state: nil, message: L("電台狀態已變更，請重新選擇。"))
+        guard hz > 0, current(target) else { return completion(stale) }
+        runCAT(target) { [weak self] read in
+            guard let self, self.canControlCAT, current(target) else { return completion(stale) }
+            guard let state = read.state else { return completion(read) }
+            guard state.can_set_freq != 0 else {
+                return completion(CATReply(state: nil, message: L("電台不支援這項操作。")))
+            }
+            if state.hz == hz {
+                return completion(CATReply(state: state, message: L("電台已確認設定。")))
+            }
+            self.runCAT(target, previous: state, hz: hz, completion: completion)
+        }
+    }
+}
+
+struct SpotWindow: View {
+    static let headerHeight: CGFloat = 46
+    @EnvironmentObject private var model: AppModel
+    @StateObject private var feed = SpotFeed()
+    @State private var hovered: UInt64?
+    @State private var reply: CATReply?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Color.clear.frame(width: TitlebarMetrics.buttonsWidth)
+                Text("NBeeTV Spots").font(Theme.ui(14, .semibold))
+                if feed.status == NBTV_REPORTER_ONLINE {
+                    Text("\(feed.rows.count)").font(Theme.mono(12, .semibold)).foregroundColor(Theme.rx)
+                }
+                Spacer()
+                Circle().fill(feed.status == NBTV_REPORTER_ONLINE ? Theme.rx : Theme.tertiary).frame(width: 7, height: 7)
+                Text("qso.freedv.org").font(Theme.ui(12)).foregroundColor(Theme.secondary)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: Self.headerHeight)
+            .background(Theme.bar)
+            columns(nil).background(Theme.panel)
+            if feed.rows.isEmpty {
+                Text(emptyNote).foregroundColor(Theme.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(feed.rows) { spot in
+                            let enabled = spot.hz > 0 && model.canControlCAT && CATTarget(model.settings) != nil
+                            columns(spot)
+                                .background(hovered == spot.id && enabled ? Theme.rxPill : Theme.background)
+                                .contentShape(Rectangle())
+                                .onHover { over in hovered = over ? spot.id : nil }
+                                .onTapGesture(count: 2) {
+                                    guard enabled else { return }
+                                    reply = nil
+                                    model.tuneSpot(hz: spot.hz, current: { feed.current(spot, target: $0) }) { reply = $0 }
+                                }
+                                .id("\(spot.id):\(spot.hz)") // 兩下之間若已轉台，第二下不能操作新的頻率。
+                        }
+                    }
+                }
+            }
+            footer
+                .font(Theme.ui(12))
+                .foregroundColor(Theme.secondary)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                .background(Theme.bar)
+        }
+        .font(Theme.ui(13))
+        .foregroundColor(Theme.text)
+        .background(Theme.background)
+        // 主畫面頻繁刷新時仍用同一個工作輪詢，視窗關閉後 SwiftUI 會取消它。
+        .task {
+            guard !Task.isCancelled else { return }
+            feed.open()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                feed.refresh()
+            }
+        }
+        .onChange(of: CATTarget(model.settings)) { _, _ in reply = nil }
+        .onDisappear { feed.close(); reply = nil }
+    }
+
+    private var emptyNote: String {
+        switch feed.status {
+        case NBTV_REPORTER_ONLINE: return L("目前沒有使用 NBeeTV 的電台。")
+        case NBTV_REPORTER_RETRY: return L("連線失敗，稍後重試")
+        case NBTV_REPORTER_REFUSED: return L("伺服器拒絕連線，請重新開啟 Spots。")
+        default: return L("正在連線到 FreeDV Reporter…")
+        }
+    }
+
+    private func columns(_ spot: StationSpot?) -> some View {
+        let label = Theme.ui(12, .semibold)
+        return HStack(spacing: 12) {
+            Text(verbatim: spot?.callsign ?? L("呼號"))
+                .font(spot == nil ? label : Theme.mono(13, .semibold))
+                .frame(width: 126, alignment: .leading)
+            Text(verbatim: spot?.grid ?? L("網格"))
+                .font(spot == nil ? label : Theme.mono(12))
+                .frame(width: 78, alignment: .leading)
+            Text(verbatim: spot.map { $0.hz > 0 ? CATTarget.kHz($0.hz) : "—" } ?? L("頻率（kHz）"))
+                .font(spot == nil ? label : Theme.mono(13, .semibold))
+                .frame(width: 120, alignment: .trailing)
+            Group {
+                if let spot {
+                    Text(spot.transmitting ? "TX" : "RX").font(Theme.mono(12, .bold))
+                        .foregroundColor(spot.transmitting ? Theme.tx : Theme.rx)
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .background(Capsule().fill((spot.transmitting ? Theme.tx : Theme.rx).opacity(0.12)))
+                } else {
+                    Text(L("狀態")).font(label)
+                }
+            }
+            .frame(width: 78)
+            Text(verbatim: spot.map { $0.message.isEmpty ? "—" : $0.message } ?? L("訊息"))
+                .font(spot == nil ? label : Theme.ui(13))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(Text(verbatim: spot?.message ?? ""))
+        }
+        .lineLimit(1)
+        .foregroundColor(spot == nil ? Theme.secondary : Theme.text)
+        .padding(.horizontal, 16)
+        .frame(height: spot == nil ? 32 : 38)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.separator).frame(height: 1) }
+    }
+
+    @ViewBuilder private var footer: some View {
+        if !model.settings.pttMode.usesCAT {
+            Text(L("未啟用 CAT，僅供查看。"))
+        } else if CATTarget(model.settings) == nil {
+            Text(L("請在「PTT 控制」中完成 CAT 連線設定。"))
+        } else if model.catBusy {
+            Text(L("正在與電台通訊…")).foregroundColor(Theme.rx)
+        } else if !model.canControlCAT {
+            Text(L("請在接收時操作，並先關閉定時發射。")).foregroundColor(Theme.tx)
+        } else if let reply, let message = reply.message {
+            if let state = reply.state {
+                Text(message + "  " + CATTarget.kHz(state.hz) + " kHz").foregroundColor(Theme.rx)
+            } else {
+                Text(message).foregroundColor(Theme.tx)
+            }
+        } else {
+            Text(L("連按兩下電台可用 CAT 切換頻率。"))
+        }
+    }
+}

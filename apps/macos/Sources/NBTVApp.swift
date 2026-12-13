@@ -69,7 +69,10 @@ struct NBTVApp: App {
     @State private var firstSetup = false
 
     init() {
-        let model = AppModel(settings: DebugOptions.settings() ?? AppSettings(), live: true)
+        // 只有正常啟動的 App 可以公開通報。模擬、自測和示範工具都不授予這個權限。
+        let env = ProcessInfo.processInfo.environment
+        let allowReporting = env["NBTV_NO_DEVICES"] == nil && !env.keys.contains { $0.hasPrefix("NBTV_DEBUG_") }
+        let model = AppModel(settings: DebugOptions.settings() ?? AppSettings(), live: true, allowReporting: allowReporting)
         AppDelegate.model = model
         _model = StateObject(wrappedValue: model)
     }
@@ -131,6 +134,17 @@ struct NBTVApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
+
+        Window("NBeeTV Spots", id: "spots") {
+            SpotWindow()
+                .environmentObject(model)
+                .frame(minWidth: 720, minHeight: 230)
+                .ignoresSafeArea()
+                .background(TitlebarButtons(barHeight: SpotWindow.headerHeight))
+                .preferredColorScheme(.dark)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 820, height: 390)
     }
 }
 
@@ -165,7 +179,8 @@ private struct OpenSettingsCommand: View {
 ///       image=<n>                    圖片序列：下一張要送的改成第 n 張（1 起算）
 ///       settings                     執行功能表的「設定…」
 ///       resize=<寬>x<高>             把主視窗改成這個大小
-///       click=<x>,<y>[,<視窗>]       在視窗裡按一下滑鼠（座標從視窗左上角算；視窗是 main、settings 或 popover，預設 main）
+///       click=<x>,<y>[,<視窗>]       按一下滑鼠（座標從左上角算；視窗是 main、settings、spots 或 popover，預設 main）
+///       doubleclick=<x>,<y>,spots   在 Spots 視窗連按兩下。設定 NBTV_DEBUG_SPOTS=demo 只用示範資料。
 ///       drag=<x1>,<y1>,<x2>,<y2>[,<視窗>]  按住滑鼠從第一點拖到第二點再放開（拉滑桿用），約 0.3 秒
 ///       menu=<文字>                  之後跳出的下拉選單（音訊裝置、序列埠、鏡頭）不真的跳出來，直接選標題含這段文字的那一項
 ///       savepanel                    存檔或開檔的對話框開著時：印出預設的檔名（存影片的對話框還有「印上訊雜比」勾了沒有），然後按取消
@@ -179,7 +194,7 @@ private struct OpenSettingsCommand: View {
 ///       select=<n>                   點「最近收到」的第 n 張（1 起算）
 ///       savevideo                    按「儲存影片」（會跳出存檔的對話框；接著用 savepanel 看預設檔名並取消）
 ///       canvas=<文字>                 改畫布要印的字並打開畫布；空的就是關掉
-///       type=<文字>                   用鍵盤打這些字（送給目前接鍵盤輸入的視圖；先用 click 點進輸入框）。「\n」是 Return
+///       type=<文字>                   用鍵盤打這些字（先用 click 點進輸入框，設定視窗用 type-settings）。「\n」是 Return
 ///       volume=<dB>                  改輸出音量
 ///       willsleep                    送出「電腦即將睡眠」的通知（和系統真的要睡眠時送的是同一個；電腦不會真的睡）
 ///       close[=settings]             關掉主視窗（和按視窗左上角的紅色按鈕一樣：app 跟著結束）；close=settings 是關掉設定視窗
@@ -321,7 +336,7 @@ enum DebugOptions {
                 frame.size = NSSize(width: size[0], height: size[1])
                 window.setFrame(frame, display: true)
             }
-        case "click":
+        case "click", "doubleclick":
             let fields = value.split(separator: ",").map(String.init)
             let prefix = fields.count > 2 ? fields[2] : "main"
             guard fields.count >= 2, let x = Double(fields[0]), let y = Double(fields[1]),
@@ -334,13 +349,16 @@ enum DebugOptions {
             // 把滑鼠事件放進 app 的事件佇列，走和使用者按滑鼠一樣的路徑（事件迴圈取出來、找出游標底下的視圖、交給它）
             if prefix != "popover" { window.makeKeyAndOrderFront(nil) }
             let point = NSPoint(x: x, y: window.frame.height - y)
-            for (type, clicks) in [(NSEvent.EventType.leftMouseDown, 1), (.leftMouseUp, 1)] {
-                if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1) {
-                    NSApp.postEvent(event, atStart: false)
+            let count = parts[0] == "doubleclick" ? 2 : 1
+            for clicks in 1...count {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1) {
+                        NSApp.postEvent(event, atStart: false)
+                    }
                 }
             }
-            log("在「\(window.title)」的 (\(Int(x)), \(Int(y))) 按了一下")
+            log("在「\(window.title)」的 (\(Int(x)), \(Int(y))) 按了 \(count) 下")
         case "drag":
             let fields = value.split(separator: ",").map(String.init)
             let prefix = fields.count > 4 ? fields[4] : "main"
@@ -430,13 +448,16 @@ enum DebugOptions {
         case "volume":
             log("輸出音量改成 \(value) dB")
             model.settings.outputLevelDb = min(0, max(-40, Double(value) ?? -6))
-        case "type":
+        case "type", "type-settings":
             // 交給目前接鍵盤輸入的視圖，和輸入法送字進來走同一條路；Return 則照按鍵的路徑送
-            guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) else { return }
+            let prefix = parts[0] == "type-settings" ? "settings" : "main"
+            guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix(prefix) == true }) else { return }
             log("打字「\(value)」，鍵盤輸入在\(window.firstResponder is NSText ? "輸入框裡" : "輸入框外")")
             for piece in value.components(separatedBy: "\\n").enumerated() {
-                if piece.offset > 0 { window.firstResponder?.insertNewline(nil) }
-                if !piece.element.isEmpty { window.firstResponder?.insertText(piece.element) }
+                if piece.offset > 0 { (window.firstResponder as? NSTextView)?.insertNewline(nil) }
+                if !piece.element.isEmpty, let editor = window.firstResponder as? NSTextView {
+                    editor.insertText(piece.element, replacementRange: editor.selectedRange())
+                }
             }
         case "willsleep":
             log("送出「電腦即將睡眠」的通知")

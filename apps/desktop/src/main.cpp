@@ -438,7 +438,7 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
 #endif
         stage(start_after_setup ? "設定精靈：先列出裝置" : "開始接收（開音訊裝置）", "start");
         if (start_after_setup) app.refresh_devices();
-        else app.start();
+        else app.start(!options.demo && !options.quit_after);
         if (!audio_problem.empty()) app.notice = LF("音訊的子系統起不來：%@", {audio_problem});
         SDL_ShowWindow(loop.window);
         // 找不到模型：視窗裡有一條說明（UI::draw_models_missing），另外跳一個訊息——模式鈕是灰的、按不開，
@@ -476,6 +476,8 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
         while (got) {
             ImGui_ImplSDL3_ProcessEvent(&event);
             if (event.type == SDL_EVENT_QUIT) loop.running = false;
+            if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND) app.reporter_suspended = true;
+            if (event.type == SDL_EVENT_DID_ENTER_FOREGROUND) app.reporter_suspended = false;
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(loop.window)) loop.running = false;
             // 把檔案拖進視窗：一次拖好幾個的話，系統是一個檔案一個事件接連送來的，最後再說「這一批到此為止」。先收齊
             if (event.type == SDL_EVENT_DROP_FILE && event.drop.data != nullptr) {
@@ -497,9 +499,9 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
         loop.step();
         if (start_after_setup && !loop.ui->setup_wizard_active() && loop.running) {
             start_after_setup = false;
-            app.start();
+            app.start(!options.demo && !options.quit_after);
         }
-        const bool idle = !loop.ui->setup_wizard_active() && !app.synced && app.tx_phase == App::TxPhase::idle && !app.ptt_testing && !app.ptt_warning &&
+        const bool idle = !loop.ui->setup_wizard_active() && !app.synced && app.tx_phase == App::TxPhase::idle && !app.ptt_testing && !app.cat_busy && !app.ptt_warning &&
                           !app.schedule_armed && !app.scheduled_run && !app.exporting_video && !app.decoding_recording();
         if (loop.ui->want_update_check) {
             loop.ui->want_update_check = false;

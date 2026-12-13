@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "audio.hpp"
 #include "canvas.hpp"
 #include "core_bridge.hpp"
+#include "freedv_reporter.h"
 #include "ptt.hpp"
 #include "settings.hpp"
 #include "sources.hpp"
@@ -52,6 +54,8 @@ struct RxUpdate {
     double voice_snr_db = 0;
     /// 這一份來自錄音檔（App::decode_recordings），不是輸入裝置
     bool recording = false;
+    /// FreeDV Reporter 收訊報告。純語音只有同步與 SNR，沒有解出呼號。
+    std::vector<std::pair<std::string, double>> voice_spots(bool pure) const;
 };
 
 class App {
@@ -158,9 +162,41 @@ public:
     /// 定時發射一律不送語音：沒有人在的時候不開麥克風。
     bool voice_with_transmit() const;
     bool pure_voice_selected() const;
+    bool can_switch_voice() const;
+    enum class PicturePause { off, pending, paused };
+    PicturePause picture_pause() const { return picture_pause_; }
+    bool can_pause_picture() const;
+    void toggle_picture_pause();
+    VoiceLayout compatible_picture_voice_layout() const;
+    void select_pure_voice(bool enabled);
+    void set_pure_voice_layout(VoiceLayout layout);
     void update_voice_reception();
     std::optional<std::string> video_voice_problem() const;
     void choose_mode(int mode_id);
+
+    // FreeDV Reporter。通報的頻率只用來標示自己的電台，不會調整電台。
+    enum class ReporterActivity { off, receiving, transmitting };
+    ReporterActivity reporter_activity(bool receiving) const;
+    bool reporter_editing = false;
+    bool reporter_settings_open = false;
+    bool reporter_suspended = false;
+    int reporter_status() const;
+    std::string reporter_frequency() const;
+    void set_reporter_frequency(std::string khz);
+    bool reporter_uses_cat() const;
+    static std::string trim_reporter_message(const std::string& draft);
+    const std::string& reporter_message() const { return reporter_message_; }
+    bool set_reporter_message(const std::string& draft);
+
+    // 公開電台列表只在 Spots 視窗開啟時匿名讀取，與自行通報的開關分開。
+    struct SpotList {
+        int status = NBTV_REPORTER_OFF;
+        std::span<const nbtv_spot> rows;
+    };
+    void set_spots_open(bool open);
+    SpotList spot_list();
+    void tune_spot(std::uint64_t id, std::int64_t hz);
+    std::string spot_notice;
 
     /// 要讓使用者看到的訊息（裝置或 PTT 出錯等），顯示在底列。
     std::optional<std::string> notice;
@@ -168,6 +204,15 @@ public:
     std::optional<std::string> ptt_warning;
     bool ptt_testing = false;
     std::optional<std::string> ptt_test_status;
+    bool cat_busy = false;
+    struct CatReading {
+        nbtv_cat_state state{};
+        std::string message;
+    };
+    const CatReading* cat_reading() const;
+    bool cat_configured() const;
+    bool can_control_cat() const;
+    void run_cat(int64_t set_hz = 0, int set_mode = 0, std::function<void()> completion = {});
     bool show_mode_menu = false;
 
     /// 開發用：重要的流程轉折會經由它印出來。
@@ -192,7 +237,7 @@ public:
 
     // ---- 啟動與結束
     /// 開始接收、打開發射來源。app 啟動後呼叫一次。
-    void start();
+    void start(bool allow_reporting = false);
     /// app 結束前呼叫：停止輸出並放開 PTT（同步做完才回來），存設定，再把接收、來源收起來。
     void shutdown();
     /// 電台那一邊先收好：停止輸出、放開 PTT，同步做完才回來。可以重複呼叫。app 要結束時最先做這一件，
@@ -216,6 +261,8 @@ public:
     const ReceivedFrame* displayed_frame() const;
     void select(const ReceivedFrame& frame);
     bool is_displayed(const ReceivedFrame& frame) const;
+    bool can_clear_recent() const { return !history.empty() && tx_phase == TxPhase::idle && !decoding_recording() && !exporting_video; }
+    void clear_recent(const std::set<std::uint64_t>& ids);
     /// 一張收到的畫面存檔時預設的檔名
     static std::string export_file_name(const ReceivedFrame& frame);
     /// 把主畫面顯示的那一張存成 PNG：和收到的畫面一樣大（96×72，模式 4–7 與 15 是 192×144），像素完全相同。
@@ -330,6 +377,10 @@ public:
     void abort_transmit();
     /// 測試用：之後的發射不開音訊裝置，改由模擬的輸出照實際的時間把取樣取走。
     void debug_use_simulated_output(std::function<void(const std::vector<float>&)> sink, std::optional<double> stall_after = std::nullopt);
+    /// 只讓自測的本機假電台回答讀頻，不開啟公開通報。
+    int debug_reporter_cat_port = 0;
+    /// 離屏測試用，正式連線不讀取這份列表。
+    std::vector<nbtv_spot> debug_spots;
     /// 測試用：正在和語音一起送時，當成麥克風收到了這一段語音（48 kHz）。
     void debug_speak(std::vector<float> samples);
     /// 測試用：最近這一次發射，語音中途停下來又接回去幾次（電腦忙不過來的時候才會有）。
@@ -464,7 +515,7 @@ private:
     void tx_tick();
     void prepare_next_frame();
     void stop_after_queued_frames();
-    void pause_video_with_transmit();
+    void pause_source_video();
     std::optional<OnAirFrame> drop_queued_frame();
     void queue_tail();
     void finish_transmit();
@@ -534,6 +585,37 @@ private:
     // 發射流程
     std::shared_ptr<PTTDriver> ptt_driver_;
     std::optional<std::promise<void>> ptt_test_cancel_;
+    int pending_ptt_releases_ = 0;
+    struct CatTarget {
+        int model, baud;
+        std::string port, host;
+        bool operator==(const CatTarget&) const = default;
+    };
+    std::optional<CatTarget> cat_target() const;
+    std::optional<CatTarget> last_cat_target_;
+    CatReading cat_reading_;
+    // 通報頻率不依賴 CAT 面板。這部電台的首次查詢完成後才可用手動頻率通報。
+    std::optional<CatTarget> reporter_target_;
+    std::int64_t reporter_cat_hz_ = 0;
+    bool reporter_needs_read_ = false;
+    bool reporter_voice_ = false;
+    double reporter_next_read_ = 0;
+    std::shared_ptr<std::atomic_bool> reporter_read_;
+    std::unique_ptr<Worker> reporter_reader_;
+    void cancel_reporter_read();
+    void poll_reporter_frequency();
+    void reporter_read_done(const CatTarget& target, std::int64_t hz);
+    std::int64_t reporter_hz() const;
+    bool reporting_allowed_ = false;
+    int reporter_status_ = NBTV_REPORTER_OFF;
+    std::string reporter_message_;   // 本次執行已套用的公開訊息，草稿只留在 UI
+    std::unique_ptr<nbtv_reporter, decltype(&nbtv_reporter_destroy)> reporter_{nullptr, nbtv_reporter_destroy};
+    void update_reporter();
+    std::unique_ptr<nbtv_spots, decltype(&nbtv_spots_destroy)> spots_{nullptr, nbtv_spots_destroy};
+    bool spots_open_ = false;
+    double spots_next_read_ = 0;
+    SpotList spot_list_;
+    bool spot_current(std::uint64_t id, std::int64_t hz) const;
     std::deque<OnAirFrame> on_air_;
     int tx_session_ = 0;            // 每次開始或結束發射就加一；晚到的非同步結果靠它認出自己已經過期
     std::int64_t tx_lead_ = 0;      // 開頭的靜音（等電台切到發射）
@@ -541,6 +623,11 @@ private:
     std::int64_t tx_monitored_ = 0; // 已交給頻譜分析的位置
     int tx_next_number_ = 1;
     bool tx_preparing_ = false;
+    bool tx_capturing_ = false;    // 還沒交給編碼器的畫面，暫停時不必等它讀回來
+    int tx_capture_generation_ = 0;
+    PicturePause picture_pause_ = PicturePause::off;
+    bool tx_group_cut_ = false;   // HQ 只送前幾組，不附上原圖最後一組的濾波器尾巴
+    bool tx_resume_video_ = false;
     VoiceLayout receive_voice_layout_ = VoiceLayout::standard;
     int reception_revision_ = 0;
     std::int64_t tx_voice_played_ = 0;
@@ -563,6 +650,7 @@ private:
     double tx_prepare_seconds_ = 0;        // 最近準備一張（取畫面＋編碼）花了多久
     std::optional<VoiceLayout> tx_voice_layout_;   // 這一次發射是和語音一起送的話，用的是哪一種版面
     bool tx_voice_active_ = false;         // 語音那一條路真的開起來了（麥克風開不了的話畫面照送，只是沒有語音）
+    bool tx_mic_ = false;                  // 這次實際開的是麥克風；切換畫面來源可能改到下一次的設定
     bool tx_voice_finished_ = false;       // 這一次發射的語音已經收尾了
     double prepare_lead() const;
 

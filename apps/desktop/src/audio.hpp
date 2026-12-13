@@ -113,8 +113,8 @@ public:
     /// 排進佇列。放不下時回傳 false（什麼都沒排）。
     bool enqueue(const float* samples, std::size_t count);
     bool enqueue(const std::vector<float>& samples) { return enqueue(samples.data(), samples.size()); }
-    /// 把位置 from 之後排著的都拿掉；已經播到 from 之後了就不動、回傳 false。
-    bool discard_queued(std::int64_t from);
+    /// 截斷畫面佇列，可選擇淡出截點前的取樣。已播超過淡出起點時不動，語音佇列不受影響。
+    bool discard_queued(std::int64_t from, int fade = 0);
 
     std::int64_t played_samples() const;    // 佇列裡的取樣已經被裝置取走幾個
     std::int64_t queued_samples() const;    // 還排著幾個

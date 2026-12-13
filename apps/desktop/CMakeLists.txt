@@ -49,10 +49,11 @@ add_library(nbtv_imgui STATIC
   ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp
   ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
 target_include_directories(nbtv_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
-target_compile_definitions(nbtv_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS)
+target_compile_definitions(nbtv_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_USE_WCHAR32)
 target_compile_features(nbtv_imgui PUBLIC cxx_std_20)
 target_link_libraries(nbtv_imgui PUBLIC SDL3::SDL3)
 
@@ -104,7 +105,6 @@ set(NBTV_DESKTOP_SOURCES
   src/i18n.cpp
   src/core_bridge.cpp
   src/audio.cpp
-  src/net.cpp
   src/process.cpp
   src/serial.cpp
   src/ptt.cpp
@@ -189,7 +189,7 @@ target_compile_features(nbtv-gui PRIVATE cxx_std_20)
 # 權重檔：執行檔旁邊沒有的時候從這裡找（tools/model_file.hpp，和命令列工具同一套規則）
 target_compile_definitions(nbtv-gui PRIVATE NBTV_MODEL_DIR="${PROJECT_SOURCE_DIR}/models")
 # 語音的編解碼器（voice/）是選用的：沒有打開 -DNBTV_VOICE=ON 時連結到的是空殼，介面上不會出現「同時送語音」
-target_link_libraries(nbtv-gui PRIVATE nbtv_signal_recorder nbtvvoice nbtvcore nbtv_icom_lan nbtv_imgui SDL3::SDL3)
+target_link_libraries(nbtv-gui PRIVATE nbtv_reporter nbtv_cat_control nbtv_signal_recorder nbtvvoice nbtvcore nbtv_icom_lan nbtv_imgui SDL3::SDL3)
 find_package(Threads REQUIRED)
 target_link_libraries(nbtv-gui PRIVATE Threads::Threads)
 if(WIN32)
@@ -222,7 +222,16 @@ endif()
 string(APPEND NBTV_THIRD_PARTY_TEXT "\n================================================================\nstb_image, stb_image_write, stb_truetype, stb_rect_pack, stb_textedit - https://github.com/nothings/stb\n================================================================\nPublic domain (www.unlicense.org) or, at your option, the MIT License:\n\nCopyright (c) 2017 Sean Barrett\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of\nthis software and associated documentation files (the \"Software\"), to deal in\nthe Software without restriction, including without limitation the rights to\nuse, copy, modify, merge, publish, distribute, sublicense, and/or sell copies\nof the Software, and to permit persons to whom the Software is furnished to do\nso, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n")
 if(NBTV_VOICE)
   # 有把語音的編解碼器編進來：它用到的兩份程式的授權條文也附上（那一段文字在 voice/CMakeLists.txt 組好）
-  string(APPEND NBTV_THIRD_PARTY_TEXT "${NBTV_VOICE_NOTICES}")
+  file(READ "${NBTV_YYJSON_LICENSE}" NBTV_YYJSON_TEXT)
+  string(APPEND NBTV_THIRD_PARTY_TEXT "${NBTV_VOICE_NOTICES}\nyyjson 0.12.0 - https://github.com/ibireme/yyjson\n${NBTV_YYJSON_TEXT}\n")
+endif()
+if(NBTV_REPORTER_LICENSES)
+  string(APPEND NBTV_THIRD_PARTY_TEXT "${NBTV_REPORTER_LICENSES}")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "/usr/share/doc/libssl-dev/copyright")
+    file(READ "/usr/share/doc/libssl-dev/copyright" NBTV_OPENSSL_NOTICES)
+    file(READ "/usr/share/common-licenses/Apache-2.0" NBTV_APACHE2_LICENSE)
+    string(APPEND NBTV_THIRD_PARTY_TEXT "\nOpenSSL - https://openssl-library.org/\n${NBTV_OPENSSL_NOTICES}\n${NBTV_APACHE2_LICENSE}")
+  endif()
 endif()
 file(CONFIGURE OUTPUT "${NBTV_THIRD_PARTY_NOTICES}" @ONLY CONTENT "${NBTV_THIRD_PARTY_TEXT}")
 

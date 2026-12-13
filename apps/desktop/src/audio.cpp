@@ -225,9 +225,12 @@ bool AudioOutput::enqueue(const float* samples, std::size_t count) {
     return true;
 }
 
-bool AudioOutput::discard_queued(std::int64_t from) {
+bool AudioOutput::discard_queued(std::int64_t from, int fade) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (from < played_ || from > enqueued_) return false;
+    if (fade < 0 || from < played_ + fade || from > enqueued_) return false;
+    for (int i = 0; i < fade; ++i) {
+        ring_[static_cast<std::size_t>((from - i - 1) % static_cast<std::int64_t>(capacity_))] *= static_cast<float>(i) / fade;
+    }
     enqueued_ = from;
     return true;
 }

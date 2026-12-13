@@ -198,6 +198,10 @@
 
 // 主視窗：最近收到、音訊頻譜
 "最近收到" = "Recent";
+"清除…" = "Clear…";
+"清除最近收到的所有圖片？" = "Clear all pictures from Recent?";
+"清除後無法復原。已儲存的檔案和等待確認時收到的新圖片會保留。" = "This can’t be undone. Saved files and new pictures received while this dialog is open will be kept.";
+"清除全部" = "Clear All";
 "共 %d 張，往下捲看更早的" = "%d total — scroll for older";
 "收到的畫面會依時間排在這裡" = "Received pictures appear here, newest first";
 "%@ 收到的畫面，%@，訊雜比 %@，目前顯示中" = "Picture received at %@, %@, SNR %@, currently shown";
@@ -248,6 +252,24 @@
 "電台" = "Station";
 "音訊" = "Audio";
 "PTT 控制" = "PTT control";
+"CAT 電台控制" = "CAT radio control";
+"讀取電台" = "Read radio";
+"電台頻率（kHz）" = "Dial frequency (kHz)";
+"設定頻率" = "Set frequency";
+"只能讀取" = "Read only";
+"請在「PTT 控制」中完成 CAT 連線設定。" = "Finish setting up the CAT connection under PTT control.";
+"請在接收時操作，並先關閉定時發射。" = "Switch to receive and turn off scheduled transmissions first.";
+"請先讀取電台，再調整頻率或模式。" = "Read the radio before changing the frequency or mode.";
+"短波數據模式請使用 USB-D／DATA-U。" = "For HF data, use USB-D or DATA-U.";
+"請輸入有效的 kHz 頻率，最多三位小數。" = "Enter a frequency in kHz with up to three decimal places.";
+"正在與電台通訊…" = "Communicating with the radio…";
+"電台已確認設定。" = "Radio settings confirmed.";
+"電台不支援這項操作。" = "The radio does not support this operation.";
+"電台或 Slice 已變更，請重新讀取。" = "The radio or slice changed. Read the radio again.";
+"無法確認變更。請檢查 SmartSDR 的調頻權限，再重新讀取電台。" = "Could not confirm the change. Check tuning permissions in SmartSDR, then read the radio again.";
+"無法確認電台是否已套用設定，請重新讀取。" = "Could not verify the change. Read the radio again.";
+"電台正在發射，無法調整。" = "Wait until the radio stops transmitting.";
+"電台未回覆，請檢查 CAT 連線。" = "No reply from the radio. Check the CAT connection.";
 "顯示" = "Display";
 "寫進每張畫面的標頭，最多 9 個字元" = "Sent in every frame header; up to 9 characters";
 "在收到的畫面上標示訊雜比" = "Show SNR on received pictures";
@@ -301,7 +323,7 @@
 "等待來源畫面" = "Waiting for the source picture";
 "畫布" = "Canvas";
 "在送出去的每一張畫面上印字，例如「CQ %@」。上面的預覽就是送出去的樣子" = "Stamps text on every picture sent, for example “CQ %@”. The preview above shows exactly what goes out";
-"呼號" = "callsign";
+"呼號" = "Callsign";
 "要印的字" = "Text";
 "畫布要印的字" = "Canvas text";
 "上" = "↑";
@@ -641,8 +663,46 @@
 "語音來源中斷，已停止發射並放開 PTT" = "Voice input disconnected. Transmission stopped and PTT was released.";
 "訊號錄音中" = "Recording signal";
 "訊號錄音已提早結束，已保留 %@（%@）" = "Signal recording ended early. Saved %@ (%@).";
-"啟用語音" = "Enable voice";
+"影像" = "Image";
+"純語音版本" = "Voice-only version";
+"暫停影像" = "Pause image";
+"影像暫停中…" = "Pausing image…";
+"恢復影像" = "Resume image";
+"影像已暫停，語音持續發射" = "Image paused. Voice is still transmitting.";
+"送完目前這一組後暫停影像" = "Image will pause after this group";
+"送完這張後暫停影像" = "Image will pause after this picture";
+"影像疊加語音" = "Add voice";
 "用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。" = "Transmit microphone audio only. For live reception or when decoding a recording, choose the version used by the sender.";
 "語音模式" = "Voice mode";
 "純語音發射中" = "Transmitting voice only";
 "語音收尾中" = "Finishing voice transmission";
+
+/* FreeDV Reporter */
+"啟用 FreeDV Reporter" = "Enable FreeDV Reporter";
+"開啟語音時，在 qso.freedv.org 公開呼號、網格、頻率、收發狀態、收訊報告與自訂訊息。" = "With voice on, qso.freedv.org publishes your callsign, grid, frequency, TX/RX status, reception reports and message.";
+"FreeDV 公開訊息" = "FreeDV public message";
+"更新" = "Update";
+"清除" = "Clear";
+"按 Enter 更新公開訊息，離線時會在下次連線後送出。" = "Press Enter to update your public message. If offline, the app sends it when you connect.";
+"請輸入單行訊息，最多 80 個字。" = "Enter a single line of up to 80 characters.";
+"網格（4 或 6 碼）" = "Grid locator (4 or 6 characters)";
+"通報頻率（kHz）" = "Reported frequency (kHz)";
+"請設定有效的電台呼號" = "Set a valid station callsign";
+"請輸入有效的網格" = "Enter a valid grid locator";
+"請輸入通報頻率" = "Enter the frequency to report";
+"等待語音啟用" = "Waiting for voice to be enabled";
+"正在連線到 FreeDV Reporter…" = "Connecting to FreeDV Reporter…";
+"已連線，TX Mode 為 NBeeTV" = "Connected · TX Mode is NBeeTV";
+"連線失敗，稍後重試" = "Connection failed. Retrying shortly.";
+"伺服器拒絕通報，請檢查呼號與網格" = "Server rejected the report. Check your callsign and grid locator.";
+
+/* NBeeTV Spots */
+"網格" = "Grid";
+"頻率（kHz）" = "Frequency (kHz)";
+"狀態" = "Status";
+"訊息" = "Message";
+"目前沒有使用 NBeeTV 的電台。" = "No stations are using NBeeTV right now.";
+"伺服器拒絕連線，請重新開啟 Spots。" = "The server refused the connection. Reopen Spots to try again.";
+"連按兩下電台可用 CAT 切換頻率。" = "Double-click a station to tune to its frequency via CAT.";
+"未啟用 CAT，僅供查看。" = "CAT is off. The list is read-only.";
+"電台狀態已變更，請重新選擇。" = "The station’s status has changed. Select it again.";

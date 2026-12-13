@@ -67,7 +67,9 @@ struct PictureSection: View {
 
     @ViewBuilder private var picture: some View {
         if model.txPhase != .idle {
-            if let voice = model.displayedTransmitVoiceLayout, voice.voiceOnly {
+            if model.picturePaused {
+                placeholder(VoiceLayout.hfSplitV2.title, model.txPhase == .stopping ? L("語音收尾中") : L("影像已暫停，語音持續發射"))
+            } else if let voice = model.displayedTransmitVoiceLayout, voice.voiceOnly {
                 placeholder(voice.title, model.txPhase == .starting ? L("準備發射") : model.txPhase == .stopping ? L("語音收尾中") : L("純語音發射中"))
             } else if let preview = model.txPreview {
                 PixelImage(image: preview)
@@ -82,7 +84,7 @@ struct PictureSection: View {
                     if model.settings.showFrameSNR { SNRBadge(frame: frame) }
                 }
         } else if model.pureVoiceSelected {
-            placeholder(model.settings.voiceLayout.title, model.voiceRxSynced ? L("收到語音") : L("等待訊號"))
+            placeholder(model.settings.voiceOnlyLayout.title, model.voiceRxSynced ? L("收到語音") : L("等待訊號"))
         } else {
             placeholder(L("等待訊號"), L("偵測到同步訊號後會自動解碼並顯示畫面"))
         }
@@ -103,7 +105,7 @@ struct PictureSection: View {
     @ViewBuilder private var infoBar: some View {
         HStack(spacing: 12) {
             if model.txPhase != .idle {
-                title(model.settings.callsign, onAirMeta, tag: model.onAirContactTag)
+                title(model.settings.callsign, onAirMeta, tag: model.picturePaused ? nil : model.onAirContactTag)
                 Spacer(minLength: 0)
                 Text(onAirNote).font(Theme.ui(12)).foregroundColor(Theme.secondary).lineLimit(1)
             } else if let frame = model.displayedFrame {
@@ -227,13 +229,14 @@ struct PictureSection: View {
     }
 
     private var onAirMeta: String {
+        if model.picturePaused { return VoiceLayout.hfSplitV2.title }
         if let layout = model.displayedTransmitVoiceLayout, layout.voiceOnly { return layout.title }
         var parts = [model.txMode?.label ?? ""]
         if model.txFrameNumber > 0 { parts.append(L("第 %d 張", model.txFrameNumber)) }
         return parts.joined(separator: " · ")
     }
 
-    private var onAirNote: String { model.txPreview == nil ? "" : L("對方收到的樣子（沒有雜訊時）") }
+    private var onAirNote: String { model.txPreview == nil || model.picturePaused ? "" : L("對方收到的樣子（沒有雜訊時）") }
 }
 
 /// 停用的小按鈕外觀（尚未收到畫面時的「儲存圖片」）。
@@ -286,7 +289,7 @@ struct StatusPanel: View {
             }
         }
         row(voice ? L("語音模式") : L("模式（自動偵測）")) {
-            if voice { Text(model.settings.voiceLayout.title) }
+            if voice { Text(model.settings.voiceOnlyLayout.title) }
             else if let id = model.rxModeID { Text(Modes.find(id)?.label ?? L("模式 %d", id)) } else { dash }
         }
         row(L("上一張")) {
@@ -352,6 +355,7 @@ struct StatusPanel: View {
 /// 一次看得到兩列，更早的往下捲；留在記憶體裡的張數見 AppModel.historyLimit。
 struct RecentPanel: View {
     @EnvironmentObject var model: AppModel
+    @State private var pendingClear: Set<UUID>?
     /// 每張縮圖的寬度（由外面依欄寬與可用的高度算好）
     let thumbnailWidth: CGFloat
     /// 不捲動時看得到幾張
@@ -365,6 +369,7 @@ struct RecentPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 SectionTitle(L("最近收到"))
+                    .fixedSize()
                 if !model.choosingFrames && model.history.count > RecentPanel.visibleCount {
                     // 捲軸會佔掉縮圖的寬度，所以不顯示；還有更多張這件事寫在標題旁邊
                     Text(L("共 %d 張，往下捲看更早的", model.history.count))
@@ -384,7 +389,11 @@ struct RecentPanel: View {
                     .fixedSize()
                     Button(L("取消")) { model.setChoosingFrames(false) }
                 } else if !model.history.isEmpty {
+                    Button(L("清除…")) { pendingClear = Set(model.history.map(\.id)) }
+                        .disabled(!model.canClearRecent)
+                        .fixedSize()
                     Button(L("選取")) { model.setChoosingFrames(true) }
+                        .fixedSize()
                 }
             }
             .controlSize(.small)
@@ -419,6 +428,18 @@ struct RecentPanel: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panel))
+        .alert(L("清除最近收到的所有圖片？"), isPresented: Binding(
+            get: { pendingClear != nil },
+            set: { if !$0 { pendingClear = nil } }
+        ), presenting: pendingClear) { ids in
+            Button(L("取消"), role: .cancel) {}
+            Button(L("清除全部"), role: .destructive) { model.clearRecent(ids) }
+        } message: { _ in
+            Text(L("清除後無法復原。已儲存的檔案和等待確認時收到的新圖片會保留。"))
+        }
+        .onChange(of: model.canClearRecent) { _, allowed in
+            if !allowed { pendingClear = nil }
+        }
     }
 
     private func thumbnail(_ frame: AppModel.ReceivedFrame) -> some View {

@@ -336,13 +336,24 @@ std::optional<RigReply> exchange(const AddressList& list, const std::string& com
     return std::nullopt;
 }
 
+// 僅接受固定的模式與單一整數頻率。寫入不走查詢的斷線重試。
+bool rig_write(std::string_view command) {
+    if (command == "+M PKTUSB 0" || command == "+M PKTFM 0" || command == "+M FM-D 0") return true;
+    if (!command.starts_with("+F ")) return false;
+    command.remove_prefix(3);
+    if (command.empty() || command.front() == '0') return false;
+    std::int64_t hz = 0;
+    const auto parsed = std::from_chars(command.data(), command.data()+command.size(), hz);
+    return parsed.ec == std::errc{} && parsed.ptr == command.data()+command.size() && hz > 0 && hz <= kMaxRigFrequencyHz;
+}
+
 }  // namespace
 
 std::optional<RigReply> rigctld_request(const std::string& host, const std::string& port, const std::string& command,
                                        const std::atomic<bool>& cancel, Clock::time_point deadline) {
     const auto [name, service] = normalized_endpoint(host, port);
-    const bool query = command == "f" || command == "+f" || command == "+1" || command == "+m";
-    if (cancel.load() || name.empty() || (!query && command != "+M PKTUSB 0")) return std::nullopt;
+    const bool query = command == "f" || command == "+f" || command == "+1" || command == "+m" || command == "+t";
+    if (cancel.load() || name.empty() || (!query && !rig_write(command))) return std::nullopt;
     startup();
     const auto list = resolve_until(name, service, deadline, cancel);
     bool disconnected = false;

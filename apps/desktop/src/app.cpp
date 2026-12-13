@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "i18n.hpp"
+#include "net.hpp"
 #include "nbtv/voice.h"
 #include "png.hpp"
 #include "process.hpp"
@@ -483,9 +484,11 @@ App::App(Settings initial, bool live_) : settings(std::move(initial)), live(live
 
 App::~App() {
     cancel_ptt_test();
+    cancel_reporter_read();
     *alive_ = false;
     // 先讓各條執行緒把手上的工作做完再結束：它們的工作會用到下面還沒解構的成員
     if (recording_stop_) recording_stop_->store(true);   // 正在解錄音檔：讀檔的那一邊不再交（它用到 engine_）
+    reporter_reader_.reset();
     recording_worker_.reset();
     io_worker_.reset();
     video_.set_audio_sink({});
@@ -504,11 +507,12 @@ void App::post_main(std::function<void()> job) {
 
 void App::after(double seconds, std::function<void()> job) { timers_.emplace_back(uptime_seconds() + seconds, std::move(job)); }
 
-void App::start() {
+void App::start(bool allow_reporting) {
     if (!live) return;
     refresh_devices();
     reopen_last_images();   // 先帶回來：下面打開來源時，圖片序列才有東西
     if (std::getenv("NBTV_NO_DEVICES") == nullptr) {
+        reporting_allowed_ = allow_reporting;
         receive_wanted_ = true;
         start_receiving();
         restart_source();
@@ -518,6 +522,8 @@ void App::start() {
 }
 
 void App::release_radio() {
+    set_spots_open(false);
+    cancel_reporter_read();
     if (ptt_testing) cancel_ptt_test();
     ++tx_session_;
     video_.set_audio_sink({});
@@ -530,12 +536,15 @@ void App::release_radio() {
     }
     // 等 PTT 那條執行緒把排著的都做完：上面這個放開、測試 PTT 的放開、剛按停止時排進去的放開
     ptt_worker_->sync([] {});
+    reporting_allowed_ = false;
+    if (reporter_) nbtv_reporter_update(reporter_.get(), 0, "", "", 0, 0);
 }
 
 void App::shutdown() {
     release_radio();
     // 設定先存：下面等檔案的那幾步萬一回不來（讀檔卡在系統裡），電台已經收好、設定也已經存好了
     settings.save();
+    reporter_.reset();
     if (recording_stop_) recording_stop_->store(true);   // 正在解錄音檔：讀檔的那一邊不再交（接收機下面就停了）
     if (engine_) {
         engine_->stop_receiving();
@@ -593,6 +602,7 @@ void App::check_signal_recordings() {
 
 void App::tick() {
     check_signal_recordings();
+    if (last_cat_target_ && (tx_phase != TxPhase::idle || last_cat_target_ != cat_target())) last_cat_target_.reset();
     const double now = uptime_seconds();
     // 到時間的延後工作（做的時候可能再排新的，所以先拿出來）
     if (!timers_.empty()) {
@@ -616,6 +626,7 @@ void App::tick() {
     if (now - last_ui_tick_ >= 0.1) {
         last_ui_tick_ = now;
         ui_tick();
+        update_reporter();
     }
     if (started_ && now - last_device_refresh_ >= 5.0) {
         last_device_refresh_ = now;
@@ -698,15 +709,244 @@ void App::start_receiving() {
     start_speaker();
 }
 
+// ---------------------------------------------------------------- FreeDV Reporter
+
+std::vector<std::pair<std::string, double>> RxUpdate::voice_spots(bool pure) const {
+    if (recording || !has_status) return {};
+    if (pure) {
+        if (voice_synced.value_or(false) && std::isfinite(voice_snr_db)) return {{"", voice_snr_db}};
+        return {};
+    }
+    // 分頻只採用同一張圖涵蓋期間同步的語音訊雜比。不能把純圖或前一次通聯的呼號當成新收訊。
+    std::vector<std::pair<std::string, double>> spots;
+    for (const auto& frame : frames) {
+        if (frame.header_ok && frame.decoded && !frame.callsign.empty() && frame.air_time_factor > 1 &&
+            frame.voice_snr_db && std::isfinite(*frame.voice_snr_db))
+            spots.emplace_back(frame.callsign, *frame.voice_snr_db);
+    }
+    return spots;
+}
+
+bool App::reporter_uses_cat() const {
+    return settings.reporter_enabled && reporter_cat_hz_ > 0 && reporter_target_ && reporter_target_ == cat_target();
+}
+
+std::string App::trim_reporter_message(const std::string& draft) {
+    // 對齊 macOS 的 .whitespaces（含全形空格）。換行要交給共用驗證拒絕。
+    const auto space = [](Uint32 c) {
+        return c == '\t' || c == ' ' || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
+               c == 0x202f || c == 0x205f || c == 0x3000;
+    };
+    const char* first = draft.data();
+    const char* last = first + draft.size();
+    const char* p = first;
+    while (p < last && space(SDL_StepUTF8(&p, nullptr))) first = p;
+    p = last;
+    while (p > first && space(SDL_StepBackUTF8(first, &p))) last = p;
+    return std::string(first, last);
+}
+
+bool App::set_reporter_message(const std::string& draft) {
+    if (!settings.reporter_enabled || draft.find('\0') != std::string::npos) return false;
+    const auto value = trim_reporter_message(draft);
+    if (!nbtv_reporter_message_valid(value.c_str())) return false;
+    reporter_message_ = value;
+    return true;
+}
+
+std::int64_t App::reporter_hz() const {
+    return reporter_uses_cat() ? reporter_cat_hz_ : nbtv_cat_parse_khz(settings.reporter_khz.c_str());
+}
+
+std::string App::reporter_frequency() const {
+    if (!reporter_uses_cat()) return settings.reporter_khz;
+    return std::to_string(reporter_cat_hz_ / 1000) + "." + std::to_string(1000 + reporter_cat_hz_ % 1000).substr(1);
+}
+
+void App::set_reporter_frequency(std::string khz) {
+    cancel_reporter_read();
+    reporter_target_.reset();
+    reporter_cat_hz_ = 0;
+    reporter_needs_read_ = false;
+    settings.reporter_khz = std::move(khz);
+}
+
+void App::cancel_reporter_read() {
+    // 保留取消旗標到工作回來，任何時候最多只有一次讀取排在背景。
+    if (reporter_read_) *reporter_read_ = true;
+}
+
+void App::reporter_read_done(const CatTarget& target, std::int64_t hz) {
+    reporter_target_ = target;
+    reporter_cat_hz_ = hz;
+    reporter_needs_read_ = false;
+    reporter_next_read_ = uptime_seconds() + (hz > 0 ? 2.0 : 10.0);
+}
+
+void App::poll_reporter_frequency() {
+    auto target = settings.reporter_enabled && voice::available() ? cat_target() : std::nullopt;
+    if (target && debug_reporter_cat_port > 0 &&
+        (target->host != "127.0.0.1" || target->port != std::to_string(debug_reporter_cat_port))) target.reset();
+    const double now = uptime_seconds();
+    const bool voice_on = voice_with_transmit();
+    const bool activated = voice_on && !reporter_voice_;
+    reporter_voice_ = voice_on;
+    if (reporter_target_ != target) {
+        cancel_reporter_read();
+        reporter_target_ = target;
+        reporter_cat_hz_ = 0;
+        reporter_needs_read_ = target.has_value();
+        reporter_next_read_ = now + 0.5;   // 避免剛換型號、連接埠或速率時連到半套設定
+    } else if (target && activated && !reporter_read_ && !reporter_needs_read_) {
+        reporter_needs_read_ = true;
+        reporter_next_read_ = now;
+    }
+    if (!target) return;
+    if (reporter_editing || reporter_suspended || decoding_recording()) {
+        cancel_reporter_read();
+        return;
+    }
+    if (reporter_read_ || now < reporter_next_read_ || !can_control_cat()) return;
+    // 外部 rigctld 可追蹤面板旋鈕。直連序列埠須啟動並結束本機 rigctld，只在首次或開啟語音時讀。
+    if (!reporter_needs_read_ && (target->model || (!voice_on && !reporter_settings_open))) return;
+    if (!target->model && net::normalized_endpoint(target->host, target->port).first.empty()) {
+        reporter_read_done(*target, 0);
+        return;
+    }
+    auto cancel = reporter_read_ = std::make_shared<std::atomic_bool>(false);
+    // 外部連線不佔用 PTT 佇列；直連則共用佇列，避免兩個 rigctld 同時開啟同一個序列埠。
+    if (!target->model && !reporter_reader_) reporter_reader_ = std::make_unique<Worker>();
+    auto& reader = target->model ? ptt_worker_ : reporter_reader_;
+    reader->post([this, cancel, target = *target] {
+        std::int64_t hz = 0;
+        if (!*cancel) {
+            hz = target.model ? HamlibPTT::read_frequency(target.model, target.port, target.baud, *cancel)
+                              : nbtv_cat_read_frequency(target.host.c_str(), target.port.c_str());
+        }
+        post_main([this, cancel, target, hz] {
+            reporter_read_.reset();
+            if (*cancel || !settings.reporter_enabled || reporter_editing || reporter_suspended || cat_busy ||
+                decoding_recording() || target != cat_target()) return;
+            reporter_read_done(target, hz);
+        });
+    });
+}
+
+App::ReporterActivity App::reporter_activity(bool receiving) const {
+    if (!settings.reporter_enabled || reporter_suspended || reporter_editing || ptt_testing || scheduled_run || decoding_recording())
+        return ReporterActivity::off;
+    // 語音這次是否真的開起來，要以音訊路徑為準。暫停影像時語音還在送，PTT 也仍按著。
+    if (is_on_air()) return voice_tx_on && tx_voice_layout_ ? ReporterActivity::transmitting : ReporterActivity::off;
+    if (tx_phase == TxPhase::starting) return tx_voice_layout_ ? ReporterActivity::receiving : ReporterActivity::off;
+    return receiving && voice_with_transmit() ? ReporterActivity::receiving : ReporterActivity::off;
+}
+
+int App::reporter_status() const {
+    if (!settings.reporter_enabled) return NBTV_REPORTER_OFF;
+    const int validation = nbtv_reporter_validate(settings.callsign.c_str(), settings.reporter_grid.c_str(), reporter_hz());
+    return validation == NBTV_REPORTER_OFF ? reporter_status_ : validation;
+}
+
+void App::update_reporter() {
+    const bool enabled = reporting_allowed_ && !engine_->output.simulated && !engine_->speaker.simulated &&
+                         !settings.debug_ptt_driver;
+    if (enabled || debug_reporter_cat_port > 0) poll_reporter_frequency();
+    if (!reporting_allowed_) return;
+    const auto activity = reporter_activity(engine_->is_receiving());
+    if (activity == ReporterActivity::off || !enabled || reporter_needs_read_) {
+        if (reporter_ && reporter_status_ != NBTV_REPORTER_OFF) nbtv_reporter_update(reporter_.get(), 0, "", "", 0, 0);
+        reporter_status_ = NBTV_REPORTER_OFF;
+        return;
+    }
+    if (!reporter_) reporter_.reset(nbtv_reporter_create());
+    if (reporter_) nbtv_reporter_set_message(reporter_.get(), reporter_message_.c_str());
+    reporter_status_ = reporter_ ? nbtv_reporter_update(reporter_.get(), 1, settings.callsign.c_str(), settings.reporter_grid.c_str(),
+                                                        reporter_hz(), activity == ReporterActivity::transmitting) : NBTV_REPORTER_RETRY;
+}
+
+void App::set_spots_open(bool open) {
+    if (spots_open_ == open) return;
+    spots_open_ = open;
+    spot_notice.clear();
+    spot_list_ = {};
+    spots_next_read_ = 0;
+    if (open && reporting_allowed_ && !spots_) spots_.reset(nbtv_spots_create());
+    if (spots_) nbtv_spots_set_open(spots_.get(), open);
+}
+
+App::SpotList App::spot_list() {
+    if (!spots_open_) return {};
+    if (!reporting_allowed_) return {NBTV_REPORTER_ONLINE, debug_spots};
+    const auto now = uptime_seconds();
+    if (spots_ && now >= spots_next_read_) {
+        const nbtv_spot* rows = nullptr;
+        int count = 0;
+        spot_list_.status = nbtv_spots_snapshot(spots_.get(), &rows, &count);
+        spot_list_.rows = std::span(rows, static_cast<std::size_t>(count));
+        spots_next_read_ = now + 1.0;
+    }
+    return spot_list_;
+}
+
+bool App::spot_current(std::uint64_t id, std::int64_t hz) const {
+    if (!spots_open_ || reporter_suspended || hz <= 0) return false;
+    if (reporting_allowed_) return spots_ && nbtv_spots_current(spots_.get(), id, hz);
+    return std::any_of(debug_spots.begin(), debug_spots.end(), [id, hz](const nbtv_spot& row) {
+        return row.id == id && row.hz == hz;
+    });
+}
+
+void App::tune_spot(std::uint64_t id, std::int64_t hz) {
+    if (!can_control_cat() || reporter_editing || !spots_open_ || hz <= 0) return;
+    if (!spot_current(id, hz)) {
+        spot_notice = L("電台狀態已變更，請重新選擇。");
+        return;
+    }
+    spot_notice.clear();
+    // 即使曾經開過 CAT 面板，也先讀目前電台的型號、Slice 與調頻能力。
+    run_cat(0, 0, [this, id, hz] {
+        if (!spots_open_ || !can_control_cat() || reporter_editing) return;
+        if (!spot_current(id, hz)) spot_notice = L("電台狀態已變更，請重新選擇。");
+        else if (cat_reading_.state.status != NBTV_CAT_OK) spot_notice = cat_reading_.message;
+        else if (!cat_reading_.state.can_set_freq) spot_notice = L("電台不支援這項操作。");
+        else if (cat_reading_.state.hz == hz) spot_notice = L("電台已確認設定。");
+        else run_cat(hz, 0, [this] { spot_notice = cat_reading_.message; });
+    });
+}
+
 // ---------------------------------------------------------------- 同時送語音
 
 bool App::voice_on() const { return voice::available() && settings.voice_enabled; }
 
-bool App::pure_voice_selected() const { return voice_on() && voice_only(settings.voice_layout); }
+bool App::pure_voice_selected() const { return voice::available() && settings.voice_only_enabled; }
+
+bool App::can_switch_voice() const { return voice::available() && tx_phase == TxPhase::idle && !scheduled_run; }
+
+VoiceLayout App::compatible_picture_voice_layout() const {
+    const auto* mode = modes::find(settings.tx_mode_id);
+    if (voice::supports(mode, settings.voice_layout)) return settings.voice_layout;
+    return mode && !mode->fm() ? VoiceLayout::hf_split_v2 : VoiceLayout::standard;
+}
+
+void App::select_pure_voice(bool enabled) {
+    if (!can_switch_voice() || enabled == pure_voice_selected()) return;
+    if (enabled) pause_source_video();
+    settings.voice_only_enabled = enabled;
+    update_voice_reception();
+    settings.save();
+}
+
+void App::set_pure_voice_layout(VoiceLayout layout) {
+    if (!can_switch_voice() || !voice_only(layout) || layout == settings.voice_only_layout) return;
+    settings.voice_only_layout = layout;
+    if (pure_voice_selected()) update_voice_reception();
+    settings.save();
+}
 
 void App::update_voice_reception() {
-    const auto layout = pure_voice_selected() ? settings.voice_layout : VoiceLayout::standard;
+    const auto layout = pure_voice_selected() ? settings.voice_only_layout : VoiceLayout::standard;
     if (!engine_ || receive_voice_layout_ == layout) return;
+    const bool switch_source = voice_only(receive_voice_layout_) != voice_only(layout);
     receive_voice_layout_ = layout;
     clear_sync_state();
     clear_voice_state();
@@ -721,15 +961,17 @@ void App::update_voice_reception() {
         if (!voice_only(layout)) e->reset_pictures();
         if (e->speech_track) e->speech_track->end_of_speech();
     });
-    if (started_ && settings.source_kind == SourceKind::camera) restart_source();
+    if (switch_source && started_ && settings.source_kind == SourceKind::camera) restart_source();
 }
 
 bool App::voice_with_transmit() const {
-    return voice_on() && !scheduled_run && voice::supports(modes::find(settings.tx_mode_id), settings.voice_layout) && !video_voice_problem();
+    if (scheduled_run) return false;
+    if (pure_voice_selected()) return true;
+    return voice_on() && voice::supports(modes::find(settings.tx_mode_id), settings.voice_layout) && !video_voice_problem();
 }
 
 std::optional<std::string> App::video_voice_problem() const {
-    if (voice_only(settings.voice_layout) || settings.voice_source != VoiceSource::video) return std::nullopt;
+    if (pure_voice_selected() || settings.voice_source != VoiceSource::video) return std::nullopt;
     if (settings.source_kind != SourceKind::video || opening_video_ || !video_.is_open() || video_is_image)
         return L("影片音軌需要選擇影片檔作為發射來源");
     if (!video_.has_audio()) return L("這部影片沒有音軌，這次只送畫面");
@@ -815,6 +1057,7 @@ void App::start_voice_path(VoiceLayout layout) {
     std::string error;
     if (engine_->voice_path.start(layout, tx_mode_id, VoiceSource::microphone, device ? std::optional<SDL_AudioDeviceID>(device->id) : std::nullopt, &engine_->output, &error)) {
         tx_voice_active_ = true;
+        tx_mic_ = true;
         voice_tx_on = true;
         if (device) microphone_name = device->name;
         note("和語音一起送：麥克風「" + (device ? device->name : std::string("（測試：不開裝置）")) + "」");
@@ -886,6 +1129,15 @@ void App::apply(const RxUpdate& update) {
         for (const DecodedFrame& frame : update.frames) {
             if (update.recording) add(frame, recording_time(frame), recording_tag_, update.generation);
             else add(frame, schedule::now(), 0, update.generation);
+        }
+        if (reporter_ && reporter_status_ == NBTV_REPORTER_ONLINE) {
+            const auto spots = update.voice_spots(pure_voice_selected());
+            if (!spots.empty()) {
+                update_reporter();
+                if (reporter_status_ == NBTV_REPORTER_ONLINE) {
+                    for (const auto& [call, snr] : spots) nbtv_reporter_rx(reporter_.get(), call.c_str(), snr);
+                }
+            }
         }
         if (update.synced) {
             synced = true;
@@ -977,6 +1229,15 @@ void App::select(const ReceivedFrame& frame) {
 bool App::is_displayed(const ReceivedFrame& frame) const {
     const ReceivedFrame* shown = displayed_frame();
     return shown != nullptr && shown->id == frame.id;
+}
+
+void App::clear_recent(const std::set<std::uint64_t>& ids) {
+    if (!can_clear_recent() || ids.empty()) return;
+    selecting_video_frames = false;
+    video_frame_ids.clear();
+    selected_id.reset();
+    // 等待確認時仍在接收，保留開啟對話框後收到的新圖。
+    std::erase_if(history, [&](const ReceivedFrame& frame) { return ids.count(frame.id) != 0; });
 }
 
 std::string App::export_file_name(const ReceivedFrame& frame) {
@@ -1311,6 +1572,7 @@ void App::export_sequence(const std::vector<ReceivedFrame>& frames, const std::s
 
 void App::set_source_kind(SourceKind kind) {
     if (settings.source_kind == kind) return;
+    tx_resume_video_ = false;
     if (settings.source_kind == SourceKind::images) invalidate_image_lookahead(true);
     schedule_restore_source_.reset();   // 定時發射中使用者自己換了來源：結束後就不再換回去
     settings.source_kind = kind;
@@ -1348,7 +1610,7 @@ void App::restart_source() {
         if (opening_video_) break;   // 開完會自己接手
         if (!video_.is_open()) {
             source_message = L("還沒選擇影片檔");
-        } else if (settings.loop_video && !video_.is_image()) {
+        } else if (!pure_voice_selected() && picture_pause_ == PicturePause::off && settings.loop_video && !video_.is_image()) {
             video_.play();   // 不循環的影片停在原來的位置，按下發射才開始播（見 go_on_air）
         }
         break;
@@ -1449,7 +1711,10 @@ void App::open_video(const std::string& path, bool remember, std::optional<bool>
                 if (is_source && tx_voice_active_ && !tx_voice_finished_ && settings.voice_source == VoiceSource::video) {
                     if (const auto problem = video_voice_problem()) stop_video_voice(*problem);
                 }
-                if (!video_is_image && autoplay.value_or(settings.loop_video && is_source)) video_.play();
+                if (!pure_voice_selected() && !video_is_image && autoplay.value_or(settings.loop_video && is_source)) {
+                    if (picture_pause_ == PicturePause::off) video_.play();
+                    else tx_resume_video_ = is_source;
+                }
             } else {
                 video_name.reset();
                 video_is_image = false;
@@ -1464,7 +1729,7 @@ void App::open_video(const std::string& path, bool remember, std::optional<bool>
 }
 
 void App::toggle_video_playback() {
-    if (!video_.is_open() || opening_video_ || video_is_image) return;
+    if (picture_pause_ != PicturePause::off || !video_.is_open() || opening_video_ || video_is_image) return;
     if (video_.is_playing()) video_.pause();
     else video_.play();
     video_playing = video_.is_playing();
@@ -2061,14 +2326,90 @@ void App::capture_source_frame(std::function<void(SourceCapture)> completion) {
 }
 
 bool App::can_transmit() const {
-    if (ptt_testing) return false;
+    if (ptt_testing || cat_busy) return false;
     if (demo_source_ready) return tx_phase == TxPhase::idle;
     return live && tx_phase == TxPhase::idle && (pure_voice_selected() || last_source_rgb_.has_value() || latest_frame_ != nullptr);
 }
 
 bool App::can_test_ptt() const {
-    return live && (settings.ptt_mode == PTTMode::cat || settings.ptt_mode == PTTMode::rigctld)
-        && tx_phase == TxPhase::idle && !schedule_armed && !ptt_testing;
+    return live && settings.uses_cat() && tx_phase == TxPhase::idle && !schedule_armed && !ptt_testing && !cat_busy;
+}
+
+std::optional<App::CatTarget> App::cat_target() const {
+    if (settings.ptt_mode == PTTMode::rigctld && !settings.rig_host.empty() && !settings.rig_port.empty())
+        return CatTarget{0, 0, settings.rig_port, settings.rig_host};
+    if (settings.ptt_mode == PTTMode::cat && (settings.rig_model == 1 || (settings.rig_model >= 100 && !settings.serial_port.empty())))
+        return CatTarget{settings.rig_model, settings.serial_baud, settings.serial_port, {}};
+    return std::nullopt;
+}
+
+bool App::cat_configured() const { return cat_target().has_value(); }
+
+bool App::can_control_cat() const {
+    return live && cat_configured() && !cat_busy && tx_phase == TxPhase::idle && !ptt_testing &&
+           !schedule_armed && !scheduled_run && !ptt_warning && pending_ptt_releases_ == 0;
+}
+
+const App::CatReading* App::cat_reading() const {
+    return last_cat_target_ && cat_target() == last_cat_target_ ? &cat_reading_ : nullptr;
+}
+
+void App::run_cat(int64_t hz, int mode, std::function<void()> completion) {
+    if (!can_control_cat()) return;
+    const auto target = *cat_target();
+    const bool writing = hz != 0 || mode != 0;
+    int expected = target.model;
+    int receiver = 0;
+    if (writing) {
+        const auto* previous = cat_reading();
+        if (!previous || previous->state.status != NBTV_CAT_OK || previous->state.model <= 0) return;
+        if (hz != 0) {
+            if (hz < 0 || mode || !previous->state.can_set_freq) return;
+        } else if (mode <= 0 || !(previous->state.modes & mode) || (mode & (mode - 1))) return;
+        expected = previous->state.model;
+        receiver = previous->state.receiver;
+    } else {
+        last_cat_target_.reset();  // 重新讀取期間不顯示上一次開啟面板的讀值。
+    }
+    cancel_reporter_read();
+    cat_busy = true;
+    // 與 PTT 共用序列佇列，避免兩個 rigctld 同時開啟電台的序列埠。
+    ptt_worker_->post([this, target, expected, receiver, hz, mode, writing, completion = std::move(completion)] {
+        CatReading reply;
+        auto& state = reply.state;
+        if (target.model) {
+            if (auto error = HamlibPTT::control(target.model, target.port, target.baud, hz, mode, state)) {
+                state.status = NBTV_CAT_UNAVAILABLE;
+                reply.message = error->message;
+            }
+        } else {
+            nbtv_cat_run(target.host.c_str(), target.port.c_str(), expected, receiver, hz, mode, &state);
+        }
+        post_main([this, target, writing, reply = std::move(reply), completion]() mutable {
+            cat_busy = false;
+            if (target != cat_target()) return;
+            if (reply.message.empty()) {
+                switch (reply.state.status) {
+                case NBTV_CAT_OK:
+                    if (writing) reply.message = L("電台已確認設定。");
+                    break;
+                case NBTV_CAT_UNSUPPORTED: reply.message = L("電台不支援這項操作。"); break;
+                case NBTV_CAT_MISMATCH: reply.message = L("電台或 Slice 已變更，請重新讀取。"); break;
+                case NBTV_CAT_UNCONFIRMED:
+                    reply.message = reply.state.receiver ? L("無法確認變更。請檢查 SmartSDR 的調頻權限，再重新讀取電台。")
+                                                         : L("無法確認電台是否已套用設定，請重新讀取。");
+                    break;
+                case NBTV_CAT_TRANSMITTING: reply.message = L("電台正在發射，無法調整。"); break;
+                default: reply.message = L("電台未回覆，請檢查 CAT 連線。"); break;
+                }
+            }
+            if (writing) notice = reply.message;
+            if (settings.reporter_enabled) reporter_read_done(target, reply.state.status == NBTV_CAT_OK ? reply.state.hz : 0);
+            last_cat_target_ = target;
+            cat_reading_ = std::move(reply);
+            if (completion) completion();
+        });
+    });
 }
 
 void App::test_ptt() {
@@ -2076,6 +2417,7 @@ void App::test_ptt() {
     const std::shared_ptr<PTTDriver> driver = settings.make_ptt_driver();
     const bool external_daemon = settings.ptt_mode == PTTMode::rigctld;
     const std::shared_future<void> cancel = ptt_test_cancel_.emplace().get_future().share();
+    cancel_reporter_read();
     ptt_testing = true;
     ptt_test_status = L("正在測試 CAT PTT…");
     ptt_worker_->post([this, driver, cancel, external_daemon] {
@@ -2176,7 +2518,7 @@ void App::abort_transmit() {
 
 void App::start_transmit(bool from_start) {
     const ModeInfo* mode = modes::find(settings.tx_mode_id);
-    if (!live || !engine_ || ptt_testing || tx_phase != TxPhase::idle || (mode == nullptr && !(pure_voice_selected() && !scheduled_run))) return;
+    if (!live || !engine_ || ptt_testing || cat_busy || tx_phase != TxPhase::idle || (mode == nullptr && !(pure_voice_selected() && !scheduled_run))) return;
     if (settings.callsign.empty()) {
         notice = L("還沒設定呼號，不能發射");
         return;
@@ -2192,6 +2534,7 @@ void App::start_transmit(bool from_start) {
     notice.reset();
     show_mode_menu = false;
     const int session = ++tx_session_;
+    if (reporter_target_ && reporter_target_->model) cancel_reporter_read();
     tx_phase = TxPhase::starting;
     tx_mode_id = settings.tx_mode_id;
     tx_elapsed = 0;
@@ -2211,8 +2554,9 @@ void App::start_transmit(bool from_start) {
     tx_last_image_queued_ = false;
     tx_image_style_.reset();
     // 這一次是不是和語音一起送，按下去的時候就定了：發射中改開關不影響這一次
-    const std::optional<VoiceLayout> duplex = voice_with_transmit() ? std::optional<VoiceLayout>(settings.voice_layout) : std::nullopt;
-    if (voice_on() && !scheduled_run && voice::supports(mode, settings.voice_layout)) {
+    const auto layout = pure_voice_selected() ? settings.voice_only_layout : settings.voice_layout;
+    const std::optional<VoiceLayout> duplex = voice_with_transmit() ? std::optional<VoiceLayout>(layout) : std::nullopt;
+    if (voice_on() && !scheduled_run && voice::supports(mode, layout)) {
         if (const auto problem = video_voice_problem()) notice = *problem;
     }
     tx_voice_layout_ = duplex;
@@ -2507,7 +2851,18 @@ void App::tx_tick() {
         fail_transmit(L("音訊輸出裝置沒有回應（可能被拔掉了），已停止發射並放開 PTT"));
         return;
     }
-    if (tx_voice_layout_ && voice_only(*tx_voice_layout_)) {
+    const bool pure = tx_voice_layout_ && voice_only(*tx_voice_layout_);
+    if (tx_phase == TxPhase::transmitting && (pure || picture_pause_ != PicturePause::off)) {
+        const auto played = engine_->output.voice_played_samples();
+        if (played != tx_voice_played_) {
+            tx_voice_played_ = played;
+            tx_voice_progress_at_ = now;
+        } else if (now - tx_voice_progress_at_ > dead_air_seconds) {
+            fail_transmit(L("語音來源中斷，已停止發射並放開 PTT"));
+            return;
+        }
+    }
+    if (pure) {
         auto samples = engine_->output.take_rendered();
         if (!samples.empty()) engine_->monitor(std::move(samples));
         tx_elapsed = static_cast<double>(pulled) / kSampleRate;
@@ -2515,14 +2870,6 @@ void App::tx_tick() {
             if (engine_->output.voice_queued_samples() > 0) tx_dry_since_ = -1;
             else if (tx_dry_since_ < 0) tx_dry_since_ = now;
             else if (now - tx_dry_since_ >= 0.1) finish_transmit();
-        } else {
-            const auto played = engine_->output.voice_played_samples();
-            if (played != tx_voice_played_) {
-                tx_voice_played_ = played;
-                tx_voice_progress_at_ = now;
-            } else if (now - tx_voice_progress_at_ > dead_air_seconds) {
-                fail_transmit(L("語音來源中斷，已停止發射並放開 PTT"));
-            }
         }
         return;
     }
@@ -2580,12 +2927,19 @@ void App::tx_tick() {
         display.preview = current->preview;
         display.progress = static_cast<double>(std::max<std::int64_t>(0, std::min(position, current->end) - current->start)) / kSampleRate;
         display.sent = position >= current->end ? current->number : current->number - 1;
-        display.elapsed = std::max(0.0, static_cast<double>(position - tx_lead_) / kSampleRate);
+        // 暫停影像時只有語音在播，計時要跟著實際輸出，不能用影像佇列的位置。
+        const auto elapsed_samples = tx_voice_layout_ == VoiceLayout::hf_split_v2 ? pulled : position;
+        display.elapsed = std::max(0.0, static_cast<double>(elapsed_samples - tx_lead_) / kSampleRate);
         tx_display_ = display;
     }
     while (on_air_.size() > 1 && on_air_.front().end <= position) on_air_.pop_front();
 
     if (tx_phase == TxPhase::transmitting) {
+        if (picture_pause_ != PicturePause::off) {
+            if (!tx_preparing_ && tx_tail_state_ == 0) queue_tail();
+            if (tx_tail_state_ == 2 && position >= tx_end_) picture_pause_ = PicturePause::paused;
+            return;
+        }
         if (tx_image_style_ && *tx_image_style_ != std::make_pair(settings.scale_mode, canvas_version_)) invalidate_image_lookahead(false);
         if (tx_last_image_queued_ && !settings.loop_images) {
             // 前一張還在播時，使用者仍可按停止並把已排好的最後一張退回。
@@ -2596,7 +2950,8 @@ void App::tx_tick() {
             const bool ready = settings.source_kind == SourceKind::images
                 ? on_air_.size() == 1 && position >= on_air_.front().start
                 : static_cast<double>(tx_end_ - position) / kSampleRate < prepare_lead();
-            if (ready) prepare_next_frame();
+            // 發射機只保留上一張的還原點，允許暫停時最多只預排一張。
+            if (ready && (on_air_.size() == 1 || !can_pause_picture())) prepare_next_frame();
         }
         // 空著發射太久：停止發射、放開 PTT。和語音一起送的時候語音還在送，不算空著
         if (tx_dry_since_ >= 0 && now - tx_dry_since_ > dead_air_seconds && !(tx_voice_active_ && !tx_voice_finished_)) {
@@ -2614,9 +2969,10 @@ void App::tx_tick() {
         if (tx_tail_state_ == 0) {
             queue_tail();
         } else if (tx_tail_state_ == 2) {
-            // 圖片進入這個語音版面的收尾靜音時，停止收麥克風並排入結束標記。
-            if (tx_voice_active_ && !tx_voice_finished_ && tx_voice_layout_ &&
-                static_cast<double>(tx_end_ - position) / kSampleRate < voice::kEndSeconds) {
+            // 一般停止有預留收尾靜音。等候暫停時按停止則送到畫面邊界才停麥克風。
+            const bool finish_voice = picture_pause_ == PicturePause::off
+                ? static_cast<double>(tx_end_ - position) / kSampleRate < voice::kEndSeconds : position >= tx_end_;
+            if (tx_voice_active_ && !tx_voice_finished_ && tx_voice_layout_ && finish_voice) {
                 tx_voice_finished_ = true;
                 video_.set_audio_sink({});
                 engine_->voice_path.finish();
@@ -2629,14 +2985,16 @@ void App::tx_tick() {
 
 void App::prepare_next_frame() {
     tx_preparing_ = true;
+    tx_capturing_ = true;
     const int session = tx_session_;
     const bool image = settings.source_kind == SourceKind::images;
     const int revision = image_selection_revision_;
     if (image) tx_image_style_ = std::make_pair(settings.scale_mode, canvas_version_);
     else tx_image_style_.reset();
     const double started = uptime_seconds();
-    capture_source_frame([this, session, started, image, revision](SourceCapture capture) {
-        if (session != tx_session_) return;
+    capture_source_frame([this, session, started, image, revision, generation = tx_capture_generation_](SourceCapture capture) {
+        if (session != tx_session_ || generation != tx_capture_generation_) return;
+        tx_capturing_ = false;
         if (tx_phase != TxPhase::transmitting || (image && !tx_image_style_)) {
             tx_preparing_ = false;
             return;
@@ -2670,7 +3028,7 @@ void App::prepare_next_frame() {
                 if (session != tx_session_) return;
                 // 下一次要提早多久：以這次從取畫面到編好的時間為準；比上次快的話慢慢降回來
                 tx_prepare_seconds_ = std::max(uptime_seconds() - started, tx_prepare_seconds_ * 0.8);
-                if (frame && tx_phase == TxPhase::transmitting && (!image || tx_image_style_)) {
+                if (frame && tx_phase == TxPhase::transmitting && picture_pause_ == PicturePause::off && (!image || tx_image_style_)) {
                     if (!enqueue(*frame)) return;
                     tx_last_image_queued_ = revision == image_selection_revision_ && on_air_.back().image && !image_files.empty() && *on_air_.back().image == image_files.back();
                     if (!image && last_picture) stop_after_queued_frames();
@@ -2711,19 +3069,76 @@ void App::invalidate_image_lookahead(bool selection_changed) {
     tx_last_image_queued_ = false;
 }
 
+bool App::can_pause_picture() const {
+    return tx_phase == TxPhase::transmitting && !scheduled_run && tx_voice_layout_ == VoiceLayout::hf_split_v2 &&
+        tx_mic_ && tx_voice_active_ && !tx_voice_finished_ && engine_ && !on_air_.empty();
+}
+
+void App::toggle_picture_pause() {
+    if (!can_pause_picture() || picture_pause_ == PicturePause::pending) return;
+    if (picture_pause_ == PicturePause::paused) {
+        picture_pause_ = PicturePause::off;
+        tx_tail_state_ = 0;
+        tx_group_cut_ = false;
+        tx_dry_since_ = -1;
+        if (tx_resume_video_ && settings.source_kind == SourceKind::video && !opening_video_ && video_.is_open() && !video_is_image) {
+            video_.play();
+            video_playing = true;
+        }
+        tx_resume_video_ = false;
+        return;   // tx_tick 會從下一張接著取，麥克風、語音編碼器和 PTT 都維持原狀
+    }
+
+    picture_pause_ = PicturePause::pending;
+    tx_voice_played_ = engine_->output.voice_played_samples();
+    tx_voice_progress_at_ = uptime_seconds();
+    tx_resume_video_ = settings.source_kind == SourceKind::video && !opening_video_ && video_.is_playing();
+    pause_source_video();
+    // 網路磁碟等來源可能一直讀不回來；舊回呼即使在恢復後才抵達也不能再送。
+    // 已經在編的則等它完成並回復編碼器，之後才取濾波器尾巴。
+    if (tx_capturing_) {
+        ++tx_capture_generation_;
+        if (tx_image_style_) ++image_selection_revision_;
+        tx_preparing_ = tx_capturing_ = false;
+    }
+    // 預排的下一張，包含已經取走還在編的，恢復時要從它開始。
+    if (on_air_.size() > 1) {
+        if (const auto dropped = drop_queued_frame()) put_back_image(dropped->image);
+    }
+    put_back_image(tx_pending_image_);
+    tx_pending_image_.reset();
+    tx_image_style_.reset();
+    tx_last_image_queued_ = false;
+
+    // HQ 每一組都能獨立解碼。保留濾波器延遲，最後 4 ms 淡出，末組則照常送完（含模式 9 的保護間隔）。
+    if (const ModeInfo* mode = tx_mode(); mode && mode->progressive()) {
+        auto& frame = on_air_.back();
+        const auto step = std::llround(mode->frame_seconds * kSampleRate * voice::slow_factor(*tx_voice_layout_));
+        for (auto edge = frame.start + step; edge + step <= frame.end; edge += step) {
+            const auto end = edge + kSampleRate / 50;
+            if (!engine_->output.discard_queued(end, kSampleRate / 250)) continue;
+            tx_group_cut_ = true;
+            frame.end = tx_end_ = end;
+            break;
+        }
+    }
+    if (!tx_preparing_) queue_tail();
+}
+
 /// 停止發射：送完目前這張後放開 PTT、回到接收。
 void App::stop_transmit() {
     switch (tx_phase) {
     case TxPhase::transmitting: {
         tx_phase = TxPhase::stopping;
         tx_stopping_at_ = uptime_seconds();
+        if (picture_pause_ != PicturePause::off) return;   // 影像已在收尾，tx_tick 接著送語音結束標記
         if (tx_voice_layout_ && voice_only(*tx_voice_layout_)) {
             tx_voice_finished_ = true;
             engine_->voice_path.finish();
             tx_dry_since_ = -1;
             return;
         }
-        pause_video_with_transmit();   // 之後不會再取新的畫面，影片不必等這一張送完才停
+        pause_source_video();   // 之後不會再取新的畫面，影片不必等這一張送完才停
         const std::optional<OnAirFrame> dropped = drop_queued_frame();
         // 圖片序列：取走了卻不會送出去的退回去，下一次發射從它開始——已經排進佇列又被拿掉的那一張；
         // 沒有的話是正在編碼的那一張（兩張都有時，被拿掉的那一張在前面）
@@ -2751,16 +3166,15 @@ void App::stop_after_queued_frames() {
     if (!tx_preparing_) queue_tail();
 }
 
-/// 發射停下來了（按了停止，或送到一半出錯）：來源的影片跟著暫停。沒有在送的這段時間影片不會自己往前走，
-/// 下一次發射從停下的地方接著播（見 go_on_air）。還沒開始送就取消的不算，影片維持原來的樣子。
-void App::pause_video_with_transmit() {
+/// 停止發射或切到純語音時暫停來源影片，下一次發射從停下的地方接著播（見 go_on_air）。
+void App::pause_source_video() {
     if (settings.source_kind != SourceKind::video || !video_.is_open() || opening_video_ || video_is_image) return;
     const bool was_playing = video_.is_playing();
     video_.pause();
     video_playing = false;
     if (!was_playing) return;
     if (!scrubbing_) video_position = video_.position();
-    note("發射停止：影片跟著暫停");
+    note("來源影片暫停");
 }
 
 /// 「送完目前這張」就停：下一張如果已經排進輸出佇列、但還沒開始播，把它拿掉。回傳拿掉的那一張；沒有拿掉任何東西時是空的。
@@ -2790,14 +3204,18 @@ void App::queue_tail() {
     tx_worker_->post([this, session] {
         std::vector<float> tail = engine_->transmitter.finish();   // 同時把發射機清回初始狀態
         post_main([this, session, tail] {
-            if (session != tx_session_ || tx_phase != TxPhase::stopping || !engine_) return;
+            if (session != tx_session_ || !engine_) return;
+            const bool pausing = picture_pause_ == PicturePause::pending;
+            if (!pausing && tx_phase != TxPhase::stopping) return;
             // 尾巴要緊接在最後一張後面才有意義；佇列已經空了（來不及）就只補靜音
             const bool late = engine_->output.played_samples() >= tx_end_;
-            std::vector<float> block = late ? std::vector<float>() : tail;
-            // 和語音一起送的時候留久一點：語音的「結束」標記要在放開 PTT 之前送完
-            const double quiet = tx_voice_layout_ ? std::max(kTailSilenceSeconds, voice::kEndSeconds) : kTailSilenceSeconds;
-            block.insert(block.end(), static_cast<std::size_t>(quiet * kSampleRate), 0.0f);
-            engine_->output.enqueue(block);
+            std::vector<float> block = late || tx_group_cut_ ? std::vector<float>() : tail;
+            if (!pausing) {
+                // 和語音一起送的時候留久一點：語音的「結束」標記要在放開 PTT 之前送完
+                const double quiet = tx_voice_layout_ ? std::max(kTailSilenceSeconds, voice::kEndSeconds) : kTailSilenceSeconds;
+                block.insert(block.end(), static_cast<std::size_t>(quiet * kSampleRate), 0.0f);
+            }
+            if (!block.empty()) engine_->output.enqueue(block);
             tx_end_ += static_cast<std::int64_t>(block.size());
             tx_tail_state_ = 2;
         });
@@ -2819,7 +3237,7 @@ void App::fail_transmit(const std::optional<std::string>& message) {
 /// 停止輸出、放開 PTT、回到接收。failure：不是正常送完的話，原因是什麼（定時發射記錄結果用）。
 void App::end_transmit(const std::optional<std::string>& failure) {
     // 送到一半出錯才會在「發射中」直接走到這裡（按停止的話，當下就暫停過了；之後使用者自己又按播放的不再管）
-    if (tx_phase == TxPhase::transmitting && !(tx_voice_layout_ && voice_only(*tx_voice_layout_))) pause_video_with_transmit();
+    if (tx_phase == TxPhase::transmitting && !(tx_voice_layout_ && voice_only(*tx_voice_layout_))) pause_source_video();
     // 圖片序列：沒有完整送出去的第一張退回去，下一次發射從它開始——送到一半被切掉的（立刻停止、輸出裝置出問題）、
     // 排進去了還沒輪到的，或還沒開始送就取消的那一張。正常送完的話每一張都播完了，沒有東西要退。
     const std::int64_t played = engine_ ? engine_->output.played_samples() : 0;
@@ -2834,6 +3252,7 @@ void App::end_transmit(const std::optional<std::string>& failure) {
     tx_pending_image_.reset();
     ++tx_session_;
     tx_preparing_ = false;
+    tx_capturing_ = false;
     tx_dry_since_ = -1;
     tx_last_rgb_.reset();
     tx_display_.reset();
@@ -2845,6 +3264,9 @@ void App::end_transmit(const std::optional<std::string>& failure) {
     tx_contact_tag = {};
     tx_voice_layout_.reset();
     tx_voice_active_ = false;
+    tx_mic_ = false;
+    picture_pause_ = PicturePause::off;
+    tx_group_cut_ = tx_resume_video_ = false;
     voice_tx_on = false;
     voice_tx_level_db.reset();
     tx_phase = TxPhase::idle;
@@ -2861,14 +3283,15 @@ void App::release_ptt() {
     if (!ptt_driver_) return;
     const std::shared_ptr<PTTDriver> driver = ptt_driver_;
     ptt_driver_.reset();
+    ++pending_ptt_releases_;
     ptt_worker_->post([this, driver] {
-        if (const PTTResult error = driver->key(false)) {
-            const std::string message = error->message;
-            post_main([this, message] {
-                notice = LF("放開 PTT 失敗：%@", {message});
-                warn_ptt_may_be_keyed(message);
-            });
-        }
+        post_main([this, error = driver->key(false)] {
+            --pending_ptt_releases_;
+            if (error) {
+                notice = LF("放開 PTT 失敗：%@", {error->message});
+                warn_ptt_may_be_keyed(error->message);
+            }
+        });
     });
 }
 
@@ -2883,7 +3306,7 @@ void App::release_ptt() {
 // 就知道那一次該不該發，醒來之後不會補發。
 
 void App::set_schedule_armed(bool on) {
-    if (on == schedule_armed) return;
+    if (on == schedule_armed || (on && cat_busy)) return;
     schedule_armed = on;
     schedule_countdown.reset();
     schedule_next_fire = on ? std::optional<double>(schedule::next_fire(clock(), settings.schedule_interval_minutes)) : std::nullopt;

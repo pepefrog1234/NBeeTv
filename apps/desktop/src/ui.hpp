@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -75,7 +76,7 @@ private:
         float bottom() const { return y + h; }
     };
     enum class Icon {
-        settings, download, camera, chevrons, lock, video_file, pause, play, check, clock,
+        settings, download, camera, microphone, chevrons, lock, video_file, pause, play, check, clock,
         image_file, previous, next,   // 圖片序列用的：圖片檔、上一張、下一張
     };
 
@@ -99,7 +100,8 @@ private:
     bool popup_button(const char* id, const Rect& rect, const std::string& label, bool enabled = true, Icon* leading = nullptr, bool locked = false);
     bool slider(const char* id, const Rect& rect, double& value, double min, double max, std::uint32_t color);
     void level_bar(ImDrawList* dl, const Rect& rect, double fraction, std::uint32_t color) const;
-    bool input_text(const char* id, const Rect& rect, std::string& value, const std::string& hint, bool mono = false, bool uppercase = false, std::size_t max_length = 0);
+    bool input_text(const char* id, const Rect& rect, std::string& value, const std::string& hint, bool mono = false,
+                    bool uppercase = false, std::size_t max_length = 0, bool* submitted = nullptr);
     void tooltip(const std::string& value);
     void picture(ImDrawList* dl, const PicturePtr& picture, const Rect& rect, float rounding = 0, int round_flags = 0);
 
@@ -109,10 +111,20 @@ private:
     void draw_picture_panel(const Rect& rect);
     void draw_signal_panel(const Rect& rect);
     void draw_recent_panel(const Rect& rect);
+    void draw_clear_recent_dialog();
+    std::set<std::uint64_t> pending_clear_ids_;
+    void draw_reporter_message(const Rect& rect);
+    std::string reporter_draft_;
+    void draw_spots();
+    bool show_spots_ = false;
+    std::pair<std::uint64_t, std::int64_t> spot_click_{};
     void draw_spectrum(const Rect& rect);
     void draw_side_panel(const Rect& rect);
+    void draw_voice_switch(const Rect& rect, bool pure, bool busy);
+    void draw_voice_menu(const Rect& anchor, bool version, bool enabled);
     void draw_mode_menu();
     void draw_schedule_menu();
+    void draw_cat_menu();
     void draw_save_video_menu();
     void draw_settings();
     void draw_update_offer(float width, float height);
@@ -169,6 +181,9 @@ private:
     Rect mode_anchor_;
     float mode_menu_height_ = 0;   // 發射模式的選單上一圈畫出來多高（決定它開在按鈕的下面還是上面）
     Rect schedule_anchor_;
+    Rect cat_anchor_;
+    bool reset_cat_frequency_ = true;
+    std::string cat_khz_;
     Rect save_video_anchor_;
     std::vector<App::ReceivedFrame> pending_video_frames_;
     bool pending_video_selection_ = false;

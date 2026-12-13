@@ -62,6 +62,9 @@ std::string Settings::serialized() const {
     put("setupIcomUser", setup_icom_user);
     put("setupDevicePort", setup_device_port);
     put("callsign", callsign);
+    put("reporterEnabled", reporter_enabled ? "1" : "0");
+    put("reporterGrid", reporter_grid);
+    put("reporterKHz", reporter_khz);
     put("inputDevice", input_device);
     put("outputDevice", output_device);
     std::snprintf(number, sizeof number, "%.1f", output_level_db);
@@ -97,6 +100,8 @@ std::string Settings::serialized() const {
     put("voiceEnabled", voice_enabled ? "1" : "0");
     put("voiceLayout", voice::layout_key(voice_layout));
     put("voiceSource", voice_source == VoiceSource::video ? "video" : "microphone");
+    put("voiceOnly", voice_only_enabled ? "1" : "0");
+    put("voiceOnlyLayout", voice::layout_key(voice_only_layout));
     put("microphone", microphone);
     put("speaker", speaker);
     put("language", language);
@@ -159,6 +164,9 @@ Settings Settings::load(const std::string& path) {
     s.setup_icom_user = text("setupIcomUser", "");
     s.setup_device_port = text("setupDevicePort", "");
     s.callsign = normalize_callsign(text("callsign", ""));
+    s.reporter_enabled = text("reporterEnabled", "0") == "1";
+    s.reporter_grid = text("reporterGrid", "");
+    s.reporter_khz = text("reporterKHz", "");
     s.input_device = text("inputDevice", "");
     s.output_device = text("outputDevice", "");
     s.output_level_db = std::clamp(number("outputLevelDb", -6), -40.0, 0.0);
@@ -201,6 +209,17 @@ Settings Settings::load(const std::string& path) {
     s.canvas_position = text("canvasPosition", "top") == "bottom" ? CanvasPosition::bottom : CanvasPosition::top;
     s.voice_enabled = flag("voiceEnabled", false);
     s.voice_layout = voice::layout_from_key(text("voiceLayout", "standard"));
+    if (voice_only(s.voice_layout)) {
+        // 舊版共用一個選單。即使當時沒勾「啟用語音」，也保留選過的版本。
+        s.voice_only_enabled = s.voice_enabled;
+        s.voice_only_layout = s.voice_layout;
+        s.voice_enabled = false;
+        s.voice_layout = VoiceLayout::standard;
+    } else {
+        s.voice_only_enabled = text("voiceOnly", "0") == "1";
+        const auto version = voice::layout_from_key(text("voiceOnlyLayout", ""));
+        if (voice_only(version)) s.voice_only_layout = version;
+    }
     s.voice_source = text("voiceSource", "microphone") == "video" ? VoiceSource::video : VoiceSource::microphone;
     s.microphone = text("microphone", "");
     s.speaker = text("speaker", "");
