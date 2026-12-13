@@ -50,7 +50,7 @@ struct RadeV2SNRHistory {
         }
     }
 
-    func average(in samples: Range<Int>) -> Double? {
+    private func measurement(in samples: Range<Int>) -> (count: Int, total: Double) {
         var count = 0
         var total = 0.0
         for observation in observations.reversed() {
@@ -59,7 +59,16 @@ struct RadeV2SNRHistory {
             count += overlap
             total += Double(overlap) * observation.db
         }
+        return (count, total)
+    }
+
+    func average(in samples: Range<Int>) -> Double? {
+        let (count, total) = measurement(in: samples)
         return count > 0 ? total / Double(count) : nil
+    }
+
+    func syncedForMajority(of samples: Range<Int>) -> Bool {
+        measurement(in: samples).count > samples.count / 2
     }
 
     mutating func trim(at end: Int) {
@@ -347,8 +356,14 @@ final class RadioEngine {
                 frame.pictureStartSample += origin
                 frame.airtimeFactor = path.scale
                 frame.offsetHz /= path.scale
+                let start = Int((Double(frame.startSample) * scale).rounded())
+                let frameSamples = Modes.find(frame.modeID)?.frameSamples ?? 0
+                let end = Int((Double(frame.startSample + Int64(frameSamples)) * scale).rounded())
+                // 分頻影像暫停或恢復時，原速接收機可能把語音和下一組影像誤認成另一幀。
+                // 只排除大半幀都與 V2 語音同步重疊的無標頭原速畫面，分頻及有效標頭照收。
+                if path.layout == nil, frame.decoded, !frame.headerOK, start < end,
+                   radeV2SNR.syncedForMajority(of: start..<end) { continue }
                 if frame.headerOK {
-                    let start = Int((Double(frame.startSample) * scale).rounded())
                     // Retransmissions and progressive groups are distinct pictures on air.
                     // Collapse only the same header at the same onset on another clock.
                     if recentHeaders.contains(where: {
@@ -357,8 +372,6 @@ final class RadioEngine {
                     }) { continue }
                     recentHeaders.append(SeenHeader(sample: start, rate: path.scale, mode: frame.modeID,
                                                     sequence: frame.sequence, callsign: frame.callsign))
-                    let frameSamples = Modes.find(frame.modeID)?.frameSamples ?? 0
-                    let end = Int((Double(frame.startSample + Int64(frameSamples)) * scale).rounded())
                     if end >= (path.lastHeader?.end ?? Int.min) { path.lastHeader = (end, frame.modeID, frame.offsetHz) }
                 }
                 record(frame, withSpeech: path.layout != nil)

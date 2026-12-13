@@ -2041,6 +2041,10 @@ enum SelfTest {
             || history.average(in: 2880..<4800) != nil {
             problems.append("語音 SNR 沒有依圖框涵蓋的同步取樣數計算")
         }
+        if !history.syncedForMajority(of: 719..<2640) || history.syncedForMajority(of: 720..<2640)
+            || history.syncedForMajority(of: 721..<2640) || history.syncedForMajority(of: 2880..<4800) {
+            problems.append("判斷原速畫面誤鎖時，V2 同步必須超過該幀的一半")
+        }
         let labels = AppModel.videoTimeline(for: frames, stampSNR: true).pictures.map { $0.label ?? "（沒有）" }
         let pictureLabels = ["2026-12-31 · SNR 12.3 dB · 261201-2", "2027-01-01 · SNR −4.7 dB · 261201-3", "2027-01-01 · SNR 28.0 dB · 261122-3"]
         let expectedLabels = [pictureLabels[0] + " · RADE V2 SNR −3.6 dB", pictureLabels[1], pictureLabels[2] + " · RADE V2 SNR 0.0 dB"]
@@ -4077,9 +4081,12 @@ enum SelfTest {
         }
         model.debugReceive(Demo.silence(seconds: 4))
         Demo.spin(0.3)
-        guard model.history.count == 2, model.history.allSatisfy({ $0.modeID == modeID && $0.callsign == settings.callsign }),
-              Demo.power(speaker.take()) > 1e-7 else {
-            return report(name, false, "App 自動接收只收到 \(model.history.count) 張或喇叭沒有聲音")
+        guard model.history.count == 2, model.history.allSatisfy({ $0.modeID == modeID && $0.callsign == settings.callsign }) else {
+            let detail = model.history.map { "M\($0.modeID) #\($0.sequence) \($0.callsign) ×\($0.airtimeFactor)" }
+            return report(name, false, "App 自動接收預期 2 張，收到 \(detail.count) 張 \(detail)")
+        }
+        guard Demo.power(speaker.take()) > 1e-7 else {
+            return report(name, false, "App 自動接收時喇叭沒有聲音")
         }
         let ok = high < total * 0.01 && heard.count >= held.count && Demo.power(heard) > 1e-7
             && model.debugVoiceGaps == 0 && rx.status.oversEnded == 1

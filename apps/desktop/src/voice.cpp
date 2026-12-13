@@ -178,18 +178,26 @@ void VoiceSnrHistory::append(int samples, VoiceReceiver::Status status) {
     if (status.synced && std::isfinite(status.snr_db)) intervals_.push_back({first, input_, status.snr_db});
 }
 
-std::optional<double> VoiceSnrHistory::average(std::int64_t first, std::int64_t end) const {
-    double sum = 0;
-    std::int64_t samples = 0;
+VoiceSnrHistory::Observation VoiceSnrHistory::observe(std::int64_t first, std::int64_t end) const {
+    Observation result;
     for (auto it = intervals_.rbegin(); it != intervals_.rend() && it->end > first; ++it) {
         const auto overlap = std::min(end, it->end) - std::max(first, it->first);
         if (overlap > 0) {
-            sum += it->db * static_cast<double>(overlap);
-            samples += overlap;
+            result.sum += it->db * static_cast<double>(overlap);
+            result.samples += overlap;
         }
     }
-    if (!samples) return std::nullopt;
-    return sum / static_cast<double>(samples);
+    return result;
+}
+
+std::optional<double> VoiceSnrHistory::average(std::int64_t first, std::int64_t end) const {
+    const auto result = observe(first, end);
+    if (!result.samples) return std::nullopt;
+    return result.sum / static_cast<double>(result.samples);
+}
+
+bool VoiceSnrHistory::mostly_synced(std::int64_t first, std::int64_t end) const {
+    return first < end && observe(first, end).samples > (end - first) / 2;
 }
 
 void VoiceSnrHistory::trim() {

@@ -122,9 +122,12 @@ public:
     void reset(std::int64_t start) { intervals_.clear(); input_ = start; }
     void append(int samples, VoiceReceiver::Status status);
     std::optional<double> average(std::int64_t first, std::int64_t end) const;
+    bool mostly_synced(std::int64_t first, std::int64_t end) const;
     void trim();
 private:
     struct Interval { std::int64_t first, end; double db; };
+    struct Observation { std::int64_t samples = 0; double sum = 0; };
+    Observation observe(std::int64_t first, std::int64_t end) const;
     std::deque<Interval> intervals_;
     std::int64_t input_ = 0;
 };

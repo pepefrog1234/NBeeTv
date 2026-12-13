@@ -182,6 +182,9 @@ struct App::Engine {
             const auto start = std::llround(static_cast<double>(frame->frame_start_sample) * scale);
             const auto* mode = modes::find(frame->mode_id);
             const auto end = mode ? std::llround(static_cast<double>(frame->frame_start_sample + mode->frame_samples) * scale) : rx_input;
+            // 分頻影像暫停或恢復時，原速接收機可能把語音誤解為畫面。只排除該幀過半時間
+            // 同步到 RADE V2 的無標頭原速畫面，保留短暫假鎖時的弱訊號與所有分頻畫面。
+            if (path.factor == 1 && frame->decoded && !frame->header_ok && mode && voice_snr.mostly_synced(start, end)) continue;
             if (frame->header_ok) {
                 if (std::any_of(recent_headers.begin(), recent_headers.end(), [&](const SeenHeader& seen) {
                     return seen.factor != path.factor && seen.mode == frame->mode_id && seen.sequence == frame->sequence &&

@@ -4736,6 +4736,9 @@ void test_voice(Check& c) {
     snr.append(100, {true, 4});
     c.expect(snr.average(110, 440) == 2.0 && !snr.average(120, 390) && !snr.average(490, 500),
              "每張圖的語音 SNR 應依觀測與畫面重疊的取樣數加權，略過未鎖定與無效讀值");
+    c.expect(snr.mostly_synced(0, 239) && !snr.mostly_synced(0, 240) && !snr.mostly_synced(110, 440) &&
+             !snr.mostly_synced(120, 390) && !snr.mostly_synced(390, 390) && snr.mostly_synced(391, 490),
+             "只計算幀內有效的同步取樣，須嚴格超過半幀，剛好一半或短暫同步仍保留無標頭原速畫面");
     if (!voice::available()) return c.skip("這份程式沒有把語音的編解碼器編進來（建置時要加 -DNBTV_VOICE=ON）", "voice");
     const ModeInfo* mode = modes::find(3);
     if (mode == nullptr) return c.expect(false, "app 裡沒有模式 3");
