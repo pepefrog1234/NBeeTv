@@ -5224,10 +5224,23 @@ void test_reporter_frequency(Check& c) {
     const auto count = radio.received().size();
     s.reporter_enabled = false;
     rig.wait(0.3, [] { return false; });
+    hz = 7111000;
+    s.voice_only_enabled = false;
+    app.set_spots_open(true);
+    c.expect(rig.wait(2, [&] { return app.reporter_frequency() == "7111.000"; }) &&
+             app.reporter_status() == NBTV_REPORTER_OFF && app.reporter_activity(true) == App::ReporterActivity::off,
+             "僅開啟 Spots 也能讀取本台頻率，不會啟動公開回報");
+    hz = 7112000;
+    c.expect(rig.wait(3.5, [&] { return app.reporter_frequency() == "7112.000"; }), "Spots 開啟時跟隨旋鈕");
+    app.set_spots_open(false);
+    rig.wait(0.3, [] { return false; });
+    c.expect(!app.reporter_uses_cat() && app.reporter_frequency() == "7140", "關閉 Spots 後不保留上次讀頻結果");
+    const auto after_spots = radio.received().size();
+    c.expect(after_spots == count + 2, "Spots 共用通報讀頻，不重複查詢");
     slow = true;
     hz = 7007000;
     s.reporter_enabled = true;
-    c.expect(rig.wait(2, [&] { return radio.received().size() > count; }), "重新啟用後再次要求讀頻");
+    c.expect(rig.wait(2, [&] { return radio.received().size() > after_spots; }), "重新啟用後再次要求讀頻");
     s.ptt_mode = PTTMode::none;
     rig.wait(0.6, [] { return false; });
     c.expect(!app.reporter_uses_cat() && app.reporter_frequency() == "7140", "切換至 VOX 後忽略舊讀值");
@@ -5257,9 +5270,15 @@ void test_reporter_spots(Check& c) {
     if (!radio.port()) return c.expect(false, "Spots 模擬電台無法啟動");
     app.settings.rig_host = "127.0.0.1";
     app.settings.rig_port = std::to_string(radio.port());
-    app.debug_spots = {{7, 14236125, 1, "K1ABC", "FN31", "CQ NBeeTV 台灣"},
-                       {8, 7140000, 0, "N0CALL", "PL05", "100% #Test"},
-                       {9, 0, 0, "W1AW", "FN31", ""}};
+    app.debug_spots = {{7, 14236125, 1, "K1ABC", "FN31", "CQ NBeeTV 台灣", 0, 0, 0, 0},
+                       {8, 7140000, 0, "N0CALL", "PL05", "100% #Test", 1, 0, 1, -5},
+                       {9, 0, 0, "W1AW", "FN31", "", 0, 0, 0, 0},
+                       {10, 7128000, 0, "K2ABC", "EM18", "", 1, 1, 1, 7.5},
+                       {11, 7128000, 0, "K3ABC", "EM19", "", 1, 1, 1, 0},
+                       {13, 7140000, 0, "K4ABC", "EM20", "", 1, 0, 0, 0}};
+    const auto snr = [&](std::size_t i) { return App::spot_snr_text(app.debug_spots[i]); };
+    c.expect(snr(0) == "—" && snr(2) == "—" && snr(5) == "—", "發射、待機或沒有回報語音 SNR 時顯示破折號");
+    c.expect(snr(1) == "-5" && snr(3) == "7.5" && snr(4) == "0", "一般及同頻收訊都顯示電台回報的語音 SNR，保留零和負值");
     c.expect(!app.settings.reporter_enabled && screen.click("##spots"), "未開啟個人通報也能讀取 Spots");
     screen.frames();
     const auto click = [&] { return screen.click("##spot/7"); };
@@ -5267,6 +5286,34 @@ void test_reporter_spots(Check& c) {
     app.settings.ptt_mode = PTTMode::rigctld;
     screen.frames();
     keep_screen(screen, "reporter-spots");
+    const auto pixels = screen.pixels();
+    const auto dot = [&](const std::string& id, bool green) {
+        const auto rect = screen.ui().rect_of(id + "/dot");
+        if (!rect) return false;
+        const int x = static_cast<int>(rect->x + rect->w / 2), y = static_cast<int>(rect->y + rect->h / 2);
+        const auto offset = static_cast<std::size_t>(y * screen.pixel_width() + x) * 3;
+        if (offset + 2 >= pixels.size()) return false;
+        const int r = pixels[offset], g = pixels[offset + 1], b = pixels[offset + 2];
+        return green ? (g > r + 80 && g > b + 50) : (r > 100 && std::max({r, g, b}) - std::min({r, g, b}) < 30);
+    };
+    c.expect(dot("##spot/9", false) && dot("##spot/10", true), "未收訊顯示灰點，同頻關聯顯示綠點");
+    c.expect(!screen.ui().rect_of("##spot/7/dot") && !screen.ui().rect_of("##spot/8/dot"), "發射及一般收訊保留 TX 與 RX");
+    if (const auto match = screen.ui().rect_of("##spot/10/dot"); match && std::getenv("NBTV_SELFTEST_SCREENS")) {
+        screen.move_mouse(match->x + match->w / 2, match->y + match->h / 2);
+        screen.frames(30);
+        keep_screen(screen, "reporter-spots-match");
+        const auto original = i18n::language();
+        screen.move_mouse(8, 8);
+        for (const auto& language : i18n::languages()) {
+            i18n::use(language);
+            screen.reload_fonts();
+            screen.frames();
+            keep_screen(screen, "reporter-spots-" + language);
+        }
+        i18n::use(original);
+        screen.reload_fonts();
+        screen.frames();
+    }
     c.expect(screen.click("##spot/9") && screen.click("##spot/9") && !app.cat_busy, "沒有頻率的列不調頻");
     c.expect(click(), "點選第一列");
     app.debug_spots[0].id = 12;
@@ -5315,7 +5362,9 @@ void test_freedv_reporter(Check& c) {
     OffscreenUI screen(app, 1280, 840, 1.0f);
     if (!screen.ok()) return c.expect(false, screen.error());
     screen.frames();
-    c.expect(!screen.ui().rect_of("##reportermessage") && app.reporter_message().empty(), "預設隱藏公開訊息欄");
+    c.expect(!screen.ui().rect_of("##reportermessage") && app.reporter_message() == window_title() &&
+             !prefs.reporter_enabled && app.reporter_status() == NBTV_REPORTER_OFF,
+             "預設訊息帶入 NBeeTV 和目前版本，不啟用公開通報");
     c.expect(screen.click("##settings"), "開啟設定");
     screen.frames();
     if (!voice::available()) {
@@ -5334,6 +5383,7 @@ void test_freedv_reporter(Check& c) {
     c.expect(screen.click("##closesettings"), "關閉設定");
     screen.frames();
     c.expect(!app.reporter_editing && app.reporter_activity(true) == State::off, "純影像不通報");
+    keep_screen(screen, "reporter-message-default");
     auto enter = [&] {
         ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
         screen.frames(1);
@@ -5342,10 +5392,18 @@ void test_freedv_reporter(Check& c) {
     };
     c.expect(screen.click("##reportermessage"), "主畫面可編輯 FreeDV 公開訊息");
     screen.type_text("  CQ 台灣 📻　");
-    c.expect(app.reporter_message().empty() && !app.reporter_editing, "草稿不公開，也不中斷通報");
+    c.expect(app.reporter_message() == window_title() && !app.reporter_editing, "草稿不覆寫預設訊息，也不中斷通報");
     enter();
     c.expect(app.reporter_message() == "CQ 台灣 📻" && app.reporter_activity(true) == State::off, "離線按 Enter 套用訊息，不啟動語音");
     keep_screen(screen, "reporter-message");
+    const auto toggle_reporter = [&] {
+        prefs.reporter_enabled = false;
+        screen.frames();
+        prefs.reporter_enabled = true;
+        screen.frames();
+    };
+    toggle_reporter();
+    c.expect(app.reporter_message() == "CQ 台灣 📻", "重新啟用通報保留本次自訂訊息");
     std::string limit;
     for (int i = 0; i < NBTV_REPORTER_MESSAGE_MAX; ++i) limit += "📻";
     c.expect(screen.click("##reportermessage"), "重新編輯訊息");
@@ -5360,6 +5418,9 @@ void test_freedv_reporter(Check& c) {
     screen.type_text("  " + limit + "  ");
     c.expect(screen.click("##reporterupdate") && app.reporter_message() == limit, "支援 80 個四位元組字元");
     c.expect(screen.click("##reporterclear") && app.reporter_message().empty(), "清除已套用的訊息");
+    toggle_reporter();
+    c.expect(app.reporter_message().empty(), "清除後重新啟用通報不回填預設訊息");
+    c.expect(App(prefs, false).reporter_message() == window_title(), "下次啟動才回填目前版本");
     prefs.voice_enabled = true;
     prefs.voice_layout = VoiceLayout::hf_split_v2;
     c.expect(app.reporter_activity(true) == State::receiving && app.reporter_status() == NBTV_REPORTER_OFF, "短波分頻可回報，模擬電台不連線");
@@ -5406,22 +5467,67 @@ void test_freedv_reporter(Check& c) {
     update.has_status = true;
     update.voice_synced = true;
     update.voice_snr_db = 4.5;
+    update.received_at = 10.0;
+    constexpr auto image = VoiceLayout::standard, v1 = VoiceLayout::voice_only_v1, v2 = VoiceLayout::voice_only_v2;
+    using Spots = std::vector<RxUpdate::Spot>;
     auto& frame = update.frames.emplace_back();
     frame.header_ok = frame.decoded = true;
     frame.callsign = "N0ABC";
-    c.expect(update.voice_spots(false).empty(), "純影像不沿用當下語音的同步資訊");
+    c.expect(update.voice_spots(image, 10.1).empty(), "純影像不沿用當下語音的同步資訊");
     frame.voice_snr_db = 7.5;
     frame.air_time_factor = 1.8;
-    using Spots = std::vector<std::pair<std::string, double>>;
-    c.expect(update.voice_spots(false) == Spots{{frame.callsign, 7.5}}, "分頻採用同一張圖片內的語音 SNR");
-    c.expect(update.voice_spots(true) == Spots{{"", 4.5}}, "純語音不猜對方呼號");
+    c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, false}}, "分頻採用同一張圖片內的語音 SNR");
+    c.expect(update.voice_spots(v1, 10.1) == Spots{{"", 4.5, false}} && update.voice_spots(v2, 10.1) == Spots{{"", 4.5, true}},
+             "純語音 V1 保持既有通報，V2 回報 RADEV2，兩者都不借用圖片呼號");
+    update.v2_report = VoiceReceiver::V2Report{false, -5.0};
+    c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, false}}, "有分頻畫面時優先回報畫面的呼號及語音 SNR");
     frame.header_ok = false;
+    c.expect(update.voice_spots(image, 10.1) == Spots{{"", -5.0, false}}, "無有效呼號時仍回報已確認的分頻語音");
+    update.v2_report.reset();
     update.voice_synced = false;
-    c.expect(update.voice_spots(true).empty() && update.voice_spots(false).empty(), "語音未同步或呼號未驗證時不回報");
+    c.expect(update.voice_spots(v2, 10.1).empty() && update.voice_spots(image, 10.1).empty(), "未確認語音也沒有有效畫面時不回報");
     frame.header_ok = true;
+    update.v2_report = VoiceReceiver::V2Report{true, 0.0};
+    c.expect(update.voice_spots(image, 10.1) == Spots{{"", 0.0, true}}, "標準 V2 獨立於喇叭播放狀態，也不沿用前一幀呼號");
     update.voice_synced = true;
+    c.expect(update.voice_spots(v2, 12.0).empty() && update.voice_spots(image, 12.0).empty(), "排隊過久的收訊不當成即時回報");
     update.recording = true;
-    c.expect(update.voice_spots(true).empty() && update.voice_spots(false).empty(), "離線錄音不通報");
+    c.expect(update.voice_spots(v2, 10.1).empty() && update.voice_spots(image, 10.1).empty(), "離線錄音不通報");
+
+    // 同一個影像接收器分別接收沒有圖片的兩種 V2。單獨收到標準 V2 時仍不播放。
+    auto receiver = VoiceReceiver::create(image, true);
+    if (!receiver) return c.expect(false, "無法建立影像模式的 V2 接收器");
+    const auto speech = speech_like(3);
+    for (const auto layout : {v2, VoiceLayout::hf_split_v2}) {
+        auto sender = VoiceSender::create(layout, 10, VoiceSource::microphone);
+        if (!sender) return c.expect(false, "無法建立 V2 發射器");
+        double level = 0;
+        const auto air = sender->process(speech.data(), static_cast<int>(speech.size()), level);
+        receiver->reset();
+        bool emitted = false;
+        int reports = 0;
+        RxUpdate live;
+        live.has_status = true;
+        for (std::size_t at = 0; at + 960 <= air.size(); at += 960) {
+            const auto pcm = receiver->process(air.data() + at, 960);
+            emitted |= !pcm.empty();
+            live.v2_report = receiver->v2_report();
+            const auto spots = live.voice_spots(image, 0.1);
+            if (spots.empty()) continue;
+            ++reports;
+            c.expect(spots.size() == 1 && spots.front().standard_v2 == (layout == v2) && spots.front().call.empty() &&
+                     std::isfinite(spots.front().snr_db), "無圖片的 V2 應依頻帶回報語音 SNR，不推測呼號");
+        }
+        c.expect(reports > 0 && emitted == (layout != v2), "影像模式應能辨識兩種 V2，且不改變喇叭選路");
+    }
+    receiver->reset();
+    std::array<float, 960> noise{};
+    demo::Random random(17);
+    for (int frame_id = 0; frame_id < 100; ++frame_id) {
+        for (auto& x : noise) x = static_cast<float>(random.gauss() * 0.01);
+        receiver->process(noise.data(), 960);
+        c.expect(!receiver->v2_report(), "重設後只有雜訊，不回報前一次語音");
+    }
 }
 
 void test_voice_switch(Check& c) {
@@ -5766,10 +5872,22 @@ void test_voice_only(Check& c, const std::string& work) {
         auto decoder = VoiceReceiver::create(layout);
         if (!decoder) { c.expect(false, label + " 接收器建立失敗"); continue; }
         bool audible = false;
+        bool reportable = false;
         for (std::size_t pos = 0; pos < signal.size(); pos += block) {
             const auto pcm = decoder->process(signal.data() + pos, static_cast<int>(std::min<std::size_t>(block, signal.size() - pos)));
             audible |= std::any_of(pcm.begin(), pcm.end(), [](float v) { return std::abs(v) > 0.005f; });
+            const auto status = decoder->status();
+            RxUpdate live;
+            live.has_status = true;
+            live.voice_synced = status.synced;
+            live.voice_snr_db = status.snr_db;
+            for (const auto& spot : live.voice_spots(layout, 0.1)) {
+                c.expect(spot.call.empty() && spot.standard_v2 == (layout == VoiceLayout::voice_only_v2) &&
+                         spot.snr_db == status.snr_db, label + " 只回報對應的模式與語音 SNR");
+                reportable = true;
+            }
         }
+        c.expect(reportable, label + " 同步後可產生匿名收訊報告");
         c.expect(audible && decoder->status().overs_ended == 1, label + " 應有解碼語音與一個結束標記");
         if (!rig.wait(3, [&] { return !app.recording_signal(true); })) { c.expect(false, label + " 發射訊號錄音沒有存好"); continue; }
         std::atomic<bool> live_audible{false};

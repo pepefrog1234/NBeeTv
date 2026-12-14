@@ -25,10 +25,14 @@ int nbtv_reporter_validate(const char* callsign, const char* grid, int64_t hz);
 int nbtv_reporter_update(nbtv_reporter* reporter, int active, const char* callsign, const char* grid,
                          int64_t hz, int transmitting);
 void nbtv_reporter_rx(nbtv_reporter* reporter, const char* callsign, double snr_db);
+// Standard RADE V2 has no picture header. RX mode only, TX Mode stays NBeeTV.
+void nbtv_reporter_rx_radev2(nbtv_reporter* reporter, double snr_db);
 
 // Public station status, separate from chat and RX spots. Only committed text
 // should be passed here. UTF-8, single line, counted in Unicode scalar values.
 enum { NBTV_REPORTER_MESSAGE_MAX = 80 };
+// Initial message for a new app session. Clearing it stays effective until restart.
+const char* nbtv_reporter_default_message(void);
 int nbtv_reporter_message_valid(const char* message);
 // An empty string clears the message. Setting it never activates reporting.
 void nbtv_reporter_set_message(nbtv_reporter* reporter, const char* message);
@@ -43,10 +47,16 @@ typedef struct nbtv_spot {
     const char* callsign;
     const char* grid;
     const char* message;
+    int receiving; // A recent RX report, not just an idle transmitter.
+    int related;   // Recent RX on our dial frequency during this transmission.
+    int has_snr;   // Zero dB is a valid measurement.
+    double snr_db; // Voice SNR measured by this remote receiver.
 } nbtv_spot;
 nbtv_spots* nbtv_spots_create(void);
 void nbtv_spots_destroy(nbtv_spots* viewer);
 void nbtv_spots_set_open(nbtv_spots* viewer, int open);
+// Local display context only. Never sent to the server. Supply zero for unknown Hz.
+void nbtv_spots_set_local(nbtv_spots* viewer, int transmitting, int64_t hz, const char* callsign);
 // Returns NBTV_REPORTER_OFF/CONNECTING/ONLINE/RETRY/REFUSED. The array and strings
 // remain valid until the next snapshot or destruction. Only NBeeTV TX modes appear.
 int nbtv_spots_snapshot(nbtv_spots* viewer, const nbtv_spot** rows, int* count);

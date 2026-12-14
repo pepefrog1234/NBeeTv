@@ -8,6 +8,7 @@
 #include <deque>
 #include <mutex>
 #include <string_view>
+#include <thread>
 
 namespace {
 using namespace std::chrono_literals;
@@ -60,6 +61,22 @@ void deliver(std::string packet) {
     receive("2");
     wait_for(pong, ++expected);
 }
+
+// Same wire format as Reporter v2. Tests use the age of the server report,
+// independent of the local machine's time zone.
+std::string stamped_rx(std::chrono::milliseconds age) {
+    using namespace std::chrono;
+    const auto t = floor<microseconds>(system_clock::now() - age);
+    const auto date = floor<days>(t);
+    const year_month_day ymd(date);
+    const hh_mm_ss time(t - date);
+    char stamp[48];
+    std::snprintf(stamp, sizeof(stamp), "%04d-%02u-%02uT%02d:%02d:%02d.%06d+00:00",
+                  int(ymd.year()), unsigned(ymd.month()), unsigned(ymd.day()), int(time.hours().count()),
+                  int(time.minutes().count()), int(time.seconds().count()), int(time.subseconds().count()));
+    return std::string(R"(42["bulk_update",[["rx_report",{"sid":"a","receiver_callsign":"K1ABC","callsign":"","mode":"NBeeTV","snr":-5,"last_update":")") +
+           stamp + R"("}]]])";
+}
 } // namespace
 
 namespace nbtv::reporter {
@@ -105,13 +122,86 @@ int main() {
     snapshot(1);
     auto id = rows[0].id;
     CHECK(!rows[0].transmitting && rows[0].hz == 7140125 && std::string_view(rows[0].grid) == "FN31");
+    CHECK(!rows[0].receiving && !rows[0].related && !rows[0].has_snr);
     CHECK(std::string_view(rows[0].message) == "CQ 台灣 \"V2\" 📻");
     CHECK(nbtv_spots_current(viewer, id, 7140125));
+    auto rx_status = [&](bool receiving, bool related) {
+        snapshot(1);
+        CHECK(rows[0].id == id && rows[0].receiving == receiving && rows[0].related == related);
+        if (!receiving) CHECK(!rows[0].has_snr);
+    };
+    const char* rx = R"(42["rx_report",{"sid":"a","mode":"NBeeTV","snr":2,"callsign":"N0CALL"}])";
+    const char* clear = R"(42["rx_report",{"sid":"a","mode":"","snr":0,"callsign":""}])";
+    nbtv_spots_set_local(viewer, 1, 7140125, "N0CALL");
+    deliver(stamped_rx(6s)); // stale even though just delivered
+    deliver(R"(42["rx_report",{"sid":"a","mode":"NBeeTV","last_update":"invalid"}])");
+    deliver(R"(42["rx_report",{"sid":"a","mode":"  "}])");
+    rx_status(false, false);
+    deliver(stamped_rx(2s)); // received before this TX, delivered after it
+    rx_status(true, false);
+    CHECK(rows[0].has_snr && rows[0].snr_db == -5);
+    deliver(stamped_rx(0ms)); // pure voice, no decoded callsign
+    nbtv_spots_set_local(viewer, 1, 7140125, "n0call"); // ordinary UI refresh
+    rx_status(true, true);
+    CHECK(rows[0].has_snr && rows[0].snr_db == -5);
+    deliver(R"(42["rx_report",{"sid":"a","mode":"NBeeTV","snr":7.5}])");
+    deliver(stamped_rx(3s)); // out-of-order old batch must not replace the match
+    rx_status(true, true);
+    CHECK(rows[0].has_snr && rows[0].snr_db == 7.5);
+    // Standard V2 is an RX mode. The receiver still advertises NBeeTV as its TX mode.
+    deliver(R"(42["rx_report",{"sid":"a","mode":"RADEV2","callsign":"","snr":-4}])");
+    rx_status(true, true);
+    CHECK(rows[0].has_snr && rows[0].snr_db == -4);
+    for (const char* value : {"null", "false", "\"8\"", "128", "-129"}) {
+        deliver(std::string(R"(42["rx_report",{"sid":"a","mode":"NBeeTV","snr":)") + value + "}]");
+        rx_status(true, true);
+        CHECK(!rows[0].has_snr);
+    }
+    deliver(rx);
+    rx_status(true, true);
+    CHECK(rows[0].has_snr && rows[0].snr_db == 2);
+    deliver(R"(42["rx_report",{"sid":"a","mode":"NBeeTV"}])");
+    rx_status(true, true);
+    CHECK(!rows[0].has_snr);
+    nbtv_spots_set_local(viewer, 0, 7140125, "N0CALL");
+    rx_status(true, false);
+    nbtv_spots_set_local(viewer, 1, 7140125, "N0CALL");
+    rx_status(true, false); // keying up again cannot reuse a previous match
+    deliver(rx);
+    rx_status(true, true);
+    deliver(clear);
+    rx_status(false, false);
+    nbtv_spots_set_local(viewer, 1, 7140126, "N0CALL");
+    deliver(rx);
+    rx_status(true, false); // different by one Hz
+    nbtv_spots_set_local(viewer, 1, 7140125, "N0CALL");
+    rx_status(true, false);
+    nbtv_spots_set_local(viewer, 1, 0, "N0CALL");
+    deliver(rx);
+    rx_status(true, false);
+    nbtv_spots_set_local(viewer, 1, 7140125, "k1abc");
+    deliver(rx);
+    rx_status(true, false); // own station
+    nbtv_spots_set_local(viewer, 1, 7140125, "N0CALL");
+    deliver(rx);
+    deliver(R"(42["tx_report",{"sid":"a","mode":"NBeeTV","transmitting":true}])");
+    deliver(rx);
+    rx_status(false, false);
+    CHECK(rows[0].transmitting);
+    deliver(R"(42["tx_report",{"sid":"a","mode":"NBeeTV","transmitting":false}])");
+    rx_status(false, false);
+    deliver(rx);
+    rx_status(true, true);
+    std::this_thread::sleep_for(5050ms);
+    rx_status(false, false); // no socket traffic at all during expiry
+    deliver(stamped_rx(0ms)); // a later report during a long TX still qualifies
+    rx_status(true, true);
     deliver(R"(42["message_update",{"sid":"a","message":""}])");
     deliver(R"(42["freq_change",{"sid":"a","freq":14236000}])");
     // An action on the old UI snapshot cannot tune to a stale frequency.
     CHECK(!nbtv_spots_current(viewer, id, 7140125));
     CHECK(std::string_view(rows[0].message) == "CQ 台灣 \"V2\" 📻");
+    rx_status(false, false);
     deliver(R"(42["tx_report",{"sid":"a","mode":"NBeeTV","transmitting":true}])");
     snapshot(1);
     CHECK(rows[0].id == id && rows[0].transmitting && !*rows[0].message && rows[0].hz == 14236000);
@@ -120,6 +210,12 @@ int main() {
         ["new_connection",{"sid":"d","callsign":"K1ABC"}]]])");
     snapshot(2);
     CHECK(rows[0].id != rows[1].id && rows[1].hz == 50123000);
+    // Two connections with the same callsign have independent RX state.
+    deliver(R"(42["bulk_update",[["freq_change",{"sid":"d","freq":7140125}],
+        ["rx_report",{"sid":"d","mode":"NBeeTV","snr":0,"callsign":""}]]])");
+    snapshot(2);
+    CHECK(rows[0].transmitting && !rows[0].receiving && !rows[0].related && rows[1].receiving && rows[1].related);
+    CHECK(!rows[0].has_snr && rows[1].has_snr && rows[1].snr_db == 0);
     deliver(R"(42["remove_connection",{"sid":"d"}])");
     deliver(R"(42["tx_report",{"sid":"a","mode":"RADEV1","transmitting":true}])");
     snapshot(0);
@@ -142,6 +238,7 @@ int main() {
     deliver(initial);
     snapshot(1);
     CHECK(rows[0].id != id && !nbtv_spots_current(viewer, id, 7140125));
+    CHECK(!rows[0].receiving && !rows[0].related);
     id = rows[0].id;
     nbtv_spots_set_open(viewer, 0);
     snapshot(0, NBTV_REPORTER_OFF);
@@ -154,5 +251,5 @@ int main() {
     wait_for(closed, 3);
     nbtv_spots_destroy(viewer);
     CHECK(opened == 3 && closed == 3 && auth == 3);
-    std::puts("NBeeTV Spots: view-only auth, bulk and live updates, filtering, stale rows and reconnect passed");
+    std::puts("NBeeTV Spots: view-only auth, bulk and live updates, RX expiry, same-frequency TX, stale rows and reconnect passed");
 }

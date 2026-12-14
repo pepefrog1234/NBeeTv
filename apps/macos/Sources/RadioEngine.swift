@@ -22,6 +22,8 @@ struct RxUpdate {
     /// RADE 語音那一路的同步狀態與訊雜比估計；編解碼器不可用時是 nil。
     var voiceSynced: Bool?
     var voiceSnrDb = 0.0
+    var monitoredV2: VoiceReport?
+    var inputTime = DispatchTime.now()
     /// 這一份來自錄音檔（RadioEngine.beginRecording），不是輸入裝置
     var recording = false
 
@@ -171,7 +173,8 @@ final class RadioEngine {
         input.onSamples = { [weak self] samples in
             guard let self else { return }
             self.rxSignalRecording.push(samples)
-            self.coreQueue.async { self.process(samples) }
+            let received = DispatchTime.now()
+            self.coreQueue.async { self.process(samples, received: received) }
         }
     }
 
@@ -343,6 +346,7 @@ final class RadioEngine {
             pending.voiceSynced = status.synced
             pending.voiceSnrDb = status.snrDb
         }
+        pending.monitoredV2 = recordingMode ? nil : voiceReceiver.monitoredV2
         return heardVoice
     }
 
@@ -429,8 +433,9 @@ final class RadioEngine {
         pending.frames.append(frame)
     }
 
-    private func process(_ samples: [Float]) {
+    private func process(_ samples: [Float], received: DispatchTime = .now()) {
         guard receiving else { return }
+        pending.inputTime = received
         inputSamples += samples.count
         speechArchive?.advance(to: inputSamples)
         rxTap?.write(samples)

@@ -194,6 +194,14 @@ VoiceReceiver::Status VoiceReceiver::status() const {
     return status;
 }
 
+std::optional<VoiceReceiver::V2Report> VoiceReceiver::v2_report() const {
+    if (!follower_) return std::nullopt;
+    float db = 0;
+    const int band = nbtv_voice_follow_rx_report(follower_, &db);
+    if (band == NBTV_VOICE_REPORT_NONE || !std::isfinite(db)) return std::nullopt;
+    return V2Report{band == NBTV_VOICE_REPORT_STANDARD, db};
+}
+
 void VoiceSnrHistory::append(int samples, VoiceReceiver::Status status) {
     const std::int64_t first = input_;
     input_ += samples;

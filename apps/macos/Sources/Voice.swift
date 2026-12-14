@@ -152,6 +152,12 @@ final class VoiceSender {
     }
 }
 
+/// 標準 V2 沒有可驗證的圖片呼號。
+enum VoiceReport: Equatable {
+    case nbeeTV(String, Double)
+    case radeV2(Double)
+}
+
 /// 接收端：電台收到的音訊（48 kHz）→ 分出語音那一段 → 解出語音（48 kHz）。只能在同一條佇列上用。
 final class VoiceReceiver {
     private let splitter: OpaquePointer?
@@ -219,6 +225,17 @@ final class VoiceReceiver {
 
     /// 影像接收時自動跟隨到標準 V2 的語音頻帶。
     var standard: Bool { nbtv_voice_follow_rx_standard(follower) != 0 }
+
+    /// 影像模式下獨立偵測兩個頻帶，維持原有的喇叭與錄音選路。
+    var monitoredV2: VoiceReport? {
+        guard let follower else { return nil }
+        var snr: Float = 0
+        switch Int(nbtv_voice_follow_rx_report(follower, &snr)) {
+        case NBTV_VOICE_REPORT_STANDARD: return .radeV2(Double(snr))
+        case NBTV_VOICE_REPORT_SPLIT: return .nbeeTV("", Double(snr))
+        default: return nil
+        }
+    }
 
     /// 目前是不是同步到語音的訊號、訊雜比的估計（dB），以及到目前為止收到幾次「結束」的標記。
     var status: (synced: Bool, snrDb: Double, oversEnded: Int) {

@@ -52,10 +52,17 @@ struct RxUpdate {
     /// 語音接收機的同步與訊雜比。這一份更新沒有語音狀態時是空的。
     std::optional<bool> voice_synced;
     double voice_snr_db = 0;
+    std::optional<VoiceReceiver::V2Report> v2_report;
+    double received_at = 0;   // 輸入裝置收到這批取樣的單調時鐘，包含解碼和介面佇列的等待時間
     /// 這一份來自錄音檔（App::decode_recordings），不是輸入裝置
     bool recording = false;
-    /// FreeDV Reporter 收訊報告。純語音只有同步與 SNR，沒有解出呼號。
-    std::vector<std::pair<std::string, double>> voice_spots(bool pure) const;
+    struct Spot {
+        std::string call;
+        double snr_db;
+        bool standard_v2;
+        bool operator==(const Spot&) const = default;
+    };
+    std::vector<Spot> voice_spots(VoiceLayout layout, double now) const;
 };
 
 class App {
@@ -433,6 +440,7 @@ public:
     static std::string clock_text(double seconds);         // 「00:23」
     static double level_fraction(double db, double floor = -50);
     static std::string snr_text(double db);                // 「12.3 dB」
+    static std::string spot_snr_text(const nbtv_spot& row); // Spots 的語音 SNR，單位標在欄名
     static std::string db_text(double db);                 // 「−18 dB」
 
 private:
@@ -604,19 +612,22 @@ private:
     double reporter_next_read_ = 0;
     std::shared_ptr<std::atomic_bool> reporter_read_;
     std::unique_ptr<Worker> reporter_reader_;
+    bool needs_dial_frequency() const { return settings.reporter_enabled || spots_open_; }
     void cancel_reporter_read();
     void poll_reporter_frequency();
     void reporter_read_done(const CatTarget& target, std::int64_t hz);
     std::int64_t reporter_hz() const;
     bool reporting_allowed_ = false;
     int reporter_status_ = NBTV_REPORTER_OFF;
-    std::string reporter_message_;   // 本次執行已套用的公開訊息，草稿只留在 UI
+    // 僅啟動時帶入目前版本。自訂或清除後，本次執行都沿用已套用的訊息。
+    std::string reporter_message_ = nbtv_reporter_default_message();
     std::unique_ptr<nbtv_reporter, decltype(&nbtv_reporter_destroy)> reporter_{nullptr, nbtv_reporter_destroy};
     void update_reporter();
     std::unique_ptr<nbtv_spots, decltype(&nbtv_spots_destroy)> spots_{nullptr, nbtv_spots_destroy};
     bool spots_open_ = false;
     double spots_next_read_ = 0;
     SpotList spot_list_;
+    void update_spot_tx();
     bool spot_current(std::uint64_t id, std::int64_t hz) const;
     std::deque<OnAirFrame> on_air_;
     int tx_session_ = 0;            // 每次開始或結束發射就加一；晚到的非同步結果靠它認出自己已經過期

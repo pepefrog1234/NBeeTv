@@ -110,6 +110,12 @@ public:
         int overs_ended = 0;   // 到目前為止收到幾次「結束」的標記
     };
     Status status() const;
+    /// 影像接收的通報訊號可來自另一個頻帶，和喇叭有沒有播放分開判定。
+    struct V2Report {
+        bool standard;
+        double snr_db;
+    };
+    std::optional<V2Report> v2_report() const;
 
 private:
     VoiceReceiver(VoiceLayout layout, nbtv_duplex_rx* splitter, nbtv_voice_rx* decoder, nbtv_voice_follow_rx* follower);

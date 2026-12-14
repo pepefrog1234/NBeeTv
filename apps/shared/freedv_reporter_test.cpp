@@ -92,6 +92,7 @@ int main() {
     nbtv_reporter_set_message(r, "");
     CHECK(nbtv_reporter_update(r, 0, "", "", 0, 1) == NBTV_REPORTER_OFF);
     CHECK(update(false, 0) == NBTV_REPORTER_FREQUENCY);
+    nbtv_reporter_rx_radev2(r, 8);
     no_extra(0, 0);
     CHECK(update(false) == NBTV_REPORTER_CONNECTING);
     receive("0{\"sid\":\"engine\",\"pingInterval\":25000,\"pingTimeout\":20000}");
@@ -155,5 +156,43 @@ int main() {
     wait_status(NBTV_REPORTER_REFUSED, true);
     no_extra(20, 3);
     nbtv_reporter_destroy(r);
-    std::puts("FreeDV Reporter: opt-in, auth, frequency, TX edges, RX, message, ping, reconnect, stop, refusal passed");
+
+    // A fresh app session starts with the same version that we advertise at login.
+    const std::string version = "NBeeTV " NBTV_REPORTER_VERSION;
+    CHECK(nbtv_reporter_default_message() == version);
+    CHECK(auth.find("\"version\":\"" + version + "\"") != std::string::npos);
+    r = nbtv_reporter_create();
+    no_extra(20, 3);
+    CHECK(update(false) == NBTV_REPORTER_CONNECTING);
+    receive("0{}");
+    CHECK(packet(20) == auth);
+    receive("42[\"connection_successful\",{}]");
+    CHECK(packet(21) == freq && packet(22) == off);
+    CHECK(packet(23) == "42[\"message_update\",{\"message\":\"" + version + "\"}]");
+    nbtv_reporter_set_message(r, "");
+    CHECK(packet(24) == R"(42["message_update",{"message":""}])");
+    for (int i = 0; i < 5; ++i) update(false);
+    no_extra(25, 4);
+    nbtv_reporter_rx_radev2(r, std::numeric_limits<double>::quiet_NaN());
+    no_extra(25, 4);
+    nbtv_reporter_rx_radev2(r, -4.6);
+    CHECK(packet(25) == R"(42["rx_report",{"callsign":"","mode":"RADEV2","snr":-5}])");
+    for (int i = 0; i < 10; ++i) nbtv_reporter_rx(r, "", i);
+    nbtv_reporter_rx(r, "W1AW", 6.5);
+    nbtv_reporter_rx(r, "", -4);
+    no_extra(26, 4);
+    CHECK(packet(26) == R"(42["rx_report",{"callsign":"W1AW","mode":"NBeeTV","snr":7}])");
+    nbtv_reporter_rx_radev2(r, 0);
+    no_extra(27, 4);
+    CHECK(packet(27) == R"(42["rx_report",{"callsign":"","mode":"RADEV2","snr":0}])");
+    nbtv_reporter_rx_radev2(r, 1);
+    update(true);
+    CHECK(packet(28) == on);
+    nbtv_reporter_rx_radev2(r, 2);
+    update(false);
+    CHECK(packet(29) == off);
+    std::this_thread::sleep_for(1s);
+    no_extra(30, 4);
+    nbtv_reporter_destroy(r);
+    std::puts("FreeDV Reporter: opt-in, auth, frequency, TX edges, RX, version default, message, ping, reconnect, stop, refusal passed");
 }

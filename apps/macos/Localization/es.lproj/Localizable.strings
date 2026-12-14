@@ -697,6 +697,9 @@
 "伺服器拒絕通報，請檢查呼號與網格" = "El servidor rechazó el informe. Comprueba tu indicativo y localizador.";
 
 /* NBeeTV Spots */
+"語音 SNR（dB）" = "SNR de voz (dB)";
+"無近期收訊回報" = "Sin informes de recepción recientes";
+"同頻電台在本台發射期間回報收訊（最近 5 秒）" = "Una estación en esta frecuencia informó de recepción durante nuestra transmisión (últimos 5 segundos)";
 "網格" = "Localizador";
 "頻率（kHz）" = "Frecuencia (kHz)";
 "狀態" = "Estado";

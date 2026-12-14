@@ -697,6 +697,9 @@
 "伺服器拒絕通報，請檢查呼號與網格" = "Server rejected the report. Check your callsign and grid locator.";
 
 /* NBeeTV Spots */
+"語音 SNR（dB）" = "Voice SNR (dB)";
+"無近期收訊回報" = "No recent reception report";
+"同頻電台在本台發射期間回報收訊（最近 5 秒）" = "A station on this frequency reported reception while we were transmitting (last 5 seconds)";
 "網格" = "Grid";
 "頻率（kHz）" = "Frequency (kHz)";
 "狀態" = "Status";

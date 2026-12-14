@@ -4,7 +4,7 @@
 
 NBeeTV is narrowband television (NBTV) software for amateur radio. It sends and receives color pictures through your transceiver’s audio, and you can talk at the same time. On HF SSB a picture can arrive as often as every 0.67 seconds, and on VHF/UHF FM a 192×144 picture arrives about once a second. When you want a clear photo, it can build up a 288×216 picture over 10 seconds. The graphical app runs on macOS, Windows and Linux.
 
-[Download the latest release](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.8.1](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.1)
+[Download the latest release](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.8.2](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.2)
 
 ![NBeeTV receiving on macOS: the received picture, signal details, recent pictures and the audio waterfall](docs/images/app-receiving.en.png)
 
@@ -90,7 +90,7 @@ During a manual transmission with **HF Split V2** and **Microphone**, click **Pa
 
 By default, once the picture has finished, speech moves from the split band at 790 Hz to standard RADE V2 (nominal centre 1500 Hz). It returns to the split band before pictures resume. NBeeTV keeps PTT engaged. With VOX, the radio determines whether transmission continues. **Expect a short break in speech at each change.** Wait for the other station to regain sync before speaking. Both stations should use USB and leave the dial frequency unchanged.
 
-- **NBeeTV v0.8.1** — Stay on **Image**. Once split speech has been received, live reception and recording playback follow the changes automatically. If you start listening during the voice-only segment, select **Voice only V2**.
+- **NBeeTV v0.8.1 or later** — Stay on **Image**. Once split speech has been received, live reception and recording playback follow the changes automatically. If you start listening during the voice-only segment, select **Voice only V2**.
 - **Other software** — Select standard RADE V2 (**RADEV2** in Horizon) to hear speech during the pause. For V1-only stations, use **Voice only V1** in a separate transmission.
 - **Earlier split receivers or uninterrupted split speech** — Before transmitting, turn off **Switch to standard RADE V2 when pausing pictures** in **Settings → Audio**. Speech will stay in the original split band throughout.
 
@@ -110,17 +110,23 @@ Use the **Image** and **Voice only** buttons above the transmit button. Switchin
 1. In **Settings → Station**, enter a valid amateur callsign, enable FreeDV Reporter and enter your 4- or 6-character Maidenhead locator.
 2. The app automatically fills in the frequency read via CAT, even with the CAT panel closed. It never retunes the radio automatically. With VOX, RTS/DTR or an unavailable CAT reading, it uses the manual frequency you saved in **kHz** (e.g. `7140`).
 3. Select **Voice only V1** or **Voice only V2**, or enable **Add voice**. The app reports **NBeeTV** as the **TX Mode**. Pausing pictures keeps the station marked as transmitting while you talk.
-4. To set the **Message** shown on the site, type in **FreeDV public message** above the spectrum in the main window. Changes take effect only when you press Enter or click **Update**. To remove the message, click **Clear** or empty the field and press Enter.
+4. Each time you open the app, the public message defaults to `NBeeTV` followed by the current version, for example `NBeeTV 0.8.2`. To set the **Message** shown on the site, type in **FreeDV public message** above the spectrum in the main window. Changes take effect only when you press Enter or click **Update**. To remove the message, click **Clear** or empty the field and press Enter.
 
 NBeeTV limits messages to a single line of up to 80 Unicode code points. You can set a message offline. With voice enabled, the app sends the last confirmed message when it connects and resends it on reconnection. The app keeps the message only until you quit and never saves it in Settings.
 
 With rigctld, the app checks the frequency about every 2 seconds while idle if voice is enabled or Settings is open. With a direct Hamlib serial connection, it reads once when you enable reporting, switch radios or enable voice.
 
-With pictures and voice, the app reports the other station’s callsign and voice SNR only when it verifies the picture header and synchronizes to voice during that picture. In voice-only mode it reports SNR while synchronized and leaves the other callsign blank. Decoding recordings sends no reports.
+When the app receives standard RADE V2 live, it reports the voice SNR under `RADEV2` and leaves the other callsign blank. **Image** mode also detects standard V2, including when a station pauses pictures and switches to standard voice. To listen to a standalone standard V2 transmission, select **Voice only V2**.
+
+For split-band voice, the app reports SNR under `NBeeTV`. It includes the other callsign only if it verifies the picture header and synchronizes to voice during that picture. Voice only V1 still reports under `NBeeTV` with a blank callsign. The app sends no reception reports while transmitting or decoding recordings.
 
 ### NBeeTV Spots
 
-Click **Spots** in the top bar of the main window to see online stations whose **TX Mode** is **NBeeTV**. The list shows each station’s callsign, grid locator, frequency (kHz), TX/RX status and public message. The window reads live data anonymously from qso.freedv.org only while open. You can keep public reporting off.
+Click **Spots** in the top bar of the main window to see online stations whose **TX Mode** is **NBeeTV**. The list shows each station’s callsign, grid locator, frequency (kHz), status, voice SNR and public message. The window reads live data anonymously from qso.freedv.org only while open. You can keep public reporting off.
+
+**TX** means the station is transmitting. **RX** means it reported reception in the last 5 seconds. A **grey dot** means no recent report. While you transmit, a **green dot** replaces RX for stations on your exact dial frequency that reported reception during this transmission within the last 5 seconds. NBeeTV uses the CAT frequency when available and the saved manual reporting frequency otherwise. A green dot indicates a match in time and frequency only. It cannot confirm which signal the station heard.
+
+**Voice SNR (dB)** shows the signal-to-noise ratio measured by the receiving station. Both RX and green-dot rows can show zero or negative values. A dash (—) appears while the station is transmitting, when the report lacks an SNR or when it expires after 5 seconds.
 
 If your radio supports CAT tuning, **double-click anywhere in a station’s row** to tune to its frequency. NBeeTV only requests a frequency change. It never sends a mode change or keys PTT from this window. Tuning is disabled during transmission. With VOX or a manually tuned radio, the list is read-only.
 
@@ -171,7 +177,7 @@ On-air reception records (methods and details in the [technical notes](docs/TECH
 Run these commands in the extracted command-line tools folder (shown here for a macOS or Linux terminal). They download the project’s 96×72 test picture, send it three times in mode 14, add reproducible HF multipath fading, and save the decoded PPM pictures to `received/`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.1/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.2/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

@@ -4,6 +4,7 @@
 nbtv_spots* nbtv_spots_create() { return nullptr; }
 void nbtv_spots_destroy(nbtv_spots*) {}
 void nbtv_spots_set_open(nbtv_spots*, int) {}
+void nbtv_spots_set_local(nbtv_spots*, int, int64_t, const char*) {}
 int nbtv_spots_snapshot(nbtv_spots*, const nbtv_spot** rows, int* count) {
     if (rows) *rows = nullptr;
     if (count) *count = 0;
@@ -21,6 +22,7 @@ int nbtv_spots_current(nbtv_spots*, uint64_t, int64_t) { return 0; }
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <thread>
 #include <tuple>
@@ -29,6 +31,12 @@ int nbtv_spots_current(nbtv_spots*, uint64_t, int64_t) { return 0; }
 namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
+constexpr auto rx_window = 5s;
+
+struct Reception {
+    Clock::time_point at;
+    std::optional<double> snr_db;
+};
 
 // The web dashboard joins events by Socket.IO session ID, not callsign. A
 // station can be connected from several rigs at once. See qso.freedv.org/static/js/index.js.
@@ -37,6 +45,7 @@ struct Station {
     std::string call, grid, message;
     int64_t hz = 0;
     bool nbeetv = false, tx = false;
+    std::optional<Reception> received;
 };
 
 std::string_view text(yyjson_val* value) {
@@ -58,15 +67,51 @@ int64_t frequency(yyjson_val* value) {
     return hz > 0 && hz <= 1'000'000'000'000 && std::floor(hz) == hz ? static_cast<int64_t>(hz) : 0;
 }
 
-bool is_nbeetv(std::string_view mode) {
-    constexpr std::string_view name = "nbeetv";
-    return mode.size() == name.size() && std::equal(mode.begin(), mode.end(), name.begin(), [](char c, char lower) {
-        return c == lower || c == lower - ('a' - 'A');
+bool same_ascii(std::string_view a, std::string_view b) {
+    auto upper = [](char c) { return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : int(c); };
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [&](char x, char y) {
+        return upper(x) == upper(y);
     });
 }
 
-// Worker-owned. new_connection, freq_change, tx_report and message_update
-// arrive separately, both as live events and inside multiple bulk_update packets.
+// Protocol v2 batches live reports. Use their UTC time so an event sent before
+// key-down cannot become a match just because its packet arrived afterwards.
+// Convert the age once; expiry and local TX boundaries use the monotonic clock.
+std::optional<Clock::time_point> rx_time(yyjson_val* stamp) {
+    using namespace std::chrono;
+    const auto now = Clock::now();
+    if (!stamp) return now;
+    auto s = text(stamp);
+    if (s.ends_with("+00:00")) s.remove_suffix(6);
+    else if (s.ends_with('Z')) s.remove_suffix(1);
+    else return {};
+    // UTC datetime.isoformat(): YYYY-MM-DDTHH:MM:SS[.ffffff]
+    if (s.size() < 19 || s.size() > 26 || s[4] != '-' || s[7] != '-' || s[10] != 'T' ||
+        s[13] != ':' || s[16] != ':' || (s.size() > 19 && (s[19] != '.' || s.size() == 20))) return {};
+    auto number = [s](size_t offset, size_t n) {
+        int value = 0;
+        for (char c : s.substr(offset, n)) {
+            if (c < '0' || c > '9') return -1;
+            value = 10 * value + (c - '0');
+        }
+        return value;
+    };
+    const int y = number(0, 4), mo = number(5, 2), d = number(8, 2);
+    const int h = number(11, 2), m = number(14, 2), sec = number(17, 2);
+    int us = s.size() > 19 ? number(20, 6) : 0;
+    if (y < 1970 || mo < 1 || d < 1 || h < 0 || h > 23 || m < 0 || m > 59 ||
+        sec < 0 || sec > 59 || us < 0) return {};
+    const auto date = year(y) / mo / d;
+    if (!date.ok()) return {};
+    for (size_t i = s.size(); i < 26; ++i) us *= 10;
+    const auto sent = sys_days(date) + hours(h) + minutes(m) + seconds(sec) + microseconds(us);
+    const auto age = floor<microseconds>(system_clock::now()) - sent;
+    if (age >= rx_window || age < -rx_window) return {};
+    return now - duration_cast<Clock::duration>(std::max(age, 0us));
+}
+
+// Worker-owned. Station details and reports arrive separately, both as live
+// events and inside multiple bulk_update packets.
 struct Directory {
     uint64_t& next_id;
     std::map<std::string, Station> entries;
@@ -74,13 +119,39 @@ struct Directory {
     bool apply(yyjson_val* event) {
         auto kind = text(yyjson_arr_get(event, 0));
         if (kind != "new_connection" && kind != "remove_connection" && kind != "tx_report" &&
-            kind != "freq_change" && kind != "message_update") return false;
+            kind != "freq_change" && kind != "message_update" && kind != "rx_report") return false;
         auto* data = yyjson_arr_get(event, 1);
         auto field = [data](const char* key) { return yyjson_obj_get(data, key); };
         auto sid = text(field("sid"));
         if (sid.empty() || sid.size() > 128) return false;
         std::string key(sid);
         if (kind == "remove_connection") return entries.erase(key) != 0;
+        if (kind == "rx_report") {
+            auto it = entries.find(key);
+            if (it == entries.end() || !it->second.nbeetv || it->second.tx) return false;
+            auto& s = it->second;
+            // sid is the receiver. A voice-only signal has no decoded callsign.
+            // Reporter clears RX with an empty mode and callsign on a QSY.
+            if (!yyjson_is_str(field("mode"))) return false;
+            const auto mode = text(field("mode"));
+            if (mode.empty()) {
+                if (!s.received || !yyjson_is_str(field("callsign")) || !text(field("callsign")).empty()) return false;
+                s.received.reset();
+            } else {
+                if (mode.find_first_not_of(" \t\n\r") == std::string_view::npos) return false;
+                const auto time = rx_time(field("last_update"));
+                if (!time || (s.received && *time <= s.received->at)) return false;
+                // Use only this report's measurement. Never carry an SNR over
+                // to another report, even for the same station and frequency.
+                Reception report{*time, std::nullopt};
+                if (auto* snr = field("snr"); yyjson_is_num(snr)) {
+                    const double db = yyjson_get_num(snr);
+                    if (db >= -128 && db <= 127) report.snr_db = db;
+                }
+                s.received = report;
+            }
+            return true;
+        }
         if (entries.size() >= 4096 && !entries.contains(key)) return false;
         auto& s = entries[key];
         if (kind == "new_connection") {
@@ -89,11 +160,14 @@ struct Directory {
             s.call = label(field("callsign"), 32);
             s.grid = label(field("grid_square"), 12);
         } else if (kind == "freq_change") {
-            s.hz = frequency(field("freq"));
+            const auto hz = frequency(field("freq"));
+            if (s.hz != hz) s.received.reset();
+            s.hz = hz;
         } else if (kind == "tx_report") {
             // Only the station's own TX Mode qualifies it, even while listening.
-            s.nbeetv = is_nbeetv(text(field("mode"))) && yyjson_is_bool(field("transmitting"));
+            s.nbeetv = same_ascii(text(field("mode")), "NBeeTV") && yyjson_is_bool(field("transmitting"));
             s.tx = yyjson_get_bool(field("transmitting"));
+            if (s.tx || !s.nbeetv) s.received.reset();
         } else {
             s.message = label(field("message"), 1024);
         }
@@ -143,6 +217,9 @@ struct nbtv_spots {
     // UI only. Keep strings alive across network updates until the next UI snapshot.
     std::vector<Station> displayed;
     std::vector<nbtv_spot> rows;
+    int64_t local_tx_hz = 0;
+    std::string local_call;
+    Clock::time_point tx_since{};
 
     ~nbtv_spots() {
         {
@@ -228,11 +305,22 @@ void nbtv_spots_set_open(nbtv_spots* v, int open) {
     std::lock_guard lock(v->mutex);
     if (v->open == (open != 0)) return;
     v->open = open != 0;
+    if (!open) v->local_tx_hz = 0;
     ++v->generation;
     v->live.clear();
     v->status = open ? NBTV_REPORTER_CONNECTING : NBTV_REPORTER_OFF;
     if (open && !v->worker.joinable()) v->worker = std::thread(&nbtv_spots::run, v);
     v->changed.notify_one();
+}
+
+void nbtv_spots_set_local(nbtv_spots* v, int transmitting, int64_t hz, const char* callsign) {
+    if (!v) return;
+    const auto tx_hz = transmitting && hz > 0 ? hz : 0;
+    const char* call = callsign ? callsign : "";
+    if (tx_hz == v->local_tx_hz && same_ascii(v->local_call, call)) return;
+    v->local_tx_hz = tx_hz;
+    v->local_call = call;
+    v->tx_since = Clock::now();
 }
 
 int nbtv_spots_snapshot(nbtv_spots* v, const nbtv_spot** rows, int* count) {
@@ -247,8 +335,15 @@ int nbtv_spots_snapshot(nbtv_spots* v, const nbtv_spot** rows, int* count) {
     }
     v->rows.clear();
     v->rows.reserve(v->displayed.size());
-    for (const auto& s : v->displayed)
-        v->rows.push_back({s.id, s.hz, s.tx, s.call.c_str(), s.grid.c_str(), s.message.c_str()});
+    const auto now = Clock::now();
+    for (const auto& s : v->displayed) {
+        const bool receiving = !s.tx && s.received && now - s.received->at < rx_window;
+        const bool related = receiving && s.hz > 0 && s.hz == v->local_tx_hz && s.received->at >= v->tx_since &&
+                             !same_ascii(s.call, v->local_call);
+        const auto snr = receiving ? s.received->snr_db : std::nullopt;
+        v->rows.push_back({s.id, s.hz, s.tx, s.call.c_str(), s.grid.c_str(), s.message.c_str(), receiving, related,
+                           snr.has_value(), snr.value_or(0)});
+    }
     *count = static_cast<int>(v->rows.size());
     if (*count) *rows = v->rows.data();
     return status;

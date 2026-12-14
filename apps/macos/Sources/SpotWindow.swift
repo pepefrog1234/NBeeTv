@@ -3,12 +3,34 @@ import CNBTV
 import Combine
 import SwiftUI
 
+enum SpotIndicator {
+    case idle, rx, related, tx
+
+    init(_ row: nbtv_spot) {
+        if row.transmitting != 0 { self = .tx }
+        else if row.receiving == 0 { self = .idle }
+        else { self = row.related != 0 ? .related : .rx }
+    }
+
+    func voiceSNR(_ db: Double?) -> String {
+        guard self == .rx || self == .related, let db else { return "—" }
+        return String(format: db == db.rounded() ? "%.0f" : "%.1f", db)
+    }
+}
+
+struct SpotLocal: Equatable {
+    let transmitting: Bool
+    let hz: Int64
+    let callsign: String
+}
+
 private struct StationSpot: Identifiable, Equatable {
     let id: UInt64
     let callsign: String
     let grid: String
     let hz: Int64
-    let transmitting: Bool
+    let indicator: SpotIndicator
+    let snrDB: Double?
     let message: String
 }
 
@@ -19,19 +41,21 @@ private final class SpotFeed: ObservableObject {
     private let demo = ProcessInfo.processInfo.environment["NBTV_DEBUG_SPOTS"] == "demo" &&
         ProcessInfo.processInfo.environment["NBTV_DEBUG_SCRIPT"] != nil
 
-    func open() {
+    func open(_ local: SpotLocal) {
         guard Voice.available else { return }
         if demo {
             status = NBTV_REPORTER_ONLINE
             rows = [
-                StationSpot(id: 1, callsign: "N0CALL", grid: "FN31AB", hz: 7_140_125, transmitting: true, message: "CQ NBeeTV 📻"),
-                StationSpot(id: 2, callsign: "N0CALL/P", grid: "PL05", hz: 14_236_000, transmitting: false, message: "接收測試"),
+                StationSpot(id: 1, callsign: "N0CALL", grid: "FN31AB", hz: 7_140_125, indicator: .tx, snrDB: nil, message: "CQ NBeeTV 📻"),
+                StationSpot(id: 2, callsign: "N0CALL/P", grid: "PL05", hz: 14_236_000, indicator: .idle, snrDB: nil, message: ""),
+                StationSpot(id: 3, callsign: "N1CALL", grid: "FN32", hz: 7_140_125, indicator: .related, snrDB: 8, message: ""),
+                StationSpot(id: 4, callsign: "N2CALL", grid: "FN30", hz: 21_340_000, indicator: .rx, snrDB: -3, message: ""),
             ]
             return
         }
         if viewer == nil { viewer = nbtv_spots_create() }
         if let viewer { nbtv_spots_set_open(viewer, 1) }
-        refresh()
+        refresh(local)
     }
 
     func close() {
@@ -44,15 +68,17 @@ private final class SpotFeed: ObservableObject {
         if let viewer { nbtv_spots_destroy(viewer) }
     }
 
-    func refresh() {
+    func refresh(_ local: SpotLocal) {
         guard let viewer else { return }
+        nbtv_spots_set_local(viewer, local.transmitting ? 1 : 0, local.hz, local.callsign)
         var items: UnsafePointer<nbtv_spot>?
         var count: Int32 = 0
         let next = Int(nbtv_spots_snapshot(viewer, &items, &count))
         // C 快照中的字串只保證有效到下次 refresh。雙擊時使用畫面當時的識別碼和頻率。
         let snapshot = UnsafeBufferPointer(start: items, count: Int(count)).map { item in
             StationSpot(id: item.id, callsign: String(cString: item.callsign), grid: String(cString: item.grid),
-                        hz: item.hz, transmitting: item.transmitting != 0, message: String(cString: item.message))
+                        hz: item.hz, indicator: SpotIndicator(item), snrDB: item.has_snr != 0 ? item.snr_db : nil,
+                        message: String(cString: item.message))
         }
         if next != status { status = next }
         if rows != snapshot { rows = snapshot }
@@ -71,6 +97,10 @@ private final class SpotFeed: ObservableObject {
 }
 
 extension AppModel {
+    var spotLocal: SpotLocal {
+        SpotLocal(transmitting: isOnAir, hz: nbtv_cat_parse_khz(reporterFrequency), callsign: settings.callsign)
+    }
+
     /// 重用 CAT 面板的能力檢查、PTT 互鎖及寫入後讀回。第一次查詢期間對方可能已轉台或離線。
     func tuneSpot(hz: Int64, current: @escaping (CATTarget) -> Bool, completion: @escaping (CATReply) -> Void) {
         guard canControlCAT, let target = CATTarget(settings) else { return }
@@ -147,14 +177,17 @@ struct SpotWindow: View {
         // 主畫面頻繁刷新時仍用同一個工作輪詢，視窗關閉後 SwiftUI 會取消它。
         .task {
             guard !Task.isCancelled else { return }
-            feed.open()
+            model.spotsOpen = true
+            feed.open(model.spotLocal)
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-                feed.refresh()
+                feed.refresh(model.spotLocal)
             }
         }
+        // 發射開始、結束和調頻時立刻更新，不必等下一次輪詢。
+        .onChange(of: model.spotLocal) { _, local in feed.refresh(local) }
         .onChange(of: CATTarget(model.settings)) { _, _ in reply = nil }
-        .onDisappear { feed.close(); reply = nil }
+        .onDisappear { model.spotsOpen = false; feed.close(); reply = nil }
     }
 
     private var emptyNote: String {
@@ -180,15 +213,15 @@ struct SpotWindow: View {
                 .frame(width: 120, alignment: .trailing)
             Group {
                 if let spot {
-                    Text(spot.transmitting ? "TX" : "RX").font(Theme.mono(12, .bold))
-                        .foregroundColor(spot.transmitting ? Theme.tx : Theme.rx)
-                        .padding(.horizontal, 9).padding(.vertical, 3)
-                        .background(Capsule().fill((spot.transmitting ? Theme.tx : Theme.rx).opacity(0.12)))
+                    indicator(spot.indicator)
                 } else {
                     Text(L("狀態")).font(label)
                 }
             }
-            .frame(width: 78)
+            .frame(width: 62)
+            Text(verbatim: spot.map { $0.indicator.voiceSNR($0.snrDB) } ?? L("語音 SNR（dB）"))
+                .font(spot == nil ? label : Theme.mono(13, .semibold))
+                .frame(width: 108)
             Text(verbatim: spot.map { $0.message.isEmpty ? "—" : $0.message } ?? L("訊息"))
                 .font(spot == nil ? label : Theme.ui(13))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -199,6 +232,23 @@ struct SpotWindow: View {
         .padding(.horizontal, 16)
         .frame(height: spot == nil ? 32 : 38)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.separator).frame(height: 1) }
+    }
+
+    @ViewBuilder private func indicator(_ state: SpotIndicator) -> some View {
+        switch state {
+        case .idle, .related:
+            let note = state == .related ? L("同頻電台在本台發射期間回報收訊（最近 5 秒）") : L("無近期收訊回報")
+            Circle().fill(state == .related ? Color(hex: 0x44D675) : Theme.tertiary)
+                .frame(width: 10, height: 10)
+                .accessibilityLabel(Text(note))
+                .help(Text(note))
+        case .tx, .rx:
+            let color = state == .tx ? Theme.tx : Theme.rx
+            Text(state == .tx ? "TX" : "RX").font(Theme.mono(12, .bold))
+                .foregroundColor(color)
+                .padding(.horizontal, 9).padding(.vertical, 3)
+                .background(Capsule().fill(color.opacity(0.12)))
+        }
     }
 
     @ViewBuilder private var footer: some View {

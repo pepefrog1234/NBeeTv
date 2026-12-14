@@ -150,9 +150,10 @@ final class AppModel: ObservableObject {
     private var reporterSleeping = false
     var reporterEditing = false
     @Published private var reporterStatus = NBTV_REPORTER_OFF
-    @Published private(set) var reporterPublicMessage = ""
+    @Published private(set) var reporterPublicMessage = String(cString: nbtv_reporter_default_message())
     @Published private var reporterCAT: (target: CATTarget, hz: Int64)?
     var reporterSettingsOpen = false
+    var spotsOpen = false
     var reporterFrequencyFocused = false
     private var reporterRead: Progress?
     private var reporterTarget: CATTarget?
@@ -891,8 +892,12 @@ final class AppModel: ObservableObject {
         let voiceSnr = voice ? update.voiceSnrDb.rounded() : nil
         if voiceSnr != voiceRxSnrDb { voiceRxSnrDb = voiceSnr }
         if let reporter, reporterStatus == NBTV_REPORTER_ONLINE, reporterActivity(receiving: true) == .receiving {
-            for (callsign, snr) in Self.reporterSpots(update, pure: pureVoiceSelected) {
-                nbtv_reporter_rx(reporter, callsign, snr)
+            let pureLayout = pureVoiceSelected ? settings.voiceOnlyLayout : nil
+            for spot in Self.reporterSpots(update, pure: pureLayout) {
+                switch spot {
+                case let .nbeeTV(callsign, snr): nbtv_reporter_rx(reporter, callsign, snr)
+                case let .radeV2(snr): nbtv_reporter_rx_radev2(reporter, snr)
+                }
             }
         }
         for frame in update.frames { add(frame, time: update.recording ? recordingTime(of: frame) : Date()) }
@@ -3019,8 +3024,11 @@ extension AppModel {
         }
     }
 
+    /// Spots 只借用電台讀值比對同頻。公開通報仍須由使用者另行啟用。
+    private var needsCATFrequency: Bool { settings.reporterEnabled || spotsOpen }
+
     func updateReporterCAT(_ target: CATTarget, reply: CATReply) {
-        guard settings.reporterEnabled, CATTarget(settings) == target else { return }
+        guard needsCATFrequency, CATTarget(settings) == target else { return }
         cancelReporterRead()
         let hz = reply.state.flatMap { Int($0.status) == NBTV_CAT_OK ? $0.hz : nil } ?? 0
         acceptReporterFrequency(target, hz: hz)
@@ -3029,7 +3037,7 @@ extension AppModel {
     /// 初次讀取完成前不以舊的手動頻率上線。rigctld 持續跟隨旋鈕，直接連接的序列埠只在需要時開一次。
     @discardableResult
     func pollReporterCAT(now: Double = ProcessInfo.processInfo.systemUptime) -> Bool {
-        let target = Voice.available && settings.reporterEnabled ? CATTarget(settings) : nil
+        let target = Voice.available && needsCATFrequency ? CATTarget(settings) : nil
         let voice = voiceWithTransmit
         defer { reporterVoice = voice }
         if target != reporterTarget {
@@ -3043,7 +3051,7 @@ extension AppModel {
             reporterReadAfter = now
         }
         guard let target, reporterRead == nil, now >= reporterReadAfter,
-              reporterNeedsRead || (target.network && (voice || reporterSettingsOpen)),
+              reporterNeedsRead || (target.network && (voice || reporterSettingsOpen || spotsOpen)),
               canControlCAT, !reporterSleeping, !reporterEditing, !reporterFrequencyFocused,
               !decodingRecording else { return !reporterNeedsRead }
         let token = Progress(totalUnitCount: 1)
@@ -3055,7 +3063,7 @@ extension AppModel {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.reporterRead === token else { return }
                 self.reporterRead = nil
-                guard self.settings.reporterEnabled, target == CATTarget(self.settings),
+                guard self.needsCATFrequency, target == CATTarget(self.settings),
                       !self.reporterFrequencyFocused, !self.reporterEditing else { return }
                 self.acceptReporterFrequency(target, hz: hz)
             }
@@ -3090,17 +3098,21 @@ extension AppModel {
         }
     }
 
-    /// 純語音沒有影像標頭，不猜測對方呼號。分頻圖只用與該圖重疊、且語音已同步的樣本。
-    static func reporterSpots(_ update: RxUpdate, pure: Bool) -> [(String, Double)] {
-        guard !update.recording else { return [] }
-        if pure {
-            return update.voiceSynced == true && update.voiceSnrDb.isFinite ? [("", update.voiceSnrDb)] : []
+    /// 標準 V2 獨立通報。分頻圖只用與該圖重疊、且語音已同步的樣本。
+    static func reporterSpots(_ update: RxUpdate, pure: VoiceLayout?) -> [VoiceReport] {
+        guard !update.recording, DispatchTime.now() < update.inputTime + .seconds(2) else { return [] }
+        if let pure {
+            guard update.voiceSynced == true, update.voiceSnrDb.isFinite else { return [] }
+            return [pure == .voiceOnlyV2 ? .radeV2(update.voiceSnrDb) : .nbeeTV("", update.voiceSnrDb)]
         }
-        return update.frames.compactMap { frame in
+        if case let .radeV2(snr)? = update.monitoredV2, snr.isFinite { return [.radeV2(snr)] }
+        let frames: [VoiceReport] = update.frames.compactMap { frame in
             guard frame.decoded, frame.headerOK, !frame.callsign.isEmpty, frame.airtimeFactor > 1,
                   let snr = frame.radeV2SnrDb, snr.isFinite else { return nil }
-            return (frame.callsign, snr)
+            return .nbeeTV(frame.callsign, snr)
         }
+        if frames.isEmpty, case let .nbeeTV(_, snr)? = update.monitoredV2, snr.isFinite { return [.nbeeTV("", snr)] }
+        return frames
     }
 
     private func disconnectReporter() {

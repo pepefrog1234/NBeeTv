@@ -272,7 +272,7 @@ struct App::Engine {
         if (session == 0 || session != active.load()) return;
         const auto shared = std::make_shared<const std::vector<float>>(std::move(samples));
         rx_waiting.fetch_add(static_cast<std::int64_t>(shared->size()));
-        rx_worker.post([this, shared, session] { receive(*shared, session); });
+        rx_worker.post([this, shared, session, at = uptime_seconds()] { receive(*shared, session, at); });
         spectrum_worker.post([this, shared, session] { analyse(*shared, session); });
     }
 
@@ -333,7 +333,7 @@ struct App::Engine {
     }
 
     // rx 執行緒
-    void receive(const std::vector<float>& samples, int session) {
+    void receive(const std::vector<float>& samples, int session, double received_at) {
         const std::int64_t waiting = rx_waiting.fetch_sub(static_cast<std::int64_t>(samples.size())) - static_cast<std::int64_t>(samples.size());
         if (session != active.load()) return;
         const double behind = static_cast<double>(waiting) / kSampleRate;  // 這一段後面還排著幾秒
@@ -366,7 +366,9 @@ struct App::Engine {
             const VoiceReceiver::Status voice = voice_receiver->status();
             rx_pending.voice_synced = voice.synced;
             rx_pending.voice_snr_db = voice.snr_db;
+            if (!recording) rx_pending.v2_report = voice_receiver->v2_report();
         }
+        rx_pending.received_at = received_at;
         rx_pending.has_status = true;
         rx_pending.synced = false;
         rx_pending.snr_valid = false;
@@ -714,24 +716,28 @@ void App::start_receiving() {
 
 // ---------------------------------------------------------------- FreeDV Reporter
 
-std::vector<std::pair<std::string, double>> RxUpdate::voice_spots(bool pure) const {
-    if (recording || !has_status) return {};
-    if (pure) {
-        if (voice_synced.value_or(false) && std::isfinite(voice_snr_db)) return {{"", voice_snr_db}};
+std::vector<RxUpdate::Spot> RxUpdate::voice_spots(VoiceLayout layout, double now) const {
+    if (recording || !has_status || now - received_at >= 2.0) return {};
+    if (voice_only(layout)) {
+        if (voice_synced.value_or(false) && std::isfinite(voice_snr_db))
+            return {{"", voice_snr_db, layout == VoiceLayout::voice_only_v2}};
         return {};
     }
+    // 即使喇叭仍在分頻，標準 V2 也可獨立通報。不可借用同批較早解出的畫面呼號。
+    if (v2_report && v2_report->standard) return {{"", v2_report->snr_db, true}};
     // 分頻只採用同一張圖涵蓋期間同步的語音訊雜比。不能把純圖或前一次通聯的呼號當成新收訊。
-    std::vector<std::pair<std::string, double>> spots;
+    std::vector<Spot> spots;
     for (const auto& frame : frames) {
         if (frame.header_ok && frame.decoded && !frame.callsign.empty() && frame.air_time_factor > 1 &&
             frame.voice_snr_db && std::isfinite(*frame.voice_snr_db))
-            spots.emplace_back(frame.callsign, *frame.voice_snr_db);
+            spots.push_back({frame.callsign, *frame.voice_snr_db, false});
     }
+    if (spots.empty() && v2_report) spots.push_back({"", v2_report->snr_db, false});
     return spots;
 }
 
 bool App::reporter_uses_cat() const {
-    return settings.reporter_enabled && reporter_cat_hz_ > 0 && reporter_target_ && reporter_target_ == cat_target();
+    return needs_dial_frequency() && reporter_cat_hz_ > 0 && reporter_target_ && reporter_target_ == cat_target();
 }
 
 std::string App::trim_reporter_message(const std::string& draft) {
@@ -787,7 +793,8 @@ void App::reporter_read_done(const CatTarget& target, std::int64_t hz) {
 }
 
 void App::poll_reporter_frequency() {
-    auto target = settings.reporter_enabled && voice::available() ? cat_target() : std::nullopt;
+    // Spots 與公開通報共用唯讀 CAT 頻率。單獨開啟 Spots 不會啟用公開通報。
+    auto target = needs_dial_frequency() && voice::available() ? cat_target() : std::nullopt;
     if (target && debug_reporter_cat_port > 0 &&
         (target->host != "127.0.0.1" || target->port != std::to_string(debug_reporter_cat_port))) target.reset();
     const double now = uptime_seconds();
@@ -811,7 +818,7 @@ void App::poll_reporter_frequency() {
     }
     if (reporter_read_ || now < reporter_next_read_ || !can_control_cat()) return;
     // 外部 rigctld 可追蹤面板旋鈕。直連序列埠須啟動並結束本機 rigctld，只在首次或開啟語音時讀。
-    if (!reporter_needs_read_ && (target->model || (!voice_on && !reporter_settings_open))) return;
+    if (!reporter_needs_read_ && (target->model || (!voice_on && !reporter_settings_open && !spots_open_))) return;
     if (!target->model && net::normalized_endpoint(target->host, target->port).first.empty()) {
         reporter_read_done(*target, 0);
         return;
@@ -828,7 +835,7 @@ void App::poll_reporter_frequency() {
         }
         post_main([this, cancel, target, hz] {
             reporter_read_.reset();
-            if (*cancel || !settings.reporter_enabled || reporter_editing || reporter_suspended || cat_busy ||
+            if (*cancel || !needs_dial_frequency() || reporter_editing || reporter_suspended || cat_busy ||
                 decoding_recording() || target != cat_target()) return;
             reporter_read_done(target, hz);
         });
@@ -875,6 +882,14 @@ void App::set_spots_open(bool open) {
     spots_next_read_ = 0;
     if (open && reporting_allowed_ && !spots_) spots_.reset(nbtv_spots_create());
     if (spots_) nbtv_spots_set_open(spots_.get(), open);
+    update_spot_tx();
+}
+
+void App::update_spot_tx() {
+    if (!spots_open_ || !spots_) return;
+    // 發射邊界即時通知，避免把開始前的回報算入本次發射，或停止後還留著綠點。
+    nbtv_spots_set_local(spots_.get(), is_on_air(), reporter_hz(), settings.callsign.c_str());
+    spots_next_read_ = 0;
 }
 
 App::SpotList App::spot_list() {
@@ -882,11 +897,12 @@ App::SpotList App::spot_list() {
     if (!reporting_allowed_) return {NBTV_REPORTER_ONLINE, debug_spots};
     const auto now = uptime_seconds();
     if (spots_ && now >= spots_next_read_) {
+        update_spot_tx();
         const nbtv_spot* rows = nullptr;
         int count = 0;
         spot_list_.status = nbtv_spots_snapshot(spots_.get(), &rows, &count);
         spot_list_.rows = std::span(rows, static_cast<std::size_t>(count));
-        spots_next_read_ = now + 1.0;
+        spots_next_read_ = now + 0.5;
     }
     return spot_list_;
 }
@@ -1136,11 +1152,14 @@ void App::apply(const RxUpdate& update) {
             else add(frame, schedule::now(), 0, update.generation);
         }
         if (reporter_ && reporter_status_ == NBTV_REPORTER_ONLINE) {
-            const auto spots = update.voice_spots(pure_voice_selected());
+            const auto spots = update.voice_spots(receive_voice_layout_, uptime_seconds());
             if (!spots.empty()) {
                 update_reporter();
                 if (reporter_status_ == NBTV_REPORTER_ONLINE) {
-                    for (const auto& [call, snr] : spots) nbtv_reporter_rx(reporter_.get(), call.c_str(), snr);
+                    for (const auto& spot : spots) {
+                        if (spot.standard_v2) nbtv_reporter_rx_radev2(reporter_.get(), spot.snr_db);
+                        else nbtv_reporter_rx(reporter_.get(), spot.call.c_str(), spot.snr_db);
+                    }
                 }
             }
         }
@@ -2409,7 +2428,7 @@ void App::run_cat(int64_t hz, int mode, std::function<void()> completion) {
                 }
             }
             if (writing) notice = reply.message;
-            if (settings.reporter_enabled) reporter_read_done(target, reply.state.status == NBTV_CAT_OK ? reply.state.hz : 0);
+            if (needs_dial_frequency()) reporter_read_done(target, reply.state.status == NBTV_CAT_OK ? reply.state.hz : 0);
             last_cat_target_ = target;
             cat_reading_ = std::move(reply);
             if (completion) completion();
@@ -2751,6 +2770,7 @@ void App::go_on_air(std::optional<EncodedFrame> first, int session) {
     tx_pulled_frames_ = -1;
     tx_pulled_at_ = uptime_seconds();
     tx_phase = TxPhase::transmitting;
+    update_spot_tx();
     if (first && !enqueue(*first)) return;
     if (tx_voice_layout_) {
         start_voice_path(*tx_voice_layout_);
@@ -3296,6 +3316,7 @@ void App::end_transmit(const std::optional<std::string>& failure) {
     voice_tx_on = false;
     voice_tx_level_db.reset();
     tx_phase = TxPhase::idle;
+    update_spot_tx();
     tx_mode_id = settings.tx_mode_id;
     on_air_.clear();
     tx_preview.reset();
@@ -3488,6 +3509,13 @@ double App::level_fraction(double db, double floor) { return std::min(std::max((
 std::string App::snr_text(double db) {
     const long tenths = std::lround(std::fabs(db) * 10);
     return std::string(db < 0 && tenths > 0 ? "−" : "") + std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " dB";
+}
+
+std::string App::spot_snr_text(const nbtv_spot& row) {
+    if (row.transmitting || !row.receiving || !row.has_snr) return "—";
+    const long tenths = std::lround(row.snr_db * 10);
+    if (tenths % 10 == 0) return std::to_string(tenths / 10);
+    return (tenths < 0 ? "-" : "") + std::to_string(std::abs(tenths) / 10) + "." + std::to_string(std::abs(tenths) % 10);
 }
 
 /// 「−18 dB」：負號用數學的減號，與版面稿一致。

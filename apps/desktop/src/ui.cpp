@@ -38,6 +38,7 @@ constexpr ImU32 kRx = rgb(0x44D6D6);            // 接收：青色
 constexpr ImU32 kRxPill = rgb(0x14282B);
 constexpr ImU32 kRxPillRing = rgb(0x1F6B6E);
 constexpr ImU32 kTx = rgb(0xF9A870);            // 發射：橘色
+constexpr ImU32 kSpotMatch = rgb(0x44D675);     // 同頻電台於本台發射期間回報收訊
 constexpr ImU32 kTxInk = rgb(0x1D1206);         // 橘色底上的深色字
 constexpr ImU32 kWaterfall = rgb(0x05070A);
 constexpr ImU32 kPlaceholder = rgb(0x07090C);
@@ -2148,8 +2149,8 @@ void UI::draw_spots() {
     const bool online = list.status == NBTV_REPORTER_ONLINE;
     const bool ready = app_.can_control_cat() && !app_.reporter_editing && !setup_wizard_.active();
     ImGui::SetNextWindowPos(ImVec2(S(20), S(64)), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(S(710), S(330)), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(size.x, S(600)), std::min(size.y, S(210))), size);
+    ImGui::SetNextWindowSize(ImVec2(S(770), S(330)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(size.x, S(650)), std::min(size.y, S(210))), size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(14), S(12)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(9));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
@@ -2185,13 +2186,17 @@ void UI::draw_spots() {
         const auto previous = spot_click_;
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) spot_click_ = {};
         const float footer = ImGui::GetTextLineHeightWithSpacing() + S(5);
-        if (ImGui::BeginTable("##spotlist", 5, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_NoSavedSettings,
+        if (ImGui::BeginTable("##spotlist", 6, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_NoSavedSettings,
                               ImVec2(0, -footer))) {
             ImGui::TableSetupScrollFreeze(0, 1);
             ImGui::TableSetupColumn(L("呼號").c_str(), ImGuiTableColumnFlags_WidthFixed, S(105));
             ImGui::TableSetupColumn(L("網格").c_str(), ImGuiTableColumnFlags_WidthFixed, S(70));
             ImGui::TableSetupColumn(L("頻率（kHz）").c_str(), ImGuiTableColumnFlags_WidthFixed, S(124));
-            ImGui::TableSetupColumn(L("狀態").c_str(), ImGuiTableColumnFlags_WidthFixed, S(65));
+            const auto status = L("狀態");
+            const float status_width = std::max(S(30), ImGui::CalcTextSize(status.c_str()).x + S(4));
+            ImGui::TableSetupColumn(status.c_str(), ImGuiTableColumnFlags_WidthFixed, status_width);
+            const auto snr = L("語音 SNR（dB）");
+            ImGui::TableSetupColumn(snr.c_str(), ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize(snr.c_str()).x + S(4));
             ImGui::TableSetupColumn(L("訊息").c_str(), ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableHeadersRow();
             ImGuiListClipper clipper;
@@ -2223,10 +2228,28 @@ void UI::draw_spots() {
                     ImGui::TextUnformatted(row.hz > 0 ? khz.c_str() : "—");
                     ImGui::PopFont();
                     ImGui::TableSetColumnIndex(3);
-                    ImGui::PushStyleColor(ImGuiCol_Text, row.transmitting ? kTx : kRx);
-                    ImGui::TextUnformatted(row.transmitting ? "TX" : "RX");
-                    ImGui::PopStyleColor();
+                    const auto cell = ImGui::GetCursorScreenPos();
+                    const float width = ImGui::GetContentRegionAvail().x, height = ImGui::GetTextLineHeight();
+                    if (row.transmitting || (row.receiving && !row.related)) {
+                        const auto* label = row.transmitting ? "TX" : "RX";
+                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (width - ImGui::CalcTextSize(label).x) / 2);
+                        ImGui::PushStyleColor(ImGuiCol_Text, row.transmitting ? kTx : kRx);
+                        ImGui::TextUnformatted(label);
+                        ImGui::PopStyleColor();
+                    } else {
+                        const ImVec2 center(cell.x + width / 2, cell.y + height / 2);
+                        ImGui::Dummy(ImVec2(width, height));
+                        ImGui::GetWindowDrawList()->AddCircleFilled(center, S(5), row.related ? kSpotMatch : kTertiary);
+                        note_hit(id + "/dot", {center.x - S(5), center.y - S(5), S(10), S(10)});
+                        tooltip(row.related ? L("同頻電台在本台發射期間回報收訊（最近 5 秒）") : L("無近期收訊回報"));
+                    }
                     ImGui::TableSetColumnIndex(4);
+                    const auto value = App::spot_snr_text(row);
+                    ImGui::PushFont(mono_, S(13));
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(value.c_str()).x) / 2);
+                    ImGui::TextUnformatted(value.c_str());
+                    ImGui::PopFont();
+                    ImGui::TableSetColumnIndex(5);
                     const bool clipped = text_width(regular_, 13, row.message) > ImGui::GetContentRegionAvail().x;
                     ImGui::TextUnformatted(row.message);
                     if (clipped) tooltip(row.message);

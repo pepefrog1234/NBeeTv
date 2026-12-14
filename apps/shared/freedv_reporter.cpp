@@ -18,6 +18,7 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using nbtv::reporter::Socket;
+constexpr char product_version[] = "NBeeTV " NBTV_REPORTER_VERSION;
 
 std::string upper(const char* value) {
     std::string s(value ? value : "");
@@ -55,7 +56,7 @@ std::string auth(const Station& s) {
     constexpr auto os = "Linux";
 #endif
     return "40{\"role\":\"report_wo\",\"protocol_version\":2,\"callsign\":\"" + s.call +
-           "\",\"grid_square\":\"" + s.grid + "\",\"version\":\"NBeeTV " NBTV_REPORTER_VERSION
+           "\",\"grid_square\":\"" + s.grid + "\",\"version\":\"" + product_version +
            "\",\"rx_only\":false,\"os\":\"" + os + "\"}";
 }
 
@@ -77,6 +78,7 @@ struct Spot {
     std::string call;
     int snr;
     Clock::time_point received;
+    bool standard_v2;
 };
 } // namespace
 
@@ -84,7 +86,7 @@ struct nbtv_reporter {
     std::mutex mutex;
     std::condition_variable changed;
     Station wanted;
-    std::string message;
+    std::string message = product_version;
     unsigned generation = 0;
     int status = NBTV_REPORTER_OFF;
     bool stopping = false;
@@ -169,7 +171,12 @@ struct nbtv_reporter {
                 }
                 station = wanted;
                 current_message = message;
-                rx = std::exchange(spot, std::nullopt);
+                // A decoded callsign can arrive just after a voice-only report.
+                // Keep it for the next slot without exceeding one report per second.
+                if (spot && Clock::now() >= next_spot) {
+                    rx = std::exchange(spot, std::nullopt);
+                    next_spot = Clock::now() + 1s;
+                }
             }
             const auto now = Clock::now();
             if (packet == "2") {
@@ -205,14 +212,16 @@ struct nbtv_reporter {
                     sent_message = current_message;
                 }
                 if (rx && !station.tx && sent_hz == station.hz && now - rx->received < 2s) {
+                    const char* mode = rx->standard_v2 ? "RADEV2" : "NBeeTV";
                     if (!socket->send("42[\"rx_report\",{\"callsign\":\"" + rx->call +
-                                      "\",\"mode\":\"NBeeTV\",\"snr\":" + std::to_string(rx->snr) + "}]")) break;
+                                      "\",\"mode\":\"" + mode + "\",\"snr\":" + std::to_string(rx->snr) + "}]")) break;
                 }
             }
             if (packet.empty()) {
                 std::unique_lock lock(mutex);
                 changed.wait_for(lock, 80ms, [&] {
-                    return stopping || generation != id || station != wanted || message != current_message || spot;
+                    return stopping || generation != id || station != wanted || message != current_message ||
+                           (spot && Clock::now() >= next_spot);
                 });
             }
         }
@@ -227,6 +236,8 @@ void nbtv_reporter_destroy(nbtv_reporter* reporter) { delete reporter; }
 int nbtv_reporter_validate(const char* call, const char* grid, int64_t hz) {
     return validate(upper(call), upper(grid), hz);
 }
+
+const char* nbtv_reporter_default_message() { return product_version; }
 
 int nbtv_reporter_message_valid(const char* message) {
     if (!message) return 0;
@@ -274,14 +285,25 @@ int nbtv_reporter_update(nbtv_reporter* r, int active, const char* call, const c
     return r->update(std::move(s));
 }
 
-void nbtv_reporter_rx(nbtv_reporter* r, const char* call, double db) {
+static void queue_spot(nbtv_reporter* r, const char* call, double db, bool standard_v2) {
     if (!r || !call || !std::isfinite(db)) return;
     const auto source = upper(call);
     if (!source.empty() && !valid_call(source)) return;
     const auto now = Clock::now();
     std::lock_guard lock(r->mutex);
-    if (r->status != NBTV_REPORTER_ONLINE || r->wanted.tx || source == r->wanted.call || now < r->next_spot) return;
-    r->spot = Spot{source, int(std::round(std::clamp(db, -128.0, 127.0))), now};
-    r->next_spot = now + 1s;
-    r->changed.notify_one();
+    if (r->status != NBTV_REPORTER_ONLINE || r->wanted.tx || source == r->wanted.call) return;
+    // Coalesce voice samples, but never replace a decoded callsign with an
+    // anonymous reading. A short V2 burst can fit entirely between two slots.
+    if (source.empty() && r->spot && !r->spot->call.empty()) return;
+    const bool pending = r->spot.has_value();
+    r->spot = Spot{source, int(std::round(std::clamp(db, -128.0, 127.0))), now, standard_v2};
+    if (!pending) r->changed.notify_one();
+}
+
+void nbtv_reporter_rx(nbtv_reporter* r, const char* call, double db) {
+    queue_spot(r, call, db, false);
+}
+
+void nbtv_reporter_rx_radev2(nbtv_reporter* r, double db) {
+    queue_spot(r, "", db, true);
 }

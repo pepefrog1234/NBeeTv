@@ -114,6 +114,16 @@ int nbtv_voice_follow_rx_read(nbtv_voice_follow_rx *rx, float *speech, int capac
 int nbtv_voice_follow_rx_standard(const nbtv_voice_follow_rx *rx);
 void nbtv_voice_follow_rx_get_status(const nbtv_voice_follow_rx *rx, nbtv_voice_rx_status *out);
 
+/* 供通報使用的即時收訊證據。包含尚未播放的標準 V2，不切換喇叭或改動接收狀態。
+ * 已同步且持續解出語音時回傳頻帶，將該路的訊雜比寫入 snr_db（可為 NULL）。
+ * 無有效收訊時回傳 NONE 並將 snr_db 歸零。 */
+enum {
+    NBTV_VOICE_REPORT_NONE = 0,
+    NBTV_VOICE_REPORT_SPLIT = 1,
+    NBTV_VOICE_REPORT_STANDARD = 2
+};
+int nbtv_voice_follow_rx_report(const nbtv_voice_follow_rx *rx, float *snr_db);
+
 #ifdef __cplusplus
 }
 #endif

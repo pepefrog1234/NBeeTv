@@ -275,6 +275,7 @@ enum SelfTest {
         run("reporter") { testReporter() }
         run("reporter-cat") { testAutomaticReporterCAT() }
         run("reporter-spots") { testReporterSpots() }
+        run("reporter-spots-rx") { testSpotIndicators() }
         run("voice-picture") { testVoice(rocket) }
         run("voice-toggle") { testVoiceToggle() }
         run("picture-pause") { testPicturePause(rocket, modeID: 14) }
@@ -4085,6 +4086,7 @@ enum SelfTest {
         guard let rx = VoiceReceiver(layout: .hfSplitV2, followPause: standard), let pure = VoiceReceiver(layout: .voiceOnlyV2)
             else { return report(name, false, "無法建立接收器") }
         var heard = [Float](), pureHeard = [Float](), resumed = [Float]()
+        var reportedStandard = false
         for start in stride(from: 0, to: captured.count, by: rate / 50) {
             let block = Array(captured[start..<min(start + rate / 50, captured.count)])
             let pcm = rx.process(block)
@@ -4092,6 +4094,7 @@ enum SelfTest {
             if standard {
                 if (first.count ..< first.count + held.count).contains(start) {
                     if rx.standard { heard += pcm }
+                    if case let .radeV2(snr)? = rx.monitoredV2, snr.isFinite { reportedStandard = true }
                     pureHeard += standardSpeech
                 } else if start >= first.count + held.count, !rx.standard, rx.status.oversEnded >= 2 {
                     resumed += pcm
@@ -4120,7 +4123,7 @@ enum SelfTest {
         }
         let ok: Bool
         if standard {
-            ok = heard.count > rate / 2 && pureHeard.count > rate / 2 && resumed.count > rate / 4 &&
+            ok = reportedStandard && heard.count > rate / 2 && pureHeard.count > rate / 2 && resumed.count > rate / 4 &&
                 Demo.power(heard) > 1e-7 && Demo.power(pureHeard) > 1e-7 && Demo.power(resumed) > 1e-7 &&
                 rx.status.oversEnded >= 3 && pure.status.oversEnded >= 1 && model.debugVoiceGaps == 0
         } else {
@@ -4269,6 +4272,30 @@ enum SelfTest {
             Demo.spin(0.1)
             let signal = sent.take()
             guard let rx = VoiceReceiver(layout: layout) else { report(name, false, "語音接收器建立失敗"); continue }
+            if layout == .voiceOnlyV2 {
+                // 另一台留在影像模式，經過真實接收佇列與通報判斷，不登入公開網站。
+                let monitor = RadioEngine()
+                var reports: [VoiceReport] = []
+                var routed = false
+                monitor.onRxUpdate = { update in
+                    reports += AppModel.reporterSpots(update, pure: nil)
+                    if update.voiceSynced == true { routed = true }
+                }
+                try? monitor.startReceiving(deviceID: nil)
+                defer { monitor.stopReceiving() }
+                let chunk = NBTV.sampleRate / 2
+                for start in stride(from: 0, to: signal.count, by: chunk) {
+                    monitor.debugReceive(Array(signal[start..<min(start + chunk, signal.count)]))
+                    Demo.spin(0.1)
+                }
+                let onlyStandard = reports.allSatisfy { report in
+                    if case let .radeV2(snr) = report { return snr.isFinite }
+                    return false
+                }
+                guard !reports.isEmpty, !routed, onlyStandard else {
+                    report(name, false, "影像模式應只通報標準 RADE V2，不應改變喇叭選路"); continue
+                }
+            }
             var pcm = [Float]()
             for start in stride(from: 0, to: signal.count, by: block) {
                 pcm += rx.process(Array(signal[start..<min(start + block, signal.count)]))
@@ -6517,15 +6544,17 @@ enum SelfTest {
         model.reporterFrequency = "7140.125"
         settings.voiceOnly = true
         var ok = model.reporterActivity(receiving: true) == .off
-        ok = ok && !model.applyReporterMessage("disabled") && model.reporterPublicMessage.isEmpty
+        let defaultMessage = "NBeeTV " + NBTV.version
+        ok = ok && !model.applyReporterMessage("disabled") && model.reporterPublicMessage == defaultMessage
         settings.reporterEnabled = true
+        ok = ok && model.reporterPublicMessage == defaultMessage
         let message = "CQ 台灣 📻 \"V2\""
         ok = ok && model.applyReporterMessage("  \(message)  ") && model.reporterPublicMessage == message
         for invalid in ["a\nb", "a\0b", String(repeating: "台", count: 81)] {
             ok = ok && !model.applyReporterMessage(invalid) && model.reporterPublicMessage == message
         }
         let loaded = AppSettings(store: store)
-        ok = ok && AppModel(settings: loaded, live: false).reporterPublicMessage.isEmpty
+        ok = ok && AppModel(settings: loaded, live: false).reporterPublicMessage == defaultMessage
         ok = ok && model.applyReporterMessage(String(repeating: "📻", count: 80))
         ok = ok && model.applyReporterMessage("  ") && model.reporterPublicMessage.isEmpty
         ok = ok && loaded.reporterEnabled && loaded.reporterGrid == "FN31" && loaded.reporterKHz == "7140.125"
@@ -6549,22 +6578,33 @@ enum SelfTest {
         ok = ok && model.reporterActivity(receiving: false) == .off
 
         var rx = RxUpdate(voiceSynced: true, voiceSnrDb: 5.25)
-        let voice = AppModel.reporterSpots(rx, pure: true)
-        ok = ok && voice.count == 1 && voice[0].0.isEmpty && voice[0].1 == 5.25
+        ok = ok && AppModel.reporterSpots(rx, pure: .voiceOnlyV1) == [.nbeeTV("", 5.25)]
+        ok = ok && AppModel.reporterSpots(rx, pure: .voiceOnlyV2) == [.radeV2(5.25)]
         rx.voiceSynced = false
-        ok = ok && AppModel.reporterSpots(rx, pure: true).isEmpty
+        ok = ok && AppModel.reporterSpots(rx, pure: .voiceOnlyV2).isEmpty
+        rx.monitoredV2 = .radeV2(-3.5)
+        ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.radeV2(-3.5)]
+        rx.monitoredV2 = .radeV2(.nan)
+        ok = ok && AppModel.reporterSpots(rx, pure: nil).isEmpty
+        rx.monitoredV2 = nil
         var frame = DecodedFrame(modeID: 10, decoded: true, modelMissing: false, headerOK: true,
                                  callsign: "K1ABC", sequence: 0, snrDb: 12, offsetHz: 0, airtimeFactor: 1.8, rgb: nil)
         rx.frames = [frame]
-        ok = ok && AppModel.reporterSpots(rx, pure: false).isEmpty
+        ok = ok && AppModel.reporterSpots(rx, pure: nil).isEmpty
+        rx.monitoredV2 = .nbeeTV("", 0)
+        ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.nbeeTV("", 0)]
         frame.radeV2SnrDb = -2.25
         rx.frames = [frame]
-        let spot = AppModel.reporterSpots(rx, pure: false)
-        ok = ok && spot.count == 1 && spot[0].0 == "K1ABC" && spot[0].1 == -2.25
+        ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.nbeeTV("K1ABC", -2.25)]
+        rx.monitoredV2 = .radeV2(0)
+        ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.radeV2(0)]
         rx.voiceSynced = true
+        rx.inputTime = .now() - .seconds(3)
+        ok = ok && AppModel.reporterSpots(rx, pure: nil).isEmpty && AppModel.reporterSpots(rx, pure: .voiceOnlyV2).isEmpty
+        rx.inputTime = .now()
         rx.recording = true
-        ok = ok && AppModel.reporterSpots(rx, pure: false).isEmpty && AppModel.reporterSpots(rx, pure: true).isEmpty
-        report(name, ok, "預設關閉、公開訊息套用與清除、語音與影像、離線錄音排除、已同步的語音 SNR 與呼號")
+        ok = ok && AppModel.reporterSpots(rx, pure: nil).isEmpty && AppModel.reporterSpots(rx, pure: .voiceOnlyV2).isEmpty
+        report(name, ok, "預設關閉、預設訊息「\(defaultMessage)」、自訂與清除、語音與影像、離線錄音排除、已同步的語音 SNR 與呼號")
     }
 
     /// 不開 CAT 面板，不建立 Reporter 連線。只向本機模擬的 rigctld 查頻率。
@@ -6629,6 +6669,54 @@ enum SelfTest {
         ok = ok && !model.reporterUsingCAT && model.reporterFrequency == "7100"
             && rig.commands == ["+f", "+f", "+f", "f", "+f", "+f"]
         report(name, ok, "免開面板、跟隨轉台、發射與編輯時停止查詢、手動備援、恢復、丟棄過期讀值，指令 \(rig.commands)")
+    }
+
+    private static func testSpotIndicators() {
+        let name = "NBeeTV Spots 收訊指示與本台發射狀態"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        var row = nbtv_spot()
+        var valid = SpotIndicator(row) == .idle && SpotIndicator(row).voiceSNR(5) == "—"
+        row.receiving = 1
+        valid = valid && SpotIndicator(row) == .rx && SpotIndicator(row).voiceSNR(nil) == "—"
+            && SpotIndicator(row).voiceSNR(0) == "0" && SpotIndicator(row).voiceSNR(-3) == "-3"
+        row.related = 1
+        valid = valid && SpotIndicator(row) == .related && SpotIndicator(row).voiceSNR(7.5) == "7.5"
+        row.transmitting = 1
+        valid = valid && SpotIndicator(row) == .tx && SpotIndicator(row).voiceSNR(8) == "—"
+
+        guard let rig = FakeRigctld(dropFirst: 0, reply: nil, respond: { command in
+            command == "+f" ? "get_freq:\nFrequency: 7140125\nRPRT 0\n" : "RPRT -4\n"
+        }) else { return report(name, false, "開不了假電台") }
+        defer { rig.stop() }
+        let settings = AppSettings(store: nil)
+        settings.callsign = "N0CALL"
+        settings.reporterKHz = "7100"
+        settings.pttMode = .rigctld
+        settings.rigHost = "127.0.0.1"
+        settings.rigPort = String(rig.port)
+        let model = AppModel(settings: settings, live: true)
+        defer { model.shutdown() }
+        let now = ProcessInfo.processInfo.systemUptime
+        valid = valid && model.pollReporterCAT(now: now) && rig.commands.isEmpty
+        model.spotsOpen = true
+        model.pollReporterCAT(now: now)
+        model.pollReporterCAT(now: now + 1)
+        guard Demo.wait(timeout: 3, until: { model.spotLocal.hz == 7_140_125 }) else {
+            return report(name, false, "未啟用公開通報時，Spots 沒有帶入 CAT 頻率")
+        }
+        model.txPhase = .starting
+        valid = valid && !model.spotLocal.transmitting
+        model.txPhase = .transmitting
+        model.pollReporterCAT(now: now + 5)
+        valid = valid && model.spotLocal == SpotLocal(transmitting: true, hz: 7_140_125, callsign: "N0CALL")
+        model.txPhase = .stopping
+        valid = valid && model.spotLocal.transmitting
+        model.txPhase = .idle
+        valid = valid && !model.spotLocal.transmitting && model.reporterActivity(receiving: true) == .off
+        model.spotsOpen = false
+        model.pollReporterCAT(now: now + 6)
+        valid = valid && model.spotLocal.hz == 7_100_000 && rig.commands == ["+f"] && !settings.reporterEnabled
+        report(name, valid, "灰點、RX、綠點、TX、對方的語音 SNR、未公開通報時的 CAT 頻率和手動備援")
     }
 
     /// 整條雙擊調頻路徑只接本機的假 rigctld，不開啟公開通報或瀏覽連線。

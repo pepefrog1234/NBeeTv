@@ -4,7 +4,7 @@
 
 NBeeTV 是给业余无线电用的窄带电视（NBTV）软件：通过电台的音频收发彩色图像，还能同时讲话。短波 SSB 上最快每 0.67 秒一张图像，VHF／UHF FM 上约每秒一张 192×144；想要清楚的照片，也能用 10 秒逐步收齐一张 288×216。macOS、Windows、Linux 都有图形界面。
 
-[下载最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.1 更新说明](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.1)
+[下载最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.2 更新说明](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.2)
 
 ![NBeeTV 的 macOS 接收界面：收到的图像、信号信息、最近收到与音频瀑布图](docs/images/app-receiving.zh-Hans.png)
 
@@ -90,7 +90,7 @@ NBeeTV 是给业余无线电用的窄带电视（NBTV）软件：通过电台的
 
 默认情况下，发完图像后，语音会从分频的 790 Hz 切换到标准 RADE V2（标称中心 1500 Hz）。恢复发图前会切回分频。应用全程保持 PTT，使用 VOX 时则取决于电台设置。**切换时语音会短暂中断**，请等对方重新同步后再讲话。两端都用 USB，电台显示频率不变。
 
-- **NBeeTV v0.8.1 接收端**请保持在“图像”模式。先收到分频语音后，实时接收和录音解码都会自动跟随切换。如果从纯语音段开始收听，请选“纯语音 V2”。
+- **NBeeTV v0.8.1 及更高版本的接收端**请保持在“图像”模式。先收到分频语音后，实时接收和录音解码都会自动跟随切换。如果从纯语音段开始收听，请选“纯语音 V2”。
 - **其他软件**选标准 RADE V2（Horizon 选 **RADEV2**），可以听到暂停期间的语音。仅支持 V1 的电台仍需另用“纯语音 V1”通联。
 - **与旧版分频接收端通联**或希望语音不中断时，发射前到“设置 → 音频”关闭“暂停图像时切换为标准 RADE V2”。语音就会一直留在原分频频段。
 
@@ -110,17 +110,23 @@ NBeeTV 是给业余无线电用的窄带电视（NBTV）软件：通过电台的
 1. 在“设置 → 电台”中填写有效的业余电台呼号，勾选“启用 FreeDV Reporter”，输入 4 位或 6 位 Maidenhead 网格定位码。
 2. App 会自动填入 CAT 读回的频率，无需打开 CAT 面板，也不会自动调频。使用 VOX、RTS／DTR 或 CAT 无法读取频率时，App 会使用手动保存的 **kHz** 值（例如 `7140`）。
 3. 选择“纯语音 V1／V2”或开启“图像叠加语音”，App 会将 **TX Mode** 上报为 **NBeeTV**。暂停图像时，语音仍在发射，网站也会继续显示发射状态。
-4. 如需在网站的 **Message** 栏显示自定义消息，请在主界面频谱上方的“FreeDV 公开消息”中输入文字，按 Enter 或点击“更新”才会生效。点击“清除”或清空文字后按 Enter 即可移除消息。
+4. 每次启动时，公开消息默认为 `NBeeTV` 加上当前版本号，例如 `NBeeTV 0.8.2`。如需在网站的 **Message** 栏显示自定义消息，请在主界面频谱上方的“FreeDV 公开消息”中输入文字，按 Enter 或点击“更新”才会生效。点击“清除”或清空文字后按 Enter 即可移除消息。
 
 NBeeTV 将消息限制为单行，最多 80 个 Unicode 码位。离线时也可以提前设置。开启语音并连接后，App 会发送最后确认的消息，断线重连时也会重新发送。消息仅保留到退出程序，不会写入设置。
 
 通过 rigctld 连接时，如果已启用语音或打开了设置窗口，App 会在待机时约每 2 秒读取一次频率。通过 Hamlib 直连串口时，App 会在启用上报、切换电台或开启语音时读取一次。
 
-接收图像和语音时，只有在图像头中的呼号通过验证且语音同步时，才会上报对方呼号和语音信噪比。纯语音同步时会上报信噪比，对方呼号留空。解码录音文件时不上报。
+实时收到标准 RADE V2 时，应用会以 `RADEV2` 上报语音信噪比（SNR），对方呼号留空。在“图像”模式下也能检测到标准 V2，包括对方暂停图像后切换的语音。如需收听单独发送的标准 V2，请选择“纯语音 V2”。
+
+分频语音以 `NBeeTV` 上报 SNR。只有在图像头中的呼号通过验证，且接收该图像时语音同步，才会附上对方呼号。纯语音 V1 仍以 `NBeeTV` 上报，对方呼号留空。本台发射或解码录音文件时不会发送接收报告。
 
 ### NBeeTV Spots
 
-点击主窗口顶部的 **Spots** 即可查看 **TX Mode** 为 **NBeeTV** 的在线电台，包括呼号、网格、频率（kHz）、收发状态（TX／RX）和公开消息。状态窗口仅在打开时匿名读取 qso.freedv.org 的实时数据，无需启用公开上报。
+点击主窗口顶部的 **Spots** 即可查看 **TX Mode** 为 **NBeeTV** 的在线电台，包括呼号、网格、频率（kHz）、收发状态、语音 SNR 和公开消息。状态窗口仅在打开时匿名读取 qso.freedv.org 的实时数据，无需启用公开上报。
+
+**TX** 表示对方正在发射。最近 5 秒内有收讯报告的电台显示 **RX**，没有报告则显示**灰点**。本台发射时，如果同频电台在这次发射期间报告收讯，最近 5 秒内的报告会显示为**绿点**。频率优先采用 CAT 读数，无法读取时使用已保存的手动上报频率。绿点只表示时间与频率吻合，无法确认对方收到的是本台。
+
+**语音 SNR（dB）** 显示对方接收语音时测得的信噪比。RX 和绿点都可显示数值，包括 0 和负值。对方发射中、未提供数值或报告超过 5 秒时显示“—”。
 
 如果设备支持 CAT 调频，**双击电台所在行**即可切换到对方的频率。NBeeTV 只会请求电台调频，不会切换模式或按下 PTT。发射时无法调频。使用 VOX 或只能手动调频的设备时，列表仅供查看。
 
@@ -171,7 +177,7 @@ NBeeTV 与 [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/release
 在解压后的命令行工具目录中运行（以下为 macOS／Linux 终端）。这几行会下载项目的 96×72 测试图，用模式 14 发送三张，加上可复现的短波多径衰落，再把解出的 PPM 图像保存到 `received/`。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.1/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.2/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received
