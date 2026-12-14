@@ -82,18 +82,15 @@ PTTResult SerialPTT::key(bool on) {
 // ---------------------------------------------------------------- rigctld
 
 PTTResult RigctldPTT::send(const std::string& command, std::string& reply) {
-    bool delivered = false;
-    return request(command, reply, delivered);
+    const auto result = net::request(host_, port_, command, timeout_seconds_);
+    if (result.ok()) reply = result.text;
+    return failure(result);
 }
 
-PTTResult RigctldPTT::request(const std::string& command, std::string& reply, bool& delivered) {
+PTTResult RigctldPTT::failure(const net::Reply& result) const {
     const std::string where = host_ + ":" + port_;
-    const net::Reply result = net::request(host_, port_, command, timeout_seconds_);
-    // 連上了、指令也送出去了，才有可能到了電台（之後有沒有回覆是另一回事）
-    delivered = result.failure == net::Reply::Failure::none || result.failure == net::Reply::Failure::no_reply;
     switch (result.failure) {
     case net::Reply::Failure::none:
-        reply = result.text;
         return std::nullopt;
     case net::Reply::Failure::resolve:
         return PTTError{LF("找不到 rigctld 的位址 %@", {where})};
@@ -110,21 +107,31 @@ PTTResult RigctldPTT::request(const std::string& command, std::string& reply, bo
 }
 
 PTTResult RigctldPTT::key(bool on) {
-    std::string reply;
+    std::lock_guard<std::mutex> lock(mutex_);
     if (on) {
+        if (session_.active()) return std::nullopt;
         // 先有看門的程序才按：按下去之後才啟動的話，中間那一小段 app 不在了就沒有人放開
         if (!guard()) return PTTError{L("看守 PTT 的程序啟動不了，為了安全沒有按下 PTT")};
-        bool delivered = false;
-        if (PTTResult error = request("T 1\n", reply, delivered)) {
-            if (!delivered) unguard();   // 指令沒有送到，不可能按著
-            return error;                // 可能送到了的：看門的留著，外殼接著會叫我們放開
+        // 有些橋接程式會在控制連線結束時自動放開 PTT。保留連線，斷線也不重按。
+        const auto result = session_.start(host_, port_, "T 1\n", timeout_seconds_);
+        if (!result.ok()) {
+            if (result.failure != net::Reply::Failure::no_reply) unguard();   // 指令沒有送到
+            return failure(result);
         }
-        if (reply.find("RPRT 0") == std::string::npos) return PTTError{LF("rigctld 回覆「%@」", {trimmed(reply)})};
+        if (result.text.find("RPRT 0") == std::string::npos) {
+            session_.close();
+            return PTTError{LF("rigctld 回覆「%@」", {trimmed(result.text)})};
+        }
         return std::nullopt;
     }
+    // 只接受一行就斷線的舊服務需要另開連線放開。明確的 RPRT 錯誤仍交給外殼處理。
+    const bool held = session_.active();
+    auto result = held ? session_.next("T 0\n") : net::request(host_, port_, "T 0\n", timeout_seconds_);
+    session_.close();
+    if (held && !result.ok()) result = net::request(host_, port_, "T 0\n", timeout_seconds_);
     // 沒有放開成功的話看門的程序留著：這個物件不用了的時候（見解構子），由它再送一次
-    if (PTTResult error = send("T 0\n", reply)) return error;
-    if (reply.find("RPRT 0") == std::string::npos) return PTTError{LF("rigctld 回覆「%@」", {trimmed(reply)})};
+    if (!result.ok()) return failure(result);
+    if (result.text.find("RPRT 0") == std::string::npos) return PTTError{LF("rigctld 回覆「%@」", {trimmed(result.text)})};
     unguard();
     return std::nullopt;
 }
@@ -137,18 +144,13 @@ bool RigctldPTT::guarded() const {
 }
 
 bool RigctldPTT::guard() {
-    std::lock_guard<std::mutex> lock(mutex_);
     if (watchdog_ && !watchdog_->exited()) return true;
     watchdog_ = start_ptt_watchdog(host_, port_, 0);
     return watchdog_ != nullptr;
 }
 
 void RigctldPTT::unguard() {
-    std::unique_ptr<Process> dog;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        dog = std::move(watchdog_);
-    }
+    auto dog = std::move(watchdog_);
     // 先讓看門的程序結束，再放掉管線：正常收尾時不需要它再去動 rigctld
     if (dog) {
         dog->kill(true);
@@ -160,6 +162,7 @@ void RigctldPTT::debug_abandon() {
     std::unique_ptr<Process> dog;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        session_.close();
         dog = std::move(watchdog_);
     }
     Process::let_go(std::move(dog));   // 管線跟著放掉：它送「T 0」，然後自己結束

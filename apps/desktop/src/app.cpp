@@ -493,7 +493,6 @@ App::~App() {
     *alive_ = false;
     // 先讓各條執行緒把手上的工作做完再結束：它們的工作會用到下面還沒解構的成員
     if (recording_stop_) recording_stop_->store(true);   // 正在解錄音檔：讀檔的那一邊不再交（它用到 engine_）
-    reporter_reader_.reset();
     recording_worker_.reset();
     io_worker_.reset();
     video_.set_audio_sink({});
@@ -824,10 +823,9 @@ void App::poll_reporter_frequency() {
         return;
     }
     auto cancel = reporter_read_ = std::make_shared<std::atomic_bool>(false);
-    // 外部連線不佔用 PTT 佇列；直連則共用佇列，避免兩個 rigctld 同時開啟同一個序列埠。
-    if (!target->model && !reporter_reader_) reporter_reader_ = std::make_unique<Worker>();
-    auto& reader = target->model ? ptt_worker_ : reporter_reader_;
-    reader->post([this, cancel, target = *target] {
+    // 查頻和 PTT 依序執行。外接橋接程式可能在查頻連線關閉時放開 PTT，
+    // 因此等已開始的查頻收尾後才送 T 1。直連則避免兩個 rigctld 同時開啟序列埠。
+    ptt_worker_->post([this, cancel, target = *target] {
         std::int64_t hz = 0;
         if (!*cancel) {
             hz = target.model ? HamlibPTT::read_frequency(target.model, target.port, target.baud, *cancel)
@@ -2714,6 +2712,15 @@ void App::first_frame_ready(std::optional<EncodedFrame> frame, int session) {
 }
 
 void App::key_transmitter(std::optional<EncodedFrame> frame, int session) {
+    if (reporter_read_) {
+        // 查頻回覆與下一個工作按順序回到主佇列。若等待中已取消，就連短按一次也不要。
+        ptt_worker_->post([this, frame = std::move(frame), session]() mutable {
+            post_main([this, frame = std::move(frame), session]() mutable {
+                if (session == tx_session_ && tx_phase == TxPhase::starting) key_transmitter(std::move(frame), session);
+            });
+        });
+        return;
+    }
     note("按下 PTT（" + std::string(to_string(settings.ptt_mode)) + "）");
     // 先按下 PTT，再開始送音訊。driver 先登記起來：之後不論從哪裡取消，
     // 「放開」都會排在這個「按下」的後面（ptt_worker_ 一次只做一件），不會留下按著不放的 PTT。

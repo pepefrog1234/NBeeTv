@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "net.hpp"
 #include "process.hpp"
 #include "serial.hpp"
 #include "cat_control.h"
@@ -64,7 +65,7 @@ private:
     SerialPort port_;
 };
 
-/// Hamlib rigctld：每次連線送一個指令，「T 1」按下、「T 0」放開，回覆「RPRT 0」表示成功。
+/// Hamlib rigctld：從「T 1」按下到「T 0」放開維持同一條連線，回覆「RPRT 0」表示成功。
 ///
 /// 用指令按下的 PTT，這個 app 當掉或被強制結束之後不會自己放開（rigctld 是使用者另外開著的，它不知道我們不在了）。
 /// 所以和 HamlibPTT 一樣有看門的程序（見下面的 start_ptt_watchdog）：按下之前先啟動它，管線一斷它就替我們對
@@ -85,13 +86,13 @@ public:
     void debug_abandon();
 
 private:
-    /// delivered：指令有沒有可能已經到了 rigctld（連不上、送不出去的是 false）
-    PTTResult request(const std::string& command, std::string& reply, bool& delivered);
+    PTTResult failure(const net::Reply& result) const;
     bool guard();
     void unguard();
 
     std::string host_, port_;
     int timeout_seconds_;
+    net::LineConnection session_;
     mutable std::mutex mutex_;
     std::unique_ptr<Process> watchdog_;
 };

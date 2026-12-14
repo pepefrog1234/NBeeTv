@@ -2181,6 +2181,20 @@ final class AppModel: ObservableObject {
     }
 
     private func keyTransmitter(first frame: EncodedFrame?, session: Int) {
+        if settings.pttMode == .rigctld {
+            // 等待已在查頻的連線關閉。若等候時使用者取消、睡眠或退出，不要再短按一次 PTT。
+            pttQueue.async {
+                DispatchQueue.main.async {
+                    guard self.txSession == session, self.txPhase == .starting else { return }
+                    self.pressPTT(first: frame, session: session)
+                }
+            }
+        } else {
+            pressPTT(first: frame, session: session)
+        }
+    }
+
+    private func pressPTT(first frame: EncodedFrame?, session: Int) {
         DebugTap.log("按下 PTT（\(settings.pttMode.rawValue)）")
         // 先按下 PTT，再開始送音訊。driver 先登記起來：之後不論從哪裡取消，
         // 「放開」都會排在這個「按下」的後面（pttQueue 是序列佇列），不會留下按著不放的 PTT。
@@ -3056,9 +3070,8 @@ extension AppModel {
               !decodingRecording else { return !reporterNeedsRead }
         let token = Progress(totalUnitCount: 1)
         reporterRead = token
-        // 網路查詢不佔用 PTT 佇列。直連電台的查詢與 PTT 排在同一條佇列，不會搶序列埠。
-        let queue = target.network ? DispatchQueue.global(qos: .utility) : pttQueue
-        queue.async { [weak self] in
+        // 讓已開始的查頻先完成並關閉連線，避免在按下 PTT 後才斷開另一條 CAT 連線。
+        pttQueue.async { [weak self] in
             let hz = target.readFrequency(token)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.reporterRead === token else { return }

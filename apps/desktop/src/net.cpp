@@ -187,7 +187,18 @@ sockaddr_in loopback(int port) {
 
 }  // namespace
 
-Reply request(const std::string& host, const std::string& port, const std::string& text, int timeout_seconds) {
+struct LineConnection::Socket {
+    explicit Socket(socket_t s) : fd(s) {}
+    ~Socket() { close_socket(fd); }
+    socket_t fd;
+};
+
+LineConnection::LineConnection() = default;
+LineConnection::~LineConnection() = default;
+void LineConnection::close() { socket_.reset(); }
+
+Reply LineConnection::start(const std::string& host, const std::string& port, const std::string& text, int timeout_seconds) {
+    close();
     startup();
     Reply reply;
     addrinfo hints{};
@@ -198,9 +209,19 @@ Reply request(const std::string& host, const std::string& port, const std::strin
         reply.failure = Reply::Failure::resolve;
         return reply;
     }
+    const AddressList addresses_guard(list, freeaddrinfo);
     reply.failure = Reply::Failure::connect;
     for (addrinfo* info = list; info != nullptr; info = info->ai_next) {
+        // 連線可能留到發射結束，不讓後續啟動的影片解碼等子程序持有它。
+#if defined(_WIN32)
+        const socket_t s = WSASocketW(info->ai_family, info->ai_socktype, info->ai_protocol, nullptr, 0,
+                                      WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+#elif defined(SOCK_CLOEXEC)
+        const socket_t s = socket(info->ai_family, info->ai_socktype | SOCK_CLOEXEC, info->ai_protocol);
+#else
         const socket_t s = socket(info->ai_family, info->ai_socktype, info->ai_protocol);
+        if (s != kNoSocket) fcntl(s, F_SETFD, FD_CLOEXEC);
+#endif
         if (s == kNoSocket) continue;
         std::string reason;
         if (!connect_with_timeout(s, info->ai_addr, static_cast<int>(info->ai_addrlen), timeout_seconds, reason)) {
@@ -209,31 +230,40 @@ Reply request(const std::string& host, const std::string& port, const std::strin
             continue;
         }
         set_timeouts(s, timeout_seconds);
+        socket_ = std::make_unique<Socket>(s);
+        return next(text);
+    }
+    return reply;
+}
+
+Reply LineConnection::next(const std::string& text) {
+    Reply reply;
 #if defined(MSG_NOSIGNAL)
-        const int flags = MSG_NOSIGNAL;
+    const int flags = MSG_NOSIGNAL;
 #else
-        const int flags = 0;
+    const int flags = 0;
 #endif
-        if (send(s, text.data(), static_cast<int>(text.size()), flags) != static_cast<int>(text.size())) {
-            reply.failure = Reply::Failure::send;
-            close_socket(s);
+    if (!socket_ || send(socket_->fd, text.data(), static_cast<int>(text.size()), flags) != static_cast<int>(text.size())) {
+        reply.failure = Reply::Failure::send;
+        close();
+        return reply;
+    }
+    char buffer[256];
+    while (reply.text.find('\n') == std::string::npos) {
+        const int n = static_cast<int>(recv(socket_->fd, buffer, sizeof buffer, 0));
+        if (n <= 0) {
+            reply.timed_out = n < 0 && would_block(last_error());
+            close();
             break;
         }
-        char buffer[256];
-        while (reply.text.find('\n') == std::string::npos) {
-            const int n = static_cast<int>(recv(s, buffer, sizeof buffer, 0));
-            if (n <= 0) {
-                reply.timed_out = n < 0 && would_block(last_error());
-                break;
-            }
-            reply.text.append(buffer, static_cast<std::size_t>(n));
-        }
-        close_socket(s);
-        reply.failure = reply.text.empty() ? Reply::Failure::no_reply : Reply::Failure::none;
-        break;
+        reply.text.append(buffer, static_cast<std::size_t>(n));
     }
-    freeaddrinfo(list);
+    if (reply.text.empty()) reply.failure = Reply::Failure::no_reply;
     return reply;
+}
+
+Reply request(const std::string& host, const std::string& port, const std::string& text, int timeout_seconds) {
+    return LineConnection().start(host, port, text, timeout_seconds);
 }
 
 std::pair<std::string, std::string> normalized_endpoint(const std::string& host, const std::string& port) {
@@ -397,6 +427,7 @@ struct LineServer::Impl {
     socket_t listener = kNoSocket;
     int port = 0;
     std::function<std::string(const std::string&)> reply;
+    std::function<void()> disconnected;
     std::atomic<bool> stopping{false};
     mutable std::mutex mutex;
     std::vector<std::string> lines;
@@ -422,32 +453,39 @@ struct LineServer::Impl {
             set_blocking(client, true);
             set_timeouts(client, 2);
             std::string text;
-            char buffer[256];
-            while (text.find('\n') == std::string::npos) {
-                const int n = static_cast<int>(recv(client, buffer, sizeof buffer, 0));
-                if (n <= 0) break;
-                text.append(buffer, static_cast<std::size_t>(n));
-            }
-            const std::string line = text.substr(0, text.find('\n'));
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                lines.push_back(line);
-            }
-            const std::string answer = reply ? reply(line) : std::string();
+            do {
+                char buffer[256];
+                while (text.find('\n') == std::string::npos) {
+                    const int n = static_cast<int>(recv(client, buffer, sizeof buffer, 0));
+                    if (n <= 0) break;
+                    text.append(buffer, static_cast<std::size_t>(n));
+                }
+                if (text.empty()) break;
+                const auto end = text.find('\n');
+                const std::string line = text.substr(0, end);
+                text.erase(0, end == std::string::npos ? end : end + 1);
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    lines.push_back(line);
+                }
+                const std::string answer = reply ? reply(line) : std::string();
 #if defined(MSG_NOSIGNAL)
-            const int flags = MSG_NOSIGNAL;
+                const int flags = MSG_NOSIGNAL;
 #else
-            const int flags = 0;
+                const int flags = 0;
 #endif
-            if (!answer.empty()) send(client, answer.data(), static_cast<int>(answer.size()), flags);
+                if (answer.empty() || send(client, answer.data(), static_cast<int>(answer.size()), flags) <= 0) break;
+            } while (disconnected && !stopping.load());
+            if (disconnected) disconnected();
             close_socket(client);
         }
     }
 };
 
-LineServer::LineServer(std::function<std::string(const std::string&)> reply) : impl_(std::make_unique<Impl>()) {
+LineServer::LineServer(std::function<std::string(const std::string&)> reply, std::function<void()> disconnected) : impl_(std::make_unique<Impl>()) {
     startup();
     impl_->reply = std::move(reply);
+    impl_->disconnected = std::move(disconnected);
     impl_->listener = socket(AF_INET, SOCK_STREAM, 0);
     if (impl_->listener == kNoSocket) return;
     sockaddr_in address = loopback(0);

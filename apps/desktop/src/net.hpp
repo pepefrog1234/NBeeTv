@@ -1,4 +1,4 @@
-// 一點點 TCP：對 rigctld 送一行指令、讀一行回覆（每次一條新的連線），以及找一個沒有人用的本機連接埠。
+// 一點點 TCP：對 rigctld 送一行指令、讀一行回覆，以及找一個沒有人用的本機連接埠。
 // Windows 用 Winsock，其他用 BSD sockets。
 #pragma once
 
@@ -32,6 +32,21 @@ struct Reply {
 /// 程式開始時呼叫一次（Windows 要先啟動 Winsock）。
 void startup();
 
+/// 依序收發 rigctld 的單行指令。保留連線到 close() 或解構，斷線不會自行重新送出指令。
+class LineConnection {
+public:
+    LineConnection();
+    ~LineConnection();
+    Reply start(const std::string& host, const std::string& port, const std::string& text, int timeout_seconds);
+    Reply next(const std::string& text);
+    bool active() const { return socket_ != nullptr; }
+    void close();
+
+private:
+    struct Socket;
+    std::unique_ptr<Socket> socket_;
+};
+
 /// 連到 host:port，送出 text，讀到回覆裡出現換行為止。連線、等回覆各最多等 timeout_seconds 秒。
 Reply request(const std::string& host, const std::string& port, const std::string& text, int timeout_seconds);
 
@@ -52,11 +67,12 @@ int free_local_port();
 /// 本機的這個連接埠連得上嗎？
 bool can_connect_local(int port);
 
-/// 自我測試用的假 rigctld：聽本機的一個臨時連接埠；每條連線讀一行、記下來、照 reply 回一行，然後掛斷。
+/// 自我測試用的假 rigctld：聽本機的一個臨時連接埠。預設每條連線只收一行。
 class LineServer {
 public:
     /// reply：收到一行指令（不含換行）時要回什麼；回空字串表示什麼都不回、直接掛斷。在伺服器自己的執行緒上呼叫。
-    explicit LineServer(std::function<std::string(const std::string&)> reply);
+    /// 提供 disconnected 時持續接收下一行，直到斷線後呼叫它。
+    explicit LineServer(std::function<std::string(const std::string&)> reply, std::function<void()> disconnected = {});
     ~LineServer();
     LineServer(const LineServer&) = delete;
     LineServer& operator=(const LineServer&) = delete;

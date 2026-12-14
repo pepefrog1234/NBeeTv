@@ -611,7 +611,6 @@ private:
     bool reporter_voice_ = false;
     double reporter_next_read_ = 0;
     std::shared_ptr<std::atomic_bool> reporter_read_;
-    std::unique_ptr<Worker> reporter_reader_;
     bool needs_dial_frequency() const { return settings.reporter_enabled || spots_open_; }
     void cancel_reporter_read();
     void poll_reporter_frequency();

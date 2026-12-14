@@ -4,7 +4,7 @@
 
 NBeeTV es un programa de televisión de banda estrecha (NBTV) para radioaficionados: envía y recibe imágenes en color a través del audio de tu equipo, y además puedes hablar al mismo tiempo. En SSB de onda corta (HF) puede llegar una imagen cada 0,67 segundos como máximo, y en FM de VHF o UHF, una imagen de 192×144 aproximadamente cada segundo. Si quieres una foto nítida, también puede completar una imagen de 288×216 por etapas en 10 segundos. Tiene interfaz gráfica para macOS, Windows y Linux.
 
-[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.8.2](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.2)
+[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.8.3](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.3)
 
 ![NBeeTV recibiendo en macOS: la imagen recibida, los datos de la señal, las imágenes recibidas y la cascada de audio](docs/images/app-receiving.es.png)
 
@@ -45,6 +45,8 @@ Al abrir la app por primera vez tras una instalación nueva, el **Asistente de r
 **Ajusta el equipo por CAT.** Con VOX o RTS/DTR, el botón CAT queda oculto. Ajusta la frecuencia en el equipo. Para ver el botón, elige CAT por puerto serie o `rigctld` en «Control del PTT». Desactiva «TX programada» y abre «CAT» mientras el equipo esté en recepción. El panel lee el estado del equipo una vez al abrirse. Pulsa «Leer equipo» para actualizarlo. La lectura no envía órdenes de PTT. Introduce la frecuencia en kHz (por ejemplo, `7128,005`) y pulsa la tecla Enter o Return, o haz clic en «Fijar frecuencia». Si el equipo admite USB-D (DATA-U) o FM-D, basta con pulsar el modo deseado para cambiar al instante. Los modos USB y FM convencionales son de solo lectura. La aplicación vuelve a leer el ajuste para verificar cada cambio.
 
 **FLEX-6600 con [SmartSDR for Mac](https://documents.roskosch.de/smartsdr-mac/)** — Activa el servidor Hamlib (rigctld) y elige el Slice en VFO A. En el mismo Mac, usa `127.0.0.1` y el puerto indicado por el servidor (p. ej., `4532`). En «Programs may», elige «Read and tune» para sintonizar o «Read, tune and transmit» si también usas esta conexión para el PTT. Comprueba el Slice que aparece al abrir «CAT». Si cambias de Slice en SmartSDR, pulsa «Leer equipo» para actualizarlo.
+
+Al controlar el PTT mediante un servidor `rigctld` externo, NBeeTV mantiene la misma conexión desde que pulsa el PTT hasta que lo suelta. Si un servidor antiguo cierra la conexión tras responder, NBeeTV puede abrir otra para soltar el PTT al terminar la transmisión. Si se pierde la conexión, la aplicación no vuelve a pulsar el PTT automáticamente. La prueba del PTT por CAT en los ajustes dura medio segundo.
 
 Antes o durante la transmisión se puede elegir una etiqueta de contacto. Los códigos son **1 = CQ, 2 = QSY y 3 = 73**. El 0 indica que no hay etiqueta. Para QSY, introduce la frecuencia de destino en kHz (p. ej., `7128.005`). Para los anuncios y los cambios de frecuencia (QSY) en SSB, usa la frecuencia del dial en USB sin sumar ni restar la frecuencia de audio. Desde la siguiente imagen que se codifique, la etiqueta se repite en cada imagen y grupo HQ hasta que vuelvas a pulsar la etiqueta activa para quitarla, elijas otra o termines la transmisión. El receptor la muestra junto al indicativo.
 
@@ -110,7 +112,7 @@ Encima del botón de transmisión puedes alternar entre «Imagen» y «Solo voz�
 1. En «Ajustes → Estación», introduce un indicativo de radioaficionado válido, activa FreeDV Reporter y escribe tu localizador Maidenhead de 4 o 6 caracteres.
 2. La aplicación rellena la frecuencia por CAT aunque el panel CAT esté cerrado. No cambia la sintonía automáticamente. Con VOX, RTS/DTR o si falla la lectura por CAT, usa la frecuencia que guardaste a mano en **kHz** (p. ej., `7140`).
 3. Elige «Solo voz V1» o «Solo voz V2», o activa «Añadir voz». La aplicación anuncia **NBeeTV** en **TX Mode**. Si pausas las imágenes mientras hablas, la estación sigue figurando en transmisión.
-4. Al iniciar la aplicación, el mensaje público predeterminado es `NBeeTV` seguido de la versión actual, por ejemplo `NBeeTV 0.8.2`. Para personalizar la columna **Message** de la web, escribe en «Mensaje público de FreeDV», encima del espectro en la ventana principal. Los cambios solo se aplican al pulsar Enter o hacer clic en «Actualizar». Para eliminar el mensaje, haz clic en «Borrar» o vacía el campo y pulsa Enter.
+4. Al iniciar la aplicación, el mensaje público predeterminado es `NBeeTV` seguido de la versión actual, por ejemplo `NBeeTV 0.8.3`. Para personalizar la columna **Message** de la web, escribe en «Mensaje público de FreeDV», encima del espectro en la ventana principal. Los cambios solo se aplican al pulsar Enter o hacer clic en «Actualizar». Para eliminar el mensaje, haz clic en «Borrar» o vacía el campo y pulsa Enter.
 
 NBeeTV admite una sola línea de hasta 80 puntos de código Unicode. Puedes confirmar el mensaje sin conexión. Con la voz activada, la aplicación envía el último mensaje confirmado al conectarse y lo vuelve a enviar cada vez que se reconecta. Solo lo conserva hasta que cierras la aplicación y no lo guarda en los ajustes.
 
@@ -177,7 +179,7 @@ Registros de recepción reales por el aire (métodos y detalles en los [datos t�
 Ejecuta estas órdenes en la carpeta donde descomprimiste las herramientas de línea de comandos (aquí, en un terminal de macOS o Linux). Descargan la imagen de prueba de 96×72 del proyecto, la transmiten tres veces en el modo 14, añaden un desvanecimiento por multitrayecto de HF reproducible y guardan las imágenes decodificadas en formato PPM en `received/`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.2/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.3/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

@@ -4,7 +4,7 @@
 
 NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的音訊收發彩色畫面，也能同時講話。短波 SSB 上最快每 0.67 秒一張畫面，VHF／UHF FM 上約每秒一張 192×144；想要清楚的照片，也能用 10 秒漸進收齊一張 288×216。macOS、Windows、Linux 都有圖形介面。
 
-[下載最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.2 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.2)
+[下載最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.3 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.3)
 
 ![NBeeTV 的 macOS 接收畫面：收到的圖片、訊號資訊、最近收到與音訊瀑布圖](docs/images/app-receiving.zh-Hant.png)
 
@@ -45,6 +45,8 @@ NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的
 **用 CAT 調整電台。** 在「PTT 控制」選用 VOX 或 RTS／DTR 時，主視窗會隱藏 CAT 按鈕，請在電台上手動調頻。選用序列埠 CAT 或 `rigctld` 時，先關閉定時發射。在接收時開啟「CAT」，面板會自動讀取一次電台狀態。按「讀取電台」可手動更新。讀取不會送出 PTT 指令。在頻率欄輸入 kHz 數值（例如 `7128.005`），按 Enter／Return 或點「設定頻率」即可調頻。點選電台支援的 USB-D（DATA-U）或 FM-D 就會立即切換模式。一般 USB 和 FM 只顯示目前狀態。每次變更都會讀回確認。
 
 **FLEX-6600 搭配 [SmartSDR for Mac](https://documents.roskosch.de/smartsdr-mac/)** 時，啟用 Hamlib（rigctld）服務，在 VFO A 選擇要控制的 Slice。同一台 Mac 上的 NBeeTV 可使用 `127.0.0.1` 和服務顯示的連接埠（例如 `4532`）。「Programs may」選「Read and tune」即可調頻，若要透過同一連線控制 PTT，請選「Read, tune and transmit」。開啟 CAT 後請核對面板顯示的 Slice。若在 SmartSDR 切換了 Slice，請按「讀取電台」更新。
+
+透過外部 `rigctld` 控制 PTT 時，NBeeTV 會從按下到放開都使用同一條連線。如果舊版服務在回覆後關閉連線，停止發射時可另開連線放開 PTT。連線中斷時，NBeeTV 不會自動重新按下 PTT。設定裡的「測試 CAT PTT」只會按下半秒。
 
 發射前或發射中可選通聯標記。代碼 **1 = CQ、2 = QSY、3 = 73**，0 代表無標記。QSY 輸入目的頻率（kHz，可到 0.001 kHz），例如 `7128.005`。短波 SSB 的公告與 QSY 都以電台在 USB 模式下顯示的頻率為準，無須加減音頻偏移。從下一張開始編碼的圖片起，每張圖及每個 HQ 組都會重送所選標記。再按一次目前的標記即可取消，也可直接改選其他標記。停發時會清除標記。接收端在呼號旁顯示標記，QSY 頻率供對方參考。
 
@@ -110,7 +112,7 @@ NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的
 1. 在「設定 → 電台」填入有效的業餘電台呼號，勾選「啟用 FreeDV Reporter」，輸入 4 或 6 碼的 Maidenhead 網格。
 2. App 會自動帶入 CAT 讀回的頻率，不必開啟 CAT 面板，也不會自動調頻。使用 VOX、RTS／DTR 或 CAT 讀不到頻率時，App 會使用手動儲存的 **kHz** 值（例如 `7140`）。
 3. 選「純語音 V1／V2」或開啟「影像疊加語音」，App 會將 **TX Mode** 通報為 **NBeeTV**。暫停影像時，語音仍在發射，通報也維持發射狀態。
-4. 每次啟動時，公開訊息預設為 `NBeeTV` 加上目前版本號，例如 `NBeeTV 0.8.2`。如要在網站的 **Message** 欄顯示自訂訊息，請在主畫面頻譜上方的「FreeDV 公開訊息」輸入文字，按 Enter 或「更新」才會套用。按「清除」或清空文字後按 Enter 即可移除訊息。
+4. 每次啟動時，公開訊息預設為 `NBeeTV` 加上目前版本號，例如 `NBeeTV 0.8.3`。如要在網站的 **Message** 欄顯示自訂訊息，請在主畫面頻譜上方的「FreeDV 公開訊息」輸入文字，按 Enter 或「更新」才會套用。按「清除」或清空文字後按 Enter 即可移除訊息。
 
 NBeeTV 限制訊息為單行，最多 80 個 Unicode 碼位。離線時也能先套用。開啟語音並連線後，App 會送出最後套用的訊息，斷線重連時也會重送。訊息只保留到結束程式，不會寫入設定。
 
@@ -177,7 +179,7 @@ NBeeTV 與 [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/release
 在解壓縮後的命令列工具資料夾執行（以下是 macOS／Linux 的終端機）。這幾行會下載專案的 96×72 測試圖，用模式 14 送三張，加上可重現的短波多徑衰落，再把解出的 PPM 圖片存進 `received/`。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.2/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.3/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

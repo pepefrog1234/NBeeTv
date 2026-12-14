@@ -4,7 +4,7 @@
 
 NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウェアです。無線機の音声入出力でカラー画像を送受信し、同時に話すこともできます。短波の SSB では最短 0.67 秒ごとに 1 枚、VHF・UHF の FM では約 1 秒ごとに 192×144 の画像を 1 枚送れます。鮮明な写真が欲しいときは、288×216 の画像を 10 秒かけて段階的に受け取ることもできます。macOS、Windows、Linux 用の GUI アプリがあります。
 
-[最新版をダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.2 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.2)
+[最新版をダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.3 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.3)
 
 ![macOS 版 NBeeTV の受信画面：受信した画像、信号の情報、最近の受信、音声のウォーターフォール](docs/images/app-receiving.ja.png)
 
@@ -45,6 +45,8 @@ NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウ
 **CAT で無線機を操作する。** VOX または RTS/DTR を使うときは CAT ボタンが非表示になるため、無線機側で周波数を合わせてください。「PTT 制御」でシリアル接続の CAT または `rigctld` を選ぶとボタンが表示されます。「定時送信」をオフにして受信中に「CAT」を開くと、無線機の状態を自動で一度だけ取得します。「無線機から取得」を押すと手動で更新できます。読み取り時に PTT コマンドは送信しません。周波数欄に kHz 単位で値（例 `7128.005`）を入力し、Enter キーか Return キーを押すか、「周波数を設定」をクリックします。無線機が対応している USB-D（DATA-U）または FM-D をクリックすると、すぐにモードが切り替わります。通常の USB と FM は表示のみです。変更のたびに設定を読み直して確認します。
 
 **FLEX-6600 と [SmartSDR for Mac](https://documents.roskosch.de/smartsdr-mac/)** を使う場合は、Hamlib（rigctld）サーバーを有効にし、VFO A で操作する Slice を選びます。同じ Mac 上では `127.0.0.1` とサーバーに表示されるポート（例 `4532`）を指定します。「Programs may」は周波数の変更には「Read and tune」、同じ接続で PTT も制御する場合は「Read, tune and transmit」を選びます。「CAT」を開いたら、表示された Slice を確認してください。SmartSDR で Slice を切り替えた場合は、「無線機から取得」を押して表示を更新します。
+
+外部の `rigctld` で PTT を制御する場合、NBeeTV は PTT を押してから離すまで同じ接続を維持します。応答後に接続を閉じる旧式のサーバーでは、送信終了時に再接続して PTT を解除できます。接続が切れても、自動で PTT を押し直すことはありません。設定画面の CAT PTT テストで PTT を押す時間は 0.5 秒です。
 
 送信前または送信中に交信タグを選べます。コードは **1 = CQ、2 = QSY、3 = 73** で、0 はタグなしです。QSY の移動先周波数は kHz で入力します（例：`7128.005`）。SSB の周波数告知と QSY には、音声周波数を加減せず、USB のダイヤル周波数を使います。次に符号化する画像から、各画像と各 HQ グループにタグが付きます。選択中のタグをもう一度押すと解除でき、別のタグを押せば切り替わります。送信を終了するとタグは解除されます。受信側では、各画像のタグがコールサインの横に表示されます。
 
@@ -110,7 +112,7 @@ NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウ
 1. 「設定 → 自局」で有効なアマチュア局のコールサインを入力し、FreeDV Reporter を有効にして、4 文字または 6 文字のグリッドロケーター（Maidenhead）を入力します。
 2. CAT パネルを開かなくても、無線機から読み取った周波数が自動で入力されます。無線機の周波数は自動では変わりません。VOX や RTS／DTR を使う場合や、CAT で読み取れない場合は、手入力して保存した **kHz** 値（例 `7140`）を使います。
 3. 「音声のみ V1」「音声のみ V2」のいずれかを選ぶか、「音声を追加」を有効にすると、**TX Mode** として **NBeeTV** を通知します。画像を一時停止しても、音声を送っている間は送信中と表示されます。
-4. 起動時の公開メッセージには、`NBeeTV` の後に現在のバージョン番号が入ります（例：`NBeeTV 0.8.2`）。サイトの **Message** 欄に表示する内容は、メイン画面のスペクトル上部にある「FreeDV 公開メッセージ」に入力します。Enter キーを押すか「更新」をクリックすると変更が反映されます。削除するには「クリア」をクリックするか、入力欄を空にして Enter キーを押します。
+4. 起動時の公開メッセージには、`NBeeTV` の後に現在のバージョン番号が入ります（例：`NBeeTV 0.8.3`）。サイトの **Message** 欄に表示する内容は、メイン画面のスペクトル上部にある「FreeDV 公開メッセージ」に入力します。Enter キーを押すか「更新」をクリックすると変更が反映されます。削除するには「クリア」をクリックするか、入力欄を空にして Enter キーを押します。
 
 NBeeTV ではメッセージを 1 行、最大 80 Unicode コードポイントに制限しています。オフラインでも設定できます。音声が有効な状態で接続すると、最後に確定したメッセージを送信し、再接続時にも再送します。メッセージはアプリの終了時に破棄し、設定には保存しません。
 
@@ -177,7 +179,7 @@ NBeeTV と [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/release
 展開したコマンドラインツールのフォルダーで実行します（以下は macOS・Linux のターミナルの例）。プロジェクトの 96×72 のテスト画像をダウンロードし、モード 14 で 3 枚送り、再現可能な短波のマルチパスフェージングを加えてから、復号した PPM 画像を `received/` に保存します。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.2/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.3/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

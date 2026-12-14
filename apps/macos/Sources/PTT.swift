@@ -139,9 +139,9 @@ enum PTTWatchdog {
     }
 }
 
-/// Hamlib rigctld：每次連線送一個指令，「T 1」按下、「T 0」放開，回覆「RPRT 0」表示成功。
+/// 外部 rigctld：從「T 1」到「T 0」保留控制連線，相容於斷線時自動放開 PTT 的服務。
 ///
-/// rigctld 是使用者另外開著的，它不知道這個 app 還在不在：按下之後 app 當掉或被強制結束的話，電台會一直發射下去。
+/// 有些 rigctld 在 app 當掉或被強制結束時仍會保持發射。
 /// 所以按下之前先啟動看門的程序（PTTWatchdog），成功放開之後把它收掉；它啟動不了的話不按 PTT。
 final class RigctldPTT: PTTDriver {
     private let host: String
@@ -149,6 +149,7 @@ final class RigctldPTT: PTTDriver {
     private let timeoutSeconds: Int
     private let lock = NSLock()
     private var watchdog: PTTWatchdog.Handle?
+    private var keyedSocket: Int32?
 
     /// timeoutSeconds：連線、等回覆各最多等幾秒
     init(host: String, port: String, timeoutSeconds: Int = 2) {
@@ -168,57 +169,80 @@ final class RigctldPTT: PTTDriver {
     }
 
     func key(_ on: Bool) throws {
+        lock.lock()
+        defer { lock.unlock() }
         if on {
+            guard keyedSocket == nil else { return }
             // 先有看門的程序才按：按下去之後才啟動的話，中間那一小段 app 不在了就沒有人放開
             guard guardPTT() else { throw PTTError(message: L("看守 PTT 的程序啟動不了，為了安全沒有按下 PTT")) }
-            let reply: String
             do {
-                reply = try send(command: "T 1\n")
+                let fd = try openSocket()
+                defer { if keyedSocket == nil { close(fd) } }
+                try checkReply(exchange("T 1\n", on: fd))
+                keyedSocket = fd
             } catch {
                 // 指令沒有送到的，不可能按著；可能送到了的，看門的留著，外殼接著會叫我們放開
                 if (error as? PTTError)?.sent != true { unguard() }
                 throw error
             }
-            guard reply.contains("RPRT 0") else {
-                throw PTTError(message: L("rigctld 回覆「%@」", reply.trimmingCharacters(in: .whitespacesAndNewlines)), sent: true)
-            }
             return
         }
         // 沒有放開成功的話看門的程序留著：這個物件不用了的時候（見 deinit）由它再送一次
-        let reply = try send(command: "T 0\n")
-        guard reply.contains("RPRT 0") else {
-            throw PTTError(message: L("rigctld 回覆「%@」", reply.trimmingCharacters(in: .whitespacesAndNewlines)), sent: true)
-        }
+        try checkReply(releasePTT())
         unguard()
     }
 
+    private func releasePTT() throws -> String {
+        if let fd = keyedSocket {
+            keyedSocket = nil
+            do {
+                defer { close(fd) }
+                return try exchange("T 0\n", on: fd)
+            } catch {
+                // 舊式服務可能在每次回覆後就關閉。只有放開指令可以換連線補送。
+                DebugTap.log("PTT 原連線無法確認放開，另開連線送 T 0")
+            }
+        }
+        return try send(command: "T 0\n")
+    }
+
+    private func checkReply(_ reply: String) throws {
+        guard reply.contains("RPRT 0") else {
+            throw PTTError(message: L("rigctld 回覆「%@」", reply.trimmingCharacters(in: .whitespacesAndNewlines)), sent: true)
+        }
+    }
+
     private func guardPTT() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
         if let dog = watchdog, dog.process.isRunning { return true }
         watchdog = PTTWatchdog.start(host: host, port: port, pid: 0)
         return watchdog != nil
     }
 
     private func unguard() {
-        lock.lock()
         let dog = watchdog
         watchdog = nil
-        lock.unlock()
         if let dog { PTTWatchdog.dismiss(dog) }
     }
 
     /// 測試用：模擬 app 突然不在了——不送「T 0」，只把看門程序的管線放掉。
     func debugAbandon() {
         lock.lock()
+        if let fd = keyedSocket { close(fd) }
+        keyedSocket = nil
         let dog = watchdog
         watchdog = nil
         lock.unlock()
         if let dog { PTTWatchdog.release(dog) }
     }
 
-    /// 送出一行指令並讀回覆（測試時也用來查詢狀態）。
+    /// 單次查詢和自行啟動的 Hamlib 仍使用獨立的短連線。
     func send(command: String) throws -> String {
+        let fd = try openSocket()
+        defer { close(fd) }
+        return try exchange(command, on: fd)
+    }
+
+    private func openSocket() throws -> Int32 {
         let where_ = "\(host):\(port)"
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
@@ -235,7 +259,7 @@ final class RigctldPTT: PTTDriver {
             cursor = info.pointee.ai_next
             let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
             if fd < 0 { continue }
-            defer { close(fd) }
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
             // 對方若在我們送指令前就斷線，send 要回報錯誤，而不是讓整個 app 收到 SIGPIPE 結束
             var one: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -257,31 +281,37 @@ final class RigctldPTT: PTTDriver {
             } else if !ok {
                 lastError = String(cString: strerror(errno))
             }
-            guard ok else { continue }
+            guard ok else { close(fd); continue }
             _ = fcntl(fd, F_SETFL, flags)
             var tv = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
-            let bytes = Array(command.utf8)
-            guard Darwin.send(fd, bytes, bytes.count, 0) == bytes.count else {
-                throw PTTError(message: L("無法送指令給 rigctld（%@）", where_))
-            }
-            var reply = ""
-            var buffer = [UInt8](repeating: 0, count: 256)
-            var timedOut = false
-            while !reply.contains("\n") {
-                let n = recv(fd, &buffer, buffer.count, 0)
-                if n <= 0 {
-                    timedOut = n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)
-                    break
-                }
-                reply += String(decoding: buffer[0..<n], as: UTF8.self)
-            }
-            if reply.isEmpty { throw PTTError(message: L("rigctld（%@）沒有回覆", where_), timedOut: timedOut, sent: true) }
-            return reply
+            return fd
         }
         throw PTTError(message: L("無法連線到 rigctld（%@）：%@", where_, lastError))
+    }
+
+    private func exchange(_ command: String, on fd: Int32) throws -> String {
+        let where_ = "\(host):\(port)"
+        let bytes = Array(command.utf8)
+        guard Darwin.send(fd, bytes, bytes.count, 0) == bytes.count else {
+            throw PTTError(message: L("無法送指令給 rigctld（%@）", where_))
+        }
+        var reply = ""
+        var buffer = [UInt8](repeating: 0, count: 256)
+        var timedOut = false
+        // Swift 把 CRLF 視為一個字元。以 LF 位元組判斷行尾，持續連線時不能等伺服器斷線。
+        while !reply.utf8.contains(10) {
+            let n = recv(fd, &buffer, buffer.count, 0)
+            if n <= 0 {
+                timedOut = n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)
+                break
+            }
+            reply += String(decoding: buffer[0..<n], as: UTF8.self)
+        }
+        if reply.isEmpty { throw PTTError(message: L("rigctld（%@）沒有回覆", where_), timedOut: timedOut, sent: true) }
+        return reply
     }
 }
 

@@ -271,6 +271,8 @@ enum SelfTest {
         run("extreme-video") { testExtremeVideo(rocket) }
         run("extreme-recordings") { testExtremeRecordings(coffee, rocket) }
         run("cat-pulse") { testCATPulse() }
+        run("cat-session") { testCATSession() }
+        run("cat-read-before-ptt") { testCATReadBeforePTT() }
         run("cat-control") { testCATControl() }
         run("reporter") { testReporter() }
         run("reporter-cat") { testAutomaticReporterCAT() }
@@ -6456,7 +6458,7 @@ enum SelfTest {
             return received
         }
 
-        init?(dropFirst: Int, reply: String?, respond: ((String) -> String?)? = nil) {
+        init?(dropFirst: Int, reply: String?, holdPTT: Bool = false, respond: ((String) -> String?)? = nil) {
             listener = socket(AF_INET, SOCK_STREAM, 0)
             guard listener >= 0 else { return nil }
             var address = sockaddr_in()
@@ -6498,6 +6500,21 @@ enum SelfTest {
                         self.lock.unlock()
                         if let answer = respond(command) {
                             _ = Array(answer.utf8).withUnsafeBufferPointer { send(client, $0.baseAddress, $0.count, 0) }
+                            if holdPTT, command == "T 1" {
+                                // 這類服務以連線持有 PTT。第一個用戶端若先斷線，測試必須能分辨。
+                                var ready = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+                                if poll(&ready, 1, 5000) > 0 {
+                                    let count = recv(client, &buffer, buffer.count, 0)
+                                    let next = String(decoding: buffer[0..<max(0, count)], as: UTF8.self)
+                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    self.lock.lock()
+                                    self.received.append(count > 0 ? next : "EOF")
+                                    self.lock.unlock()
+                                    if count > 0, let result = respond(next) {
+                                        _ = Array(result.utf8).withUnsafeBufferPointer { send(client, $0.baseAddress, $0.count, 0) }
+                                    }
+                                }
+                            }
                             close(client)
                         } else {
                             self.lock.lock()
@@ -6525,6 +6542,85 @@ enum SelfTest {
             held.removeAll()
             lock.unlock()
         }
+    }
+
+    /// 在本機模擬連線結束時釋放 PTT 的服務，以及一個指令一條連線的舊服務。
+    private static func testCATSession() {
+        let name = "rigctld 發射期間保留 PTT 連線"
+        for persistent in [true, false] {
+            guard let rig = FakeRigctld(dropFirst: 0, reply: nil, holdPTT: persistent, respond: { _ in "RPRT 0\r\n" })
+                else { return report(name, false, "開不了假電台") }
+            defer { rig.stop() }
+            let ptt = RigctldPTT(host: "127.0.0.1", port: String(rig.port))
+            do {
+                let start = ProcessInfo.processInfo.systemUptime
+                try ptt.key(true)
+                let elapsed = ProcessInfo.processInfo.systemUptime - start
+                Demo.spin(persistent ? 1.2 : 0.1)
+                guard ptt.isGuarded, rig.commands == ["T 1"] else {
+                    try? ptt.key(false)
+                    return report(name, false, "PTT 提前放開或重複按下，指令 \(rig.commands)")
+                }
+                try ptt.key(false)
+                guard elapsed < 1.8, !ptt.isGuarded, rig.commands == ["T 1", "T 0"], rig.connections == (persistent ? 1 : 2) else {
+                    return report(name, false, "連線 \(rig.connections) 次，按下耗時 \(elapsed) 秒，指令 \(rig.commands)")
+                }
+            } catch { return report(name, false, error.localizedDescription) }
+        }
+        report(name, true, "同一條連線維持 1.2 秒後放開，舊服務只重連放開")
+    }
+
+    private static func testCATReadBeforePTT() {
+        let name = "背景查頻與 PTT 的順序"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        let finishRead = DispatchSemaphore(value: 0)
+        guard let rig = FakeRigctld(dropFirst: 0, reply: nil, respond: { _ in
+            _ = finishRead.wait(timeout: .now() + 1)
+            return "get_freq:\nFrequency: 7140125\nRPRT 0\n"
+        }) else { return report(name, false, "開不了假電台") }
+        defer { rig.stop() }
+        let ptt = RecordingPTT()
+        let settings = AppSettings(store: nil)
+        settings.pttMode = .rigctld
+        settings.rigHost = "127.0.0.1"
+        settings.rigPort = String(rig.port)
+        settings.reporterEnabled = true
+        settings.callsign = "N0CALL"
+        settings.voiceOnly = true
+        settings.voiceOnlyLayout = .voiceOnlyV2
+        settings.debugPTTDriver = { ptt }
+        let model = AppModel(settings: settings, live: true)
+        model.debugUseSimulatedOutput(sink: nil)
+        defer { model.shutdown() }
+        let now = ProcessInfo.processInfo.systemUptime
+        model.pollReporterCAT(now: now)
+        model.pollReporterCAT(now: now + 1)
+        guard Demo.wait(timeout: 2, until: { rig.commands == ["+f"] }) else {
+            return report(name, false, "未開始查頻")
+        }
+        // 純語音不需要等第一張圖編碼，會立即嘗試按下 PTT。
+        model.startTransmit()
+        Demo.spin(0.10)
+        let waited = model.txPhase == .starting && ptt.take().isEmpty
+        model.stopTransmit()
+        finishRead.signal()
+        let read = Demo.wait(timeout: 2) { model.reporterFrequency == "7140.125" }
+        Demo.spin(0.1)
+        guard waited, read, model.txPhase == .idle, ptt.take().isEmpty else {
+            return report(name, false, "等候中取消仍有按放，或未完成首次查頻")
+        }
+        model.pollReporterCAT(now: now + 5)
+        guard Demo.wait(timeout: 2, until: { rig.commands == ["+f", "+f"] }) else {
+            return report(name, false, "未再次查頻")
+        }
+        model.startTransmit()
+        Demo.spin(0.10)
+        let pending = model.txPhase == .starting && ptt.take().isEmpty
+        finishRead.signal()
+        let started = Demo.wait(timeout: 3) { model.txPhase == .transmitting }
+        model.abortTransmit()
+        let released = Demo.wait(timeout: 2) { model.canControlCAT }
+        report(name, pending && started && released && ptt.take() == [true, false], "等候中取消不按 PTT，正常發射時只按放一次")
     }
 
     /// 僅測試設定與收發判斷，沒有建立通報連線。

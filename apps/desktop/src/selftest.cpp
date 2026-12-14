@@ -985,6 +985,34 @@ void test_net(Check& c) {
 }
 
 void test_rigctld(Check& c) {
+    // 模擬會在控制連線關閉時自動放開 PTT 的橋接程式。
+    {
+        std::atomic_bool keyed{false}, lost{false};
+        std::atomic<int> closed{0};
+        net::LineServer server([&](const std::string& cmd) {
+            keyed = cmd == "T 1";
+            return "RPRT 0\r\n";
+        }, [&] {
+            if (keyed.exchange(false)) lost = true;
+            ++closed;
+        });
+        RigctldPTT ptt("127.0.0.1", std::to_string(server.port()));
+        c.expect(!ptt.key(true) && ptt.guarded(), "SmartSDR 連線按下 PTT");
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        c.expect(keyed && !lost && !closed, "T 1 成功後必須維持原連線");
+        c.expect(!ptt.key(false) && !ptt.guarded(), "原連線放開並收掉看門程序");
+        c.expect(demo::wait_until(nullptr, 1, [&] { return closed > 0; }) && closed == 1 && !lost && !keyed &&
+                 server.received() == std::vector<std::string>{"T 1", "T 0"}, "同一條連線先送 T 0 才可關閉");
+    }
+    // T 1 已送出卻沒有回覆，仍要保留看門程序。僅允許 T 0 在新連線補救。
+    {
+        net::LineServer server([](const auto& cmd) { return cmd == "T 1" ? "" : "RPRT 0\n"; });
+        RigctldPTT ptt("127.0.0.1", std::to_string(server.port()));
+        c.expect(ptt.key(true).has_value() && ptt.guarded(), "T 1 後斷線要保留看門程序");
+        c.expect(!ptt.key(false) && !ptt.guarded() && server.received() == std::vector<std::string>{"T 1", "T 0"},
+                 "T 1 沒有回覆時不可重新按下");
+    }
+    // 一條連線只接受一個指令的舊服務，仍須重新連線放開。
     {
         net::LineServer server([](const std::string&) { return std::string("RPRT 0\n"); });
         RigctldPTT ptt("127.0.0.1", std::to_string(server.port()));
@@ -5245,6 +5273,33 @@ void test_reporter_frequency(Check& c) {
     rig.wait(0.6, [] { return false; });
     c.expect(!app.reporter_uses_cat() && app.reporter_frequency() == "7140", "切換至 VOX 後忽略舊讀值");
     for (const auto& cmd : radio.received()) c.expect(cmd == "+f" || cmd == "f", "不得寫入頻率、操作 PTT 或查詢其他參數");
+
+    // 已開始讀頻時，按下 PTT 也必須等待該連線結束。用模擬 PTT 確認工作順序，
+    // 避免單執行緒測試伺服器本身就把兩條連線排成先後。
+    std::atomic_bool pressed_early{false};
+    net::LineServer delayed([&](const auto&) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        pressed_early = !rig.ptt->keys().empty();
+        return "get_freq:\nFrequency: 7113333\nRPRT 0\n";
+    });
+    if (!delayed.port()) return c.expect(false, "無法建立延遲讀頻服務");
+    s.ptt_mode = PTTMode::rigctld;
+    s.rig_port = std::to_string(delayed.port());
+    app.debug_reporter_cat_port = delayed.port();
+    s.voice_only_enabled = true;
+    if (!rig.wait(2, [&] { return !delayed.received().empty(); })) return c.expect(false, "重新讀頻");
+    app.start_transmit();
+    c.expect(rig.wait(3, [&] { return app.tx_phase == App::TxPhase::transmitting && app.reporter_frequency() == "7113.333"; }) &&
+             !pressed_early && delayed.received() == std::vector<std::string>{"+f"}, "發射前先完成查頻，不取消首讀或重查");
+    app.abort_transmit();
+    c.expect(rig.wait_idle(3) && rig.ptt->take() == std::vector<bool>{true, false}, "讀頻後發射也能立即放開");
+    app.set_reporter_frequency("7140");
+    if (!rig.wait(2, [&] { return delayed.received().size() == 2; })) return c.expect(false, "再次讀頻");
+    app.start_transmit();
+    app.stop_transmit();
+    c.expect(rig.wait(2, [&] { return app.reporter_frequency() == "7113.333"; }), "取消發射後完成首讀");
+    rig.wait(0.2, [] { return false; });
+    c.expect(rig.ptt->keys().empty() && app.tx_phase == App::TxPhase::idle, "等候讀頻期間取消發射不可短按 PTT");
 }
 
 void test_reporter_spots(Check& c) {
