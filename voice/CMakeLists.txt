@@ -157,26 +157,34 @@ endif()
 
 # ── RADE 的函式庫（靜態）與接它的那一層。原始碼的清單照 rade_c 的 src/CMakeLists.txt（librade 的那幾組）。
 set(NBTV_RADE_SOURCES
-  rade_api.c rade_speech.c rade_enc.c rade_dec.c rade_enc_data.c rade_dec_data.c
+  rade_api.c rade_enc.c rade_dec.c rade_enc_data.c rade_dec_data.c
   rade_dsp.c rade_ofdm.c rade_bpf.c rade_acq.c rade_tx.c rade_rx.c
   rade_enc_v2.c rade_dec_v2.c rade_sync.c rade_enc_v2_data.c rade_dec_v2_data.c rade_sync_data.c
   rade_v2_ofdm.c rade_tx_v2.c rade_rx_v2.c)
 list(TRANSFORM NBTV_RADE_SOURCES PREPEND "${NBTV_RADE_SRC}/")
-# rade_speech.c 使用 Opus 的 config.h 與 CPU 設定。此檔須先搜尋 Opus 的標頭，
-# 避免 FARGAN 讀到數據機內同名的 kiss_fft.h。
-set_source_files_properties("${NBTV_RADE_SRC}/rade_speech.c" PROPERTIES
-  INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:opus,INCLUDE_DIRECTORIES>"
-  COMPILE_DEFINITIONS "$<TARGET_PROPERTY:opus,COMPILE_DEFINITIONS>")
-add_library(nbtvrade STATIC ${NBTV_RADE_SOURCES} src/rade_modem.c)
-set_target_properties(nbtvrade PROPERTIES C_STANDARD 11)
+# MSVC 解析 FARGAN 的 #include "kiss_fft.h" 時會先搜尋父檔案所在目錄，
+# 即使調整 /I 順序也可能拿到 RADE 的同名標頭。將上游語音介面原樣複製到
+# 獨立目錄，編譯時只使用 Opus 的標頭與 CPU 設定。
+set(NBTV_SPEECH_DIR "${CMAKE_CURRENT_BINARY_DIR}/rade-speech")
+foreach(file rade_speech.c rade_speech.h)
+  configure_file("${NBTV_RADE_SRC}/${file}" "${NBTV_SPEECH_DIR}/${file}" COPYONLY)
+endforeach()
+add_library(nbtv_rade_speech OBJECT "${NBTV_SPEECH_DIR}/rade_speech.c")
+target_include_directories(nbtv_rade_speech PRIVATE "$<TARGET_PROPERTY:opus,INCLUDE_DIRECTORIES>")
+target_compile_definitions(nbtv_rade_speech PRIVATE "$<TARGET_PROPERTY:opus,COMPILE_DEFINITIONS>")
+
+add_library(nbtvrade STATIC ${NBTV_RADE_SOURCES} src/rade_modem.c $<TARGET_OBJECTS:nbtv_rade_speech>)
+set_target_properties(nbtvrade nbtv_rade_speech PROPERTIES C_STANDARD 11)
 # Opus 的私有標頭僅供靜態 RADE 函式庫使用。
 target_include_directories(nbtvrade PRIVATE "${NBTV_RADE_SRC}" "${NBTV_OPUS_SRC}/dnn" "${NBTV_OPUS_SRC}/celt" "${NBTV_OPUS_SRC}/include" "${NBTV_OPUS_SRC}" src)
-if(MSVC)
-  target_compile_definitions(nbtvrade PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
-  target_compile_options(nbtvrade PRIVATE /w)   # 別人的程式：不看它的警告
-elseif(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-  target_compile_options(nbtvrade PRIVATE -w)
-endif()
+foreach(target nbtvrade nbtv_rade_speech)
+  if(MSVC)
+    target_compile_definitions(${target} PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(${target} PRIVATE /w)
+  elseif(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(${target} PRIVATE -w)
+  endif()
+endforeach()
 target_link_libraries(nbtvrade PRIVATE opus)
 if(UNIX AND NOT APPLE)
   target_link_libraries(nbtvrade PRIVATE m)
