@@ -4264,9 +4264,17 @@ enum SelfTest {
             guard locked() else { report(name, false, "發射中未鎖定快切"); continue }
             let speech = speechLike(seconds: 3.2)
             let block = NBTV.sampleRate / 10
-            for start in stride(from: 0, to: speech.count, by: block) {
-                model.debugSpeak(Array(speech[start..<min(start + block, speech.count)]))
-                Demo.spin(0.1)
+            // 模擬輸出按實際時間取樣。先墊 250 ms，主迴圈晚到時補齊，避免斷音觸發通報靜噪。
+            let began = ProcessInfo.processInfo.systemUptime
+            var spoken = 0
+            while spoken < speech.count {
+                let elapsed = ProcessInfo.processInfo.systemUptime - began
+                let due = min(speech.count, NBTV.sampleRate / 4 + Int(elapsed * Double(NBTV.sampleRate)))
+                if due > spoken {
+                    model.debugSpeak(Array(speech[spoken..<due]))
+                    spoken = due
+                }
+                if spoken < speech.count { Demo.spin(0.02) }
             }
             model.stopTransmit()
             guard model.txPhase == .stopping, locked() else { report(name, false, "語音收尾時未鎖定快切"); continue }
@@ -4295,7 +4303,8 @@ enum SelfTest {
                     return false
                 }
                 guard !reports.isEmpty, !routed, onlyStandard else {
-                    report(name, false, "影像模式應只通報標準 RADE V2，不應改變喇叭選路"); continue
+                    report(name, false, "影像模式應只通報標準 RADE V2，不應改變喇叭選路（斷音 \(model.debugVoiceGaps) 次，通報 \(reports.count) 筆，僅標準 V2 \(onlyStandard)，喇叭同步 \(routed)）")
+                    continue
                 }
             }
             var pcm = [Float]()
