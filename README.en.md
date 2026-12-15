@@ -82,7 +82,7 @@ At the transmitting station, click **Image**, check **Add voice** and choose a l
 | HF modes 8–14 | **HF Split V2** | Voice 360–1220 Hz, pictures 1335–2611 Hz | Modes 11–14: 4.896, 1.872, 4.896 and 1.200 s; modes 8, 9 and 10: one group (4.896, 4.608 and 4.896 s) or the original multiple groups |
 | FM | **Standard** or **Narrow** | Voice and pictures each have their own band | 1.5 times (Standard) or 1.8 times (Narrow) the times in the table above |
 
-- These split layouts use FreeDV’s RADE V2 for voice. The receiver rebuilds 16 kHz speech, which suits dialogue. The RADE V2 waveform is still experimental, so use compatible versions at both stations.
+- These split layouts use FreeDV’s RADE V2 for voice. The receiver rebuilds 16 kHz speech, which suits dialogue. [FreeDV lists RADE V2 as a stable waveform](https://github.com/freedv/rade_c/blob/28d4483acf7e4926a198b55d4efe1727d1b8dec5/README.md#rade-v2-status). Both stations still need compatible split layouts.
 - On macOS, Windows and Linux, you can export received pictures as an MP4. The app adds an AAC audio track when it has decoded speech within the selected picture intervals.
 - v0.6.0 removed the HF **Overlay V1** and **Overlay V2** layouts, which performed poorly in on-air tests. Existing settings switch to **HF Split V2** automatically. If the other station still transmits an overlay from an older version, you receive its pictures but not its voice.
 
@@ -214,9 +214,9 @@ The packages also contain the third-party software below, and every package incl
 
 | Software | Where it is used | License |
 | --- | --- | --- |
-| [rade_c](https://github.com/freedv/rade_c): the C implementation and weights of FreeDV’s RADE voice codec, © Peter B Marks, David Rowe | Voice (every package) | BSD 2-Clause |
+| [rade_c](https://github.com/freedv/rade_c): the C implementation and weights of FreeDV’s RADE voice codec, © Peter B Marks, David Rowe, Mooneer Salem, Amazon | Voice (every package) | BSD 2-Clause |
 | [Opus](https://github.com/xiph/opus): speech features (LPCNet) and synthesis (FARGAN), © Xiph.Org and others | Voice (every package) | BSD 3-Clause |
 | [Dear ImGui](https://github.com/ocornut/imgui) (© Omar Cornut), [SDL 3](https://libsdl.org) (© Sam Lantinga), [stb](https://github.com/nothings/stb) (© Sean Barrett) | Windows and Linux app | MIT, zlib, and public domain or MIT, respectively |
 | [FFmpeg](https://ffmpeg.org), with x264, dav1d and zlib | The `ffmpeg.exe` bundled in the Windows packages: a separate program, not linked into NBeeTV | GPL version 2 or later; the complete source code is `windows-ffmpeg-source.tar` on each [release page](https://github.com/pepefrog1234/NBeeTv/releases) |
 
-[voice/LICENSES](voice/LICENSES/README.md) lists which rade_c and Opus commits are used and the two changes made to them at build time.
+See [voice/LICENSES](voice/LICENSES/README.md) for the rade_c and Opus versions, licenses and changes applied at build time.

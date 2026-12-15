@@ -82,7 +82,7 @@ En la estación transmisora, pulsa «Imagen», marca «Añadir voz» y elige la 
 | Modos de HF 8–14 | «Separada HF V2» | Voz en 360–1220 Hz, imagen en 1335–2611 Hz | Modos 11–14: 4,896, 1,872, 4,896 y 1,200 s, respectivamente; modos 8, 9 y 10: un solo grupo (4,896, 4,608 y 4,896 s) o los grupos múltiples originales |
 | FM | «Estándar» o «Estrecha» | La voz y la imagen ocupan cada una su propia banda | 1,5 veces (Estándar) o 1,8 veces (Estrecha) los tiempos de la tabla anterior |
 
-- Estas disposiciones usan RADE V2 de FreeDV para la voz. El receptor reconstruye voz a 16 kHz, adecuada para diálogos. La forma de onda de RADE V2 todavía es experimental, así que usa versiones compatibles en ambas estaciones.
+- Estas disposiciones usan RADE V2 de FreeDV para la voz. El receptor reconstruye voz a 16 kHz, adecuada para diálogos. [FreeDV considera estable la forma de onda de RADE V2](https://github.com/freedv/rade_c/blob/28d4483acf7e4926a198b55d4efe1727d1b8dec5/README.md#rade-v2-status). Las dos estaciones deben usar disposiciones de bandas compatibles.
 - En macOS, Windows y Linux puedes exportar las imágenes recibidas en formato MP4. Si se decodificó voz durante los intervalos de las imágenes seleccionadas, el vídeo incluye una pista de audio AAC.
 - v0.6.0 eliminó «Superpuesta V1» y «Superpuesta V2» para HF, que dieron malos resultados en pruebas reales. Los ajustes que las usaban pasan automáticamente a «Separada HF V2». Si la otra estación todavía transmite con la opción superpuesta de una versión anterior, recibirás la imagen, pero no la voz.
 
@@ -214,9 +214,9 @@ Los paquetes contienen además los programas de terceros que se indican a contin
 
 | Programa | Dónde se usa | Licencia |
 | --- | --- | --- |
-| [rade_c](https://github.com/freedv/rade_c): implementación en C y pesos del códec de voz RADE de FreeDV, © Peter B Marks, David Rowe | Voz (todos los paquetes) | BSD de 2 cláusulas |
+| [rade_c](https://github.com/freedv/rade_c): implementación en C y pesos del códec de voz RADE de FreeDV, © Peter B Marks, David Rowe, Mooneer Salem, Amazon | Voz (todos los paquetes) | BSD de 2 cláusulas |
 | [Opus](https://github.com/xiph/opus): características de la voz (LPCNet) y síntesis (FARGAN), © Xiph.Org y otros | Voz (todos los paquetes) | BSD de 3 cláusulas |
 | [Dear ImGui](https://github.com/ocornut/imgui) (© Omar Cornut), [SDL 3](https://libsdl.org) (© Sam Lantinga), [stb](https://github.com/nothings/stb) (© Sean Barrett) | App para Windows y Linux | MIT, zlib y dominio público o MIT, respectivamente |
 | [FFmpeg](https://ffmpeg.org), con x264, dav1d y zlib | El `ffmpeg.exe` incluido en el paquete de Windows: un programa independiente, no enlazado con NBeeTV | GPL versión 2 o posterior; el código fuente completo es el archivo `windows-ffmpeg-source.tar` de la [página de cada versión](https://github.com/pepefrog1234/NBeeTv/releases) |
 
-En [voice/LICENSES](voice/LICENSES/README.md) se indica qué commit de rade_c y de Opus se usa y qué dos cambios se les aplican al compilar.
+Consulta las versiones de rade_c y Opus, sus licencias y los cambios que se aplican al compilar en [voice/LICENSES](voice/LICENSES/README.md).

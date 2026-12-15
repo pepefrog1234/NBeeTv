@@ -33,7 +33,7 @@ extern "C" {
 
 /* 這份程式有沒有把編解碼器編進來：有的話回傳 1（兩版一起，沒有只編一版的）。 */
 int nbtv_voice_available(void);
-/* 編解碼器的名稱與版本（給「關於」之類的地方顯示），例如 "FreeDV RADE V1 + V2 (rade_c 23c3746)"；沒有編進來時是空字串。 */
+/* 編解碼器的名稱與版本（給「關於」之類的地方顯示），例如 "FreeDV RADE V1 + V2 (rade_c 28d4483)"；沒有編進來時是空字串。 */
 const char *nbtv_voice_description(void);
 /* 其中一版的名稱，例如 "FreeDV RADE V1"；codec 不對、或沒有編進來時是空字串。 */
 const char *nbtv_voice_codec_name(int codec);

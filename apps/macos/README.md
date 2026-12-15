@@ -145,7 +145,8 @@ open "build-app/apps/macos/NBTV 2.app"
 語音的編解碼器（FreeDV 的 RADE）在 GitHub 上 0.2.1 之後的下載包裡有編進去；**自己建置時要另外打開**，沒有打開的話介面上不會出現這個功能：
 
 ```sh
-# 設定時會另外下載 rade_c 與 Opus 的原始碼、Opus 的模型資料（共約 280 MB，核對 SHA-256）一起編，不需要另外安裝什麼。
+# 下載 rade_c 和內含模型權重的 Opus 1.6.1 原始碼封存檔（合計約 56 MB），並核對 SHA-256。
+# 預設也會下載測試音檔 input_sample.wav。若設 -DNBTV_BUILD_TESTS=OFF，只需要兩個封存檔。
 # 細節、先抓好再離線建置的方法見 voice/CMakeLists.txt
 cmake -S . -B build-app -G Ninja -DNBTV_BUILD_MACOS_APP=ON -DNBTV_VOICE=ON
 cmake --build build-app
@@ -169,7 +170,7 @@ cmake --build build-app
 
 要知道的事：
 
-- **RADE V2 還是測試版**（2026 年底）：FreeDV 說它的波形在正式發佈前可能再改，也還不建議在空中使用。要不要上空中請自己判斷。
+- 所用的 [rade_c 版本](https://github.com/freedv/rade_c/blob/28d4483acf7e4926a198b55d4efe1727d1b8dec5/README.md#rade-v2-status) 已將 RADE V1、V2 列為穩定波形。
 - 這個功能只在電腦上模擬過，**還沒有經過真的電台**。電台的降噪、語音壓縮之類的功能要關掉。
 - 語音不含呼號：發射時要照規定自己報呼號（畫面的標頭裡有，但那不是語音）。
 - 麥克風開不了的話畫面照送，只是那一次沒有語音，底列會寫出來。

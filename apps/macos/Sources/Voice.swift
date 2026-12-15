@@ -81,7 +81,7 @@ enum VoiceLayout: String, CaseIterable {
 enum Voice {
     /// 這份 app 有沒有把語音的編解碼器編進來
     static let available = nbtv_voice_available() != 0
-    /// 編解碼器的名稱與版本，例如「FreeDV RADE V1 + V2 (rade_c 23c3746)」
+    /// 編解碼器的名稱與版本，例如「FreeDV RADE V1 + V2 (rade_c 28d4483)」
     static var codecName: String { String(cString: nbtv_voice_description()) }
     /// 喇叭那一頭：解出來的語音墊到這麼多才開始播，積到上限就先不排新的（兩邊音效卡的快慢不會剛好一樣）
     static let speakerStartSeconds = 0.15

@@ -194,7 +194,7 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  # 「同時送語音」的編解碼器要另外取得的三份檔案：rade_c 與 Opus 的原始碼、Opus 的模型資料（共約 280 MB）。
+  # 「同時送語音」的編解碼器要另外取得的三份檔案：rade_c、內含模型的 Opus 與測試音檔（共約 54 MiB）。
   # 版本、網址與 SHA-256 寫在 voice/cmake/sources.cmake。每次執行只抓一次、核對雜湊值，交給下面六個平台的建置用，
   # 它們設定時就不必各自再連外面的網站；那個檔沒有改的話直接用上一次抓好的（快取）。
   voice-sources:

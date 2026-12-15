@@ -35,7 +35,7 @@ enum class VoiceSource { microphone, video };
 namespace voice {
 /// 這份程式有沒有把語音的編解碼器編進來
 bool available();
-/// 編解碼器的名稱與版本，例如「FreeDV RADE V1 + V2 (rade_c 23c3746)」
+/// 編解碼器的名稱與版本，例如「FreeDV RADE V1 + V2 (rade_c 28d4483)」
 std::string codec_name();
 /// 依選單的順序。
 inline constexpr std::array<VoiceLayout, 5> kLayouts{VoiceLayout::standard, VoiceLayout::narrow, VoiceLayout::hf_split_v2, VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2};

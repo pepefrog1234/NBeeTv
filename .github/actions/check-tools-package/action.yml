@@ -26,7 +26,7 @@ runs:
         mkdir -p "$work"
         cp core/tests/data/cat.ppm "$work/貓.ppm"
         cp core/tests/data/coffee.ppm core/tests/data/rocket.ppm "$work/"
-        cp build/_deps/rade_c-src/input_sample.wav "$work/說話.wav"
+        cp "$RUNNER_TEMP/voice-sources/input_sample.wav" "$work/說話.wav"
         archive="$PWD/dist/$CHECK_PACKAGE"
         mv models models.hidden
         trap 'mv "$GITHUB_WORKSPACE/models.hidden" "$GITHUB_WORKSPACE/models"' EXIT

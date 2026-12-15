@@ -1,23 +1,9 @@
-# 即時語音的編解碼器（include/nbtv/voice.h）：給「同時送語音」用（FM 語音通道分頻的版面用 RADE V2，短波「疊加」的版面用 RADE V1）。
-# 預設只有空殼：nbtv_voice_available() 回傳 0，不需要任何外部的東西，外殼照樣可以連結它。
-#
-# -DNBTV_VOICE=ON 才把 FreeDV 的 RADE 編進來（rade_c 裡 V1 與 V2 兩版都有，一起編）。設定（configure）時要另外取得三份檔案，版本都固定，並核對 SHA-256
-# （哪一個版本、從哪裡抓寫在 cmake/sources.cmake）：
-#   rade_c          RADE 的 C 實作，權重編在程式裡（BSD 兩條款）
-#   Opus            語音的特徵（LPCNet）與合成（FARGAN）在它裡面（BSD 三條款）
-#   Opus 的模型資料   約 184 MB，只取用得到的三組權重
-# rade_c 只取原始碼；Opus 用它自己的 CMakeLists 建成靜態函式庫（只開語音用得到的那一部分），所以不需要 autotools，
-# Linux、macOS、Windows 的建法都一樣。有兩處直接改取下來的原始碼（每次設定時檢查，已經改過就不動）：
-#   * Opus 的 dnn/nnet.c：類神經網路層的輸入上限加大（rade_c 要求的）
-#   * Windows 上 rade_c 的 rade_api.h：拿掉給動態函式庫用的匯出標記（這裡是靜態連結）
-#
-# 三份檔案可以先抓好放在一個資料夾，設定時就不必連網路（CI 就是這樣做的）：
-#   cmake -DOUT=<資料夾> -P voice/cmake/fetch_sources.cmake
-#   cmake … -DNBTV_VOICE=ON -DNBTV_VOICE_SOURCES=<資料夾>
-# 也可以用 FetchContent 本來就有的 -DFETCHCONTENT_SOURCE_DIR_RADE_C=、-DFETCHCONTENT_SOURCE_DIR_NBTV_OPUS= 指到已經解開的
-# 原始碼目錄；那樣上面說的兩處會直接改在那個目錄裡，模型資料也解開在 Opus 的那個目錄裡。
-#
-# 一次建兩種處理器的版本（macOS 的 universal）不行：Opus 的建置一次只能一種，請分開建。
+# -DNBTV_VOICE=ON 以靜態連結加入 FreeDV RADE V1/V2。兩個來源封存檔與測試音檔
+# 由 cmake/sources.cmake 鎖定。Opus 正式版已含權重，使用它的 CMake 建置，無須 autotools。
+# 可先執行 cmake -DOUT=<資料夾> -P voice/cmake/fetch_sources.cmake，
+# 再以 -DNBTV_VOICE_SOURCES=<資料夾> 離線建置。也可使用 FetchContent 的
+# FETCHCONTENT_SOURCE_DIR_RADE_C 和 FETCHCONTENT_SOURCE_DIR_NBTV_OPUS 指定已解開的原始碼。
+# 注意下方的 nnet.c 與 Windows 匯出標記調整會直接修改指定的原始碼目錄。
 
 add_library(nbtvvoice STATIC src/voice.cpp src/follow.cpp src/pause.cpp)
 add_library(nbtv::voice ALIAS nbtvvoice)
@@ -38,20 +24,18 @@ include(FetchContent)  # （C 語言在最上層的 CMakeLists.txt 開）
 
 include(cmake/sources.cmake)
 set(NBTV_VOICE_SOURCES "" CACHE PATH
-    "Folder holding the three archives fetched beforehand by voice/cmake/fetch_sources.cmake; when empty they are downloaded at configure time")
+    "Folder holding the sources and test recording fetched beforehand by voice/cmake/fetch_sources.cmake; when empty they are downloaded at configure time")
 set(NBTV_RADE_FROM "${NBTV_RADE_URL}")
 set(NBTV_OPUS_FROM "${NBTV_OPUS_URL}")
-set(NBTV_OPUS_MODEL_LOCAL "")
 if(NBTV_VOICE_SOURCES)
   file(TO_CMAKE_PATH "${NBTV_VOICE_SOURCES}" NBTV_VOICE_SOURCES_DIR)
-  foreach(file ${NBTV_RADE_FILE} ${NBTV_OPUS_FILE} ${NBTV_OPUS_MODEL_FILE})
+  foreach(file ${NBTV_RADE_FILE} ${NBTV_OPUS_FILE})
     if(NOT EXISTS "${NBTV_VOICE_SOURCES_DIR}/${file}")
       message(FATAL_ERROR "NBTV_VOICE_SOURCES：${NBTV_VOICE_SOURCES_DIR} 裡沒有 ${file}（先執行 cmake -DOUT=<資料夾> -P voice/cmake/fetch_sources.cmake）")
     endif()
   endforeach()
   set(NBTV_RADE_FROM "${NBTV_VOICE_SOURCES_DIR}/${NBTV_RADE_FILE}")
   set(NBTV_OPUS_FROM "${NBTV_VOICE_SOURCES_DIR}/${NBTV_OPUS_FILE}")
-  set(NBTV_OPUS_MODEL_LOCAL "${NBTV_VOICE_SOURCES_DIR}/${NBTV_OPUS_MODEL_FILE}")
 endif()
 
 # CMake 3.24 起下載的壓縮檔預設把解開的檔案時間設成「現在」，並且多了這個參數；較舊的版本不認得它
@@ -76,81 +60,41 @@ FetchContent_Declare(nbtv_opus
 FetchContent_MakeAvailable(rade_c nbtv_opus)
 set(NBTV_RADE_SRC "${rade_c_SOURCE_DIR}/src")
 set(NBTV_OPUS_SRC "${nbtv_opus_SOURCE_DIR}")
-if(NOT EXISTS "${NBTV_RADE_SRC}/rade_api.h")
-  message(FATAL_ERROR "在 ${rade_c_SOURCE_DIR} 找不到 rade_c 的原始碼")
+if(NOT EXISTS "${NBTV_RADE_SRC}/rade_speech.h" OR NOT EXISTS "${NBTV_RADE_SRC}/rade_internal.h")
+  message(FATAL_ERROR "在 ${rade_c_SOURCE_DIR} 找不到新版 rade_c 的語音與數據機標頭，請更新到 ${NBTV_RADE_COMMIT}")
 endif()
-if(NOT EXISTS "${NBTV_OPUS_SRC}/dnn/fargan.c")
-  message(FATAL_ERROR "在 ${NBTV_OPUS_SRC} 找不到 Opus 的原始碼")
-endif()
-
-# ── Opus 的模型資料：權重是另外放的（原始碼的儲存庫裡沒有）。只解開用得到的：語音要的三組權重（.c），
-# 以及每一組的標頭（Opus 別的原始檔會引用到，就算那一組沒有開）
-set(NBTV_OPUS_DATA_FILES
-  dnn/fargan_data.c dnn/pitchdnn_data.c dnn/plc_data.c
-  dnn/fargan_data.h dnn/pitchdnn_data.h dnn/plc_data.h
-  dnn/dred_rdovae_constants.h dnn/dred_rdovae_stats_data.h dnn/dred_rdovae_enc_data.h dnn/dred_rdovae_dec_data.h
-  dnn/lace_data.h dnn/nolace_data.h dnn/bbwenet_data.h dnn/lossgen_data.h)
-set(NBTV_OPUS_DATA_MISSING FALSE)
-foreach(file ${NBTV_OPUS_DATA_FILES})
-  if(NOT EXISTS "${NBTV_OPUS_SRC}/${file}")
-    set(NBTV_OPUS_DATA_MISSING TRUE)
-  endif()
-endforeach()
-if(NBTV_OPUS_DATA_MISSING)
-  if(NBTV_OPUS_MODEL_LOCAL)
-    set(NBTV_OPUS_MODEL_ARCHIVE "${NBTV_OPUS_MODEL_LOCAL}")
-    file(SHA256 "${NBTV_OPUS_MODEL_ARCHIVE}" NBTV_OPUS_MODEL_GOT)
-    if(NOT NBTV_OPUS_MODEL_GOT STREQUAL NBTV_OPUS_MODEL_SHA256)
-      message(FATAL_ERROR "${NBTV_OPUS_MODEL_ARCHIVE} 不是預期的那一份模型資料：SHA-256 是 ${NBTV_OPUS_MODEL_GOT}，應該是 ${NBTV_OPUS_MODEL_SHA256}")
-    endif()
-  else()
-    set(NBTV_OPUS_MODEL_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/${NBTV_OPUS_MODEL_FILE}")
-    message(STATUS "語音的編解碼器：下載 Opus 的模型資料（約 184 MB）")
-    file(DOWNLOAD "${NBTV_OPUS_MODEL_URL}" "${NBTV_OPUS_MODEL_ARCHIVE}"
-      EXPECTED_HASH SHA256=${NBTV_OPUS_MODEL_SHA256} TLS_VERIFY ON STATUS NBTV_OPUS_MODEL_STATUS)
-    list(GET NBTV_OPUS_MODEL_STATUS 0 NBTV_OPUS_MODEL_CODE)
-    if(NOT NBTV_OPUS_MODEL_CODE EQUAL 0)
-      message(FATAL_ERROR "Opus 的模型資料下載不下來：${NBTV_OPUS_MODEL_STATUS}（可以先用 voice/cmake/fetch_sources.cmake 抓好，再用 -DNBTV_VOICE_SOURCES= 指過去）")
-    endif()
-  endif()
-  file(ARCHIVE_EXTRACT INPUT "${NBTV_OPUS_MODEL_ARCHIVE}" DESTINATION "${NBTV_OPUS_SRC}" PATTERNS ${NBTV_OPUS_DATA_FILES})
-  foreach(file ${NBTV_OPUS_DATA_FILES})
-    if(NOT EXISTS "${NBTV_OPUS_SRC}/${file}")
-      message(FATAL_ERROR "Opus 的模型資料裡沒有 ${file}")
-    endif()
-  endforeach()
+if(NOT EXISTS "${NBTV_OPUS_SRC}/dnn/fargan_data.c")
+  message(FATAL_ERROR "在 ${NBTV_OPUS_SRC} 找不到 FARGAN 權重，請使用含模型的 Opus ${NBTV_OPUS_VERSION} 發行版")
 endif()
 
-# ── rade_c 要求 Opus 改的地方：類神經網路層的輸入上限加大（RADE V2 的解碼器有一層要 1792 個輸入，Opus 自己最多用到 1536 個）。
-# rade_c 是用補丁改的（src/opus-nnet.c.diff）；這裡直接改，Windows 上才不必另外找 patch。它的另一個補丁只是給動態函式庫
-# 標匯出的符號，靜態連結用不到。
+# 與上游 cmake/PatchOpus.cmake 相同。V2 解碼器需要 1792 個輸入。
 file(READ "${NBTV_OPUS_SRC}/dnn/nnet.c" NBTV_OPUS_NNET)
 if(NOT NBTV_OPUS_NNET MATCHES "#define MAX_CONV_INPUTS_ALL 2048")
-  string(REPLACE "#define MAX_CONV_INPUTS_ALL DRED_MAX_CONV_INPUTS" "#define MAX_CONV_INPUTS_ALL 2048" NBTV_OPUS_NNET_PATCHED "${NBTV_OPUS_NNET}")
+  string(REGEX REPLACE "#define MAX_CONV_INPUTS_ALL [^\n]+" "#define MAX_CONV_INPUTS_ALL 2048" NBTV_OPUS_NNET_PATCHED "${NBTV_OPUS_NNET}")
   if(NBTV_OPUS_NNET_PATCHED STREQUAL NBTV_OPUS_NNET)
     message(FATAL_ERROR "Opus 的 dnn/nnet.c 裡找不到要改的那一行（版本不對？）")
   endif()
   file(WRITE "${NBTV_OPUS_SRC}/dnn/nnet.c" "${NBTV_OPUS_NNET_PATCHED}")
 endif()
 
-# ── rade_c 的 rade_api.h 在 Windows 上把每個函式標成 __declspec(dllexport／dllimport) __stdcall（給動態函式庫用的），
-# 而且寫在回傳型別的前面。這裡是靜態連結，兩種標記都不對（執行檔會多出一批匯出的符號），也不想賭每一種編譯器都接受
-# 那個寫法：在 Windows 上把它們拿掉。其他平台不定義 IS_BUILDING_RADE_API，那個巨集本來就是空的。
+# Windows 靜態連結不使用 DLL 的匯出標記。兩個公開標頭各自定義 RADE_EXPORT。
 if(WIN32)
-  file(READ "${NBTV_RADE_SRC}/rade_api.h" NBTV_RADE_API)
-  string(REPLACE "#define RADE_EXPORT __declspec(dllexport) __stdcall" "#define RADE_EXPORT" NBTV_RADE_API_PATCHED "${NBTV_RADE_API}")
-  string(REPLACE "#define RADE_EXPORT __declspec(dllimport) __stdcall" "#define RADE_EXPORT" NBTV_RADE_API_PATCHED "${NBTV_RADE_API_PATCHED}")
-  if(NBTV_RADE_API_PATCHED MATCHES "__declspec")
-    message(FATAL_ERROR "rade_c 的 rade_api.h 裡的匯出標記和預期的不一樣（版本不對？）")
-  endif()
-  if(NOT NBTV_RADE_API_PATCHED STREQUAL NBTV_RADE_API)
-    file(WRITE "${NBTV_RADE_SRC}/rade_api.h" "${NBTV_RADE_API_PATCHED}")
-  endif()
+  foreach(header rade_api.h rade_speech.h)
+    set(path "${NBTV_RADE_SRC}/${header}")
+    file(READ "${path}" original)
+    string(REPLACE "#define RADE_EXPORT __declspec(dllexport) __stdcall" "#define RADE_EXPORT" patched "${original}")
+    string(REPLACE "#define RADE_EXPORT __declspec(dllimport) __stdcall" "#define RADE_EXPORT" patched "${patched}")
+    if(patched MATCHES "__declspec")
+      message(FATAL_ERROR "rade_c 的 ${header} 匯出標記和預期不符")
+    endif()
+    if(NOT patched STREQUAL original)
+      file(WRITE "${path}" "${patched}")
+    endif()
+  endforeach()
 endif()
 
 # ── Opus：用它自己的 CMakeLists 建成靜態函式庫。只開「deep PLC」那一組（裡面就有 LPCNet 的特徵與 FARGAN），
 # 不開 DRED 與 OSCE（語音用不到，它們的權重也就不必連進來）。它的安裝規則、測試、命令列工具都不要。
-set(OPUS_PACKAGE_VERSION "0.0.0")  # 不是 git 的工作目錄：自己給一個，免得它警告找不到版本
 set(OPUS_DEEP_PLC ON)
 # 浮點數的快速近似（log、exp 之類）：Opus 的 autotools 建置在 x86 與 ARM 上預設是開的，它的 CMakeLists 預設是關的。
 # rade_c 自己用的是 autotools 的那一種；語音的特徵要算得和它一樣，所以開。
@@ -200,7 +144,7 @@ if(NBTV_OPUS_TARGET MATCHES "^(arm64|arm64e|aarch64|ARM64)$")
     set(OPUS_DISABLE_INTRINSICS ON)
   endif()
 endif()
-message(STATUS "語音的編解碼器：rade_c ${NBTV_RADE_COMMIT}、Opus ${NBTV_OPUS_COMMIT}，處理器 ${NBTV_OPUS_TARGET}")
+message(STATUS "語音的編解碼器：rade_c ${NBTV_RADE_COMMIT}、Opus ${NBTV_OPUS_VERSION}，處理器 ${NBTV_OPUS_TARGET}")
 
 add_subdirectory("${NBTV_OPUS_SRC}" "${CMAKE_CURRENT_BINARY_DIR}/opus" EXCLUDE_FROM_ALL)
 if(NBTV_OPUS_APPLE_ARM)
@@ -213,14 +157,19 @@ endif()
 
 # ── RADE 的函式庫（靜態）與接它的那一層。原始碼的清單照 rade_c 的 src/CMakeLists.txt（librade 的那幾組）。
 set(NBTV_RADE_SOURCES
-  rade_api.c rade_enc.c rade_dec.c rade_enc_data.c rade_dec_data.c
+  rade_api.c rade_speech.c rade_enc.c rade_dec.c rade_enc_data.c rade_dec_data.c
   rade_dsp.c rade_ofdm.c rade_bpf.c rade_acq.c rade_tx.c rade_rx.c
   rade_enc_v2.c rade_dec_v2.c rade_sync.c rade_enc_v2_data.c rade_dec_v2_data.c rade_sync_data.c
   rade_v2_ofdm.c rade_tx_v2.c rade_rx_v2.c)
 list(TRANSFORM NBTV_RADE_SOURCES PREPEND "${NBTV_RADE_SRC}/")
-add_library(nbtvrade STATIC ${NBTV_RADE_SOURCES} src/rade_glue.c)
+# rade_speech.c 使用 Opus 的 config.h 與 CPU 設定。此檔須先搜尋 Opus 的標頭，
+# 避免 FARGAN 讀到數據機內同名的 kiss_fft.h。
+set_source_files_properties("${NBTV_RADE_SRC}/rade_speech.c" PROPERTIES
+  INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:opus,INCLUDE_DIRECTORIES>"
+  COMPILE_DEFINITIONS "$<TARGET_PROPERTY:opus,COMPILE_DEFINITIONS>")
+add_library(nbtvrade STATIC ${NBTV_RADE_SOURCES} src/rade_modem.c)
 set_target_properties(nbtvrade PROPERTIES C_STANDARD 11)
-# Opus 內部的標頭（lpcnet.h、fargan.h、nnet.h…）不在它對外的 include/ 裡
+# Opus 的私有標頭僅供靜態 RADE 函式庫使用。
 target_include_directories(nbtvrade PRIVATE "${NBTV_RADE_SRC}" "${NBTV_OPUS_SRC}/dnn" "${NBTV_OPUS_SRC}/celt" "${NBTV_OPUS_SRC}/include" "${NBTV_OPUS_SRC}" src)
 if(MSVC)
   target_compile_definitions(nbtvrade PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
@@ -235,11 +184,29 @@ endif()
 
 string(SUBSTRING "${NBTV_RADE_COMMIT}" 0 7 NBTV_RADE_SHORT)
 target_compile_definitions(nbtvvoice PRIVATE NBTV_VOICE_RADE=1 NBTV_VOICE_RADE_VERSION="${NBTV_RADE_SHORT}")
-target_include_directories(nbtvvoice PRIVATE src)
+target_sources(nbtvvoice PRIVATE src/rade_glue.c)
+target_include_directories(nbtvvoice PRIVATE src "${NBTV_RADE_SRC}")
 target_link_libraries(nbtvvoice PRIVATE nbtvrade)
 
-# 測試用的語音：rade_c 附的一小段（16 kHz）
-set(NBTV_VOICE_SAMPLE "${rade_c_SOURCE_DIR}/input_sample.wav" CACHE INTERNAL "")
+# 只在開啟測試時需要原始語音。離線建置缺檔或雜湊不符時絕不連網。
+if(NBTV_BUILD_TESTS)
+  if(NBTV_VOICE_SOURCES)
+    set(sample "${NBTV_VOICE_SOURCES_DIR}/${NBTV_SAMPLE_FILE}")
+  elseif(EXISTS "${rade_c_SOURCE_DIR}/${NBTV_SAMPLE_FILE}")
+    set(sample "${rade_c_SOURCE_DIR}/${NBTV_SAMPLE_FILE}")
+  else()
+    set(sample "${CMAKE_CURRENT_BINARY_DIR}/${NBTV_SAMPLE_FILE}")
+    file(DOWNLOAD "${NBTV_SAMPLE_URL}" "${sample}" EXPECTED_HASH SHA256=${NBTV_SAMPLE_SHA256} TLS_VERIFY ON)
+  endif()
+  if(NOT EXISTS "${sample}")
+    message(FATAL_ERROR "缺少測試音檔 ${sample}，請先執行 voice/cmake/fetch_sources.cmake")
+  endif()
+  file(SHA256 "${sample}" sample_hash)
+  if(NOT sample_hash STREQUAL NBTV_SAMPLE_SHA256)
+    message(FATAL_ERROR "測試音檔 ${sample} 的 SHA-256 不符")
+  endif()
+  set(NBTV_VOICE_SAMPLE "${sample}" CACHE INTERNAL "")
+endif()
 
 # ── 這兩份別人的程式連進了執行檔：散佈時要附上它們的授權條文（LICENSES/）。
 # macOS 的 app 放在它的 Resources 裡，桌面 app 併進它的 THIRD-PARTY-LICENSES.txt（用下面這一段文字）；
@@ -247,7 +214,7 @@ set(NBTV_VOICE_SAMPLE "${rade_c_SOURCE_DIR}/input_sample.wav" CACHE INTERNAL "")
 file(READ LICENSES/rade_c-LICENSE.txt NBTV_RADE_LICENSE)
 file(READ LICENSES/rade_c-source-notice.txt NBTV_RADE_NOTICE)
 file(READ LICENSES/opus-COPYING.txt NBTV_OPUS_LICENSE)
-set(NBTV_VOICE_NOTICES "\n================================================================\nrade_c (RADE, the Radio Autoencoder, and its weights) - https://github.com/freedv/rade_c\n================================================================\n\n${NBTV_RADE_LICENSE}\nThe individual source files carry this notice (the year differs from file to file):\n\n${NBTV_RADE_NOTICE}")
+set(NBTV_VOICE_NOTICES "\n================================================================\nrade_c (RADE, the Radio Autoencoder, and its weights) - https://github.com/freedv/rade_c\n================================================================\n\n${NBTV_RADE_LICENSE}\nNotices from the rade_c source files\n\n${NBTV_RADE_NOTICE}")
 string(APPEND NBTV_VOICE_NOTICES "\n================================================================\nOpus (LPCNet features and the FARGAN vocoder) - https://github.com/xiph/opus\n================================================================\n\n${NBTV_OPUS_LICENSE}")
 set(NBTV_VOICE_NOTICES "${NBTV_VOICE_NOTICES}" PARENT_SCOPE)
 if(NBTV_BUILD_TOOLS AND NOT NBTV_BUILD_DESKTOP_APP)

@@ -882,12 +882,14 @@ FM 的訊號在門檻以下時雜訊偏低頻，頻帶上方聽到的比頻帶�
   時脈差 ±200 ppm 收得到。和 Python 寫的原型互相解對方做的音檔、經過模擬的 FM 電台（44.1 kHz 的錄音、時脈差 60 ppm、
   C/N 30 與 15 dB、音訊在 2700 Hz 陡降），畫面全部收到，語音的失真指標 0.081–0.091。
 
-**語音的編解碼器**在核心之外的 `voice/`（介面是 `voice/include/nbtv/voice.h`），是選用的：預設只有空殼，
-`-DNBTV_VOICE=ON` 才把 RADE 編進來（V2 給這一節用；同一份原始碼裡的 V1 給下一節的「疊加」用，2026-12-02 起只剩命令列工具用）（GitHub 上 0.2.1 之後的下載包有編進去）。它用到兩份別人的原始碼，設定時另外取得、
-各固定在一個提交並核對 SHA-256（版本與來源寫在 `voice/cmake/sources.cmake`）：
-[rade_c](https://github.com/freedv/rade_c)（RADE 的 C 實作，權重編在程式裡）與 [Opus](https://github.com/xiph/opus)
-（語音的特徵 LPCNet 與合成 FARGAN 在它裡面；另外要它的模型資料，約 184 MB）。兩者都是 BSD 授權，條文在 `voice/LICENSES/`。
-執行檔因此大約多 22 MB。運算量很小（M4 Max 上發射約佔一條執行緒的 0.6%、接收約 1.4%）。
+**語音的編解碼器**在核心之外的 `voice/`，介面是 `voice/include/nbtv/voice.h`。預設只建置空殼，加上 `-DNBTV_VOICE=ON` 就會編入 RADE V1 和 V2。GitHub 上 0.2.1 之後的下載包都包含語音功能。
+NBeeTV 透過 [rade_c 28d4483 的公開語音介面](https://github.com/freedv/rade_c/blob/28d4483acf7e4926a198b55d4efe1727d1b8dec5/src/rade_speech.h) 呼叫 `rade_speech_enc_frame` 取得 LPCNet 特徵，再由接收端呼叫 `rade_speech_dec_frame` 以 FARGAN 合成語音。
+兩者由 Opus 1.6.1 提供。Opus 的正式原始碼封存檔已包含模型權重，不必另行下載。兩個專案都採用 BSD 授權，條文見 `voice/LICENSES/`。
+
+`rade_speech_dec_open` 和 `rade_speech_dec_reset` 會用靜音初始化 FARGAN。接收端從第一幀開始合成，保留 v0.8.3 原本用來初始化的前 50 ms 語音。播放與匯出仍依接收時間定位。
+數據機的原地重置和 V2 幀同步校正仍需讀寫內部狀態，這部分集中在 `voice/src/rade_modem.c`，升級 rade_c 時須核對 `rade_internal.h` 及幀同步分數的更新方式。
+
+先前量測中，執行檔因此大約多 22 MB，M4 Max 上發射約佔一條執行緒的 0.6%、接收約 1.4%。
 
 影片音軌與麥克風使用所選版面的語音編解碼器：FM「標準」「窄」與「短波分頻 V2」都使用 RADE V2（2026-12-02 拿掉的短波「疊加 V1」用的是 RADE V1）。App 將音軌轉成 48 kHz 單聲道 PCM，語音編碼器以 16 kHz 取出語音特徵，數據機輸出 8 kHz 複數 I/Q。接收端用 FARGAN 將特徵重建成 16 kHz 語音，再重取樣給音訊裝置。這條路徑以人聲為目標，音樂的音色與立體聲空間都會改變。
 
@@ -895,12 +897,11 @@ FM 的訊號在門檻以下時雜訊偏低頻，頻帶上方聽到的比頻帶�
 
 同一批五段高音量真人語音經 RADE V2 離線收發，將兩項上限各調低 3 dB 後，解碼輸出的 3,286,560 個取樣中，達到滿刻度的從 2 個降到 0 個。對齊原音後的 STOI 可懂度指標中位數從 0.878 升至 0.881。另測一段帶有尖峰的一般音量對白，STOI 從 0.912 變為 0.909。
 
-建法：rade_c 只取原始碼來編；Opus 用它自己的 CMakeLists 建成靜態函式庫，只開語音用得到的那一部分（它叫 deep PLC 的那一組）。
-不需要 autotools，所以 Linux、macOS、Windows 是同一種建法，設定時也不必另外安裝什麼；細節與幾種處理器各自的設定寫在
-`voice/CMakeLists.txt`。三份檔案（共約 280 MB）可以先抓好（`cmake -DOUT=<資料夾> -P voice/cmake/fetch_sources.cmake`），
-之後用 `-DNBTV_VOICE_SOURCES=<資料夾>` 指過去，設定時就不必連網路；CI 就是這樣做的。
+Linux、macOS 和 Windows 都透過 [CMake](../voice/CMakeLists.txt) 編譯 rade_c 與 Opus 靜態函式庫，不需要 autotools。
+兩個原始碼封存檔合計約 56 MB。預設啟用測試，另外取得相同 rade_c 提交中的 `input_sample.wav`。關閉測試（`-DNBTV_BUILD_TESTS=OFF`）時只需要兩個封存檔。
+版本、來源及 SHA-256 見 [sources.cmake](../voice/cmake/sources.cmake)。CI 會先用 `cmake -DOUT=<資料夾> -P voice/cmake/fetch_sources.cmake` 取得並核對全部三份檔案，之後在設定時加上 `-DNBTV_VOICE_SOURCES=<資料夾>`，即可離線使用這些語音依賴。
 
-對照過的：
+以下為先前版本的對照結果。
 - 包的那一層和 rade_c 自己的工具：發射端做的訊號交給它的接收工具，失真指標 0.093（它自己的發射工具是 0.096）；
   接收端解出來的語音和它的工具解的波形相關 0.99。
 - 這種建法和 rade_c 自己的建法（Opus 用 autotools）：同一台電腦上做出來的訊號與解出來的語音逐位元相同
@@ -945,8 +946,8 @@ macOS 的 app 與 Windows、Linux 的桌面 app 在右側欄都有「同時送�
 **還沒有驗證的**：真的 FM 電台——麥克風音訊路徑的頻率響應（360 Hz 與 2866 Hz 兩端）、限幅、降噪或音訊 AGC，
 是最大的未知；語音實際聽起來如何；兩個 app 的這個功能都只跑過不碰音訊裝置的自我測試，真的麥克風與喇叭還沒有用過；
 Windows 上只有 CI 執行過（見上面）。
-另外，**RADE V2 在 2026 年底還是測試版**：FreeDV 說波形與權重在正式發佈前可能再改（改了之後新舊版本互相聽不到），
-也還不建議在空中使用。要不要上空中請自己判斷；換版本時改 `voice/cmake/sources.cmake` 裡的提交編號與雜湊值。
+
+[本專案採用的 rade_c 版本](https://github.com/freedv/rade_c/blob/28d4483acf7e4926a198b55d4efe1727d1b8dec5/README.md#rade-v2-status) 已將 RADE V1、V2 列為穩定波形。上游說明，若日後變更波形或模型權重，會另行發佈為新模式。
 
 <a id="hf-voice-overlay"></a>
 

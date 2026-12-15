@@ -1,22 +1,17 @@
-# 語音的編解碼器（-DNBTV_VOICE=ON）要另外取得的三份檔案：哪一個版本、從哪裡抓、SHA-256 是多少。
-# voice/CMakeLists.txt（建置時）與 voice/cmake/fetch_sources.cmake（先抓好放著）都讀這個檔，版本只寫在這一個地方。
-#
-# RADE V2 在 2026 年底還是測試版，波形與權重之後可能再改。換版本時改這裡的提交編號與雜湊值，並重跑 voice/tests；
-# Opus 要用 rade_c 指定的那一個提交（它的 cmake/BuildOpus.cmake），模型資料要用那個提交的 autogen.sh 指定的那一份。
-
-# rade_c：RADE（Radio Autoencoder）的 C 實作，權重編在程式裡，原始碼一百多 MB（BSD 兩條款）
-set(NBTV_RADE_COMMIT 23c3746e488dd4825178b4abb857106a5f61a4e6)  # 2026-11-20
-set(NBTV_RADE_SHA256 eae99fbdba40ee9f51dfff4afe97006bf27782489ca76ee5c0dcc36c1eeed8c9)
+# voice/CMakeLists.txt 和 fetch_sources.cmake 共用的來源與 SHA-256。
+# 更新 rade_c 時對照它的 cmake/BuildOpus.cmake，並重跑 voice/tests。
+set(NBTV_RADE_COMMIT 28d4483acf7e4926a198b55d4efe1727d1b8dec5)  # speech API 2.5
+set(NBTV_RADE_SHA256 b6149599799c6cafd3f10a3600a86179554ffc5fc86145b315f0ec2b1a98c8c6)
 set(NBTV_RADE_URL "https://github.com/freedv/rade_c/archive/${NBTV_RADE_COMMIT}.zip")
 set(NBTV_RADE_FILE "rade_c-${NBTV_RADE_COMMIT}.zip")
 
-# Opus：語音的特徵（LPCNet）與合成（FARGAN）在它裡面（BSD 三條款）
-set(NBTV_OPUS_COMMIT 940d4e5af64351ca8ba8390df3f555484c567fbb)
-set(NBTV_OPUS_SHA256 20e37f9079ac2b80e3235cd8ce2547829e147bf44a2f5dd28a888fa3e9c24341)
-set(NBTV_OPUS_URL "https://github.com/xiph/opus/archive/${NBTV_OPUS_COMMIT}.zip")
-set(NBTV_OPUS_FILE "opus-${NBTV_OPUS_COMMIT}.zip")
+# 使用含 LPCNet／FARGAN 權重的正式版，無須另外下載模型。
+set(NBTV_OPUS_VERSION 1.6.1)
+set(NBTV_OPUS_SHA256 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1)
+set(NBTV_OPUS_FILE "opus-${NBTV_OPUS_VERSION}.tar.gz")
+set(NBTV_OPUS_URL "https://downloads.xiph.org/releases/opus/${NBTV_OPUS_FILE}")
 
-# Opus 的模型資料（權重不在它的原始碼儲存庫裡，約 184 MB）；檔名裡的就是它的 SHA-256
-set(NBTV_OPUS_MODEL_SHA256 4ed9445b96698bad25d852e912b41495ddfa30c8dbc8a55f9cde5826ed793453)
-set(NBTV_OPUS_MODEL_URL "https://media.xiph.org/opus/models/opus_data-${NBTV_OPUS_MODEL_SHA256}.tar.gz")
-set(NBTV_OPUS_MODEL_FILE "opus_data-${NBTV_OPUS_MODEL_SHA256}.tar.gz")
+# 上游 .gitattributes 從 ZIP 排除 WAV。測試仍使用同一提交的原始錄音。
+set(NBTV_SAMPLE_FILE "input_sample.wav")
+set(NBTV_SAMPLE_URL "https://raw.githubusercontent.com/freedv/rade_c/${NBTV_RADE_COMMIT}/${NBTV_SAMPLE_FILE}")
+set(NBTV_SAMPLE_SHA256 a53d3cc835a5668c4687dba80314b82d8a96d9e0431e5de5072fa397fc8c4a79)

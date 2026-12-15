@@ -6,9 +6,9 @@ GPL-3.0 相容；散佈含有它們的執行檔時要附上這裡的條文。建
 
 | 程式 | 來源 | 授權 | 這裡的檔案 |
 | --- | --- | --- | --- |
-| rade_c：RADE（Radio Autoencoder）的 C 實作與它的權重 | <https://github.com/freedv/rade_c> | BSD 兩條款 | `rade_c-LICENSE.txt`（儲存庫的授權檔）、`rade_c-source-notice.txt`（各個原始檔開頭的聲明，年份各檔不同） |
-| Opus：語音的特徵（LPCNet）與合成（FARGAN） | <https://github.com/xiph/opus> | BSD 三條款 | `opus-COPYING.txt` |
+| rade_c：RADE（Radio Autoencoder）的 C 實作與它的權重 | [提交 28d4483](https://github.com/freedv/rade_c/tree/28d4483acf7e4926a198b55d4efe1727d1b8dec5) | BSD 兩條款 | `rade_c-LICENSE.txt`（儲存庫的授權檔）、`rade_c-source-notice.txt`（原始檔的版權聲明與條款） |
+| Opus：語音的特徵（LPCNet）與合成（FARGAN） | [1.6.1 原始碼與模型權重](https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz) | BSD 三條款 | `opus-COPYING.txt` |
 
-用的是哪一個提交寫在 `voice/cmake/sources.cmake`。這個專案只多了接它們的一層（`voice/src/`）。建置時對它們的原始碼
-有兩處修改（都在 `voice/CMakeLists.txt` 裡，每一處的理由寫在那裡）：Opus 的 `dnn/nnet.c` 把類神經網路層的輸入上限加大
-（rade_c 自己要求的，它的儲存庫裡有同樣內容的補丁）；Windows 上 rade_c 的 `rade_api.h` 拿掉給動態函式庫用的匯出標記。
+版本、下載網址與 SHA-256 見 [sources.cmake](../cmake/sources.cmake)。NBeeTV 透過 rade_c 的 `rade_speech.h` 使用 LPCNet 與 FARGAN。
+[建置腳本](../CMakeLists.txt)會依照 rade_c 的要求調高 Opus `dnn/nnet.c` 的神經網路層輸入上限。
+Windows 使用靜態連結，建置時也會移除 `rade_api.h` 與 `rade_speech.h` 供動態函式庫使用的匯入與匯出標記。

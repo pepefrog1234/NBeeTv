@@ -13,7 +13,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/sources.cmake")
 get_filename_component(NBTV_FETCH_DIR "${OUT}" ABSOLUTE)
 file(MAKE_DIRECTORY "${NBTV_FETCH_DIR}")
 
-foreach(item RADE OPUS OPUS_MODEL)
+foreach(item RADE OPUS SAMPLE)
   set(path "${NBTV_FETCH_DIR}/${NBTV_${item}_FILE}")
   if(EXISTS "${path}")
     file(SHA256 "${path}" have)

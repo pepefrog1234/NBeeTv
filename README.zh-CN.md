@@ -82,7 +82,7 @@ NBeeTV 是给业余无线电用的窄带电视（NBTV）软件：通过电台的
 | 短波模式 8–14 | “短波分频 V2” | 语音 360–1220 Hz，图像 1335–2611 Hz | 模式 11–14 依次为 4.896、1.872、4.896、1.200 秒；模式 8、9、10 可选单组（4.896、4.608、4.896 秒）或原来的多组 |
 | FM | “标准”或“窄” | 语音与图像各占一段频带 | 上表时间的 1.5 倍（标准）或 1.8 倍（窄） |
 
-- 以上分频版面的语音使用 FreeDV 的 RADE V2，接收端重建 16 kHz 的语音，适合对白。RADE V2 的波形仍是实验版本，两端请使用兼容的版本。
+- 以上分频版面的语音使用 FreeDV 的 RADE V2，接收端重建 16 kHz 的语音，适合对白。[上游文档](https://github.com/freedv/rade_c/blob/28d4483acf7e4926a198b55d4efe1727d1b8dec5/README.md#rade-v2-status)已将 RADE V2 列为稳定波形，两端仍请使用兼容的分频布局。
 - macOS、Windows 和 Linux 都可以把收到的图像导出为 MP4。所选收图时段内有解码出的语音时，视频会附带 AAC 音轨。
 - v0.6.0 移除了实测效果不佳的短波“叠加 V1”“叠加 V2”，原来的设置会自动改为“短波分频 V2”。对方若仍用旧版的叠加发射，能收到图像，收不到语音。
 
@@ -214,9 +214,9 @@ NBeeTV 的代码采用 [GNU GPL 第 3 版](LICENSE)。图像模型使用 COCO �
 
 | 程序 | 用在哪里 | 许可证 |
 | --- | --- | --- |
-| [rade_c](https://github.com/freedv/rade_c)：FreeDV 的 RADE 语音编解码器的 C 实现与权重，© Peter B Marks、David Rowe | 语音（所有下载包） | BSD 两条款 |
+| [rade_c](https://github.com/freedv/rade_c)：FreeDV 的 RADE 语音编解码器的 C 实现与权重，© Peter B Marks、David Rowe、Mooneer Salem、Amazon | 语音（所有下载包） | BSD 两条款 |
 | [Opus](https://github.com/xiph/opus)：语音的特征（LPCNet）与合成（FARGAN），© Xiph.Org 等 | 语音（所有下载包） | BSD 三条款 |
 | [Dear ImGui](https://github.com/ocornut/imgui)（© Omar Cornut）、[SDL 3](https://libsdl.org)（© Sam Lantinga）、[stb](https://github.com/nothings/stb)（© Sean Barrett） | Windows／Linux App | 依次为 MIT、zlib、公有领域或 MIT |
 | [FFmpeg](https://ffmpeg.org)，含 x264、dav1d、zlib | Windows 下载包附带的 `ffmpeg.exe`：独立的程序，没有链接进 NBeeTV | GPL 第 2 版或更高版本；完整源码是每个版本[发布页](https://github.com/pepefrog1234/NBeeTv/releases)上的 `windows-ffmpeg-source.tar` |
 
-rade_c 与 Opus 使用的是哪个提交、构建时修改了哪两处，见 [voice/LICENSES](voice/LICENSES/README.md)。
+[语音模块的第三方软件](voice/LICENSES/README.md)列出了 rade_c 和 Opus 的版本、许可证及构建时的修改。

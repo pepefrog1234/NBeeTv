@@ -232,8 +232,8 @@ cmake --build build-desktop --config Release --target nbtv-gui
 - **Windows**：Visual Studio 2022 以上（MSVC）。要讓使用者不必裝 Visual C++ 的可轉散發套件，設定時加 `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`。
 - **macOS** 上也編得起來（開發時就是在那裡試的），但發佈給 macOS 的是 [apps/macos](../macos/README.md) 那一個。
 - 已經裝了 SDL 3.2 以上、不想再編一次：`-DNBTV_DESKTOP_SYSTEM_SDL3=ON`。
-- **同時送語音**用的語音編解碼器（FreeDV 的 RADE）預設不編進來：設定時加 `-DNBTV_VOICE=ON`，會另外下載 rade_c 與 Opus 的原始碼、
-  Opus 的模型資料（共約 280 MB，核對 SHA-256）一起編，不需要另外安裝什麼；執行檔大約多 22 MB。
+- **同時送語音**用的語音編解碼器（FreeDV 的 RADE）預設不編進來。設定時加 `-DNBTV_VOICE=ON`，會下載 rade_c 和內含模型權重的 Opus 1.6.1 原始碼封存檔（合計約 56 MB），並核對 SHA-256。
+  預設也會下載測試音檔 `input_sample.wav`。若設 `-DNBTV_BUILD_TESTS=OFF`，只需要兩個封存檔。
   細節、先抓好再離線建置的方法見 [`voice/CMakeLists.txt`](../../voice/CMakeLists.txt)。
 - **附上 ffmpeg**：設定時加 `-DNBTV_DESKTOP_BUNDLED_FFMPEG=<目錄>`（裡面要有 `ffmpeg` 執行檔與 `FFMPEG-LICENSE.txt`），安裝時就把它們放在 `nbtv-gui` 旁邊。
   Windows 的下載包用的那一個是 [`ffmpeg/build-windows.sh`](ffmpeg/build-windows.sh) 做的：在 Linux 上（macOS 上用 Docker 的 Linux 容器）
@@ -616,7 +616,7 @@ UndefinedBehaviorSanitizer 的版本跑 `voice` 沒有任何報告；在 macOS �
   比較慢的電腦上算一幀要多久沒有量過（開發用的 Mac 上約 0.3 秒；畫面的編解碼改成多執行緒之後約 0.04 秒）。
 - **同時送語音**：真的麥克風與喇叭都沒有開過（自我測試裡麥克風的聲音是測試給的、喇叭是模擬的），語音實際聽起來如何沒有人聽過；
   也沒有經過真的電台。Windows 上只有 CI 執行過（不開視窗、音訊走假的驅動），沒有人在真的 Windows 桌面上用過。
-  RADE V2 本身還是測試版，FreeDV 還不建議在空中使用。
+  所用的 [rade_c 版本](https://github.com/freedv/rade_c/blob/28d4483acf7e4926a198b55d4efe1727d1b8dec5/README.md#rade-v2-status) 已將 RADE V1、V2 列為穩定波形。
 - **畫面編解碼的加速與接收的兩條執行緒**：Windows 上完全沒有執行過，MSVC 也沒有編過——MSVC 專用的那幾行（看 CPU 支不支援 AVX2、
   給 AVX2 那個檔案的編譯選項）只對過微軟的文件。x86 的電腦上實際快多少沒有量過（回報「會卡」的那一台是 i5-13500H）；
   缺少 AVX2 的 x86-64 處理器使用通用核心。Windows ARM64 在編譯器支援 NEON 時使用 `neon4x4`，實際效能仍待在該平台量測。

@@ -1,5 +1,5 @@
 /*
- * 接 rade_c 與 Opus（LPCNet 的特徵、FARGAN 的合成）的那一層，用 C 寫：它們的標頭不是給 C++ 用的。
+ * 以 C 封裝 rade_c 的數據機和公開 speech API。
  * voice.cpp 只透過這裡的函式用到它們。語音都是 16 kHz、一個語音幀 160 個取樣（10 ms）、滿刻度 ±1 的 float；
  * 訊號是 8 kHz 的複數，I、Q 交錯。
  */

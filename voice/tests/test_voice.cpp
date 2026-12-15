@@ -44,12 +44,14 @@ void test_null_safety() {
     nbtv_voice_rx_get_status(nullptr, nullptr);
 }
 
-// 測試用的語音（48 kHz）。讀不到時是空的。
+// 測試用的語音（48 kHz）。缺少音檔時讓測試失敗，避免跳過收發測試。
 std::vector<float> sample_speech() {
     std::vector<float> speech;
     int rate = 0;
     const std::string path = NBTV_VOICE_SAMPLE;
-    if (path.empty() || !tools::read_wav(path, speech, rate) || rate != 16000) {
+    const bool valid = !path.empty() && tools::read_wav(path, speech, rate) && rate == 16000 && !speech.empty();
+    CHECK(valid);
+    if (!valid) {
         std::printf("  讀不到測試用的語音 %s\n", path.c_str());
         return {};
     }
@@ -160,6 +162,7 @@ void test_movie_input(int codec) {
 
 struct Decoded {
     std::vector<float> speech;
+    int first_block = 0;
     double synced_share = 0.0;  // 推訊號的過程中，有幾成的時間是同步的
     double snr_db = 0.0;        // 同步時的平均
     nbtv_voice_rx_status last{};
@@ -172,6 +175,7 @@ Decoded decode(nbtv_voice_rx* rx, std::span<const float> iq, std::size_t chunk) 
     long steps = 0, synced = 0;
     for (std::size_t pos = 0; pos < iq.size() / 2; pos += chunk) {
         nbtv_voice_rx_push(rx, iq.data() + 2 * pos, static_cast<int>(std::min(chunk, iq.size() / 2 - pos)));
+        if (out.first_block == 0) out.first_block = nbtv_voice_rx_available(rx);
         while (nbtv_voice_rx_available(rx) > 0) {
             const int n = nbtv_voice_rx_read(rx, block.data(), static_cast<int>(block.size()));
             out.speech.insert(out.speech.end(), block.begin(), block.begin() + n);
@@ -348,6 +352,9 @@ void test_codec(const CodecFacts& facts) {
     std::vector<float> padded = iq;
     padded.resize(padded.size() + 2 * NBTV_VOICE_SIGNAL_RATE, 0.0f);
     const Decoded direct = decode(rx, padded, 160);
+    // rade_speech_dec_open 已完成初始化。第一個數據幀要完整輸出 V1 的 120 ms 或 V2 的 40 ms，
+    // 避免再沿用舊版的五幀暖機，丟掉前 50 ms。
+    CHECK_EQ(direct.first_block, facts.gap * (NBTV_VOICE_SPEECH_RATE / NBTV_VOICE_SIGNAL_RATE));
     const double out_seconds = static_cast<double>(direct.speech.size()) / NBTV_VOICE_SPEECH_RATE;
     CHECK(out_seconds > seconds - facts.sync_seconds && out_seconds < seconds + 0.6);
     CHECK(direct.synced_share > 0.8 * (seconds - facts.sync_seconds) / (seconds + 1.0));

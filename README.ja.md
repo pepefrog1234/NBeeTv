@@ -82,7 +82,7 @@ NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウ
 | 短波モード 8～14 | 「短波分割 V2」 | 音声 360～1220 Hz、画像 1335～2611 Hz | モード 11～14 は順に 4.896、1.872、4.896、1.200 秒。モード 8・9・10 は単一グループ（4.896、4.608、4.896 秒）か従来の複数グループを選べます |
 | FM | 「標準」または「狭い」 | 音声と画像がそれぞれ別の帯域を使います | 上の表の 1.5 倍（標準）または 1.8 倍（狭い） |
 
-- 上の分割方式では音声に FreeDV の RADE V2 を使います。受信側は 16 kHz の音声を再構成し、会話や台詞に向いています。RADE V2 の波形はまだ実験段階なので、両局で互換性のあるバージョンを使ってください。
+- 上の分割方式では音声に FreeDV の RADE V2 を使います。受信側は 16 kHz の音声を再構成し、会話や台詞に向いています。[FreeDV の資料](https://github.com/freedv/rade_c/blob/28d4483acf7e4926a198b55d4efe1727d1b8dec5/README.md#rade-v2-status)では RADE V2 は安定した波形とされています。両局で互換性のある分割方式を使ってください。
 - macOS・Windows・Linux のいずれでも、受信画像を MP4 に書き出せます。選んだ画像の受信区間に復号した音声があれば、動画に AAC 音声トラックが付きます。
 - v0.6.0 では、実際に試して結果が良くなかった短波の「重ねる V1」「重ねる V2」を削除しました。これらを選んでいた設定は自動的に「短波分割 V2」に切り替わります。相手が旧版の「重ねる」で送信している場合、画像は受信できますが音声は受信できません。
 
@@ -214,9 +214,9 @@ NBeeTV のコードのライセンスは [GNU GPL 第 3 版](LICENSE) です。�
 
 | プログラム | 使われている場所 | ライセンス |
 | --- | --- | --- |
-| [rade_c](https://github.com/freedv/rade_c)：FreeDV の RADE 音声コーデックの C 実装と重み、© Peter B Marks、David Rowe | 音声（すべてのパッケージ） | BSD 2 条項 |
+| [rade_c](https://github.com/freedv/rade_c)：FreeDV の RADE 音声コーデックの C 実装と重み、© Peter B Marks、David Rowe、Mooneer Salem、Amazon | 音声（すべてのパッケージ） | BSD 2 条項 |
 | [Opus](https://github.com/xiph/opus)：音声の特徴量（LPCNet）と合成（FARGAN）、© Xiph.Org ほか | 音声（すべてのパッケージ） | BSD 3 条項 |
 | [Dear ImGui](https://github.com/ocornut/imgui)（© Omar Cornut）、[SDL 3](https://libsdl.org)（© Sam Lantinga）、[stb](https://github.com/nothings/stb)（© Sean Barrett） | Windows・Linux 版 | 順に MIT、zlib、パブリックドメインまたは MIT |
 | [FFmpeg](https://ffmpeg.org)（x264、dav1d、zlib を含む） | Windows のパッケージに同梱の `ffmpeg.exe`：独立したプログラムで、NBeeTV にはリンクしていません | GPL 第 2 版以降。完全なソースコードは各バージョンの[リリースページ](https://github.com/pepefrog1234/NBeeTv/releases)にある `windows-ffmpeg-source.tar` です |
 
-rade_c と Opus のどのコミットを使っているか、ビルド時にどの 2 か所を変更しているかは、[voice/LICENSES](voice/LICENSES/README.md) を参照してください。
+rade_c と Opus のバージョン、ライセンス、ビルド時の変更点は [voice/LICENSES](voice/LICENSES/README.md) を参照してください。
