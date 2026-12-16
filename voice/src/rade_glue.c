@@ -197,4 +197,8 @@ int nbtv_rade_rx_synced(nbtv_rade_rx *rx) { return rade_sync(rx->rade) != 0; }
 
 float nbtv_rade_rx_snr_db(nbtv_rade_rx *rx) { return rade_snrdB_3k_est(rx->rade); }
 
+float nbtv_rade_rx_offset_hz(nbtv_rade_rx *rx) { return rade_freq_offset(rx->rade); }
+
+int nbtv_rade_rx_mistune(nbtv_rade_rx *rx) { return rade_mistune(rx->rade); }
+
 float nbtv_rade_rx_clock_ppm(nbtv_rade_rx *rx) { return rade_clock_offset_ppm(rx->rade); }

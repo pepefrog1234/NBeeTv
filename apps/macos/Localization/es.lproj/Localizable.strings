@@ -398,6 +398,11 @@
 "這一次發射沒有語音" = "Esta transmisión va sin voz";
 "收到語音 · 訊雜比 %@" = "Recibiendo voz · SNR %@";
 "收到語音" = "Recibiendo voz";
+"語音頻偏 %@" = "Desvío de voz %@";
+"語音頻偏 %@ · 已自動校正" = "Desvío de voz %@ · Autocorregido";
+"語音頻率偏高，嘗試自動校正" = "Frecuencia de voz alta. Intentando corregirla";
+"語音頻率偏低，嘗試自動校正" = "Frecuencia de voz baja. Intentando corregirla";
+"語音未播放，請檢查喇叭設定" = "Sin sonido. Revise el altavoz en Ajustes";
 "FM 請選標準或窄版面" = "En FM, elija Estándar o Estrecha.";
 "和語音一起送時每張 %@（畫面放慢 %@ 倍）" = "Con voz, %@ por imagen (la imagen va %@ veces más lenta)";
 "語音用的麥克風：%@" = "Micrófono para la voz: %@";

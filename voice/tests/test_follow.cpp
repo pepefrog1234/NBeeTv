@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <random>
 #include <span>
 #include <vector>
@@ -33,11 +34,22 @@ std::vector<float> segment(std::span<const float> mic, bool standard) {
     return out;
 }
 
+// 在合成後的電台輸入上平移頻率，讓分頻接收濾波器也遇到偏移過的訊號。
+std::vector<float> shifted(std::span<const float> radio, double hz) {
+    nbtv::duplex_detail::BandMover mover(1200.0 / rate, (1200.0 + hz) / rate, 900.0 / rate, 1500.0 / rate, 60.0);
+    std::vector<nbtv::cf> analytic;
+    mover.process(radio, analytic);
+    std::vector<float> out(analytic.size());
+    std::transform(analytic.begin(), analytic.end(), out.begin(), [](nbtv::cf x) { return 2 * x.real(); });
+    return out;
+}
+
 struct Result {
     std::vector<float> pcm;
     std::vector<int> switches;
     std::vector<int> reports;
     nbtv_voice_rx_status status{};
+    nbtv_voice_tuning tuning{};
 };
 
 Result receive(nbtv_voice_follow_rx* rx, std::span<const float> radio, int chunk) {
@@ -45,6 +57,8 @@ Result receive(nbtv_voice_follow_rx* rx, std::span<const float> radio, int chunk
     CHECK_EQ(nbtv_voice_follow_rx_available(rx), 0);
     CHECK_EQ(nbtv_voice_follow_rx_standard(rx), 0);
     CHECK_EQ(nbtv_voice_follow_rx_report(rx, nullptr), NBTV_VOICE_REPORT_NONE);
+    const auto reset = nbtv_voice_follow_rx_get_tuning(rx);
+    CHECK(reset.offset_hz == 0 && !reset.corrected && !reset.mistune);
     Result result;
     nbtv_voice_follow_rx_get_status(rx, &result.status);
     CHECK_EQ(result.status.overs_ended, 0);
@@ -61,7 +75,10 @@ Result receive(nbtv_voice_follow_rx* rx, std::span<const float> radio, int chunk
         } else {
             CHECK(std::isfinite(snr));
             nbtv_voice_follow_rx_get_status(rx, &result.status);
-            if (result.status.synced) CHECK(snr == result.status.snr_db);
+            if (result.status.synced) {
+                CHECK(snr == result.status.snr_db);
+                result.tuning = nbtv_voice_follow_rx_get_tuning(rx);
+            }
             if (result.reports.empty() || result.reports.back() != report) result.reports.push_back(report);
         }
         float block[719];
@@ -118,6 +135,17 @@ void test_follow() {
     CHECK(std::equal(got.pcm.begin(), got.pcm.end(), uneven.pcm.begin(), uneven.pcm.end(),
                      [](float a, float b) { return std::abs(a - b) < 1e-5f; }));
 
+    // 暫停影像期間的標準語音也要能播出。恢復時不能沿用另一頻帶試調的方向。
+    for (int hz : {-60, 60}) {
+        const auto tuned = receive(rx, shifted(radio, hz), 1379);
+        CHECK(tuned.reports == expected);
+        CHECK_EQ(tuned.status.overs_ended, 3);
+        CHECK_EQ(tuned.switches.size(), 2);
+        CHECK(tuned.pcm.size() > 3 * rate);
+        CHECK(tuned.tuning.corrected);
+        CHECK_NEAR(tuned.tuning.offset_hz, hz, 2.0);
+    }
+
     // 模擬兩個結束標記都遺失，只能靠新頻帶同步與訊雜比切換。
     std::fill(radio.begin() + length, radio.begin() + pause, 0);
     std::fill(radio.begin() + pause + length, radio.begin() + resume, 0);
@@ -144,10 +172,47 @@ void test_follow() {
     CHECK_EQ(pure.status.overs_ended, 0);
     CHECK(pure.pcm.empty());
 
+    // 標準 V2 被截斷，100 ms 後換成分頻。第一次低頻鎖定時標準路仍保留同步，
+    // 等它失鎖後要能重新接收這段分頻，不能靜音到整段結束。
+    std::vector<float> truncated(pure_signal.begin(), pure_signal.begin() + length);
+    truncated.resize(truncated.size() + rate / 10);
+    truncated.insert(truncated.end(), split_signal.begin(), split_signal.end());
+    const auto recovered = receive(rx, truncated, quantum);
+    CHECK(recovered.reports == (std::vector<int>{NBTV_VOICE_REPORT_STANDARD, NBTV_VOICE_REPORT_SPLIT}));
+    CHECK(recovered.switches.empty());
+    CHECK_EQ(recovered.status.overs_ended, 1);
+    CHECK(recovered.pcm.size() > 7 * rate && recovered.pcm.size() < split_signal.size());
+
+    // 頻偏校正後保持相同的通報和喇叭選路，背景收到的標準 V2 也不能誤播。
+    for (double hz : {-60.0, 60.0}) {
+        const auto signal = shifted(split_signal, hz);
+        // 校正中手動重設也要清掉偏移、同步與尚未播放的語音（receive 會先檢查重設結果）。
+        nbtv_voice_follow_rx_reset(rx);
+        nbtv_voice_follow_rx_push(rx, signal.data(), std::min(length, static_cast<int>(signal.size())));
+        CHECK(nbtv_voice_follow_rx_get_tuning(rx).corrected);
+        CHECK(nbtv_voice_follow_rx_available(rx) > 0);
+        const auto tuned = receive(rx, signal, 1379);
+        CHECK(tuned.reports == std::vector<int>{NBTV_VOICE_REPORT_SPLIT});
+        CHECK(tuned.switches.empty());
+        CHECK_EQ(tuned.status.overs_ended, 1);
+        CHECK(tuned.pcm.size() > 7 * rate);
+        CHECK(tuned.tuning.corrected && !tuned.tuning.mistune);
+        CHECK_NEAR(tuned.tuning.offset_hz, hz, 2.0);
+        const auto background = receive(rx, shifted(pure_signal, hz), 1379);
+        CHECK(background.reports == std::vector<int>{NBTV_VOICE_REPORT_STANDARD});
+        CHECK(background.pcm.empty() && background.switches.empty());
+    }
+
     std::vector<float> noise(length);
     std::mt19937 random(79);
     std::uniform_real_distribution<float> sample(-0.2f, 0.2f);
     for (auto& x : noise) x = sample(random);
+    // 強單音落在低頻語音的通帶，不能當成有頻偏的語音播出或回報。
+    auto tone = noise;
+    for (std::size_t i = 0; i < tone.size(); ++i)
+        tone[i] += static_cast<float>(0.5 * std::sin(2 * std::numbers::pi * 700 * i / rate));
+    const auto interference = receive(rx, tone, quantum);
+    CHECK(interference.pcm.empty() && interference.reports.empty());
     CHECK(receive(rx, noise, quantum).reports.empty());
 
     // 訊號被直接切斷，未收到結束標記。靜音橫跨符號邊界，之後只有雜訊。
@@ -187,6 +252,8 @@ int main() {
     nbtv_voice_follow_rx_get_status(nullptr, nullptr);
     nbtv_voice_rx_status status{1, 1, 1, 1};
     nbtv_voice_follow_rx_get_status(nullptr, &status);
+    const auto tuning = nbtv_voice_follow_rx_get_tuning(nullptr);
+    CHECK(tuning.offset_hz == 0 && !tuning.corrected && !tuning.mistune);
     CHECK_EQ(status.synced, 0);
     CHECK_EQ(status.overs_ended, 0);
     CHECK_EQ(nbtv_voice_follow_rx_standard(nullptr), 0);

@@ -284,7 +284,9 @@ struct StatusPanel: View {
             if let snr = voice ? model.voiceRxSnrDb : model.snrDb { Text(AppModel.dbText(snr)).font(Theme.mono(15, .semibold)) } else { dash }
         }
         row(L("頻率偏移")) {
-            if !voice, let offset = model.offsetHz {
+            if voice, let value = model.voiceRxTuning?.offsetText {
+                Text(value).font(Theme.mono(13))
+            } else if !voice, let offset = model.offsetHz {
                 let value = Int(offset.rounded())
                 Text((value < 0 ? "−\(-value)" : "+\(value)") + " Hz").font(Theme.mono(13))
             } else {

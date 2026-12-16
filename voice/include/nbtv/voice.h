@@ -99,6 +99,14 @@ typedef struct nbtv_voice_rx_status {
 
 void nbtv_voice_rx_get_status(const nbtv_voice_rx *rx, nbtv_voice_rx_status *out);
 
+/* V2 接收端的調諧狀態。只補償語音 I/Q，不改動電台或圖片頻率。V1、未編入語音、NULL 均回傳全零。 */
+typedef struct nbtv_voice_tuning {
+    float offset_hz; /* 同步時的總音頻偏移量，含自動校正，正值表示收到的頻率偏高 */
+    int corrected;   /* 已同步且正採用額外移頻的路徑 */
+    int mistune;     /* 未同步時嘗試校正的方向，+1 訊號偏高、−1 偏低、0 無 */
+} nbtv_voice_tuning;
+nbtv_voice_tuning nbtv_voice_rx_get_tuning(const nbtv_voice_rx *rx);
+
 /* 影像模式的 V2 接收器。直接推入 48 kHz 單聲道電台音訊。從分頻語音（790 Hz）開始，
  * 收過一段分頻語音後才會跟隨暫停影像時的標準 V2（1500 Hz），恢復送圖時再切回分頻。
  * 每 20 ms 處理一次，兩路共用同一個輸入時鐘，同時只輸出其中一路的 48 kHz 語音。
@@ -113,6 +121,8 @@ int nbtv_voice_follow_rx_read(nbtv_voice_follow_rx *rx, float *speech, int capac
 /* 目前選取的頻帶（標準 V2 回傳 1）與其同步、訊雜比。overs_ended 累計兩路被選取時收到的結束標記。 */
 int nbtv_voice_follow_rx_standard(const nbtv_voice_follow_rx *rx);
 void nbtv_voice_follow_rx_get_status(const nbtv_voice_follow_rx *rx, nbtv_voice_rx_status *out);
+/* 與喇叭選用同一路。只在背景監看的標準 V2 不影響此狀態。 */
+nbtv_voice_tuning nbtv_voice_follow_rx_get_tuning(const nbtv_voice_follow_rx *rx);
 
 /* 供通報使用的即時收訊證據。包含尚未播放的標準 V2，不切換喇叭或改動接收狀態。
  * 已同步且持續解出語音時回傳頻帶，將該路的訊雜比寫入 snr_db（可為 NULL）。

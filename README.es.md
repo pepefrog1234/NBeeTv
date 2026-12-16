@@ -4,7 +4,7 @@
 
 NBeeTV es un programa de televisión de banda estrecha (NBTV) para radioaficionados: envía y recibe imágenes en color a través del audio de tu equipo, y además puedes hablar al mismo tiempo. En SSB de onda corta (HF) puede llegar una imagen cada 0,67 segundos como máximo, y en FM de VHF o UHF, una imagen de 192×144 aproximadamente cada segundo. Si quieres una foto nítida, también puede completar una imagen de 288×216 por etapas en 10 segundos. Tiene interfaz gráfica para macOS, Windows y Linux.
 
-[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.8.3](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.3)
+[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.8.4](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.4)
 
 ![NBeeTV recibiendo en macOS: la imagen recibida, los datos de la señal, las imágenes recibidas y la cascada de audio](docs/images/app-receiving.es.png)
 
@@ -105,6 +105,12 @@ Encima del botón de transmisión puedes alternar entre «Imagen» y «Solo voz�
 3. Pulsa «Transmitir» para hablar por el micrófono y «Detener transmisión» al terminar. Las transmisiones programadas siguen enviando solo las imágenes del vídeo, sin activar el micrófono.
 4. Pulsa «Imagen» para volver a recibir imágenes. Se recuperan la fuente de transmisión, el número de grupos por imagen en HQ, los ajustes de voz y la fuente de voz. El vídeo sigue en pausa en la misma posición.
 
+### Si no se oye la voz en V2
+
+- Selecciona **Solo voz V2** si la otra estación transmite únicamente RADE V2 estándar. Elige **Imagen** si transmite voz e imágenes en bandas separadas. En HF, ambas estaciones deben usar USB.
+- El receptor muestra el desvío de frecuencia de la voz. Si detecta una frecuencia demasiado alta o baja, intenta corregirla en el audio recibido e indica cuándo se aplica la corrección. Puede tardar unos dos segundos. La frecuencia del equipo, los ajustes de CAT y el decodificador de imágenes no cambian.
+- Si hay sincronización de voz y no se oye nada, pulsa el aviso del altavoz o abre **Ajustes → Audio**. Elige dispositivos físicos distintos para el altavoz y la salida hacia el equipo. Si coinciden, NBeeTV silencia la reproducción para evitar que la voz recibida vuelva al transmisor.
+
 ## FreeDV Reporter
 
 **El envío de informes está desactivado por defecto.** Si lo activas, [qso.freedv.org](https://qso.freedv.org/) publica tu indicativo, localizador, frecuencia, estado de transmisión o recepción, informes de recepción y el mensaje que hayas confirmado mientras usas la voz. La aplicación también envía el nombre del sistema operativo y la versión de NBeeTV.
@@ -112,7 +118,7 @@ Encima del botón de transmisión puedes alternar entre «Imagen» y «Solo voz�
 1. En «Ajustes → Estación», introduce un indicativo de radioaficionado válido, activa FreeDV Reporter y escribe tu localizador Maidenhead de 4 o 6 caracteres.
 2. La aplicación rellena la frecuencia por CAT aunque el panel CAT esté cerrado. No cambia la sintonía automáticamente. Con VOX, RTS/DTR o si falla la lectura por CAT, usa la frecuencia que guardaste a mano en **kHz** (p. ej., `7140`).
 3. Elige «Solo voz V1» o «Solo voz V2», o activa «Añadir voz». La aplicación anuncia **NBeeTV** en **TX Mode**. Si pausas las imágenes mientras hablas, la estación sigue figurando en transmisión.
-4. Al iniciar la aplicación, el mensaje público predeterminado es `NBeeTV` seguido de la versión actual, por ejemplo `NBeeTV 0.8.3`. Para personalizar la columna **Message** de la web, escribe en «Mensaje público de FreeDV», encima del espectro en la ventana principal. Los cambios solo se aplican al pulsar Enter o hacer clic en «Actualizar». Para eliminar el mensaje, haz clic en «Borrar» o vacía el campo y pulsa Enter.
+4. Al iniciar la aplicación, el mensaje público predeterminado es `NBeeTV` seguido de la versión actual, por ejemplo `NBeeTV 0.8.4`. Para personalizar la columna **Message** de la web, escribe en «Mensaje público de FreeDV», encima del espectro en la ventana principal. Los cambios solo se aplican al pulsar Enter o hacer clic en «Actualizar». Para eliminar el mensaje, haz clic en «Borrar» o vacía el campo y pulsa Enter.
 
 NBeeTV admite una sola línea de hasta 80 puntos de código Unicode. Puedes confirmar el mensaje sin conexión. Con la voz activada, la aplicación envía el último mensaje confirmado al conectarse y lo vuelve a enviar cada vez que se reconecta. Solo lo conserva hasta que cierras la aplicación y no lo guarda en los ajustes.
 
@@ -179,7 +185,7 @@ Registros de recepción reales por el aire (métodos y detalles en los [datos t�
 Ejecuta estas órdenes en la carpeta donde descomprimiste las herramientas de línea de comandos (aquí, en un terminal de macOS o Linux). Descargan la imagen de prueba de 96×72 del proyecto, la transmiten tres veces en el modo 14, añaden un desvanecimiento por multitrayecto de HF reproducible y guardan las imágenes decodificadas en formato PPM en `received/`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.3/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.4/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

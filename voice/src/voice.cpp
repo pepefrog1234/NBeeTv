@@ -4,7 +4,12 @@
 #include "nbtv/voice.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
 #include <cstddef>
+#include <memory>
+#include <numbers>
 #include <span>
 #include <vector>
 
@@ -44,16 +49,6 @@ struct nbtv_voice_tx {
     int movie_peak_pcm = 0;
     bool movie_input = false;
     bool finished = false;
-};
-
-struct nbtv_voice_rx {
-    nbtv_rade_rx* codec = nullptr;
-    nbtv::duplex_detail::Resampler up{kSpeechRatio, 1, kCodecRate, kSpeechPass, kSpeechStop};
-    std::vector<float> iq;       // 還沒交給編解碼器的訊號（I、Q 交錯）
-    std::vector<float> decoded;  // 編解碼器一次寫出的語音（16 kHz）
-    std::vector<float> speech;   // 等著被取走的語音（48 kHz）
-    std::size_t speech_read = 0;
-    int overs_ended = 0;
 };
 
 static_assert(NBTV_VOICE_RADE_V1 == NBTV_RADE_V1 && NBTV_VOICE_RADE_V2 == NBTV_RADE_V2);
@@ -171,50 +166,191 @@ int nbtv_voice_tx_read(nbtv_voice_tx* tx, float* iq, int capacity) {
 
 /* ---- 接收 ---- */
 
-nbtv_voice_rx* nbtv_voice_rx_create(int codec) {
-    nbtv_voice_rx* rx = new nbtv_voice_rx;
-    rx->codec = nbtv_rade_rx_open(codec);
-    if (rx->codec == nullptr) {
-        delete rx;
-        return nullptr;
+namespace {
+
+// V2 的循環字首每 128 個 8 kHz 取樣重複一次，原生頻偏追蹤涵蓋半個載波間距。
+// 只在上游回報方向時補一個間距。查表的相位跨輸入區塊連續，沒有累積誤差。
+constexpr int kPeriod = 128;
+constexpr float kSpacingHz = static_cast<float>(NBTV_VOICE_SIGNAL_RATE) / kPeriod;
+const auto kOscillator = [] {
+    std::array<std::complex<float>, kPeriod> table;
+    for (int i = 0; i < kPeriod; ++i) table[i] = std::polar(1.0f, -2 * std::numbers::pi_v<float> * i / kPeriod);
+    return table;
+}();
+
+// 兩個數據機會各自調整取樣時脈，各自保留還不夠一個符號的取樣。
+struct Decoder {
+    std::unique_ptr<nbtv_rade_rx, decltype(&nbtv_rade_rx_close)> codec{nullptr, nbtv_rade_rx_close};
+    std::vector<float> iq, decoded;
+    int used = 0;
+    int phase = 0;
+
+    bool open(int version) {
+        codec.reset(nbtv_rade_rx_open(version));
+        if (!codec) return false;
+        iq.resize(2 * nbtv_rade_rx_max_need(codec.get()));
+        decoded.resize(nbtv_rade_rx_max_speech(codec.get()));
+        return true;
     }
-    rx->decoded.resize(static_cast<std::size_t>(nbtv_rade_rx_max_speech(rx->codec)));
-    return rx;
+
+    void reset() {
+        nbtv_rade_rx_reset(codec.get());
+        used = phase = 0;
+    }
+
+    int remaining() const { return nbtv_rade_rx_need(codec.get()) - used; }
+    bool synced() const { return nbtv_rade_rx_synced(codec.get()) != 0; }
+
+    int feed(const float* samples, int count, int direction, int& ended) {
+        float* dst = iq.data() + 2 * used;
+        if (!direction) {
+            std::transform(samples, samples + 2 * count, dst, nbtv::clean_sample);
+        } else {
+            for (int i = 0; i < count; ++i) {
+                const std::complex<float> x(nbtv::clean_sample(samples[2 * i]), nbtv::clean_sample(samples[2 * i + 1]));
+                const auto y = x * kOscillator[phase];
+                phase = (phase + kPeriod + direction) % kPeriod;
+                dst[2 * i] = y.real();
+                dst[2 * i + 1] = y.imag();
+            }
+        }
+        used += count;
+        if (remaining()) return 0;
+        used = 0;
+        return nbtv_rade_rx_push(codec.get(), iq.data(), decoded.data(), &ended);
+    }
+};
+
+}  // namespace
+
+struct nbtv_voice_rx {
+    Decoder direct, shifted;
+    nbtv::duplex_detail::Resampler up{kSpeechRatio, 1, kCodecRate, kSpeechPass, kSpeechStop};
+    std::vector<float> speech;
+    std::size_t speech_read = 0;
+    int overs_ended = 0;
+    int direction = 0;
+    int trial_samples = 0;
+    int trial_frames = 0;
+    double trial_power = 0;
+    std::complex<double> trial_correlation{};
+    bool corrected = false;
+
+    nbtv_rade_rx* active() const { return (corrected ? shifted : direct).codec.get(); }
+
+    void play(const Decoder& decoder, int count) {
+        if (count) up.process(std::span(decoder.decoded).first(count), speech);
+    }
+
+    void tune(int next) {
+        direction = next;
+        trial_samples = trial_frames = 0;
+        trial_power = 0;
+        trial_correlation = {};
+        corrected = false;
+        if (direction) shifted.reset();
+    }
+
+    // 單音也可能讓錯誤的載波通過同步。以 2 ms 的間隔檢查整段試調資料：
+    // 多載波的相位差會互相抵消，強單音則維持一致。只評估完整符號，與輸入分塊無關。
+    void measure_trial(int size) {
+        constexpr int lag = NBTV_VOICE_SIGNAL_RATE / 500;
+        const auto& iq = shifted.iq;
+        for (int i = 2 * lag; i < 2 * size; i += 2) {
+            const std::complex<double> x(iq[i], iq[i + 1]);
+            const std::complex<double> y(iq[i - 2 * lag], iq[i - 2 * lag + 1]);
+            trial_correlation += x * std::conj(y);
+            trial_power += (std::norm(x) + std::norm(y)) * 0.5;
+        }
+    }
+
+    void step(const float* samples, int count) {
+        int ended = 0;
+        const int n = direct.feed(samples, count, 0, ended);
+        if (!corrected && (direct.synced() || ended || n)) {
+            // 原路正常時優先沿用，不為了試調頻打斷播放，也不重複計算結束標記。
+            if (direction) tune(0);
+            overs_ended += ended;
+            play(direct, n);
+            return;
+        }
+        if (!shifted.codec) return; // V1
+        if (!direction) {
+            if (direct.used) return; // 只在解完一個符號後檢查，不依賴輸入分塊的大小。
+            const int hint = nbtv_rade_rx_mistune(direct.codec.get());
+            if (hint) tune(hint);
+            return;
+        }
+
+        int shifted_end = 0;
+        const int symbol_size = shifted.used + count;
+        const int m = shifted.feed(samples, count, direction, shifted_end);
+        if (!corrected) {
+            // 先在背景驗證。只有持續同步並解出兩個 40 ms 語音幀才改用校正路徑。
+            trial_samples += count;
+            if (!shifted.used) measure_trial(symbol_size);
+            if (!shifted.synced()) trial_frames = 0;
+            else if (m) ++trial_frames;
+            if (shifted_end || trial_samples >= NBTV_VOICE_SIGNAL_RATE) {
+                tune(0);
+                return;
+            }
+            if (trial_frames < 2) return;
+            if (std::abs(trial_correlation) >= 0.40 * trial_power) {
+                tune(0);
+                return;
+            }
+            corrected = true;
+            up.reset();
+        }
+        play(shifted, m);
+        overs_ended += shifted_end;
+        if (shifted_end || !shifted.synced()) {
+            // 不把上一段的頻移和偏移方向提示帶到下一台。
+            tune(0);
+            direct.reset();
+            up.reset();
+        }
+    }
+};
+
+nbtv_voice_rx* nbtv_voice_rx_create(int codec) {
+    auto rx = std::make_unique<nbtv_voice_rx>();
+    if (!rx->direct.open(codec)) return nullptr;
+    if (codec == NBTV_VOICE_RADE_V2 && !rx->shifted.open(codec)) return nullptr;
+    return rx.release();
 }
 
-void nbtv_voice_rx_destroy(nbtv_voice_rx* rx) {
-    if (rx == nullptr) return;
-    nbtv_rade_rx_close(rx->codec);
-    delete rx;
-}
+void nbtv_voice_rx_destroy(nbtv_voice_rx* rx) { delete rx; }
 
 void nbtv_voice_rx_reset(nbtv_voice_rx* rx) {
-    if (rx == nullptr) return;
-    nbtv_rade_rx_reset(rx->codec);
+    if (!rx) return;
+    rx->direct.reset();
+    rx->tune(0);
     rx->up.reset();
-    rx->iq.clear();
     rx->speech.clear();
     rx->speech_read = 0;
     rx->overs_ended = 0;
 }
 
 void nbtv_voice_rx_push(nbtv_voice_rx* rx, const float* iq, int count) {
-    if (rx == nullptr || iq == nullptr || count <= 0) return;
+    if (!rx || !iq || count <= 0) return;
     drop_consumed(rx->speech, rx->speech_read);
-    const std::size_t before = rx->iq.size();
-    rx->iq.resize(before + 2 * static_cast<std::size_t>(count));
-    for (std::size_t i = 0; i < 2 * static_cast<std::size_t>(count); ++i) rx->iq[before + i] = nbtv::clean_sample(iq[i]);
-    std::size_t used = 0;
-    for (;;) {
-        const std::size_t need = static_cast<std::size_t>(nbtv_rade_rx_need(rx->codec));
-        if ((rx->iq.size() - used) / 2 < need) break;
-        int ended = 0;
-        const int n = nbtv_rade_rx_push(rx->codec, rx->iq.data() + used, rx->decoded.data(), &ended);
-        used += 2 * need;
-        rx->overs_ended += ended;
-        if (n > 0) rx->up.process(std::span<const float>(rx->decoded.data(), static_cast<std::size_t>(n)), rx->speech);
+    while (count > 0) {
+        int n = std::min(count, rx->direct.remaining());
+        if (rx->direction) n = std::min(n, rx->shifted.remaining());
+        rx->step(iq, n);
+        iq += 2 * n;
+        count -= n;
     }
-    rx->iq.erase(rx->iq.begin(), rx->iq.begin() + static_cast<std::ptrdiff_t>(used));
+}
+
+nbtv_voice_tuning nbtv_voice_rx_get_tuning(const nbtv_voice_rx* rx) {
+    if (!rx || !rx->shifted.codec) return {};
+    auto* codec = rx->active();
+    if (!nbtv_rade_rx_synced(codec)) return {0, 0, rx->direction};
+    const float offset = nbtv_rade_rx_offset_hz(codec) + (rx->corrected ? kSpacingHz * rx->direction : 0);
+    return {offset, rx->corrected, 0};
 }
 
 int nbtv_voice_rx_available(const nbtv_voice_rx* rx) { return rx != nullptr ? static_cast<int>(rx->speech.size() - rx->speech_read) : 0; }
@@ -231,9 +367,10 @@ void nbtv_voice_rx_get_status(const nbtv_voice_rx* rx, nbtv_voice_rx_status* out
     if (out == nullptr) return;
     *out = nbtv_voice_rx_status{};
     if (rx == nullptr) return;
-    out->synced = nbtv_rade_rx_synced(rx->codec);
-    out->snr_db = nbtv_rade_rx_snr_db(rx->codec);
-    out->clock_ppm = nbtv_rade_rx_clock_ppm(rx->codec);
+    auto* codec = rx->active();
+    out->synced = nbtv_rade_rx_synced(codec);
+    out->snr_db = nbtv_rade_rx_snr_db(codec);
+    out->clock_ppm = nbtv_rade_rx_clock_ppm(codec);
     out->overs_ended = rx->overs_ended;
 }
 
@@ -260,6 +397,7 @@ void nbtv_voice_rx_reset(nbtv_voice_rx*) {}
 void nbtv_voice_rx_push(nbtv_voice_rx*, const float*, int) {}
 int nbtv_voice_rx_available(const nbtv_voice_rx*) { return 0; }
 int nbtv_voice_rx_read(nbtv_voice_rx*, float*, int) { return 0; }
+nbtv_voice_tuning nbtv_voice_rx_get_tuning(const nbtv_voice_rx*) { return {}; }
 void nbtv_voice_rx_get_status(const nbtv_voice_rx*, nbtv_voice_rx_status* out) {
     if (out != nullptr) *out = nbtv_voice_rx_status{};
 }

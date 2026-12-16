@@ -22,6 +22,7 @@ struct RxUpdate {
     /// RADE 語音那一路的同步狀態與訊雜比估計；編解碼器不可用時是 nil。
     var voiceSynced: Bool?
     var voiceSnrDb = 0.0
+    var voiceTuning: VoiceTuning?
     var monitoredV2: VoiceReport?
     var inputTime = DispatchTime.now()
     /// 這一份來自錄音檔（RadioEngine.beginRecording），不是輸入裝置
@@ -233,8 +234,13 @@ final class RadioEngine {
         }
     }
 
-    /// 解出來的語音從這個裝置播。開不了時丟出錯誤：接收照常，只是聽不到語音。
-    func startSpeaker(deviceID: AudioDeviceID) throws { try speaker.start(deviceID: deviceID) }
+    /// 換喇叭時避免和 processVoice 同時操作播放佇列。nil 停播，接收和錄音照常。
+    func setSpeaker(deviceID: AudioDeviceID?) throws {
+        try coreQueue.sync {
+            if let deviceID { try speaker.start(deviceID: deviceID) }
+            else { speaker.stop() }
+        }
+    }
 
     /// 測試用：當成輸入裝置收到了這一段音訊（處理完才回來）。
     func debugReceive(_ samples: [Float]) {
@@ -245,8 +251,8 @@ final class RadioEngine {
     func stopReceiving() {
         input.stop()
         rxSignalRecording.endStream()
-        speaker.stop()
         coreQueue.sync {
+            speaker.stop()
             receiving = false
             recordingMode = false
             speechArchive = nil
@@ -264,10 +270,10 @@ final class RadioEngine {
     func beginRecording(epoch: Date) -> (generation: Int, session: UUID, voice: ReceivedSpeechArchive?) {
         input.stop()
         rxSignalRecording.endStream()
-        speaker.stop()
         generation += 1
         let current = generation
         return coreQueue.sync {
+            speaker.stop()
             resetReception(keepAllSpeech: true)
             inputEpoch = epoch
             spectrum.reset()
@@ -345,6 +351,9 @@ final class RadioEngine {
             heardVoice = heardVoice || status.synced
             pending.voiceSynced = status.synced
             pending.voiceSnrDb = status.snrDb
+        }
+        if !recordingMode, receiveVoiceLayout.codec == NBTV_VOICE_RADE_V2 {
+            pending.voiceTuning = VoiceTuning(voiceReceiver.tuning, synced: pending.voiceSynced == true)
         }
         pending.monitoredV2 = recordingMode ? nil : voiceReceiver.monitoredV2
         return heardVoice

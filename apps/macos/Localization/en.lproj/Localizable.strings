@@ -398,6 +398,11 @@
 "這一次發射沒有語音" = "This transmission has no voice";
 "收到語音 · 訊雜比 %@" = "Receiving voice · SNR %@";
 "收到語音" = "Receiving voice";
+"語音頻偏 %@" = "Voice offset %@";
+"語音頻偏 %@ · 已自動校正" = "Voice offset %@ · Auto-corrected";
+"語音頻率偏高，嘗試自動校正" = "Voice frequency high, trying auto-correction";
+"語音頻率偏低，嘗試自動校正" = "Voice frequency low, trying auto-correction";
+"語音未播放，請檢查喇叭設定" = "No voice playback. Check speaker settings";
 "FM 請選標準或窄版面" = "For FM, select Standard or Narrow.";
 "和語音一起送時每張 %@（畫面放慢 %@ 倍）" = "With voice, %@ per frame (picture slowed %@ times)";
 "語音用的麥克風：%@" = "Microphone for voice: %@";

@@ -3393,6 +3393,24 @@ void test_ui_render(Check& c, const std::string& work) {
                                      where + "：來源區捲到底可以調畫布，接收範圍仍在原位");
                         }
                         keep_screen(side, "hq-voice-" + language + "-1040x700");
+                        images->speaker_warning = L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭");
+                        images->voice_rx_synced = true;
+                        images->voice_rx_snr_db = 12;
+                        images->voice_rx_tuning = nbtv_voice_tuning{60, 1, 0};
+                        const bool reporter = images->settings.reporter_enabled;
+                        images->settings.reporter_enabled = true;
+                        side.frames(3);
+                        const auto tuning = side.ui().rect_of("##voicenote"), warning = side.ui().rect_of("##speakerwarning"),
+                                   message = side.ui().rect_of("##reporterupdate"), record = side.ui().rect_of("##signalrecord");
+                        c.expect(tuning && tag && tuning->y + tuning->h <= tag->y && warning && message && record &&
+                                     message->y + message->h <= warning->y && warning->y + warning->h <= record->y,
+                                 where + "：語音頻偏與喇叭問題不應遮住標記、通報訊息或音訊控制");
+                        keep_screen(side, "voice-tuning-" + language + "-1040x700");
+                        images->settings.reporter_enabled = reporter;
+                        images->voice_rx_synced = false;
+                        images->voice_rx_snr_db.reset();
+                        images->voice_rx_tuning.reset();
+                        images->speaker_warning.reset();
                         images->settings.voice_layout = VoiceLayout::standard;
                         images->choose_mode(8);
                         side.frames(2);
@@ -4957,7 +4975,7 @@ void test_voice(Check& c) {
     });
     const std::size_t before = rig.app->history.size();
     rig.app->debug_begin_receiving();
-    bool app_heard = false;
+    bool app_heard = false, app_tuned = false;
     std::optional<double> last_hq_offset;
     const auto feed = [&](const std::vector<float>& audio) {
         const std::size_t block = static_cast<std::size_t>(kSampleRate / 5);
@@ -4966,6 +4984,7 @@ void test_voice(Check& c) {
             rig.wait(5, [&] { return rig.app->debug_receive_backlog() < 0.001; });
             demo::spin(rig.app.get(), 0.1);   // 狀態是攢一小段時間才交給介面的
             app_heard = app_heard || rig.app->voice_rx_synced;
+            app_tuned = app_tuned || (rig.app->voice_rx_synced && !rig.app->voice_tuning_text().empty());
             if (rig.app->synced && rig.app->rx_mode_id >= 8 && rig.app->rx_mode_id <= 14 && rig.app->offset_hz) last_hq_offset = rig.app->offset_hz;
         }
     };
@@ -4975,6 +4994,7 @@ void test_voice(Check& c) {
     const std::size_t received = rig.app->history.size() - before;
     c.expect(static_cast<int>(received) == sent, "交給 app 接收：「最近收到」多了 " + std::to_string(received) + " 張，應該是 " + std::to_string(sent) + " 張");
     c.expect(heard_during, "交給 app 接收：一直不知道收到了語音");
+    c.expect(app_tuned && rig.app->voice_tuning_text().empty(), "分頻語音同步時應有語音頻偏，訊號消失後應清除");
     c.expect(!rig.app->voice_rx_synced, "訊號沒了之後還顯示收到語音");
     c.expect(demo::power(speaker->take()) > 1e-7, "交給 app 接收：喇叭沒有聲音");
     rig.app->debug_stop_receiving();
@@ -5613,9 +5633,38 @@ void test_voice_switch(Check& c) {
     keep_screen(screen, "voice-switch-only");
     c.expect(screen.click("##voiceversion") && screen.click("##voiceversion/voice-only-v2") &&
                  app.pure_voice_selected() && prefs.voice_only_layout == VoiceLayout::voice_only_v2, "純語音模式可直接變更版本");
+    RxUpdate voice;
+    voice.has_status = true;
+    voice.voice_synced = false;
+    voice.voice_tuning = nbtv_voice_tuning{0, 0, 1};
+    app.apply(voice);
+    c.expect(app.voice_tuning_text() == L("語音頻率偏高，嘗試自動校正"), "訊號偏高時應提示正在嘗試校正");
+    voice.voice_tuning->mistune = -1;
+    app.apply(voice);
+    c.expect(app.voice_tuning_text() == L("語音頻率偏低，嘗試自動校正"), "訊號偏低時應提示正在嘗試校正");
+    voice.voice_synced = true;
+    voice.voice_tuning = nbtv_voice_tuning{-84, 1, 0};
+    app.speaker_warning = L("找不到播放語音的喇叭");
+    app.notice = "保留原有訊息";
+    app.apply(voice);
+    app.apply(RxUpdate{});  // 只有頻譜列的更新不應清除頻偏
+    c.expect(app.voice_tuning_text() == LF("語音頻偏 %@ · 已自動校正", {std::string("−84 Hz")}) && app.notice == "保留原有訊息",
+             "純語音 V2 應顯示實際頻偏與校正狀態，喇叭警告不取代其他訊息");
+    screen.frames();
+    c.expect(screen.click("##speakerwarning") && screen.ui().show_settings && screen.click("##closesettings"), "點喇叭警告可開啟裝置設定");
+    app.speaker_warning.reset();
+    app.notice.reset();
+    voice.recording = true;
+    app.apply(voice);
+    c.expect(app.voice_tuning_text().empty(), "錄音檔解碼不顯示即時語音頻偏");
+    voice.recording = false;
+    voice.voice_tuning = nbtv_voice_tuning{8, 0, 0};
+    app.apply(voice);
+    c.expect(app.voice_tuning_text() == LF("語音頻偏 %@", {std::string("+8 Hz")}), "一般同步不應標示額外校正");
     c.expect(screen.click("##picturemode") && !app.pure_voice_selected() && screen.ui().rect_of("##tagcq") &&
                  prefs.voice_enabled && prefs.voice_layout == VoiceLayout::hf_split_v2 && prefs.voice_source == VoiceSource::video &&
                  prefs.tx_mode_id == 10 && prefs.hq_groups == 7 && prefs.hf_split_mode10_single, "切回影像保留短波分頻、影片音軌與 HQ 組數");
+    c.expect(app.voice_tuning_text().empty() && !screen.ui().rect_of("##speakerwarning"), "切換模式應清除舊頻偏，喇叭恢復應移除警告");
     app.choose_mode(3);
     screen.frames();
     c.expect(screen.click("##voicelayout") && !screen.ui().rect_of("##voicelayout/hf-split-v2") &&
@@ -5964,9 +6013,20 @@ void test_voice_only(Check& c, const std::string& work) {
         });
         rx.debug_begin_receiving();
         rx.debug_feed_input(picture_signal);
-        for (std::size_t pos = 0; pos < signal.size(); pos += block) {
-            rx.debug_feed_input(std::vector<float>(signal.begin() + pos, signal.begin() + std::min(pos + block, signal.size())));
+        const bool v2 = layout == VoiceLayout::voice_only_v2;
+        const auto live_signal = v2 ? demo::radio_channel(signal, demo::power(signal), std::nullopt, 60) : signal;
+        bool tuning_ok = false;
+        // 讓接收佇列在通話中途也有時間把狀態交給 UI（UI 不會逐取樣更新）。
+        constexpr std::size_t chunk = kSampleRate / 2;
+        for (std::size_t pos = 0; pos < live_signal.size(); pos += chunk) {
+            rx.debug_feed_input(std::vector<float>(live_signal.begin() + pos, live_signal.begin() + std::min(pos + chunk, live_signal.size())));
+            receiving.wait(4, [&] { return rx.debug_receive_backlog() < 0.001; });
+            demo::spin(&rx, 0.10);
+            if (!rx.voice_rx_synced) continue;
+            if (v2) tuning_ok |= rx.voice_rx_tuning && rx.voice_rx_tuning->corrected && std::abs(rx.voice_rx_tuning->offset_hz - 60) < 2;
+            else tuning_ok |= !rx.voice_rx_tuning && rx.voice_tuning_text().empty();
         }
+        c.expect(tuning_ok, v2 ? "純語音 V2 應自動校正並顯示 +60 Hz 頻偏" : "純語音 V1 不應顯示 V2 語音頻偏");
         c.expect(receiving.wait(4, [&] { return live_audible.load(); }), label + " 即時接收應從模擬喇叭播出語音");
         rx.debug_stop_receiving();
         rx.decode_recordings({path, picture_path});
@@ -6678,17 +6738,28 @@ void test_sdl_audio(Check& c) {
                 settings.callsign = "BX4ACP";
                 settings.speaker = route.speaker;
                 settings.output_device = route.radio;
+                settings.source_kind = SourceKind::images;
+                settings.voice_enabled = true;
                 App app(std::move(settings), true);
-                app.start();
+                app.start(false);
                 c.expect(demo::wait_until(&app, 5, [&] { return app.input_level_db < 0 && !app.input_devices.empty(); }), std::string(route.what) + "：啟動後應該開始接收");
                 demo::spin(&app, 0.3);
                 c.expect(app.debug_speaker_on() == route.plays, std::string(route.what) + (route.plays ? "：收到的語音應該播得出來" : "：收到的語音不可以播（會送進電台）"));
+                c.expect(app.show_speaker_warning() == !route.plays, std::string(route.what) + "：同步前應能判斷是否可播放");
                 if (route.plays) {
                     // 之後「系統預設」變成送去電台的那個裝置（這裡用改設定來代替：走的是同一條「每 0.1 秒重新看一次」的路，沒有呼叫 devices_changed）
                     app.settings.output_device = system_default;
                     c.expect(demo::wait_until(&app, 2, [&] { return !app.debug_speaker_on(); }), "喇叭和電台的輸出變成同一個裝置之後，要自己停播");
+                    c.expect(app.show_speaker_warning(), "停播時應持續提醒喇叭問題");
                     app.settings.output_device = route.radio;
                     c.expect(demo::wait_until(&app, 2, [&] { return app.debug_speaker_on(); }), "不再是同一個裝置之後，要自己恢復播放");
+                    c.expect(!app.speaker_warning, "恢復播放後不應再有喇叭警告");
+                    app.settings.speaker = "測試不存在的喇叭";
+                    app.devices_changed();
+                    c.expect(!app.debug_speaker_on() && app.speaker_warning == L("找不到播放語音的喇叭"), "喇叭不存在應停播並提示");
+                    app.settings.speaker = route.speaker;
+                    app.devices_changed();
+                    c.expect(app.debug_speaker_on() && !app.speaker_warning, "重新選擇喇叭後即恢復");
                 }
                 app.shutdown();
             }

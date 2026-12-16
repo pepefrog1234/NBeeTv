@@ -4,7 +4,7 @@
 
 NBeeTV is narrowband television (NBTV) software for amateur radio. It sends and receives color pictures through your transceiver’s audio, and you can talk at the same time. On HF SSB a picture can arrive as often as every 0.67 seconds, and on VHF/UHF FM a 192×144 picture arrives about once a second. When you want a clear photo, it can build up a 288×216 picture over 10 seconds. The graphical app runs on macOS, Windows and Linux.
 
-[Download the latest release](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.8.3](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.3)
+[Download the latest release](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.8.4](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.4)
 
 ![NBeeTV receiving on macOS: the received picture, signal details, recent pictures and the audio waterfall](docs/images/app-receiving.en.png)
 
@@ -105,6 +105,12 @@ Use the **Image** and **Voice only** buttons above the transmit button. Switchin
 3. Click **Start transmitting** to speak into the microphone and **Stop transmitting** when you finish. Scheduled transmissions still send only the video’s pictures and leave the microphone off.
 4. Click **Image** to receive pictures again. The app restores the transmit source, HQ group count, voice settings and voice source. The video stays paused at the same position.
 
+### If you cannot hear V2 speech
+
+- Select **Voice only V2** for a station sending standard RADE V2 on its own. Select **Image** for split voice and pictures. On HF, use USB at both ends.
+- The receiver displays the voice frequency offset. If it detects a high or low signal frequency, it tries to correct the received voice and shows when correction is active. This can take about two seconds. The radio frequency, CAT settings and picture decoder stay unchanged.
+- If voice is in sync but you hear nothing, click the speaker warning or open **Settings → Audio**. Choose different physical devices for the speaker and the output to the radio. NBeeTV mutes playback when both use the same device to keep received audio out of the transmitter.
+
 ## FreeDV Reporter
 
 **Reporting is off by default.** If you enable it, [qso.freedv.org](https://qso.freedv.org/) publicly lists your callsign, grid locator, frequency, transmit/receive status, reception reports and any message you choose to publish while you use voice. The app also sends your operating system name and NBeeTV version.
@@ -112,7 +118,7 @@ Use the **Image** and **Voice only** buttons above the transmit button. Switchin
 1. In **Settings → Station**, enter a valid amateur callsign, enable FreeDV Reporter and enter your 4- or 6-character Maidenhead locator.
 2. The app automatically fills in the frequency read via CAT, even with the CAT panel closed. It never retunes the radio automatically. With VOX, RTS/DTR or an unavailable CAT reading, it uses the manual frequency you saved in **kHz** (e.g. `7140`).
 3. Select **Voice only V1** or **Voice only V2**, or enable **Add voice**. The app reports **NBeeTV** as the **TX Mode**. Pausing pictures keeps the station marked as transmitting while you talk.
-4. Each time you open the app, the public message defaults to `NBeeTV` followed by the current version, for example `NBeeTV 0.8.3`. To set the **Message** shown on the site, type in **FreeDV public message** above the spectrum in the main window. Changes take effect only when you press Enter or click **Update**. To remove the message, click **Clear** or empty the field and press Enter.
+4. Each time you open the app, the public message defaults to `NBeeTV` followed by the current version, for example `NBeeTV 0.8.4`. To set the **Message** shown on the site, type in **FreeDV public message** above the spectrum in the main window. Changes take effect only when you press Enter or click **Update**. To remove the message, click **Clear** or empty the field and press Enter.
 
 NBeeTV limits messages to a single line of up to 80 Unicode code points. You can set a message offline. With voice enabled, the app sends the last confirmed message when it connects and resends it on reconnection. The app keeps the message only until you quit and never saves it in Settings.
 
@@ -179,7 +185,7 @@ On-air reception records (methods and details in the [technical notes](docs/TECH
 Run these commands in the extracted command-line tools folder (shown here for a macOS or Linux terminal). They download the project’s 96×72 test picture, send it three times in mode 14, add reproducible HF multipath fading, and save the decoded PPM pictures to `received/`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.3/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.4/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

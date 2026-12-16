@@ -366,7 +366,10 @@ struct App::Engine {
             const VoiceReceiver::Status voice = voice_receiver->status();
             rx_pending.voice_synced = voice.synced;
             rx_pending.voice_snr_db = voice.snr_db;
-            if (!recording) rx_pending.v2_report = voice_receiver->v2_report();
+            if (!recording && rade_v2) {
+                rx_pending.voice_tuning = voice_receiver->tuning();
+                rx_pending.v2_report = voice_receiver->v2_report();
+            }
         }
         rx_pending.received_at = received_at;
         rx_pending.has_status = true;
@@ -658,13 +661,11 @@ void App::refresh_devices() {
     const std::string new_output = output ? output->name : L("沒有輸出裝置");
     const std::optional<AudioDevice> microphone = resolve_audio_device(settings.microphone, true);
     microphone_name = microphone ? microphone->name : L("沒有輸入裝置");
-    const std::optional<AudioDevice> speaker = resolve_audio_device(settings.speaker, false);
-    const std::string new_speaker = speaker ? speaker->name : L("沒有輸出裝置");
+    const auto speaker = selected_speaker();
     // 喇叭那條路要不要重新看：設定裡的名稱變了，或是名稱沒變、但「系統預設」現在指的是另一個裝置了
     const std::string route = speaker_route();
-    const bool speaker_route_changed = new_output != output_device_name || new_speaker != speaker_name || route != speaker_route_;
+    const bool speaker_route_changed = new_output != output_device_name || (speaker ? speaker->id : 0) != speaker_device_ || route != speaker_route_;
     output_device_name = new_output;
-    speaker_name = new_speaker;
     speaker_route_ = route;
 
     // 該用的輸入裝置和正在用的不一樣了（改了設定、裝置被拔掉或插回來，或是先前沒開成功）：改從現在該用的那一個接收。
@@ -696,6 +697,7 @@ void App::start_receiving() {
     active_input_.reset();
     clear_sync_state();
     clear_voice_state();
+    speaker_warning.reset();
     const std::optional<AudioDevice> device = resolve_audio_device(settings.input_device, true);
     if (!device) {
         notice = L("找不到音訊輸入裝置");
@@ -1000,37 +1002,43 @@ std::string App::speaker_route() const {
     return physical_audio_device_name(settings.speaker, false) + "\n" + physical_audio_device_name(settings.output_device, false);
 }
 
+/// 先把「系統預設」釘在實體裝置上，再檢查並開同一個裝置。找不到時不能退回會自動改道的 SDL 預設串流。
+std::optional<AudioDevice> App::selected_speaker() const {
+    return settings.speaker.empty() ? current_default_audio_device(false) : resolve_audio_device(settings.speaker, false);
+}
+
 /// 解出來的語音從設定的喇叭播。開不了只是聽不到語音，接收照常。
 void App::start_speaker() {
-    pending_speaker_notice_.reset();
+    speaker_warning.reset();
+    speaker_device_ = 0;
     speaker_route_ = speaker_route();
     if (!engine_ || !voice::available()) return;
-    const std::optional<AudioDevice> device = resolve_audio_device(settings.speaker, false);
+    const auto device = selected_speaker();
     if (!device) {
-        pending_speaker_notice_ = L("找不到播放語音的喇叭");
+        speaker_warning = L("找不到播放語音的喇叭");
         return;
     }
+    speaker_device_ = device->id;
     // 喇叭不可以是送去電台的那個輸出裝置：收到的語音會被送進電台的音訊輸入，電台開著 VOX 的話還會自己發射出去。
     // 比的是系統上實際的裝置，不是設定裡的名稱：一邊選「系統預設」、另一邊指名的正好就是現在的系統預設時，
     // 名稱不一樣，聲音卻從同一個裝置出去（Windows 插上電台的 USB 音效之後，常常就把它當成預設的輸出）。
-    if (same_audio_device(settings.speaker, settings.output_device, false)) {
-        pending_speaker_notice_ = L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭");
-        note("語音的喇叭和電台的輸出裝置是同一個（「" + physical_audio_device_name(settings.speaker, false) + "」）：不播");
+    if (settings.speaker == settings.output_device || same_audio_device(device->name, settings.output_device, false)) {
+        speaker_warning = L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭");
+        note("語音的喇叭和電台的輸出裝置是同一個（「" + device->name + "」）：不播");
         return;
     }
-    // 喇叭選的是「系統預設」時，開現在的那一個實體裝置，不照「預設」開：照預設開的話，系統預設一換，
-    // SDL 會自己把聲音搬到新的預設裝置去，等於沒有經過上面的檢查。預設換了由 ui_tick 發現，回到這裡重新決定。
-    SDL_AudioDeviceID id = device->id;
-    if (settings.speaker.empty()) {
-        if (const std::optional<AudioDevice> pinned = current_default_audio_device(false)) id = pinned->id;
-    }
     std::string error;
-    if (engine_->start_speaker(id, &error)) {
-        speaker_name = device->name;
+    if (engine_->start_speaker(device->id, &error)) {
         note("語音從「" + device->name + "」播出");
     } else {
-        pending_speaker_notice_ = LF("無法開啟喇叭「%@」：%@", {device->name, error});
+        speaker_device_ = 0;  // 暫時開不了時，讓定期的裝置檢查重試
+        speaker_warning = LF("無法開啟喇叭「%@」：%@", {device->name, error});
     }
+}
+
+bool App::show_speaker_warning() const {
+    return speaker_warning && tx_phase == TxPhase::idle && !decoding_recording() &&
+           (pure_voice_selected() || settings.voice_enabled || heard_voice_);
 }
 
 /// 這一次發射要和語音一起送：打開麥克風、開始編碼。麥克風開不了的話畫面照送，只是沒有語音。
@@ -1096,6 +1104,19 @@ void App::stop_video_voice(const std::string& problem) {
 void App::clear_voice_state() {
     voice_rx_synced = false;
     voice_rx_snr_db.reset();
+    voice_rx_tuning.reset();
+    heard_voice_ = false;
+}
+
+std::string App::voice_tuning_text() const {
+    if (!voice_rx_tuning) return {};
+    if (voice_rx_synced) {
+        const auto offset = offset_text(voice_rx_tuning->offset_hz);
+        return voice_rx_tuning->corrected ? LF("語音頻偏 %@ · 已自動校正", {offset}) : LF("語音頻偏 %@", {offset});
+    }
+    if (voice_rx_tuning->mistune > 0) return L("語音頻率偏高，嘗試自動校正");
+    if (voice_rx_tuning->mistune < 0) return L("語音頻率偏低，嘗試自動校正");
+    return {};
 }
 
 void App::debug_speak(std::vector<float> samples) {
@@ -1140,10 +1161,8 @@ void App::apply(const RxUpdate& update) {
         const bool voice = update.voice_synced.value_or(false);
         if (voice && !voice_rx_synced && pure_voice_selected()) selected_id.reset();
         voice_rx_synced = voice;
-        if (voice_rx_synced && !update.recording && pending_speaker_notice_) {
-            notice = std::move(pending_speaker_notice_);
-            pending_speaker_notice_.reset();
-        }
+        if (voice && !update.recording) heard_voice_ = true;
+        voice_rx_tuning = !update.recording && update.voice_synced.has_value() ? update.voice_tuning : std::nullopt;
         voice_rx_snr_db = voice_rx_synced ? std::optional<double>(std::round(update.voice_snr_db)) : std::nullopt;
         for (const DecodedFrame& frame : update.frames) {
             if (update.recording) add(frame, recording_time(frame), recording_tag_, update.generation);
@@ -3516,6 +3535,12 @@ double App::level_fraction(double db, double floor) { return std::min(std::max((
 std::string App::snr_text(double db) {
     const long tenths = std::lround(std::fabs(db) * 10);
     return std::string(db < 0 && tenths > 0 ? "−" : "") + std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " dB";
+}
+
+std::string App::offset_text(double hz) {
+    if (!std::isfinite(hz)) return "—";
+    const long value = std::lround(hz);
+    return (value < 0 ? "−" + std::to_string(-value) : "+" + std::to_string(value)) + " Hz";
 }
 
 std::string App::spot_snr_text(const nbtv_spot& row) {

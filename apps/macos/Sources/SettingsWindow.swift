@@ -212,6 +212,13 @@ struct SettingsView: View {
                 devicePicker(devices: model.outputDevices, uid: settings.speakerUID, current: model.speakerName) { settings.speakerUID = $0 }
                     .accessibilityLabel(L("語音用的喇叭：%@", model.speakerName))
             }
+            if model.txPhase == .idle, !model.decodingRecording, let warning = model.speakerWarning {
+                Label(warning, systemImage: "speaker.slash.fill")
+                    .font(Theme.ui(12)).foregroundColor(Theme.tx)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+            }
         }
         Text(L("每一項可分別選擇裝置，或選「系統預設」使用電腦的設定。"))
             .font(Theme.ui(12)).foregroundColor(Theme.secondary)

@@ -289,6 +289,8 @@ enum SelfTest {
                 run("picture-pause-\(modeID)") { testPicturePause(rocket, modeID: modeID) }
             }
         }
+        run("voice-tuning") { testVoiceTuning() }
+        run("voice-speaker") { testVoiceSpeaker() }
         run("voice-only") { testVoiceOnly(rocket) }
         run("split-preferences") { testSplitPreferences() }
         run("stored-level") { testStoredLevel() }
@@ -438,6 +440,17 @@ enum SelfTest {
                 return abs(scroll.documentVisibleRect.maxY - document.bounds.maxY) <= 1
             }
             guard settled else { return report(name, false, "\(width)×\(height) pt 側欄的可捲動範圍與內容不符") }
+        }
+        if Voice.available {
+            defer { L10n.use(L10n.source) }
+            L10n.use("es")
+            model.updateSpeaker(speaker: nil, output: nil, rate: 0) { _ in }
+            model.apply(RxUpdate(voiceSynced: true, voiceTuning: .locked(hz: -60, corrected: true)))
+            let size = CGSize(width: 1100, height: 820)
+            let translated = NSHostingController(rootView: MainWindowView().environmentObject(model))
+            guard model.visibleSpeakerWarning != nil, translated.sizeThatFits(in: size) == size else {
+                return report(name, false, "西班牙文頻偏與喇叭警告同時顯示時無法縮至 1100×820")
+            }
         }
         report(name, true, "影片、語音和兩列縮圖同時顯示，1280 與 1100 點寬均能縮至 820 點高")
     }
@@ -4215,6 +4228,87 @@ enum SelfTest {
             && settings.sourceKind == .video && settings.voiceSource == .video && !model.videoPlaying && abs(model.videoPosition - paused) < 0.15
             && model.txPhase == .idle && !model.voiceTxOn && ptt.take().isEmpty
         report(name, ok, "版本選擇、舊設定移轉、短波分頻與影片音軌、HQ 組數、影片暫停位置與 PTT")
+    }
+
+    private static func testVoiceSpeaker() {
+        let name = "喇叭裝置變更與電台回送保護"
+        let speaker = AudioDevice(id: 1, uid: "a", name: "Speaker", inputChannels: 0, outputChannels: 2)
+        let radio = AudioDevice(id: 2, uid: "b", name: "Radio", inputChannels: 0, outputChannels: 2)
+        let settings = AppSettings(store: nil)
+        settings.voiceEnabled = false
+        let model = AppModel(settings: settings, live: false)
+        var calls = [UInt32?]()
+        func update(_ device: AudioDevice?, _ output: AudioDevice, rate: Double = 48000, busy: Bool = false) -> String? {
+            model.updateSpeaker(speaker: device, output: output, rate: rate) { id in
+                calls.append(id)
+                if busy { throw AudioIOError(message: "busy") }
+            }
+            return model.speakerWarning
+        }
+        guard update(speaker, radio) == nil, update(speaker, radio) == nil, calls == [1],
+              update(speaker, speaker) != nil, calls == [1, nil], model.visibleSpeakerWarning == nil else {
+            return report(name, false, "裝置未變卻重開喇叭，或未阻止語音回送")
+        }
+        model.apply(RxUpdate(voiceSynced: true))
+        model.apply(RxUpdate())
+        guard model.visibleSpeakerWarning != nil, update(speaker, radio) == nil, model.visibleSpeakerWarning == nil,
+              update(speaker, radio, rate: 44100) == nil,
+              update(nil, radio) != nil, calls == [1, nil, 1, 1, nil],
+              update(speaker, radio, busy: true)?.contains("Speaker") == true,
+              update(speaker, radio) == nil, update(radio, speaker) == nil,
+              calls == [1, nil, 1, 1, nil, 1, 1, 2] else {
+            return report(name, false, "開關順序錯誤或警告未解除，\(calls)")
+        }
+        report(name, true, "同裝置停播，分開後恢復，裝置消失、忙碌、取樣率改變皆可重開")
+    }
+
+    private static func testVoiceTuning() {
+        let name = "語音頻偏與自動校正提示"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        let settings = AppSettings(store: nil)
+        let model = AppModel(settings: settings, live: true)
+        let high = VoiceTuning(nbtv_voice_tuning(offset_hz: 0, corrected: 0, mistune: 1), synced: false)
+        let low = VoiceTuning(nbtv_voice_tuning(offset_hz: 0, corrected: 0, mistune: -1), synced: false)
+        guard high == .searching(high: true), low == .searching(high: false),
+              high?.offsetText == nil, high?.detail != low?.detail,
+              VoiceTuning(nbtv_voice_tuning(), synced: false) == nil else {
+            return report(name, false, "未同步時方向或空白狀態錯誤")
+        }
+        let speech = speechLike(seconds: 6)
+        for (layout, shift) in [(VoiceLayout.voiceOnlyV2, 60), (.narrow, -60), (.voiceOnlyV2, 15), (.voiceOnlyV1, 0)] {
+            guard let tx = VoiceSender(layout: layout, modeID: 10) else { return report(name, false, layout.title) }
+            let signal = tx.process(speech, source: .microphone)
+            let samples = Demo.radioChannel(signal, signalPower: Demo.power(signal), snrDb: nil, shiftHz: Double(shift))
+            let engine = RadioEngine()
+            engine.setVoiceReception(layout)
+            var update: RxUpdate?
+            engine.onRxUpdate = { update = $0 }
+            do { try engine.startReceiving(deviceID: nil) }
+            catch { return report(name, false, error.localizedDescription) }
+            engine.debugReceive(samples)
+            engine.stopReceiving()
+            guard Demo.wait(timeout: 2, until: { update != nil }), var update, update.voiceSynced == true else {
+                return report(name, false, "\(layout.title) \(shift) Hz 未同步")
+            }
+            update.inputTime = .now()  // 這次一次送進六秒的測試資料，模擬剛收到最後一段
+            model.apply(update)
+            if layout == .voiceOnlyV1 {
+                guard model.voiceRxTuning == nil else { return report(name, false, "V1 誤顯示頻偏") }
+                continue
+            }
+            guard case let .locked(hz, corrected) = model.voiceRxTuning, abs(hz - shift) <= 2,
+                  corrected == (abs(shift) == 60), model.voiceRxTuning?.offsetText?.hasPrefix(shift > 0 ? "+" : "−") == true else {
+                return report(name, false, "\(layout.title) \(shift) Hz 顯示 \(model.voiceRxTuning?.detail ?? "—")")
+            }
+        }
+        model.apply(RxUpdate(voiceSynced: false, voiceTuning: low))
+        guard model.voiceRxTuning == low else { return report(name, false, "未同步時無方向提示") }
+        settings.voiceOnly.toggle()
+        guard model.voiceRxTuning == nil else { return report(name, false, "切換後殘留提示") }
+        model.apply(RxUpdate(voiceSynced: true, voiceTuning: .locked(hz: 60, corrected: true), inputTime: .now() - .seconds(3)))
+        guard model.voiceRxTuning == nil, !model.voiceRxSynced else { return report(name, false, "誤顯示過時的校正結果") }
+        model.apply(RxUpdate(voiceSynced: false, voiceTuning: high, recording: true))
+        report(name, model.voiceRxTuning == nil, "純語音 +60/+15 Hz、分頻 −60 Hz，V1 和錄音不顯示")
     }
 
     private static func testVoiceOnly(_ picture: Data) {

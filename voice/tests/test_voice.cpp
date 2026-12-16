@@ -42,6 +42,8 @@ void test_null_safety() {
     nbtv_voice_rx_get_status(nullptr, &status);
     CHECK(status.synced == 0 && status.overs_ended == 0);
     nbtv_voice_rx_get_status(nullptr, nullptr);
+    const auto tuning = nbtv_voice_rx_get_tuning(nullptr);
+    CHECK(tuning.offset_hz == 0 && !tuning.corrected && !tuning.mistune);
 }
 
 // 測試用的語音（48 kHz）。缺少音檔時讓測試失敗，避免跳過收發測試。
@@ -166,6 +168,8 @@ struct Decoded {
     double synced_share = 0.0;  // 推訊號的過程中，有幾成的時間是同步的
     double snr_db = 0.0;        // 同步時的平均
     nbtv_voice_rx_status last{};
+    int mistune = 0;              // 首次提示的方向
+    nbtv_voice_tuning tuning{};   // 同步期間最後一次讀到的調諧狀態
 };
 
 // 訊號 → 語音。iq 是 I、Q 交錯；chunk 是一次給幾個複數。
@@ -181,8 +185,11 @@ Decoded decode(nbtv_voice_rx* rx, std::span<const float> iq, std::size_t chunk) 
             out.speech.insert(out.speech.end(), block.begin(), block.begin() + n);
         }
         nbtv_voice_rx_get_status(rx, &out.last);
+        const auto tuning = nbtv_voice_rx_get_tuning(rx);
+        if (!out.mistune) out.mistune = tuning.mistune;
         ++steps;
         if (out.last.synced) {
+            out.tuning = tuning;
             ++synced;
             out.snr_db += out.last.snr_db;
         }
@@ -246,6 +253,42 @@ std::vector<float> to_interleaved(std::span<const cf> x) {
         out[2 * i + 1] = x[i].imag();
     }
     return out;
+}
+
+// 同一個接收器收多段通話，結束標記後換到另一邊的偏移量，不手動重設。
+void test_v2_tuning(nbtv_voice_rx* rx, std::span<const float> padded, std::span<const float> speech) {
+    constexpr std::size_t rate = NBTV_VOICE_SPEECH_RATE;
+    CHECK(speech.size() >= 5 * rate);
+    if (speech.size() < 5 * rate) return;
+    nbtv_voice_rx_reset(rx);
+    int ends = 0;
+    for (int hz : {60, -60, 15, -15, 40, -40, 80, -80}) {
+        auto iq = to_complex(padded);
+        for (std::size_t i = 0; i < iq.size(); ++i) {
+            const double phase = kTwoPi * hz * i / NBTV_VOICE_SIGNAL_RATE;
+            iq[i] *= cf(static_cast<float>(std::cos(phase)), static_cast<float>(std::sin(phase)));
+        }
+        const auto got = decode(rx, to_interleaved(iq), 160);
+        const bool corrected = std::abs(hz) > 31;
+        CHECK_EQ(got.mistune, corrected ? (hz > 0 ? 1 : -1) : 0);
+        CHECK_EQ(got.tuning.corrected, corrected);
+        CHECK_EQ(got.tuning.mistune, 0);
+        CHECK_NEAR(got.tuning.offset_hz, hz, 2.0);
+        ++ends;
+        CHECK_EQ(got.last.overs_ended, ends);
+        // 誤鎖也可能輸出音訊。比對兩段結尾的音量起伏，避開重新捕獲所需的時間。
+        CHECK(got.speech.size() > 7 * rate);
+        if (got.speech.size() > 7 * rate)
+            CHECK(loudness_match(speech.last(5 * rate), std::span<const float>(got.speech).last(4 * rate)) > 0.75);
+        const auto idle = nbtv_voice_rx_get_tuning(rx);
+        CHECK(idle.offset_hz == 0 && !idle.corrected && !idle.mistune);
+        if (hz == 60) {
+            for (int chunk : {1, 3331}) {
+                nbtv_voice_rx_reset(rx);
+                CHECK(decode(rx, to_interleaved(iq), chunk).speech == got.speech);
+            }
+        }
+    }
 }
 
 // 兩版不一樣的數字
@@ -370,7 +413,12 @@ void test_codec(const CodecFacts& facts) {
     CHECK(decode(rx, padded, 1).speech == direct.speech);
     nbtv_voice_rx_reset(rx);
     CHECK(decode(rx, padded, 3331).speech == direct.speech);
-    if (facts.codec == NBTV_VOICE_RADE_V2) test_v2_gap_recovery(rx, iq);
+    if (facts.codec == NBTV_VOICE_RADE_V2) {
+        test_v2_gap_recovery(rx, iq);
+        test_v2_tuning(rx, padded, speech);
+    } else {
+        CHECK(!direct.mistune && !direct.tuning.corrected && direct.tuning.offset_hz == 0);
+    }
 
     // 訊號送到一半停一下再接著送（電腦一時忙不過來）：停的長度是數據幀的整數倍的話，
     // 接收端不必重新同步——就算停在結尾前不到半秒，「結束」的標記也收得到。外殼的音訊輸出靠的就是這一點：

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SidePanel: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.openWindow) private var openWindow
     /// 鍵盤的輸入焦點是不是在畫布的輸入框裡
     @FocusState private var canvasFocused: Bool
     @State private var editingQSY = false
@@ -97,6 +98,28 @@ struct SidePanel: View {
 
     private var transmitControls: some View {
         VStack(alignment: .leading, spacing: 12) {
+            // 放在捲動區外，短視窗也能看見。下面的發射按鈕不隨同步狀態移動。
+            if model.voiceRxTuning != nil || model.visibleSpeakerWarning != nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let tuning = model.voiceRxTuning {
+                        Text(tuning.detail).foregroundColor(model.voiceRxSynced ? Theme.rx : Theme.tx)
+                    }
+                    if let warning = model.visibleSpeakerWarning {
+                        Button { openWindow(id: "settings") } label: {
+                            HStack(spacing: 4) {
+                                Label(L("語音未播放，請檢查喇叭設定"), systemImage: "speaker.slash.fill")
+                                Image(systemName: "chevron.right").accessibilityHidden(true)
+                            }
+                            .foregroundColor(Theme.tx)
+                        }
+                        .buttonStyle(.plain)
+                        .help(warning)
+                        .accessibilityHint(warning)
+                    }
+                }
+                .font(Theme.ui(12, .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            }
             if model.displayedTransmitVoiceLayout?.voiceOnly != true { tagControls }
             if model.canPausePicture || model.picturePausePending || model.picturePaused {
                 picturePauseButton

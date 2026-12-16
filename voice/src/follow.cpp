@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <numbers>
 #include <vector>
 
 namespace {
@@ -22,6 +23,8 @@ constexpr int kResume = 100;  // 2 秒，涵蓋 V2 保留同步的 75 個符號�
 constexpr float kMarginDb = 3.0f;
 
 struct Band {
+    const bool narrow;
+    double dot = 0, cross = 0;
     std::unique_ptr<nbtv_duplex_rx, decltype(&nbtv_duplex_rx_destroy)> splitter;
     std::unique_ptr<nbtv_voice_rx, decltype(&nbtv_voice_rx_destroy)> decoder;
     nbtv_voice_rx_status status{};
@@ -33,7 +36,8 @@ struct Band {
     bool speech = false;
 
     explicit Band(int layout)
-        : splitter(nbtv_duplex_rx_create(layout), nbtv_duplex_rx_destroy),
+        : narrow(layout == NBTV_DUPLEX_NARROW),
+          splitter(nbtv_duplex_rx_create(layout), nbtv_duplex_rx_destroy),
           decoder(nbtv_voice_rx_create(NBTV_VOICE_RADE_V2), nbtv_voice_rx_destroy) {
         if (splitter) nbtv_duplex_rx_enable(splitter.get(), 0, 1);
     }
@@ -42,6 +46,7 @@ struct Band {
         nbtv_duplex_rx_reset(splitter.get());
         nbtv_voice_rx_reset(decoder.get());
         status = {};
+        dot = cross = 0;
         acquired = first_block = last_block = -1;
         interrupted = ended = speech = false;
     }
@@ -50,11 +55,25 @@ struct Band {
         const auto before = status;
         nbtv_duplex_rx_push(splitter.get(), radio, kQuantum);
         float iq[2 * 160];
+        // 兩路的頻帶部分重疊。標準語音的下緣可能先觸發低頻路同步，反之亦然。
+        // 用約 0.2 秒的相鄰取樣相位差估計能量中心，只在新鎖定時檢查。
+        dot *= 0.9;
+        cross *= 0.9;
         while (int n = nbtv_duplex_rx_read_voice(splitter.get(), iq, 160)) {
+            for (int i = 2; i < 2 * n; i += 2) {
+                dot += iq[i] * iq[i - 2] + iq[i + 1] * iq[i - 1];
+                cross += iq[i + 1] * iq[i - 2] - iq[i] * iq[i - 1];
+            }
             nbtv_voice_rx_push(decoder.get(), iq, n);
         }
         nbtv_voice_rx_get_status(decoder.get(), &status);
-        if (!before.synced && status.synced) acquired = tick;
+        if (!before.synced && status.synced) {
+            const double center = std::atan2(cross, dot) * NBTV_VOICE_SIGNAL_RATE / (2 * std::numbers::pi);
+            if (narrow ? center > 1715 : center < 1160) {
+                nbtv_voice_rx_reset(decoder.get());
+                status = {};
+            } else acquired = tick;
+        }
         ended = status.overs_ended > before.overs_ended;
         speech = nbtv_voice_rx_available(decoder.get()) > 0;
 
@@ -111,7 +130,9 @@ struct Selection {
         }
         // 沒有 EOO 的弱訊號可能在舊頻帶持續假鎖並送出 PCM。此時需要另一路
         // 持續有優勢。EOO 到達前就已鎖住的雜訊，不是發射端剛切換的新語音。
-        const bool after_end = last_end >= 0 && tick - last_end < kAfterEnd;
+        // 本路已在 EOO 後重新同步時，另一邊較晚出現的弱鎖定仍須通過訊雜比比較。
+        const bool after_end = last_end >= 0 && tick - last_end < kAfterEnd &&
+                               (!current.status.synced || current.acquired <= last_end);
         const bool stronger = !current.status.synced || other.status.snr_db >= current.status.snr_db + kMarginDb;
         if (evidence < 2 || !other.status.synced || other.acquired <= last_end || (!after_end && !stronger)) {
             streak = blocks = 0;
@@ -149,7 +170,18 @@ struct nbtv_voice_follow_rx {
         const bool silent = silent_samples == kSilence;
         if (first != input.end())
             silent_samples = static_cast<int>(std::find_if(input.rbegin(), input.rend(), nonzero) - input.rbegin());
+        const bool standard_locked = bands[1].status.synced;
         for (auto& band : bands) band.process(input.data(), select.tick, silent);
+        // 標準 V2 若漏收結束標記，保留同步期間鎖住的低頻可能已是下一台的分頻語音。
+        // 標準路失鎖時請低頻重新捕獲，避免一直靜音，也不直接播放可能假鎖的舊資料。
+        if (standard_locked && !bands[1].status.synced && select.active == 0 && !select.evidence) {
+            bands[0].reset();
+            select.muted = false;
+        }
+        // 影像暫停或恢復前，另一頻帶可能正在依舊訊號的邊緣試調。
+        // 收到結束標記時清掉未鎖定的試調，讓下一段自行判斷頻偏方向。
+        auto& other = bands[1 - select.active];
+        if (select.evidence && bands[select.active].ended && !other.status.synced) other.reset();
         select.update(bands[select.active], bands[1 - select.active]);
         // 兩路的輸出每次都取完。不把先前未選中的語音混入喇叭或錄音。
         float block[kQuantum];
@@ -234,4 +266,9 @@ void nbtv_voice_follow_rx_get_status(const nbtv_voice_follow_rx* rx, nbtv_voice_
     if (!out) return;
     *out = rx && !rx->select.muted ? rx->bands[rx->select.active].status : nbtv_voice_rx_status{};
     if (rx) out->overs_ended = rx->select.ends;
+}
+
+nbtv_voice_tuning nbtv_voice_follow_rx_get_tuning(const nbtv_voice_follow_rx* rx) {
+    if (!rx || rx->select.muted) return {};
+    return nbtv_voice_rx_get_tuning(rx->bands[rx->select.active].decoder.get());
 }

@@ -240,9 +240,12 @@ final class AppModel: ObservableObject {
     // 同時送語音（見 Voice.swift）
     @Published var microphoneName = "—"
     @Published var speakerName = "—"
-    private var pendingSpeakerNotice: String?
+    @Published private(set) var speakerWarning: String?
+    private var missedVoice = false
+    private var voiceStatusExpiry: DispatchTime?
     @Published var voiceRxSynced = false     // 收到的訊號裡有語音，而且同步到了
     @Published var voiceRxSnrDb: Double?     // 那時候語音的訊雜比
+    @Published private(set) var voiceRxTuning: VoiceTuning?
     @Published var voiceTxOn = false         // 這一次發射正在送語音（麥克風那一條路開起來了）
     @Published var voiceTxLevelDb: Double?   // 麥克風輸入均方根或影片進編碼器的峰值（dBFS）
     /// 要讓使用者看到的訊息（裝置或 PTT 出錯等），顯示在底列。
@@ -323,6 +326,8 @@ final class AppModel: ObservableObject {
     private var receiveWanted = false           // 已經取得麥克風權限，應該要在接收
     private var activeInputID: AudioDeviceID?   // 目前收音的裝置；沒有開成功時是 nil
     private var activeInputRate = 0.0           // 開始接收時那個裝置的取樣率
+    private var activeSpeakerID: AudioDeviceID?
+    private var activeSpeakerRate = 0.0
 
     // 發射流程
     private struct OnAirFrame {
@@ -468,14 +473,7 @@ final class AppModel: ObservableObject {
             self?.engine?.output.gain = Float(pow(10.0, value / 20.0))
         }.store(in: &cancellables)
         settings.$speakerUID.dropFirst().sink { [weak self] _ in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.refreshDevices()
-                if self.receiveWanted, self.txPhase == .idle, !self.decodingRecording {
-                    self.engine?.speaker.stop()
-                    self.startSpeaker()
-                }
-            }
+            DispatchQueue.main.async { self?.refreshDevices() }
         }.store(in: &cancellables)
         settings.$microphoneUID.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.refreshDevices() }
@@ -659,9 +657,10 @@ final class AppModel: ObservableObject {
         cameras = CameraSource.devices()
         let input = AudioDevices.resolve(uid: settings.inputDeviceUID, input: true)
         inputDeviceName = input?.name ?? L("沒有輸入裝置")
-        outputDeviceName = AudioDevices.resolve(uid: settings.outputDeviceUID, input: false)?.name ?? L("沒有輸出裝置")
+        let outputs = resolvedOutputs(from: outputDevices)
+        outputDeviceName = outputs.radio?.name ?? L("沒有輸出裝置")
         microphoneName = AudioDevices.resolve(uid: settings.microphoneUID, input: true)?.name ?? L("沒有輸入裝置")
-        speakerName = AudioDevices.resolve(uid: settings.speakerUID, input: false)?.name ?? L("沒有輸出裝置")
+        speakerName = outputs.speaker?.name ?? L("沒有輸出裝置")
 
         // 該用的輸入裝置和正在用的不一樣了（改了設定、裝置被拔掉或插回來、系統預設換了、取樣率改了，
         // 或是先前沒開成功）：改從現在該用的那一個接收。正在解錄音檔時不動（解完會重新開始接收）。
@@ -671,6 +670,8 @@ final class AppModel: ObservableObject {
             AppModel.trace?("輸入裝置改變，重新開始接收")
             engine?.stopReceiving()
             startReceiving()
+        } else if engine?.isReceiving == true {
+            refreshSpeaker(outputs)
         }
     }
 
@@ -701,6 +702,8 @@ final class AppModel: ObservableObject {
     private func startReceiving() {
         guard let engine, receiveWanted, txPhase == .idle, !decodingRecording else { return }
         activeInputID = nil
+        activeSpeakerID = nil
+        speakerWarning = nil
         clearSyncState()
         clearVoiceState()
         guard let device = AudioDevices.resolve(uid: settings.inputDeviceUID, input: true) else {
@@ -718,7 +721,7 @@ final class AppModel: ObservableObject {
             notice = L("無法開啟輸入裝置「%@」：%@", device.name, error.localizedDescription)
             return
         }
-        startSpeaker()
+        refreshSpeaker(resolvedOutputs(from: AudioDevices.outputs()))
     }
 
     // MARK: - 同時送語音
@@ -773,27 +776,49 @@ final class AppModel: ObservableObject {
         return nil
     }
 
-    /// 解出來的語音從設定的喇叭播。開不了只是聽不到語音，接收照常。
-    private func startSpeaker() {
-        pendingSpeakerNotice = nil
+    /// 兩個選項共用同一份裝置清單與預設值，含選過的裝置被移除後退回系統預設的情形。
+    private func resolvedOutputs(from devices: [AudioDevice]) -> (speaker: AudioDevice?, radio: AudioDevice?) {
+        let fallback = AudioDevices.defaultDevice(input: false)
+        func resolve(_ uid: String) -> AudioDevice? {
+            devices.first { $0.uid == uid } ?? fallback
+        }
+        return (resolve(settings.speakerUID), resolve(settings.outputDeviceUID))
+    }
+
+    private func refreshSpeaker(_ outputs: (speaker: AudioDevice?, radio: AudioDevice?)) {
         guard let engine, Voice.available else { return }
-        guard let device = AudioDevices.resolve(uid: settings.speakerUID, input: false) else {
-            pendingSpeakerNotice = L("找不到播放語音的喇叭")
+        let rate = outputs.speaker.map { AudioDevices.sampleRate($0.id) } ?? 0
+        updateSpeaker(speaker: outputs.speaker, output: outputs.radio, rate: rate, setSpeaker: engine.setSpeaker)
+    }
+
+    /// 喇叭與電台輸出都可能指向系統預設。依實際裝置決定是否要重開，避免把語音送回電台觸發 VOX。
+    func updateSpeaker(speaker: AudioDevice?, output: AudioDevice?, rate: Double,
+                       setSpeaker: (AudioDeviceID?) throws -> Void) {
+        guard let speaker, speaker.id != output?.id, speaker.uid != output?.uid else {
+            if activeSpeakerID != nil { try? setSpeaker(nil) }
+            activeSpeakerID = nil
+            speakerWarning = speaker == nil ? L("找不到播放語音的喇叭")
+                : L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭")
             return
         }
-        // 喇叭不可以是送去電台的那個輸出裝置：收到的語音會被送進電台的音訊輸入，電台開著 VOX 的話還會自己發射出去
-        if device.id == AudioDevices.resolve(uid: settings.outputDeviceUID, input: false)?.id {
-            pendingSpeakerNotice = L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭")
-            DebugTap.log("語音的喇叭和電台的輸出裝置是同一個（「\(device.name)」）：不播")
-            return
-        }
+        guard speaker.id != activeSpeakerID || rate != activeSpeakerRate else { return }
         do {
-            try engine.startSpeaker(deviceID: device.id)
-            speakerName = device.name
-            DebugTap.log("語音從「\(device.name)」播出")
+            try setSpeaker(speaker.id)
+            activeSpeakerID = speaker.id
+            activeSpeakerRate = rate
+            missedVoice = false
+            speakerWarning = nil
+            DebugTap.log("語音從「\(speaker.name)」播出")
         } catch {
-            pendingSpeakerNotice = L("無法開啟喇叭「%@」：%@", device.name, error.localizedDescription)
+            activeSpeakerID = nil  // 裝置暫時忙碌時，下次更新清單會再試
+            speakerWarning = L("無法開啟喇叭「%@」：%@", speaker.name, error.localizedDescription)
         }
+    }
+
+    /// 只用影像時不打擾。若實際漏聽了語音，訊號消失後仍可查明原因。
+    var visibleSpeakerWarning: String? {
+        guard txPhase == .idle, !decodingRecording, pureVoiceSelected || settings.voiceEnabled || missedVoice else { return nil }
+        return speakerWarning
     }
 
     /// 這一次發射要和語音一起送：打開麥克風、開始編碼。麥克風開不了的話畫面照送，只是沒有語音。
@@ -840,7 +865,7 @@ final class AppModel: ObservableObject {
         engine.speaker.simulated = true
         engine.speaker.simulatedSink = speakerSink
         try? engine.startReceiving(deviceID: nil)
-        if Voice.available { try? engine.startSpeaker(deviceID: 0) }
+        if Voice.available { try? engine.setSpeaker(deviceID: 0) }
     }
 
     /// 測試用：當成輸入裝置收到了這一段音訊。
@@ -867,8 +892,10 @@ final class AppModel: ObservableObject {
 
     /// 接收停下來、或重新開始時：語音那一路的狀態也清掉。
     private func clearVoiceState() {
+        voiceStatusExpiry = nil
         if voiceRxSynced { voiceRxSynced = false }
         if voiceRxSnrDb != nil { voiceRxSnrDb = nil }
+        if voiceRxTuning != nil { voiceRxTuning = nil }
     }
 
     func apply(_ update: RxUpdate) {
@@ -882,14 +909,16 @@ final class AppModel: ObservableObject {
         if !update.recording, update.synced || !update.frames.isEmpty { lastSignalTime = clock() }
         inputLevelDb = update.inputLevelDb
         // 語音那一路的狀態和畫面的同步無關（對方可以只講話）
-        let voice = update.voiceSynced ?? false
+        // 音訊中斷或更新積壓時，不讓最後一次同步或校正提示長留。錄音檔有自己的時間軸。
+        voiceStatusExpiry = update.recording ? nil : update.inputTime + .seconds(2)
+        let current = voiceStatusExpiry.map { DispatchTime.now() < $0 } ?? true
+        let voice = current && update.voiceSynced == true
         if voice, !voiceRxSynced, pureVoiceSelected { selectedID = nil }
         if voice != voiceRxSynced { voiceRxSynced = voice }
-        if voice, !update.recording, let pendingSpeakerNotice {
-            notice = pendingSpeakerNotice
-            self.pendingSpeakerNotice = nil
-        }
-        let voiceSnr = voice ? update.voiceSnrDb.rounded() : nil
+        if voice, !update.recording, speakerWarning != nil { missedVoice = true }
+        let tuning = current && !update.recording ? update.voiceTuning : nil
+        if tuning != voiceRxTuning { voiceRxTuning = tuning }
+        let voiceSnr = voice && update.voiceSnrDb.isFinite ? update.voiceSnrDb.rounded() : nil
         if voiceSnr != voiceRxSnrDb { voiceRxSnrDb = voiceSnr }
         if let reporter, reporterStatus == NBTV_REPORTER_ONLINE, reporterActivity(receiving: true) == .receiving {
             let pureLayout = pureVoiceSelected ? settings.voiceOnlyLayout : nil
@@ -1834,6 +1863,7 @@ final class AppModel: ObservableObject {
         refreshReporter()
         checkSignalRecordings()
         applyQueuedUpdates()
+        if let voiceStatusExpiry, DispatchTime.now() >= voiceStatusExpiry { clearVoiceState() }
         scheduleTick()   // 定時發射：到時間了嗎（排在接收的更新後面，「正在收別人的畫面」才是最新的）
         // 發射：送出去的訊號的頻譜，以及目前這張的進度
         if !queuedMonitorRows.isEmpty {

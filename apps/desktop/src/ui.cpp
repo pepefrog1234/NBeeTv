@@ -652,7 +652,17 @@ void UI::draw(float width, float height) {
     const Rect recent_panel{column_x, picture_panel.y + signal_h + S(12), column_w, picture_panel.h - signal_h - S(12)};
     const Rect message{main.x + pad, picture_panel.bottom() + gap, content_w, S(28)};
     const bool show_message = app_.settings.reporter_enabled && voice::available();
-    const float spectrum_y = show_message ? message.bottom() + gap : message.y;
+    float spectrum_y = show_message ? message.bottom() + gap : message.y;
+    if (app_.show_speaker_warning()) {
+        // 喇叭狀態獨立於一般訊息；點警告即可選裝置，不擋住畫面或發射按鈕。
+        const Rect warning{message.x, spectrum_y, content_w, S(26)};
+        Icon gear = Icon::settings;
+        const auto label = text_width(regular_, 12.5f, *app_.speaker_warning) <= content_w - S(44) ?
+                           *app_.speaker_warning : L("語音未播放，請檢查喇叭設定");
+        if (button("##speakerwarning", warning, label, true, &gear, {}, true)) show_settings = true;
+        tooltip(*app_.speaker_warning + "\n" + L("設定"));
+        spectrum_y = warning.bottom() + gap;
+    }
     const Rect spectrum{main.x + pad, spectrum_y, content_w, main.bottom() - pad - spectrum_y};
 
     draw_picture_panel(picture_panel);
@@ -1026,9 +1036,9 @@ void UI::draw_picture_panel(const Rect& rect) {
     const float text_y = caption_y + (caption - S(17)) / 2 - S(2);
 
     const auto placeholder = [&](const std::string& title, const std::string& body) {
-        const float tw = text_width(bold_, 15, title), bw = text_width(regular_, 12, body);
+        const float tw = text_width(bold_, 15, title);
         text(dl, bold_, 15, image.x + (image.w - tw) / 2, image.y + image.h / 2 - S(20), kText, title);
-        text(dl, regular_, 12, image.x + (image.w - bw) / 2, image.y + image.h / 2 + S(4), kSecondary, body);
+        paragraph(dl, regular_, 12, image.x + S(8), image.y + image.h / 2 + S(2), image.w - S(16), kSecondary, body, true);
     };
 
     if (on_air || starting) {
@@ -1069,7 +1079,8 @@ void UI::draw_picture_panel(const Rect& rect) {
         picture(dl, frame->picture, image, radius, ImDrawFlags_RoundTop);
         if (app_.settings.show_frame_snr) draw_snr_badge(dl, image.x + S(10), image.y + S(10), *frame, 13, false);
     } else if (app_.pure_voice_selected()) {
-        placeholder(voice::layout_title(app_.settings.voice_only_layout), app_.voice_rx_synced ? L("收到語音") : L("等待訊號"));
+        const auto tuning = app_.voice_tuning_text();
+        placeholder(voice::layout_title(app_.settings.voice_only_layout), app_.voice_rx_synced ? L("收到語音") : tuning.empty() ? L("等待訊號") : tuning);
         if (app_.voice_rx_snr_db) {
             text(dl, regular_, 12.5f, rect.x + S(14), text_y, kSecondary, L("訊雜比") + "  " + App::db_text(*app_.voice_rx_snr_db));
         }
@@ -1128,7 +1139,8 @@ void UI::draw_picture_panel(const Rect& rect) {
         info += " · " + schedule::time_text(frame->time);
         text(dl, regular_, 12, x, caption_y + (caption - S(12)) / 2 - S(1.5f), kSecondary, fitted(regular_, 12, info, limit - x));
     } else if (!app_.pure_voice_selected()) {
-        text(dl, regular_, 12.5f, rect.x + S(14), caption_y + (caption - S(12.5f)) / 2 - S(1.5f), kSecondary, L("尚未收到畫面"));
+        text(dl, regular_, 12.5f, rect.x + S(14), caption_y + (caption - S(12.5f)) / 2 - S(1.5f), kSecondary,
+             fitted(regular_, 12.5f, L("尚未收到畫面"), limit - rect.x - S(14)));
     }
 }
 
@@ -1179,9 +1191,9 @@ void UI::draw_signal_panel(const Rect& rect) {
     status(synced ? L("已同步") : L("搜尋同步訊號中"), synced ? kRx : kSecondary, synced);
     const auto snr = voice ? app_.voice_rx_snr_db : app_.snr_db;
     row(1, L("訊雜比"), snr ? App::db_text(*snr) : std::string("—"), true, snr.has_value());
-    char offset[32];
-    std::snprintf(offset, sizeof offset, "%+.0f Hz", app_.offset_hz.value_or(0));
-    row(2, L("頻率偏移"), !voice && app_.offset_hz ? std::string(offset) : std::string("—"), true);
+    auto offset_hz = app_.offset_hz;
+    if (voice) offset_hz = app_.voice_rx_tuning ? std::optional<double>(app_.voice_rx_tuning->offset_hz) : std::nullopt;
+    row(2, L("頻率偏移"), offset_hz ? App::offset_text(*offset_hz) : std::string("—"), true);
     if (voice) {
         row(3, L("語音模式"), voice::layout_title(app_.settings.voice_only_layout), false);
     } else {
@@ -1419,9 +1431,10 @@ void UI::draw_spectrum(const Rect& rect) {
         ImGui::EndPopup();
     }
     hint_right = record_rect.x - S(14);
-    // 視窗窄、字長的語言放不下時，只縮後面那句說明（標題、按鈕與音量的字都不縮）
-    text(dl, bold_, 12, rect.x, rect.y, kText, title);
-    const float hint_x = rect.x + text_width(bold_, 12, title) + S(12);
+    // 小視窗加上較長的翻譯時，保留頻率範圍，讓出錄音按鈕的位置。
+    const auto heading = rect.x + text_width(bold_, 12, title) <= hint_right ? title : "0–3 kHz";
+    text(dl, bold_, 12, rect.x, rect.y, kText, heading);
+    const float hint_x = rect.x + text_width(bold_, 12, heading) + S(12);
     if (hint_right - hint_x > S(30)) text(dl, regular_, 12, hint_x, rect.y, kTertiary, fitted(regular_, 12, hint, hint_right - hint_x));
 
     // 瀑布圖：最新的在上面；顯示的高度相當於圖上的幾列，就取那幾列
@@ -1587,7 +1600,8 @@ void UI::draw_side_panel(const Rect& rect) {
     // 「同時送語音」那一列與它下面的說明（程式裡有語音的編解碼器才有）：正在和語音一起送、正在收對方的語音，或現在按下發射會怎麼送
     const bool voice_row = voice::available();
     std::string voice_note;
-    if (voice_row && (pure || settings.voice_enabled || app_.voice_rx_synced)) {
+    const std::string tuning = app_.voice_tuning_text();
+    if (voice_row && (pure || settings.voice_enabled || app_.voice_rx_synced || !tuning.empty())) {
         const ModeInfo* chosen = modes::find(settings.tx_mode_id);
         if (app_.voice_tx_on) {
             if (!app_.voice_tx_level_db) voice_note = L("語音發射中");
@@ -1600,6 +1614,9 @@ void UI::draw_side_panel(const Rect& rect) {
             voice_note = L("這一次發射沒有語音");
         } else if (app_.voice_rx_synced) {
             voice_note = app_.voice_rx_snr_db ? LF("收到語音 · 訊雜比 %@", {App::snr_text(*app_.voice_rx_snr_db)}) : L("收到語音");
+            if (!tuning.empty()) voice_note += "\n" + tuning;
+        } else if (!tuning.empty()) {
+            voice_note = tuning;
         } else if (app_.pure_voice_selected()) {
             voice_note = pure_hint;
         } else if (!voice::supports(chosen, settings.voice_layout)) {
@@ -1935,7 +1952,7 @@ void UI::draw_side_panel(const Rect& rect) {
     }
     if (!voice_note.empty()) {
         const float note_y = y + S(4);
-        paragraph(dl, regular_, 12, left, note_y, width, kTertiary, voice_note);
+        paragraph(dl, regular_, 12, left, note_y, width, tuning.empty() ? kTertiary : app_.voice_rx_synced ? kRx : kTx, voice_note);
         note_hit("##voicenote", Rect{left, note_y, width, voice_note_h});
     }
 
@@ -2691,7 +2708,8 @@ void UI::draw_settings() {
         const bool has_voice = voice::available();
         const float rows = has_voice ? 4 : 2;
         const float hint_width = inner - S(28);
-        const std::string hint = L("每一項可分別選擇裝置，或選「系統預設」使用電腦的設定。");
+        const bool warning = has_voice && app_.speaker_warning && app_.tx_phase == App::TxPhase::idle && !app_.decoding_recording();
+        const std::string hint = warning ? *app_.speaker_warning : L("每一項可分別選擇裝置，或選「系統預設」使用電腦的設定。");
         const float hint_height = regular_->CalcTextSizeA(S(12), FLT_MAX, hint_width, hint.c_str()).y + S(16);
         const std::string pause_note = L("短波分頻 V2 使用麥克風時，暫停影像可讓其他 RADE V2 軟體接收。切換需重新同步。關閉可維持分頻語音。");
         const float pause_height = has_voice ? S(47) + regular_->CalcTextSizeA(S(12), FLT_MAX, hint_width, pause_note.c_str()).y : 0;
@@ -2708,7 +2726,7 @@ void UI::draw_settings() {
             device_row(top + 3 * row_h, "##speaker", L("喇叭"), L("用來聆聽收到的語音"), settings.speaker, app_.output_devices, changed);
         }
         divider(top + rows * row_h);
-        dl->AddText(regular_, S(12), ImVec2(left + S(14), top + rows * row_h + S(8)), kSecondary, hint.c_str(), nullptr, hint_width);
+        dl->AddText(regular_, S(12), ImVec2(left + S(14), top + rows * row_h + S(8)), warning ? kTx : kSecondary, hint.c_str(), nullptr, hint_width);
         if (has_voice) {
             const float py = top + rows * row_h + hint_height;
             divider(py);

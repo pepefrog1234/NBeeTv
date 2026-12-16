@@ -4,7 +4,6 @@
 #include <cmath>
 
 #include "i18n.hpp"
-#include "nbtv/voice.h"
 
 namespace nbtvgui {
 
@@ -192,6 +191,10 @@ VoiceReceiver::Status VoiceReceiver::status() const {
     status.snr_db = raw.snr_db;
     status.overs_ended = raw.overs_ended;
     return status;
+}
+
+nbtv_voice_tuning VoiceReceiver::tuning() const {
+    return follower_ ? nbtv_voice_follow_rx_get_tuning(follower_) : nbtv_voice_rx_get_tuning(decoder_);
 }
 
 std::optional<VoiceReceiver::V2Report> VoiceReceiver::v2_report() const {

@@ -52,6 +52,7 @@ struct RxUpdate {
     /// 語音接收機的同步與訊雜比。這一份更新沒有語音狀態時是空的。
     std::optional<bool> voice_synced;
     double voice_snr_db = 0;
+    std::optional<nbtv_voice_tuning> voice_tuning;  // 只跟隨即時 V2 收聽的頻帶，與通報及圖片頻偏各自獨立
     std::optional<VoiceReceiver::V2Report> v2_report;
     double received_at = 0;   // 輸入裝置收到這批取樣的單調時鐘，包含解碼和介面佇列的等待時間
     /// 這一份來自錄音檔（App::decode_recordings），不是輸入裝置
@@ -157,9 +158,12 @@ public:
     std::string output_device_name = "—";
     // ---- 同時送語音（見 voice.hpp）
     std::string microphone_name = "—";
-    std::string speaker_name = "—";
     bool voice_rx_synced = false;                // 收到的訊號裡有語音，而且同步到了
     std::optional<double> voice_rx_snr_db;       // 那時候語音的訊雜比
+    std::optional<nbtv_voice_tuning> voice_rx_tuning;
+    std::string voice_tuning_text() const;
+    std::optional<std::string> speaker_warning;  // 喇叭故障持續到路由恢復，與可關閉的一般訊息分開
+    bool show_speaker_warning() const;
     bool voice_tx_on = false;
     std::optional<double> voice_tx_level_db;     // 影片送入編碼器的峰值或麥克風的均方根（dBFS）
     /// 「同時送語音」現在有沒有作用：程式裡有語音的編解碼器，而且開關開著。
@@ -440,6 +444,7 @@ public:
     static std::string clock_text(double seconds);         // 「00:23」
     static double level_fraction(double db, double floor = -50);
     static std::string snr_text(double db);                // 「12.3 dB」
+    static std::string offset_text(double hz);             // 「+12 Hz」
     static std::string spot_snr_text(const nbtv_spot& row); // Spots 的語音 SNR，單位標在欄名
     static std::string db_text(double db);                 // 「−18 dB」
 
@@ -489,6 +494,7 @@ private:
     void warn_ptt_may_be_keyed(const std::string& reason);
     void start_receiving();
     void start_speaker();
+    std::optional<AudioDevice> selected_speaker() const;
     std::string speaker_route() const;
     void start_voice_path(VoiceLayout layout);
     void stop_video_voice(const std::string& problem);
@@ -588,7 +594,8 @@ private:
     double last_device_refresh_ = -1e9;
     bool started_ = false;
     bool receive_wanted_ = false;
-    std::optional<std::string> pending_speaker_notice_;
+    bool heard_voice_ = false;
+    SDL_AudioDeviceID speaker_device_ = 0;       // 裝置插回來時可能同名、編號不同
     std::string speaker_route_;   // 上一次決定喇叭能不能播的時候，喇叭與電台的輸出各是系統上的哪一個裝置
     std::optional<std::string> active_input_;   // 目前收音的裝置的名稱；沒有開成功時是空的
 

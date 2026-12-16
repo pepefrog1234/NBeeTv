@@ -158,6 +158,37 @@ enum VoiceReport: Equatable {
     case radeV2(Double)
 }
 
+/// 語音和影像分開估計頻偏。未鎖定時只有方向，不能拿嘗試中的校正量當測量值。
+enum VoiceTuning: Equatable {
+    case locked(hz: Int, corrected: Bool)
+    case searching(high: Bool)
+
+    init?(_ reading: nbtv_voice_tuning, synced: Bool) {
+        if synced {
+            guard let hz = Int(exactly: reading.offset_hz.rounded()) else { return nil }
+            self = .locked(hz: hz, corrected: reading.corrected != 0)
+        } else {
+            guard reading.mistune != 0 else { return nil }
+            self = .searching(high: reading.mistune > 0)
+        }
+    }
+
+    var offsetText: String? {
+        guard case let .locked(hz, _) = self else { return nil }
+        return (hz < 0 ? "−\(hz.magnitude)" : "+\(hz)") + " Hz"
+    }
+
+    var detail: String {
+        switch self {
+        case let .locked(_, corrected):
+            let value = offsetText ?? "—"
+            return corrected ? L("語音頻偏 %@ · 已自動校正", value) : L("語音頻偏 %@", value)
+        case let .searching(high):
+            return high ? L("語音頻率偏高，嘗試自動校正") : L("語音頻率偏低，嘗試自動校正")
+        }
+    }
+}
+
 /// 接收端：電台收到的音訊（48 kHz）→ 分出語音那一段 → 解出語音（48 kHz）。只能在同一條佇列上用。
 final class VoiceReceiver {
     private let splitter: OpaquePointer?
@@ -225,6 +256,11 @@ final class VoiceReceiver {
 
     /// 影像接收時自動跟隨到標準 V2 的語音頻帶。
     var standard: Bool { nbtv_voice_follow_rx_standard(follower) != 0 }
+
+    var tuning: nbtv_voice_tuning {
+        if let follower { return nbtv_voice_follow_rx_get_tuning(follower) }
+        return nbtv_voice_rx_get_tuning(decoder)
+    }
 
     /// 影像模式下獨立偵測兩個頻帶，維持原有的喇叭與錄音選路。
     var monitoredV2: VoiceReport? {

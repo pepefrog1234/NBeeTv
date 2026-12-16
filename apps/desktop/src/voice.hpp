@@ -20,11 +20,9 @@
 #include "audio.hpp"
 #include "core_bridge.hpp"
 #include "nbtv/pause.h"
+#include "nbtv/voice.h"
 #include "tasks.hpp"
 
-struct nbtv_voice_tx;
-struct nbtv_voice_rx;
-struct nbtv_voice_follow_rx;
 struct nbtv_duplex_tx;
 struct nbtv_duplex_rx;
 
@@ -110,6 +108,7 @@ public:
         int overs_ended = 0;   // 到目前為止收到幾次「結束」的標記
     };
     Status status() const;
+    nbtv_voice_tuning tuning() const;
     /// 影像接收的通報訊號可來自另一個頻帶，和喇叭有沒有播放分開判定。
     struct V2Report {
         bool standard;

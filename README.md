@@ -4,7 +4,7 @@
 
 NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的音訊收發彩色畫面，也能同時講話。短波 SSB 上最快每 0.67 秒一張畫面，VHF／UHF FM 上約每秒一張 192×144；想要清楚的照片，也能用 10 秒漸進收齊一張 288×216。macOS、Windows、Linux 都有圖形介面。
 
-[下載最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.3 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.3)
+[下載最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.4 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.4)
 
 ![NBeeTV 的 macOS 接收畫面：收到的圖片、訊號資訊、最近收到與音訊瀑布圖](docs/images/app-receiving.zh-Hant.png)
 
@@ -105,6 +105,12 @@ NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的
 3. 按「開始發射」用麥克風講話，說完按「停止發射」。定時發射仍只送影片畫面，不會開啟麥克風。
 4. 按「影像」恢復收圖。發射來源、HQ 每張組數、語音疊加設定和語音來源都會保留，影片會停在原來的位置。
 
+### 收不到 V2 語音時
+
+- 對方只送標準 RADE V2 時，請切到「純語音 V2」。若對方同時傳送分頻語音和圖片，請選「影像」。短波兩端都要用 USB。
+- 接收器會顯示語音頻偏。偵測到偏高或偏低時，會嘗試自動校正接收的語音，鎖定後顯示校正狀態。這可能需要約兩秒，電台頻率、CAT 設定和圖片解碼都不會改變。
+- 已顯示語音同步卻聽不到聲音時，點喇叭警告或到「設定 → 音訊」，把喇叭和送往電台的輸出設為不同的實體裝置。兩者指向同一裝置時，程式會停止播放，避免把收到的語音送回電台。
+
 ## FreeDV Reporter
 
 **公開通報預設關閉。** 啟用後，使用語音時會在 [qso.freedv.org](https://qso.freedv.org/) 公開你的呼號、網格位置、頻率、收發狀態、收訊報告與你選擇發佈的訊息。App 也會傳送作業系統名稱和 NBeeTV 版本。
@@ -112,7 +118,7 @@ NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的
 1. 在「設定 → 電台」填入有效的業餘電台呼號，勾選「啟用 FreeDV Reporter」，輸入 4 或 6 碼的 Maidenhead 網格。
 2. App 會自動帶入 CAT 讀回的頻率，不必開啟 CAT 面板，也不會自動調頻。使用 VOX、RTS／DTR 或 CAT 讀不到頻率時，App 會使用手動儲存的 **kHz** 值（例如 `7140`）。
 3. 選「純語音 V1／V2」或開啟「影像疊加語音」，App 會將 **TX Mode** 通報為 **NBeeTV**。暫停影像時，語音仍在發射，通報也維持發射狀態。
-4. 每次啟動時，公開訊息預設為 `NBeeTV` 加上目前版本號，例如 `NBeeTV 0.8.3`。如要在網站的 **Message** 欄顯示自訂訊息，請在主畫面頻譜上方的「FreeDV 公開訊息」輸入文字，按 Enter 或「更新」才會套用。按「清除」或清空文字後按 Enter 即可移除訊息。
+4. 每次啟動時，公開訊息預設為 `NBeeTV` 加上目前版本號，例如 `NBeeTV 0.8.4`。如要在網站的 **Message** 欄顯示自訂訊息，請在主畫面頻譜上方的「FreeDV 公開訊息」輸入文字，按 Enter 或「更新」才會套用。按「清除」或清空文字後按 Enter 即可移除訊息。
 
 NBeeTV 限制訊息為單行，最多 80 個 Unicode 碼位。離線時也能先套用。開啟語音並連線後，App 會送出最後套用的訊息，斷線重連時也會重送。訊息只保留到結束程式，不會寫入設定。
 
@@ -179,7 +185,7 @@ NBeeTV 與 [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/release
 在解壓縮後的命令列工具資料夾執行（以下是 macOS／Linux 的終端機）。這幾行會下載專案的 96×72 測試圖，用模式 14 送三張，加上可重現的短波多徑衰落，再把解出的 PPM 圖片存進 `received/`。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.3/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.4/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received
