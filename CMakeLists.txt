@@ -60,7 +60,9 @@ if(NBTV_BUILD_TOOLS)
 endif()
 # 權重檔與說明：命令列工具與桌面 app 都要用，有建其中一樣就裝
 if(NBTV_BUILD_TOOLS OR NBTV_BUILD_DESKTOP_APP)
-  install(DIRECTORY models/ DESTINATION "${NBTV_INSTALL_MODELDIR}" FILES_MATCHING PATTERN "*.bin")
+  # 模式 14 的新單幀權重已定稿，等配套的合併模型完成後再一起發行。
+  install(DIRECTORY models/ DESTINATION "${NBTV_INSTALL_MODELDIR}" FILES_MATCHING
+          PATTERN "*.bin" PATTERN "261224-20.bin" EXCLUDE)
   set(readmes README.md README.zh-CN.md README.ja.md README.es.md README.en.md)
   install(FILES LICENSE DESTINATION "${NBTV_INSTALL_DOCDIR}")
   if(NBTV_INSTALL_FLAT)
