@@ -60,11 +60,13 @@ if(NBTV_BUILD_TOOLS)
 endif()
 # 權重檔與說明：命令列工具與桌面 app 都要用，有建其中一樣就裝
 if(NBTV_BUILD_TOOLS OR NBTV_BUILD_DESKTOP_APP)
-  # 模式 14 的單幀權重仍待配套的合併模型，模式 10 的 W1 僅供實驗比較。
+  # 模式 14 的 L4、MG3A、MG7A 已定稿，尚未切換接收端。模式 10 的 W1 僅供實驗比較。
   install(DIRECTORY models/ DESTINATION "${NBTV_INSTALL_MODELDIR}" FILES_MATCHING
           PATTERN "*.bin"
           PATTERN "261224-20.bin" EXCLUDE
-          PATTERN "261224-30.bin" EXCLUDE)
+          PATTERN "261224-30.bin" EXCLUDE
+          PATTERN "261224-36.bin" EXCLUDE
+          PATTERN "261225-1.bin" EXCLUDE)
   set(readmes README.md README.zh-CN.md README.ja.md README.es.md README.en.md)
   install(FILES LICENSE DESTINATION "${NBTV_INSTALL_DOCDIR}")
   if(NBTV_INSTALL_FLAT)
