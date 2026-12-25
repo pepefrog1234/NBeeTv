@@ -152,6 +152,13 @@ MG7A 保留原訓練檔格式。檔頭為 `NBMG7DC1`，接著是五個小端 uin
 軟體雙組仍使用 `261201-1`，單組選項仍為 `261202-1`。只在 C++ 和 `export.py` 的測試副本登記 B1 的 HQ 識別碼，
 以 2 組、每組 18 個通道、`clean_ch=5`、`norm=block` 產生並核對 `coffee.ppm` 的參考檔。
 
+### 模式 8、10 配對微調
+
+[實驗報告](../../docs/mode8-10-paired-loss/README.md)比較 CC0 雙組與 S2 各自從同一起點訓練的三種損失。
+純 RGB MSE 大幅減少原配方造成的局部色差，細小紅斑與強訊號輪廓仍落後現行版。兩個模式維持原預設。
+[PyTorch 損失函式](hq/paired_loss.py)可對已解碼的張量做比較，輸入與組次設定見[實驗設計](../../docs/mode8-10-paired-loss/實驗設計.md)。
+[歷代診斷](../../docs/mode8-10-paired-loss/history/README.md)另列 27 份權重的紅斑、八色塊及單通道抹除數值。
+
 ## 檔案
 
 | 檔案 | 內容 |

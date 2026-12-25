@@ -1,0 +1,272 @@
+{
+  "training": {
+    "completed": "2026-12-25 15:18:15 +0800",
+    "manifest": "d8b9a7ecafb6b0402f18f28a429672145f94922eac6e2d757151f9c9f3fa052f",
+    "receipts": {
+      "M10_chroma": "56455915e039862e36d3ba3761a05854d4a25001dd3fd58919fdd0037d0d61ec",
+      "M10_control": "dd41bc0a3bef9ff15aaddc09d29bab5bbeff967d0bfe420441d1c900ba32282c",
+      "M10_rgb": "67372f92b2aff8fa46e4dbd272ae7f843bb808e82310b8864feb11f03861d1d7",
+      "M8_chroma": "cc2bae33c48b919ec8942e9719e2119a2d8919671bdc533cde63448d2cec3653",
+      "M8_control": "26f82372bda4106e43013610a64d19a0a58cb306e0f0ff7cd711ad2477a57bc7",
+      "M8_rgb": "c6b211d7bc70c9cfd439c03586484d2d1e7c0a5e1f2693bb1de563300bf96cee"
+    },
+    "steps": 21000,
+    "train_log": "fb5fee1c97ec3ab844bb147d2016f4945b429c22b915b0d035fd455072fc0449"
+  },
+  "arms": {
+    "M8RGB": {
+      "config": {
+        "mode": 8,
+        "variant": "rgb",
+        "device": "cuda",
+        "torch": "2.11.0+cu128",
+        "batch": 48,
+        "steps": 4000,
+        "nominal_steps": 4000,
+        "seed": 47,
+        "parent": "637a920a7e44049be278861e57969258fe35f79ecd4b1f9e283f35d68c56d7ad",
+        "data": {
+          "train": "61d044d136bf09b84f097bedccb189bc3ac3975db0ae384646126172dec52bc6",
+          "val": "a9c5ce31c850143643b482f065ff05d919ec450ce13eb3bd1a90f21cd34746c8"
+        },
+        "profile": "A3",
+        "code": {
+          "engine8.py": "50fd0ba80518a4efc2c088e5ccdce9c66597e5dc1c87c19698da90bae49bac45",
+          "engine10.py": "c6cd71d489b782344bdf3c44511af35d342e2cd9fc8261f8b05141518df1a0b5",
+          "train.py": "1aaf538482975f127e9ecbebda4b46579c4f0cb0d08e0c93c67740c53ad0f049",
+          "losses.py": "f1400267f53635a03cf823c33b65cea273409a990e2f50e9f471af5154bb225b",
+          "model.py": "86f2891b888d68f45e44e73e54edee157a253446024b5e6e6daed9594fb2bcc9",
+          "writer.py": "989c628f2e8ed102015171f1a64d87b4186a842b56aeb97885639523d6f0fc8b",
+          "hq_common.py": "a74a8adf4bf38555e8ce430e407b85950a83a63713f173b3ab70642d1c0e485f",
+          "channels_radae.py": "a384798bd4bd5f7c7f1ad182ef68996fac32b8c30944a3df8efeba8d6e30961c"
+        }
+      },
+      "arm": "rgb",
+      "steps": 4000,
+      "elapsed_s": 442.7696647727862,
+      "crc32": "E0FC3A82",
+      "sha256": "bbda05e10c2833ba6ba4f83e53713398de1455da734b20e91623058e4b721e56",
+      "digest": "2a2be7c62cf2699e6d3ee34e2017ae1d83a4fada81c3c1393165c5d3d602c737",
+      "schedule": "733baed99ca4879b863c55e7b038bd1670f5f9de9e74cb559e88a3ccca7300ec",
+      "export": "FP16 EMA",
+      "at": "2026-12-25 06:36:12 +0000",
+      "complete": true
+    },
+    "M8Chroma": {
+      "config": {
+        "mode": 8,
+        "variant": "chroma",
+        "device": "cuda",
+        "torch": "2.11.0+cu128",
+        "batch": 48,
+        "steps": 4000,
+        "nominal_steps": 4000,
+        "seed": 47,
+        "parent": "637a920a7e44049be278861e57969258fe35f79ecd4b1f9e283f35d68c56d7ad",
+        "data": {
+          "train": "61d044d136bf09b84f097bedccb189bc3ac3975db0ae384646126172dec52bc6",
+          "val": "a9c5ce31c850143643b482f065ff05d919ec450ce13eb3bd1a90f21cd34746c8"
+        },
+        "profile": "A3",
+        "code": {
+          "engine8.py": "50fd0ba80518a4efc2c088e5ccdce9c66597e5dc1c87c19698da90bae49bac45",
+          "engine10.py": "c6cd71d489b782344bdf3c44511af35d342e2cd9fc8261f8b05141518df1a0b5",
+          "train.py": "1aaf538482975f127e9ecbebda4b46579c4f0cb0d08e0c93c67740c53ad0f049",
+          "losses.py": "f1400267f53635a03cf823c33b65cea273409a990e2f50e9f471af5154bb225b",
+          "model.py": "86f2891b888d68f45e44e73e54edee157a253446024b5e6e6daed9594fb2bcc9",
+          "writer.py": "989c628f2e8ed102015171f1a64d87b4186a842b56aeb97885639523d6f0fc8b",
+          "hq_common.py": "a74a8adf4bf38555e8ce430e407b85950a83a63713f173b3ab70642d1c0e485f",
+          "channels_radae.py": "a384798bd4bd5f7c7f1ad182ef68996fac32b8c30944a3df8efeba8d6e30961c"
+        }
+      },
+      "arm": "chroma",
+      "steps": 4000,
+      "elapsed_s": 458.31811948586255,
+      "crc32": "19984E68",
+      "sha256": "74f0ea65fe0fad10a726324a2fb1a67f7dacf05ce65629f220857bf392173398",
+      "digest": "2a2be7c62cf2699e6d3ee34e2017ae1d83a4fada81c3c1393165c5d3d602c737",
+      "schedule": "733baed99ca4879b863c55e7b038bd1670f5f9de9e74cb559e88a3ccca7300ec",
+      "export": "FP16 EMA",
+      "at": "2026-12-25 06:43:56 +0000",
+      "complete": true
+    },
+    "M8Control": {
+      "config": {
+        "mode": 8,
+        "variant": "control",
+        "device": "cuda",
+        "torch": "2.11.0+cu128",
+        "batch": 48,
+        "steps": 4000,
+        "nominal_steps": 4000,
+        "seed": 47,
+        "parent": "637a920a7e44049be278861e57969258fe35f79ecd4b1f9e283f35d68c56d7ad",
+        "data": {
+          "train": "61d044d136bf09b84f097bedccb189bc3ac3975db0ae384646126172dec52bc6",
+          "val": "a9c5ce31c850143643b482f065ff05d919ec450ce13eb3bd1a90f21cd34746c8"
+        },
+        "profile": "A3",
+        "code": {
+          "engine8.py": "50fd0ba80518a4efc2c088e5ccdce9c66597e5dc1c87c19698da90bae49bac45",
+          "engine10.py": "c6cd71d489b782344bdf3c44511af35d342e2cd9fc8261f8b05141518df1a0b5",
+          "train.py": "1aaf538482975f127e9ecbebda4b46579c4f0cb0d08e0c93c67740c53ad0f049",
+          "losses.py": "f1400267f53635a03cf823c33b65cea273409a990e2f50e9f471af5154bb225b",
+          "model.py": "86f2891b888d68f45e44e73e54edee157a253446024b5e6e6daed9594fb2bcc9",
+          "writer.py": "989c628f2e8ed102015171f1a64d87b4186a842b56aeb97885639523d6f0fc8b",
+          "hq_common.py": "a74a8adf4bf38555e8ce430e407b85950a83a63713f173b3ab70642d1c0e485f",
+          "channels_radae.py": "a384798bd4bd5f7c7f1ad182ef68996fac32b8c30944a3df8efeba8d6e30961c"
+        }
+      },
+      "arm": "control",
+      "steps": 4000,
+      "elapsed_s": 456.046222852543,
+      "crc32": "7ED53225",
+      "sha256": "be6a705fe8564c716479461f0f47313f72e31022918fe63351680a3d18b30998",
+      "digest": "2a2be7c62cf2699e6d3ee34e2017ae1d83a4fada81c3c1393165c5d3d602c737",
+      "schedule": "733baed99ca4879b863c55e7b038bd1670f5f9de9e74cb559e88a3ccca7300ec",
+      "export": "FP16 EMA",
+      "at": "2026-12-25 06:51:37 +0000",
+      "complete": true
+    },
+    "M10RGB": {
+      "config": {
+        "mode": 10,
+        "variant": "rgb",
+        "device": "cuda",
+        "torch": "2.11.0+cu128",
+        "batch": 32,
+        "steps": 3000,
+        "nominal_steps": 3000,
+        "seed": 47,
+        "parent": "033583f15f6480bc059a36df449c805252cc3eb622c3debf690441dbad0de328",
+        "data": {
+          "train": "867a7c691949d6deb485875bfdd79dcd863806d6c3e35fdf849b5c230d00eaff",
+          "val": "051a4a7c3784beff1f39bb6edbce191c5e57e014ed2c82920cf3b3091d3f9b4d"
+        },
+        "profile": "T3",
+        "code": {
+          "engine8.py": "50fd0ba80518a4efc2c088e5ccdce9c66597e5dc1c87c19698da90bae49bac45",
+          "engine10.py": "c6cd71d489b782344bdf3c44511af35d342e2cd9fc8261f8b05141518df1a0b5",
+          "train.py": "1aaf538482975f127e9ecbebda4b46579c4f0cb0d08e0c93c67740c53ad0f049",
+          "losses.py": "f1400267f53635a03cf823c33b65cea273409a990e2f50e9f471af5154bb225b",
+          "model.py": "86f2891b888d68f45e44e73e54edee157a253446024b5e6e6daed9594fb2bcc9",
+          "writer.py": "989c628f2e8ed102015171f1a64d87b4186a842b56aeb97885639523d6f0fc8b",
+          "hq_common.py": "a74a8adf4bf38555e8ce430e407b85950a83a63713f173b3ab70642d1c0e485f",
+          "channels_radae.py": "a384798bd4bd5f7c7f1ad182ef68996fac32b8c30944a3df8efeba8d6e30961c"
+        }
+      },
+      "arm": "rgb",
+      "steps": 3000,
+      "elapsed_s": 447.6668427493423,
+      "crc32": "60DA2A5B",
+      "sha256": "0571170454da9921c0aaf7e02502848c663643f62c601fb14dce2b8363abcbc1",
+      "digest": "5c3186bd03ca340db3f732b8c272613f1d68413820eb270d921b12cdcb88e950",
+      "schedule": "b03512931b09f019d5aa1a84149cdcbc20087d01c1772dcb3671ce1d839e94c3",
+      "export": "FP16 EMA",
+      "at": "2026-12-25 07:02:20 +0000",
+      "complete": true
+    },
+    "M10Chroma": {
+      "config": {
+        "mode": 10,
+        "variant": "chroma",
+        "device": "cuda",
+        "torch": "2.11.0+cu128",
+        "batch": 32,
+        "steps": 3000,
+        "nominal_steps": 3000,
+        "seed": 47,
+        "parent": "033583f15f6480bc059a36df449c805252cc3eb622c3debf690441dbad0de328",
+        "data": {
+          "train": "867a7c691949d6deb485875bfdd79dcd863806d6c3e35fdf849b5c230d00eaff",
+          "val": "051a4a7c3784beff1f39bb6edbce191c5e57e014ed2c82920cf3b3091d3f9b4d"
+        },
+        "profile": "T3",
+        "code": {
+          "engine8.py": "50fd0ba80518a4efc2c088e5ccdce9c66597e5dc1c87c19698da90bae49bac45",
+          "engine10.py": "c6cd71d489b782344bdf3c44511af35d342e2cd9fc8261f8b05141518df1a0b5",
+          "train.py": "1aaf538482975f127e9ecbebda4b46579c4f0cb0d08e0c93c67740c53ad0f049",
+          "losses.py": "f1400267f53635a03cf823c33b65cea273409a990e2f50e9f471af5154bb225b",
+          "model.py": "86f2891b888d68f45e44e73e54edee157a253446024b5e6e6daed9594fb2bcc9",
+          "writer.py": "989c628f2e8ed102015171f1a64d87b4186a842b56aeb97885639523d6f0fc8b",
+          "hq_common.py": "a74a8adf4bf38555e8ce430e407b85950a83a63713f173b3ab70642d1c0e485f",
+          "channels_radae.py": "a384798bd4bd5f7c7f1ad182ef68996fac32b8c30944a3df8efeba8d6e30961c"
+        }
+      },
+      "arm": "chroma",
+      "steps": 3000,
+      "elapsed_s": 457.2160906754434,
+      "crc32": "1C29B7FD",
+      "sha256": "6f142d6193798a56effad55827642e6a5b855a52ef24b2c07c3cedee7ec92772",
+      "digest": "5c3186bd03ca340db3f732b8c272613f1d68413820eb270d921b12cdcb88e950",
+      "schedule": "b03512931b09f019d5aa1a84149cdcbc20087d01c1772dcb3671ce1d839e94c3",
+      "export": "FP16 EMA",
+      "at": "2026-12-25 07:10:09 +0000",
+      "complete": true
+    },
+    "M10Control": {
+      "config": {
+        "mode": 10,
+        "variant": "control",
+        "device": "cuda",
+        "torch": "2.11.0+cu128",
+        "batch": 32,
+        "steps": 3000,
+        "nominal_steps": 3000,
+        "seed": 47,
+        "parent": "033583f15f6480bc059a36df449c805252cc3eb622c3debf690441dbad0de328",
+        "data": {
+          "train": "867a7c691949d6deb485875bfdd79dcd863806d6c3e35fdf849b5c230d00eaff",
+          "val": "051a4a7c3784beff1f39bb6edbce191c5e57e014ed2c82920cf3b3091d3f9b4d"
+        },
+        "profile": "T3",
+        "code": {
+          "engine8.py": "50fd0ba80518a4efc2c088e5ccdce9c66597e5dc1c87c19698da90bae49bac45",
+          "engine10.py": "c6cd71d489b782344bdf3c44511af35d342e2cd9fc8261f8b05141518df1a0b5",
+          "train.py": "1aaf538482975f127e9ecbebda4b46579c4f0cb0d08e0c93c67740c53ad0f049",
+          "losses.py": "f1400267f53635a03cf823c33b65cea273409a990e2f50e9f471af5154bb225b",
+          "model.py": "86f2891b888d68f45e44e73e54edee157a253446024b5e6e6daed9594fb2bcc9",
+          "writer.py": "989c628f2e8ed102015171f1a64d87b4186a842b56aeb97885639523d6f0fc8b",
+          "hq_common.py": "a74a8adf4bf38555e8ce430e407b85950a83a63713f173b3ab70642d1c0e485f",
+          "channels_radae.py": "a384798bd4bd5f7c7f1ad182ef68996fac32b8c30944a3df8efeba8d6e30961c"
+        }
+      },
+      "arm": "control",
+      "steps": 3000,
+      "elapsed_s": 454.759203360416,
+      "crc32": "2447931A",
+      "sha256": "7eb10b9d884e0c2a722421d9d3191719821ef8a557ffcbe14e78b129c208b473",
+      "digest": "5c3186bd03ca340db3f732b8c272613f1d68413820eb270d921b12cdcb88e950",
+      "schedule": "b03512931b09f019d5aa1a84149cdcbc20087d01c1772dcb3671ce1d839e94c3",
+      "export": "FP16 EMA",
+      "at": "2026-12-25 07:17:55 +0000",
+      "complete": true
+    }
+  },
+  "hardware": {
+    "cuda": "12.8",
+    "gpu": "NVIDIA A100 80GB PCIe",
+    "numpy": "2.5.2",
+    "python": "3.12.3",
+    "torch": "2.11.0+cu128",
+    "vram": 85094825984
+  },
+  "native": {
+    "commit": "e8b0423a92e45332ae8b791164f3a5eac771cc2f",
+    "utc": "2026-12-25T07:19:26.267913Z",
+    "model_count": 17,
+    "rows": 1850,
+    "valid": 1850,
+    "sources": {
+      "native-verified": 242,
+      "archive": 468,
+      "native": 1140
+    },
+    "samples_per_scene": 1,
+    "seed": "2026122510000 + 100*photo",
+    "matched_historical_sha": 710,
+    "build_manifest_sha256": "7edd25a4d2597c427ac7d1505cecdad6a14df924fa2c36127096359b2a7bbe46",
+    "metadata_manifest_sha256": "08532e25baee88ed50bf59df0a3d7221dcc7e89eb861addc551daa3d3c1d701e"
+  },
+  "commit": "e8b0423a92e45332ae8b791164f3a5eac771cc2f"
+}

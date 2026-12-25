@@ -1,0 +1,17 @@
+{
+  "commit": "e8b0423a92e45332ae8b791164f3a5eac771cc2f",
+  "utc": "2026-12-25T07:19:26.267913Z",
+  "model_count": 17,
+  "rows": 1850,
+  "valid": 1850,
+  "sources": {
+    "native-verified": 242,
+    "archive": 468,
+    "native": 1140
+  },
+  "samples_per_scene": 1,
+  "seed": "2026122510000 + 100*photo",
+  "matched_historical_sha": 710,
+  "build_manifest_sha256": "7edd25a4d2597c427ac7d1505cecdad6a14df924fa2c36127096359b2a7bbe46",
+  "metadata_manifest_sha256": "08532e25baee88ed50bf59df0a3d7221dcc7e89eb861addc551daa3d3c1d701e"
+}

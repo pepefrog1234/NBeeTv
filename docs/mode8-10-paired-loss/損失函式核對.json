@@ -1,0 +1,692 @@
+{
+  "tests": [
+    {
+      "mode": 8,
+      "variant": "rgb",
+      "profile": "full",
+      "anchor": false,
+      "shape": [
+        48,
+        3,
+        144,
+        192
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.16667354106903076,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "chroma",
+      "profile": "full",
+      "anchor": false,
+      "shape": [
+        48,
+        3,
+        144,
+        192
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.22950901091098785,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "control",
+      "profile": "full",
+      "anchor": false,
+      "shape": [
+        48,
+        3,
+        144,
+        192
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.1358955055475235,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "rgb",
+      "profile": "full",
+      "anchor": true,
+      "shape": [
+        60,
+        3,
+        144,
+        192
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.21000972390174866,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "chroma",
+      "profile": "full",
+      "anchor": true,
+      "shape": [
+        60,
+        3,
+        144,
+        192
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.28521889448165894,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "control",
+      "profile": "full",
+      "anchor": true,
+      "shape": [
+        60,
+        3,
+        144,
+        192
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.19149407744407654,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "rgb",
+      "profile": "dark",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.012298341988091602,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "chroma",
+      "profile": "dark",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.03218350566114678,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "control",
+      "profile": "dark",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.025178708797697,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "rgb",
+      "profile": "dark",
+      "anchor": true,
+      "shape": [
+        10,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.01540673654033739,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "chroma",
+      "profile": "dark",
+      "anchor": true,
+      "shape": [
+        10,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.037560764798612714,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "control",
+      "profile": "dark",
+      "anchor": true,
+      "shape": [
+        10,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.03084336528472788,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "rgb",
+      "profile": "flat",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.0416666679084301,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "chroma",
+      "profile": "flat",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.0677802637219429,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "control",
+      "profile": "flat",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.0677802637219429,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "rgb",
+      "profile": "flat",
+      "anchor": true,
+      "shape": [
+        10,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.016249999403953552,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "chroma",
+      "profile": "flat",
+      "anchor": true,
+      "shape": [
+        10,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.03191206231713295,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 8,
+      "variant": "control",
+      "profile": "flat",
+      "anchor": true,
+      "shape": [
+        10,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.03191206231713295,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "rgb",
+      "profile": "full",
+      "anchor": false,
+      "shape": [
+        32,
+        3,
+        216,
+        288
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.08879899233579636,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "chroma",
+      "profile": "full",
+      "anchor": false,
+      "shape": [
+        32,
+        3,
+        216,
+        288
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.11894877254962921,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "control",
+      "profile": "full",
+      "anchor": false,
+      "shape": [
+        32,
+        3,
+        216,
+        288
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.06281273066997528,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "rgb",
+      "profile": "full",
+      "anchor": true,
+      "shape": [
+        32,
+        3,
+        216,
+        288
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.12234899401664734,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "chroma",
+      "profile": "full",
+      "anchor": true,
+      "shape": [
+        32,
+        3,
+        216,
+        288
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.18932950496673584,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "control",
+      "profile": "full",
+      "anchor": true,
+      "shape": [
+        32,
+        3,
+        216,
+        288
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.11196480691432953,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "rgb",
+      "profile": "dark",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.003853052154025045,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "chroma",
+      "profile": "dark",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.00812353961702477,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "control",
+      "profile": "dark",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.0056939468051482416,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "rgb",
+      "profile": "dark",
+      "anchor": true,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.003443425462124804,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "chroma",
+      "profile": "dark",
+      "anchor": true,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.011603573577084973,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "control",
+      "profile": "dark",
+      "anchor": true,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float64",
+      "loss": 0.009469229750599654,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "rgb",
+      "profile": "flat",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.0,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "chroma",
+      "profile": "flat",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.0,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "control",
+      "profile": "flat",
+      "anchor": false,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.0,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "rgb",
+      "profile": "flat",
+      "anchor": true,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.0074128638952970505,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "chroma",
+      "profile": "flat",
+      "anchor": true,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.04200964421033859,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "mode": 10,
+      "variant": "control",
+      "profile": "flat",
+      "anchor": true,
+      "shape": [
+        6,
+        3,
+        17,
+        23
+      ],
+      "dtype": "torch.float32",
+      "loss": 0.04200964421033859,
+      "max_abs_errors_loss_out_grad_target_grad": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "device": "cpu",
+  "torch": "2.16.0",
+  "paired_loss_sha256": "ba0d0bcb1db2542319c22762cddad8e5a1a74c072e440632eec892590fdbf4ce",
+  "training_receipts": 6
+}
