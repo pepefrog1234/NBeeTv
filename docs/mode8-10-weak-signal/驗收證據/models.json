@@ -1,0 +1,106 @@
+{
+  "font_files": {
+    "LiberationSans-Bold.ttf": {
+      "face": [
+        "Liberation Sans",
+        "Bold"
+      ],
+      "font_sha256": "c2d334cafbd28522007cc16970db8db4a75256123594a43fe07f89cfceb5bacc",
+      "index": 0,
+      "license": "GPL v2 with license exceptions",
+      "license_file": "fonts-liberation.copyright",
+      "license_sha256": "bcb5f95766d5dc969748869eef4559dd991fd31f7e0d30c29e140276cc3c24ee",
+      "package": "fonts-liberation_1.07.4-11_all.deb",
+      "package_sha256": "d359cba9c3ac8a40fb57773881e20827845e9fab1b2d6fd25cde4b7bade7d57f"
+    },
+    "NotoSansCJK-Bold.ttc": {
+      "face": [
+        "Noto Sans CJK JP",
+        "Bold"
+      ],
+      "font_sha256": "faa5f3656a78b2e2d450d27fe8382c778bc2b6bb5ea29c986664a6a435056ceb",
+      "index": 0,
+      "license": "SIL Open Font License 1.1",
+      "license_file": "fonts-noto-cjk.copyright",
+      "license_sha256": "5bb218343ded506b258d86186d460fc47d9b6b28f0e642cf32676c396b7df763",
+      "package": "fonts-noto-cjk_20220127+repack1-1_all.deb",
+      "package_sha256": "e804b3474a79bd70d5f03f590e2d06dbc5ce17f48be7cfaf6c48086471edd5be"
+    }
+  },
+  "job": "8dfffe03a32470bec931b7b3e877180111cd7845a6114108d736d276af598d5b",
+  "manifest": "404c08711828e71f7c284215bbeca3bb6ec355e1e0c9b8f7b3943a1fda51ad79",
+  "mode10_job": "832da7db18faa6ecc7d83280f80a6c501f9cd0a6a82f23f9ace2ef8b2387cde1",
+  "mode8_mask_sha256": "9b73c17edcebb441af02c5de990c52ef4baf150f997909778728b77bb5b07477",
+  "s1_mask_sha256": "cb0942c6140b4a1613e8003aff7fee6c2049639119ac7d986371d0c34c1294a9",
+  "shards": 454,
+  "source_program_count": 13,
+  "split_counts": {
+    "train": 28000,
+    "val": 1000
+  },
+  "stages": {
+    "CC0": {
+      "best_step": 52000,
+      "crc32": "F5E2E399",
+      "initialization": "random",
+      "parent_sha256": null,
+      "receipt": "68d4dea416ea35f847ea9934f2c73650e7c732d61b79f1f69695730798f7ca15",
+      "sha256": "637a920a7e44049be278861e57969258fe35f79ecd4b1f9e283f35d68c56d7ad",
+      "steps": 52000,
+      "train_count": 84000,
+      "train_sha256": "61d044d136bf09b84f097bedccb189bc3ac3975db0ae384646126172dec52bc6",
+      "val_count": 1000,
+      "val_sha256": "a9c5ce31c850143643b482f065ff05d919ec450ce13eb3bd1a90f21cd34746c8",
+      "verified": "5ff6455d6c3820697ce6b3e05b0c7257124088034ee78cb2d1814e698d32fe52"
+    },
+    "M11": {
+      "best_step": 52000,
+      "crc32": "335BA1DE",
+      "initialization": "random",
+      "parent_sha256": null,
+      "receipt": "b63685db514b0a940462a737f1260d87289e2d606caa2a9b52ac7655bad86a6d",
+      "sha256": "799326078ee7f5017b3de31cda2483e7491c02273e9441515e833f5ef02d3417",
+      "steps": 52000,
+      "train_count": 168000,
+      "train_sha256": "b9fdb70c6e9fe2dc491a0d29a8ca8b7247d493f7e83609f4d005be25046298e2",
+      "val_count": 1000,
+      "val_sha256": "37c841d47438b55151f3b2a7216679abcc8996af8067dcc77a286d76ff882fe8",
+      "verified": "0c04cdd44d15216f492e0363d0dd557c5c9d14067e184e2dc95abb9892748366"
+    },
+    "S1": {
+      "best_step": 52000,
+      "crc32": "5D7AA393",
+      "initialization": "cc0-mode11-grow-72-88",
+      "parent_sha256": "799326078ee7f5017b3de31cda2483e7491c02273e9441515e833f5ef02d3417",
+      "receipt": "f478e97e550b8bd37129236188597c19e9eb64d9948f745d07889c089139916a",
+      "sha256": "c318ada5c622b6743c1790163a77d4a7342f572960fd07f488409914a832c06d",
+      "steps": 52000,
+      "train_count": 84000,
+      "train_sha256": "867a7c691949d6deb485875bfdd79dcd863806d6c3e35fdf849b5c230d00eaff",
+      "val_count": 1000,
+      "val_sha256": "051a4a7c3784beff1f39bb6edbce191c5e57e014ed2c82920cf3b3091d3f9b4d",
+      "verified": "c344fe21dcc7ad60ae935656661f645f5dabf443ea3d6934145c2931eca4a57f"
+    },
+    "S2": {
+      "best_step": 16000,
+      "crc32": "94809835",
+      "initialization": "cc0-stage1-best-fp16",
+      "parent_sha256": "c318ada5c622b6743c1790163a77d4a7342f572960fd07f488409914a832c06d",
+      "receipt": "d50e24d61a5f1d735cff7920cff280452227e262064932c59dc1ee0e51a75462",
+      "sha256": "033583f15f6480bc059a36df449c805252cc3eb622c3debf690441dbad0de328",
+      "steps": 16000,
+      "train_count": 84000,
+      "train_sha256": "867a7c691949d6deb485875bfdd79dcd863806d6c3e35fdf849b5c230d00eaff",
+      "val_count": 1000,
+      "val_sha256": "051a4a7c3784beff1f39bb6edbce191c5e57e014ed2c82920cf3b3091d3f9b4d",
+      "verified": "aaa4471dfed1b677a6fe5ab0967466f8eeda962fd3c29a222a9adeb75180788b"
+    }
+  },
+  "text_share": {
+    "8-T": 0.2,
+    "CC0": 0.0,
+    "M11": 0.0,
+    "S1": 0.2,
+    "S2": 0.0
+  }
+}

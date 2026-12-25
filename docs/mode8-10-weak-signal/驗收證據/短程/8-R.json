@@ -1,0 +1,200 @@
+{
+  "mode": 8,
+  "tag": "8-R",
+  "pass": true,
+  "reason": "R 達到長程投入線。",
+  "failed": [],
+  "checks": [
+    {
+      "name": "new_failures.awgn0",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "Z"
+    },
+    {
+      "name": "new_failures.mpp5",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "Z"
+    },
+    {
+      "name": "new_failures.awgn20",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "Z"
+    },
+    {
+      "name": "new_failures.mpp20",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "Z"
+    },
+    {
+      "name": "spot.negative",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true
+    },
+    {
+      "name": "spot.E4",
+      "actual": 9.875541125625,
+      "op": "<=",
+      "limit": 11.50559163078125,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 8.50559163078125
+    },
+    {
+      "name": "author.awgn0.Yssim",
+      "actual": 0.755967588810974,
+      "op": ">=",
+      "limit": 0.7420896301904276,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 0.7470896301904276
+    },
+    {
+      "name": "author.awgn0.strong",
+      "actual": 21.75989995612226,
+      "op": "<=",
+      "limit": 23.295728524980152,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 22.186408119028716
+    },
+    {
+      "name": "author.awgn0.C8",
+      "actual": 3.066030941578488,
+      "op": "<=",
+      "limit": 3.1979767344537255,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 3.045692128051167
+    },
+    {
+      "name": "author.mpp5.Yssim",
+      "actual": 0.7961322800949939,
+      "op": ">=",
+      "limit": 0.7822866454973226,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 0.7872866454973226
+    },
+    {
+      "name": "author.mpp5.strong",
+      "actual": 20.358554281089674,
+      "op": "<=",
+      "limit": 21.91877946038644,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 20.875028057510892
+    },
+    {
+      "name": "author.mpp5.C8",
+      "actual": 2.5796103530360974,
+      "op": "<=",
+      "limit": 2.6835523281576052,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 2.555764122054862
+    },
+    {
+      "name": "author.awgn20.strong.safety",
+      "actual": 15.004256626490875,
+      "op": "<=",
+      "limit": 15.979824772055911,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 15.218880735291343
+    },
+    {
+      "name": "author.mpp20.strong.safety",
+      "actual": 15.49383331931922,
+      "op": "<=",
+      "limit": 16.573569802118854,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 15.784352192494147
+    },
+    {
+      "name": "cards.awgn20.text_strong.safety",
+      "actual": 51.29830687883261,
+      "op": "<=",
+      "limit": 54.40503603305512,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 51.81432003148106
+    },
+    {
+      "name": "spot.E2.safety",
+      "actual": 84.25189393984375,
+      "op": "<=",
+      "limit": 88.378787879375,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 85.378787879375
+    },
+    {
+      "name": "gap.at_least_one_recovered_5pct",
+      "actual": 2,
+      "op": ">=",
+      "limit": 1,
+      "pass": true,
+      "qualified": [
+        "author.awgn20.strong",
+        "author.mpp20.strong"
+      ]
+    }
+  ],
+  "gaps": {
+    "author.awgn20.strong": {
+      "O": 11.857581197913024,
+      "Z": 15.218880735291343,
+      "X": 15.004256626490875,
+      "original_gap": 3.3612995373783185,
+      "goal": 0.05,
+      "recovered_fraction": 0.06385152718875696,
+      "recovery_threshold": 15.050815758422427,
+      "qualifies": true
+    },
+    "author.mpp20.strong": {
+      "O": 12.871404692095604,
+      "Z": 15.784352192494147,
+      "X": 15.49383331931922,
+      "original_gap": 2.912947500398543,
+      "goal": 0.05,
+      "recovered_fraction": 0.09973364543479706,
+      "recovery_threshold": 15.63870481747422,
+      "qualifies": true
+    },
+    "cards.awgn20.text_strong": {
+      "O": 39.540499555542944,
+      "Z": 51.81432003148106,
+      "X": 51.29830687883261,
+      "original_gap": 12.273820475938116,
+      "goal": 0.05,
+      "recovered_fraction": 0.04204177123659678,
+      "recovery_threshold": 51.20062900768416,
+      "qualifies": false
+    },
+    "spot.E2": {
+      "O": 27.82386363640625,
+      "Z": 85.378787879375,
+      "X": 84.25189393984375,
+      "original_gap": 57.554924242968745,
+      "goal": 0.05,
+      "recovered_fraction": 0.019579453093779568,
+      "recovery_threshold": 82.50104166722656,
+      "qualifies": false
+    }
+  }
+}

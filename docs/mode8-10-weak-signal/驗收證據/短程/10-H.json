@@ -1,0 +1,112 @@
+{
+  "mode": 10,
+  "tag": "10-H",
+  "pass": true,
+  "reason": "H 安全條件通過，可進同模式 R。",
+  "failed": [],
+  "checks": [
+    {
+      "name": "new_failures.awgn0",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "Z"
+    },
+    {
+      "name": "new_failures.mpp5",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "Z"
+    },
+    {
+      "name": "new_failures.awgn20",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "Z"
+    },
+    {
+      "name": "new_failures.mpp20",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "Z"
+    },
+    {
+      "name": "spot.negative",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true
+    },
+    {
+      "name": "spot.E4",
+      "actual": 4.3813131309374995,
+      "op": "<=",
+      "limit": 7.41513347796875,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 4.41513347796875
+    },
+    {
+      "name": "author.awgn0.Yssim",
+      "actual": 0.8657121087525924,
+      "op": ">=",
+      "limit": 0.8550714729643887,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 0.8600714729643887
+    },
+    {
+      "name": "author.awgn0.strong",
+      "actual": 14.748157921835753,
+      "op": "<=",
+      "limit": 15.878430554295427,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 15.122314813614691
+    },
+    {
+      "name": "author.awgn0.C8",
+      "actual": 2.1061562763394,
+      "op": "<=",
+      "limit": 2.1958805524525187,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 2.0913148118595415
+    },
+    {
+      "name": "author.mpp5.Yssim",
+      "actual": 0.8944615140055012,
+      "op": ">=",
+      "limit": 0.884037230479402,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 0.889037230479402
+    },
+    {
+      "name": "author.mpp5.strong",
+      "actual": 13.309575772755881,
+      "op": "<=",
+      "limit": 14.47223651997796,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 13.783082399979008
+    },
+    {
+      "name": "author.mpp5.C8",
+      "actual": 1.7605204481646055,
+      "op": "<=",
+      "limit": 1.8329231434919417,
+      "pass": true,
+      "reference": "Z",
+      "reference_value": 1.7456410890399445
+    }
+  ],
+  "gaps": {}
+}

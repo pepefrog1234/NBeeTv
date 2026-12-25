@@ -1,0 +1,29 @@
+{
+  "pass": true,
+  "G0_F": {
+    "author_differences": {
+      "awgn0": {
+        "C8_relative": 5.513262141265685e-06,
+        "Yssim_abs": 4.1749816794833805e-06,
+        "strong_relative": 2.209186286794562e-06
+      },
+      "awgn20": {
+        "C8_relative": 8.517367795057851e-05,
+        "Yssim_abs": 1.566084028459258e-06,
+        "strong_relative": 1.416031621426228e-05
+      },
+      "mpp20": {
+        "C8_relative": 9.472308965574605e-05,
+        "Yssim_abs": 2.7254196982573475e-06,
+        "strong_relative": 1.7720504239315815e-05
+      },
+      "mpp5": {
+        "C8_relative": 3.045445551075332e-05,
+        "Yssim_abs": 3.4418648529044304e-06,
+        "strong_relative": 3.498066889484619e-07
+      }
+    },
+    "identical_binary": false,
+    "pass_numeric": true
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "crop_radius": 7,
+  "details": {
+    "train_test": {
+      "hits": 0,
+      "index": 1000,
+      "probes": 28000,
+      "reasons": {}
+    },
+    "train_val": {
+      "hits": 0,
+      "index": 1000,
+      "probes": 28000,
+      "reasons": {}
+    },
+    "val_test": {
+      "hits": 0,
+      "index": 1000,
+      "probes": 1000,
+      "reasons": {}
+    }
+  },
+  "full_radius": 6,
+  "method": "gate-v2"
+}

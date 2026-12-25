@@ -1,0 +1,179 @@
+{
+  "mode": 10,
+  "tag": "10-D",
+  "pass": false,
+  "reason": "預試未出現完整早期訊號，保留負結果。 未達項目 new_failures.mpp0, author.mpp5.strong, author.mpp5.Yssim, author.awgn0.Yssim, cards.mpp5.text_strong",
+  "failed": [
+    "new_failures.mpp0",
+    "author.mpp5.strong",
+    "author.mpp5.Yssim",
+    "author.awgn0.Yssim",
+    "cards.mpp5.text_strong"
+  ],
+  "checks": [
+    {
+      "name": "new_failures.awgn0",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-F"
+    },
+    {
+      "name": "new_failures.mpp5",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-F"
+    },
+    {
+      "name": "new_failures.awgn20",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-F"
+    },
+    {
+      "name": "new_failures.mpp20",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-F"
+    },
+    {
+      "name": "new_failures.awgn5",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-F"
+    },
+    {
+      "name": "new_failures.mpp0",
+      "actual": 4,
+      "op": "<=",
+      "limit": 0,
+      "pass": false,
+      "reference": "10-F"
+    },
+    {
+      "name": "spot.negative",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true
+    },
+    {
+      "name": "spot.E4",
+      "actual": 4.16576479140625,
+      "op": "<=",
+      "limit": 7.26226551234375,
+      "pass": true,
+      "reference": "10-F",
+      "reference_value": 4.26226551234375
+    },
+    {
+      "name": "spot.E2",
+      "actual": 56.441287878749996,
+      "op": "<=",
+      "limit": 59.35795454640625,
+      "pass": true,
+      "reference": "10-F",
+      "reference_value": 56.35795454640625
+    },
+    {
+      "name": "author.mpp5.strong",
+      "actual": 13.678849790104346,
+      "op": "<=",
+      "limit": 13.173734908744095,
+      "pass": false,
+      "reference": "10-F",
+      "reference_value": 13.306802938125347
+    },
+    {
+      "name": "author.mpp5.Yssim",
+      "actual": 0.889496106932423,
+      "op": ">=",
+      "limit": 0.8947276619249241,
+      "pass": false,
+      "reference": "10-F",
+      "reference_value": 0.8947276619249241
+    },
+    {
+      "name": "author.awgn0.Yssim",
+      "actual": 0.859915160443667,
+      "op": ">=",
+      "limit": 0.8642154683074529,
+      "pass": false,
+      "reference": "10-F",
+      "reference_value": 0.8662154683074529
+    },
+    {
+      "name": "author.awgn0.C8",
+      "actual": 2.0796318169780172,
+      "op": "<=",
+      "limit": 2.163967593229351,
+      "pass": true,
+      "reference": "10-F",
+      "reference_value": 2.1009394109022823
+    },
+    {
+      "name": "author.mpp5.C8",
+      "actual": 1.740273440332835,
+      "op": "<=",
+      "limit": 1.810375455648178,
+      "pass": true,
+      "reference": "10-F",
+      "reference_value": 1.757646073444833
+    },
+    {
+      "name": "author.awgn20.strong",
+      "actual": 8.384638386733746,
+      "op": "<=",
+      "limit": 8.574855908034362,
+      "pass": true,
+      "reference": "10-F",
+      "reference_value": 8.325102823334332
+    },
+    {
+      "name": "author.mpp20.strong",
+      "actual": 8.881147202762406,
+      "op": "<=",
+      "limit": 9.043736198452333,
+      "pass": true,
+      "reference": "10-F",
+      "reference_value": 8.7803264062644
+    },
+    {
+      "name": "cards.mpp5.text_strong",
+      "actual": 34.70861330244811,
+      "op": "<=",
+      "limit": 33.73509880980771,
+      "pass": false,
+      "reference": "10-F",
+      "reference_value": 34.07585738364415
+    },
+    {
+      "name": "cards.awgn20.text_strong",
+      "actual": 23.570896851052733,
+      "op": "<=",
+      "limit": 24.171061949451552,
+      "pass": true,
+      "reference": "10-F",
+      "reference_value": 23.46705043636073
+    },
+    {
+      "name": "cards.mpp20.text_strong",
+      "actual": 25.02065387740682,
+      "op": "<=",
+      "limit": 25.59339498401553,
+      "pass": true,
+      "reference": "10-F",
+      "reference_value": 24.847956295160706
+    }
+  ],
+  "gaps": {}
+}

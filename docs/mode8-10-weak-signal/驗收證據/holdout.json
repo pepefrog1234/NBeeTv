@@ -1,0 +1,38 @@
+{
+  "conclusion": "No verified independent 60 x 4 + 24 x 1 pool in this metadata scope. No new images accessed.",
+  "expansion": {
+    "adopted_at_time": 0,
+    "pilot_pending_at_time": 17
+  },
+  "first_accepted": 14201,
+  "first_removed": 3,
+  "pd12m": {
+    "field": "rights_pass",
+    "rows": 205,
+    "yes": 95
+  },
+  "pending_upper_before_review_not_in_base_authors": 317,
+  "pending_upper_before_review_not_in_base_ge4": 15,
+  "pxhere": {
+    "field": "納入訓練",
+    "rows": 188,
+    "yes": 0
+  },
+  "stream": 15802,
+  "supplement_accepted": 293,
+  "supplement_excluded": 1707,
+  "supplement_mode14_train": 232,
+  "supplement_old_blind": 61,
+  "supplement_prechecked": 2000,
+  "total_unallocated_approved_in_these_manifests": 0,
+  "uncapped": {
+    "adopted_at_time": 0,
+    "pilot_pending_at_time": 30
+  },
+  "used_base": 30000,
+  "wp": {
+    "field": "train",
+    "rows": 7,
+    "yes": 0
+  }
+}

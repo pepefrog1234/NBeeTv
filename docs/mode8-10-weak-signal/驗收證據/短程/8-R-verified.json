@@ -1,0 +1,13 @@
+{
+  "at": "2026-12-25 17:50:02 +0800",
+  "crc32": "66F58E34",
+  "files": {
+    "candidate.bin": "dafea3e6b8433ef47fc524e97c405871b01fc50083760ef0aa89d56fb4bf7279",
+    "config.json": "bebb7fd06a691f4cd0a49c5f50761dc619f52370b4416ee6d091490b43ceafc7",
+    "pilot.json": "3fec6008e34249bccde9aa76fa4b86e330d4cf20021d72cd62edb54096390687",
+    "receipt.json": "8c5ef373b06035be428098b09f70a6e4fb1948dd4f7f75b01ffa9642370fcd8b",
+    "steps.jsonl": "be5cea10effe74662171928d1c7bfab8e1dffa112f1e5366397ecbcb6860ce64"
+  },
+  "key": "8-R",
+  "sha256": "dafea3e6b8433ef47fc524e97c405871b01fc50083760ef0aa89d56fb4bf7279"
+}

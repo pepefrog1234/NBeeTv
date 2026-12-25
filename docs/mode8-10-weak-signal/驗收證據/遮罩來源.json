@@ -1,0 +1,84 @@
+{
+  "builder_sha256": "c565053aca75d34fa25ebbf7e1b1bc33b7f1ffdb16412771ef1e24f479fef76a",
+  "checked_source": true,
+  "dimensions": [
+    768,
+    1,
+    144,
+    192
+  ],
+  "dtype": "uint8",
+  "empty_masks": 0,
+  "exclude_8_count": 2113,
+  "exclude_8_sha256": "ea1e585ddfcc6784a2d54aebf0f34c62ea571afc3cc781ae53b14c451e1896f7",
+  "fonts": {
+    "LiberationSans-Bold.ttf": {
+      "face": [
+        "Liberation Sans",
+        "Bold"
+      ],
+      "font_sha256": "c2d334cafbd28522007cc16970db8db4a75256123594a43fe07f89cfceb5bacc",
+      "index": 0,
+      "license": "GPL v2 with license exceptions",
+      "license_file": "fonts-liberation.copyright",
+      "license_sha256": "bcb5f95766d5dc969748869eef4559dd991fd31f7e0d30c29e140276cc3c24ee",
+      "package": "fonts-liberation_1.07.4-11_all.deb",
+      "package_sha256": "d359cba9c3ac8a40fb57773881e20827845e9fab1b2d6fd25cde4b7bade7d57f"
+    },
+    "NotoSansCJK-Bold.ttc": {
+      "face": [
+        "Noto Sans CJK JP",
+        "Bold"
+      ],
+      "font_sha256": "faa5f3656a78b2e2d450d27fe8382c778bc2b6bb5ea29c986664a6a435056ceb",
+      "index": 0,
+      "license": "SIL Open Font License 1.1",
+      "license_file": "fonts-noto-cjk.copyright",
+      "license_sha256": "5bb218343ded506b258d86186d460fc47d9b6b28f0e642cf32676c396b7df763",
+      "package": "fonts-noto-cjk_20220127+repack1-1_all.deb",
+      "package_sha256": "e804b3474a79bd70d5f03f590e2d06dbc5ce17f48be7cfaf6c48086471edd5be"
+    }
+  },
+  "freetype": "2.14.3",
+  "generator_sha256": "a74a8adf4bf38555e8ce430e407b85950a83a63713f173b3ab70642d1c0e485f",
+  "held_card_excluded": true,
+  "lines": {
+    "cjk": 140,
+    "latin": 1404
+  },
+  "lines_sha256": "3ca3806dcc3c579598b7d929d340a4f7297f4983babb445071a3327884872fe0",
+  "n": 768,
+  "pillow": "13.0.0",
+  "pixels_nonzero_min_median_max": [
+    61,
+    952.5,
+    4516
+  ],
+  "raqm": "0.11.0",
+  "raw_sha256": "812817331e1f3e76500b7e5abe46ac3f1102da8a12694f372ad3ad875573d60a",
+  "replay_exact": true,
+  "sample_indices_zero_based": [
+    0,
+    54,
+    109,
+    164,
+    219,
+    273,
+    328,
+    383,
+    438,
+    493,
+    547,
+    602,
+    657,
+    712,
+    767,
+    693
+  ],
+  "sample_sha256": "7be3e6317a3a0a10abd9ec6774c255d0aa767d29aa509a13b307a14eaf77f973",
+  "seed": 20261225,
+  "sha256": "9b73c17edcebb441af02c5de990c52ef4baf150f997909778728b77bb5b07477",
+  "source": "Mode 8, hq_common.make_text_bank. Two pinned S1 face files; no system font, no fallback.",
+  "source_receipt_sha256": "01468849cb81146915e2f9457259bab841ebe31d3aec38833d2422286784ba47",
+  "unique_masks": 768
+}

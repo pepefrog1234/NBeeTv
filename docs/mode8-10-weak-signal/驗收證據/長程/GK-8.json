@@ -1,0 +1,8 @@
+{
+  "mode": 8,
+  "stage": "GK",
+  "pass": false,
+  "selected": null,
+  "sha256": null,
+  "reason": "同模式沒有通過此階段的候選，保留 O。"
+}

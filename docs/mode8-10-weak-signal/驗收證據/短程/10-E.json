@@ -1,0 +1,177 @@
+{
+  "mode": 10,
+  "tag": "10-E",
+  "pass": false,
+  "reason": "預試未出現完整早期訊號，保留負結果。 未達項目 author.mpp5.strong, author.mpp5.Yssim, cards.mpp5.text_strong",
+  "failed": [
+    "author.mpp5.strong",
+    "author.mpp5.Yssim",
+    "cards.mpp5.text_strong"
+  ],
+  "checks": [
+    {
+      "name": "new_failures.awgn0",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-D"
+    },
+    {
+      "name": "new_failures.mpp5",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-D"
+    },
+    {
+      "name": "new_failures.awgn20",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-D"
+    },
+    {
+      "name": "new_failures.mpp20",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-D"
+    },
+    {
+      "name": "new_failures.awgn5",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-D"
+    },
+    {
+      "name": "new_failures.mpp0",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true,
+      "reference": "10-D"
+    },
+    {
+      "name": "spot.negative",
+      "actual": 0,
+      "op": "<=",
+      "limit": 0,
+      "pass": true
+    },
+    {
+      "name": "spot.E4",
+      "actual": 4.20589826859375,
+      "op": "<=",
+      "limit": 7.16576479140625,
+      "pass": true,
+      "reference": "10-D",
+      "reference_value": 4.16576479140625
+    },
+    {
+      "name": "spot.E2",
+      "actual": 55.85606060671875,
+      "op": "<=",
+      "limit": 59.441287878749996,
+      "pass": true,
+      "reference": "10-D",
+      "reference_value": 56.441287878749996
+    },
+    {
+      "name": "author.mpp5.strong",
+      "actual": 13.709079791635446,
+      "op": "<=",
+      "limit": 13.542061292203302,
+      "pass": false,
+      "reference": "10-D",
+      "reference_value": 13.678849790104346
+    },
+    {
+      "name": "author.mpp5.Yssim",
+      "actual": 0.8894221127492883,
+      "op": ">=",
+      "limit": 0.889496106932423,
+      "pass": false,
+      "reference": "10-D",
+      "reference_value": 0.889496106932423
+    },
+    {
+      "name": "author.awgn0.Yssim",
+      "actual": 0.8597498761529843,
+      "op": ">=",
+      "limit": 0.857915160443667,
+      "pass": true,
+      "reference": "10-D",
+      "reference_value": 0.859915160443667
+    },
+    {
+      "name": "author.awgn0.C8",
+      "actual": 2.0807668410684195,
+      "op": "<=",
+      "limit": 2.142020771487358,
+      "pass": true,
+      "reference": "10-D",
+      "reference_value": 2.0796318169780172
+    },
+    {
+      "name": "author.mpp5.C8",
+      "actual": 1.7413525414212019,
+      "op": "<=",
+      "limit": 1.7924816435428201,
+      "pass": true,
+      "reference": "10-D",
+      "reference_value": 1.740273440332835
+    },
+    {
+      "name": "author.awgn20.strong",
+      "actual": 8.389469154638606,
+      "op": "<=",
+      "limit": 8.636177538335758,
+      "pass": true,
+      "reference": "10-D",
+      "reference_value": 8.384638386733746
+    },
+    {
+      "name": "author.mpp20.strong",
+      "actual": 8.887673837425822,
+      "op": "<=",
+      "limit": 9.147581618845278,
+      "pass": true,
+      "reference": "10-D",
+      "reference_value": 8.881147202762406
+    },
+    {
+      "name": "cards.mpp5.text_strong",
+      "actual": 34.696884119133145,
+      "op": "<=",
+      "limit": 34.361527169423624,
+      "pass": false,
+      "reference": "10-D",
+      "reference_value": 34.70861330244811
+    },
+    {
+      "name": "cards.awgn20.text_strong",
+      "actual": 23.60928406747083,
+      "op": "<=",
+      "limit": 24.278023756584314,
+      "pass": true,
+      "reference": "10-D",
+      "reference_value": 23.570896851052733
+    },
+    {
+      "name": "cards.mpp20.text_strong",
+      "actual": 25.06669210134504,
+      "op": "<=",
+      "limit": 25.771273493729023,
+      "pass": true,
+      "reference": "10-D",
+      "reference_value": 25.02065387740682
+    }
+  ],
+  "gaps": {}
+}

@@ -1,0 +1,21 @@
+{
+  "check": "commons-cc0-v2",
+  "counts": {
+    "B": 15802,
+    "O": 10671,
+    "R": 3527
+  },
+  "exact_distinct": {
+    "md5": 30000,
+    "sha1": 30000,
+    "sha256": 30000
+  },
+  "raw_snapshot_replays": {
+    "audit": 9,
+    "live": 29991
+  },
+  "status": "verified",
+  "versions": {
+    "commons-cc0-v2": 30000
+  }
+}

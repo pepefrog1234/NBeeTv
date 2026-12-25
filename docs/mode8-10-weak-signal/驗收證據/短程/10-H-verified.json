@@ -1,0 +1,13 @@
+{
+  "at": "2026-12-25 17:30:09 +0800",
+  "crc32": "CAE4A773",
+  "files": {
+    "candidate.bin": "f9aaa5d627ba048d42d5e4f81d167a8c56ee02427af03b758489c77c9fb13369",
+    "config.json": "12a1d723ca4cdae6f01f6c7754e9c739b95f28f1c75987ea067974572a9dc4a3",
+    "pilot.json": "0499e0aa2863f6b0c128a9afeaf6e0438066a8f6fb384a3f326be1874786d30d",
+    "receipt.json": "da4de8b05498b127afb774ae1507d53ede387c2d869284620cb3dcc399dc578d",
+    "steps.jsonl": "a0db87f08c43bfd02ff0f91afce7535647c58491bcb897f6d538c1505aacf63d"
+  },
+  "key": "10-H",
+  "sha256": "f9aaa5d627ba048d42d5e4f81d167a8c56ee02427af03b758489c77c9fb13369"
+}

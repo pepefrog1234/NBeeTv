@@ -1,0 +1,13 @@
+{
+  "at": "2026-12-25 18:51:00 +0800",
+  "crc32": "97F7A8D7",
+  "files": {
+    "candidate.bin": "d47d32f479b1f0624678d8717b9d5762c37938b62db503c0484144df9760db3d",
+    "config.json": "4fcd61f21fe2b3419fa89934ff9520294854e278fbc5e3f4fb9d4d36d1c755ee",
+    "pilot.json": "89982e37f8c8411e50f9e067fafa69f72df861b022fe778365682b6953d221ea",
+    "receipt.json": "1b4c8490753b2f42a1c37c30113699cc0cf26d25e34edeed688e41c94504ed7c",
+    "steps.jsonl": "219f88d51b720af417e98b51f972ec98abd3c856eaa18e16ccb1e57a824d1a65"
+  },
+  "key": "10-L",
+  "sha256": "d47d32f479b1f0624678d8717b9d5762c37938b62db503c0484144df9760db3d"
+}

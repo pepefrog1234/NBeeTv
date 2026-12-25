@@ -1,0 +1,38 @@
+{
+  "name": "10-E",
+  "mode": 10,
+  "seed": 47,
+  "parent": "033583f15f6480bc059a36df449c805252cc3eb622c3debf690441dbad0de328",
+  "data": {
+    "train": "867a7c691949d6deb485875bfdd79dcd863806d6c3e35fdf849b5c230d00eaff",
+    "val": "051a4a7c3784beff1f39bb6edbce191c5e57e014ed2c82920cf3b3091d3f9b4d"
+  },
+  "code": {
+    "engine8.py": "50fd0ba80518a4efc2c088e5ccdce9c66597e5dc1c87c19698da90bae49bac45",
+    "engine10.py": "c6cd71d489b782344bdf3c44511af35d342e2cd9fc8261f8b05141518df1a0b5",
+    "losses.py": "f1400267f53635a03cf823c33b65cea273409a990e2f50e9f471af5154bb225b",
+    "train.py": "1aaf538482975f127e9ecbebda4b46579c4f0cb0d08e0c93c67740c53ad0f049",
+    "weakengine.py": "bd21b4fd3ca31d74cc8f40b625a30d4fca76ccc77f099200757c5296adff329d",
+    "weakrun.py": "aa387b1914e6e6328f809bf44e24b8038b017bbaf1acb5c260eea77b01391012",
+    "model.py": "86f2891b888d68f45e44e73e54edee157a253446024b5e6e6daed9594fb2bcc9",
+    "writer.py": "989c628f2e8ed102015171f1a64d87b4186a842b56aeb97885639523d6f0fc8b",
+    "hq_common.py": "a74a8adf4bf38555e8ce430e407b85950a83a63713f173b3ab70642d1c0e485f",
+    "channels_radae.py": "a384798bd4bd5f7c7f1ad182ef68996fac32b8c30944a3df8efeba8d6e30961c"
+  },
+  "nominal_steps": 3000,
+  "batch": 32,
+  "peak": 2.1e-05,
+  "freeze": true,
+  "edge_lambda": 0.01,
+  "text_share": 0.0,
+  "high": false,
+  "device": "cuda",
+  "torch": "2.11.0+cu128",
+  "adam": true,
+  "warmup": 180,
+  "clip": 1,
+  "ema5": 0.985089730404757,
+  "manifest": "8dfffe03a32470bec931b7b3e877180111cd7845a6114108d736d276af598d5b",
+  "steps": 3000,
+  "pilot": false
+}
