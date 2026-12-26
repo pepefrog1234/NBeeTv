@@ -1,5 +1,7 @@
 # NBeeTV
 
+**With just 3 kHz of HF bandwidth, the world can hear you and see you.**
+
 [繁體中文](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · **English**
 
 NBeeTV is narrowband television (NBTV) software for amateur radio. It sends and receives color pictures through your transceiver’s audio, and you can talk at the same time. On HF SSB a picture can arrive as often as every 0.67 seconds, and on VHF/UHF FM a 192×144 picture arrives about once a second. When you want a clear photo, it can build up a 288×216 picture over 10 seconds. The graphical app runs on macOS, Windows and Linux.

@@ -1,5 +1,7 @@
 # NBeeTV
 
+**只需 3 kHz 的短波带宽，让世界听见你，也看见你。**
+
 [繁體中文](README.md) · **简体中文** · [日本語](README.ja.md) · [Español](README.es.md) · [English](README.en.md)
 
 NBeeTV 是给业余无线电用的窄带电视（NBTV）软件：通过电台的音频收发彩色图像，还能同时讲话。短波 SSB 上最快每 0.67 秒一张图像，VHF／UHF FM 上约每秒一张 192×144；想要清楚的照片，也能用 10 秒逐步收齐一张 288×216。macOS、Windows、Linux 都有图形界面。
