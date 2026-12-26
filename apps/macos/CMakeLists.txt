@@ -74,26 +74,26 @@ set(NBTV_APP_RESOURCES
   ${PROJECT_SOURCE_DIR}/models/261124-8.bin
   ${PROJECT_SOURCE_DIR}/models/261124-9.bin
   ${PROJECT_SOURCE_DIR}/models/261124-7.bin
-  # 新舊模型過渡期：同時內附全 19 份無版權（Clean-Room）權重，供雙版本自動接收與手動切換發射使用
-  ${PROJECT_SOURCE_DIR}/models/261226-1.bin
-  ${PROJECT_SOURCE_DIR}/models/261226-2.bin
+  # 新舊模型過渡期：同時內附全 19 份無版權（Clean-Room）現役定稿權重（含 261226-20..28 無彩色正交修正版），供雙版本自動接收與手動切換發射使用
   ${PROJECT_SOURCE_DIR}/models/261226-3.bin
   ${PROJECT_SOURCE_DIR}/models/261226-4.bin
-  ${PROJECT_SOURCE_DIR}/models/261226-5.bin
-  ${PROJECT_SOURCE_DIR}/models/261226-6.bin
   ${PROJECT_SOURCE_DIR}/models/261226-7.bin
   ${PROJECT_SOURCE_DIR}/models/261226-8.bin
   ${PROJECT_SOURCE_DIR}/models/261226-9.bin
-  ${PROJECT_SOURCE_DIR}/models/261226-10.bin
-  ${PROJECT_SOURCE_DIR}/models/261226-11.bin
-  ${PROJECT_SOURCE_DIR}/models/261226-12.bin
-  ${PROJECT_SOURCE_DIR}/models/261226-13.bin
   ${PROJECT_SOURCE_DIR}/models/261226-14.bin
   ${PROJECT_SOURCE_DIR}/models/261226-15.bin
   ${PROJECT_SOURCE_DIR}/models/261226-16.bin
   ${PROJECT_SOURCE_DIR}/models/261226-17.bin
   ${PROJECT_SOURCE_DIR}/models/261226-18.bin
-  ${PROJECT_SOURCE_DIR}/models/261226-19.bin
+  ${PROJECT_SOURCE_DIR}/models/261226-20.bin
+  ${PROJECT_SOURCE_DIR}/models/261226-21.bin
+  ${PROJECT_SOURCE_DIR}/models/261226-22.bin
+  ${PROJECT_SOURCE_DIR}/models/261226-23.bin
+  ${PROJECT_SOURCE_DIR}/models/261226-24.bin
+  ${PROJECT_SOURCE_DIR}/models/261226-25.bin
+  ${PROJECT_SOURCE_DIR}/models/261226-26.bin
+  ${PROJECT_SOURCE_DIR}/models/261226-27.bin
+  ${PROJECT_SOURCE_DIR}/models/261226-28.bin
 )
 # 語音編解碼器與 FreeDV Reporter 使用的第三方程式授權
 if(NBTV_VOICE)

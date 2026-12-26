@@ -7702,7 +7702,7 @@ enum SelfTest {
         let cleanCountOK = LearnedModel.cleanLoaded.count == LearnedModel.cleanResourceNames.count
             && MergeWeights.cleanLoaded.count == MergeWeights.cleanResourceNames.count
             && MergeWeights.allModelIDs.allSatisfy { LearnedModel.allIDs.contains($0) }
-        // 單一 CoreReceiver 連續接收舊版 (261123-4) 與新版 (261226-1) 的模式 14
+        // 單一 CoreReceiver 連續接收舊版 (261123-4) 與新版 (261226-25) 的模式 14
         let rx = CoreReceiver()
         rx.searchAllFamilies()
         rx.setMerging(true)
@@ -7731,7 +7731,7 @@ enum SelfTest {
         let rx14New = loopbackGen(.cleanRoom, modeID: 14)
         let rx8Old = loopbackGen(.legacy, modeID: 8)
         let rx8New = loopbackGen(.cleanRoom, modeID: 8)
-        // 低訊雜比（-4.0 dB，標頭失敗時）仍能透過咬尾迴旋碼最大概似正確辨識新版模式 14（261226-1）
+        // 低訊雜比（-4.0 dB，標頭失敗時）仍能透過咬尾迴旋碼最大概似正確辨識新版模式 14（261226-25）
         let rx14NewWeakOK: Bool = {
             let tx = CoreTransmitter(generation: .cleanRoom)
             guard tx.setMode(14), let mode = Modes.find(14),

@@ -173,6 +173,60 @@ def random_hue_rotate(x: torch.Tensor, share: float, gen: torch.Generator | None
     return torch.where(active, rotated, x)
 
 
+@torch.no_grad()
+def random_grayscale_and_desaturate(
+    x: torch.Tensor,
+    gray_share: float = 0.0,
+    desat_share: float = 0.0,
+    gen: torch.Generator | None = None,
+) -> torch.Tensor:
+    """線上純黑白（R=G=B=Y）與低飽和度增強：
+    解決 CC0 自然照片訓練集純灰階占比 0.00% 導致高頻黑白邊緣（招牌、建築窗格、人群）在窄瓶頸下產生亮色串擾（假色色塊）的問題。
+    """
+    if gray_share <= 0.0 and desat_share <= 0.0:
+        return x
+    b = x.shape[0]
+    dev = x.device
+    u = torch.rand((b, 1, 1, 1), generator=gen).to(dev) if gen is not None else torch.rand((b, 1, 1, 1), device=dev)
+    is_gray = u < gray_share
+    is_desat = (~is_gray) & (u < (gray_share + desat_share))
+    if not (is_gray.any() or is_desat.any()):
+        return x
+    y = (0.299 * x[:, 0:1] + 0.587 * x[:, 1:2] + 0.114 * x[:, 2:3]).expand_as(x)
+    out = torch.where(is_gray, y, x)
+    if is_desat.any():
+        sat = (
+            (torch.rand((b, 1, 1, 1), generator=gen).to(dev) if gen is not None else torch.rand((b, 1, 1, 1), device=dev))
+            * 0.45
+            + 0.06
+        )
+        muted = (y + sat * (x - y)).clamp(0.0, 1.0)
+        out = torch.where(is_desat, muted, out)
+    return out
+
+
+def achromatic_null_chroma_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """無彩色零色度正交損失 [B]：
+    僅在原圖局部 5x5 鄰域皆嚴格屬於無彩色中性灰（max(|Cb|, |Cr|) < 0.010，約 2.5/255）的區域啟動，
+    完全不觸碰自然彩色照片的低彩度暗部與色斑邊界，同時強力壓制純黑白照片上像素級、4x4 與 8x8 區塊級的 (Cb^2 + Cr^2)。
+    """
+    p_c = _srgb_to_cbcr(pred)
+    t_c = _srgb_to_cbcr(target)
+    t_local = F.max_pool2d(t_c.abs().max(dim=1, keepdim=True).values, kernel_size=3, stride=1, padding=1)
+    w1 = ((0.016 - t_local) / 0.012).clamp(0.0, 1.0)
+    px_term = (p_c.pow(2).sum(dim=1, keepdim=True) * w1).mean(dim=(1, 2, 3))
+
+    p_c4 = F.avg_pool2d(p_c, 4)
+    w4 = F.avg_pool2d(w1, 4).pow(2)
+    blk4_term = (p_c4.pow(2).sum(dim=1, keepdim=True) * w4).mean(dim=(1, 2, 3))
+
+    p_c8 = F.avg_pool2d(p_c, 8)
+    w8 = F.avg_pool2d(w1, 8).pow(2)
+    blk8_term = (p_c8.pow(2).sum(dim=1, keepdim=True) * w8).mean(dim=(1, 2, 3))
+
+    return px_term + 2.0 * blk4_term + 3.0 * blk8_term
+
+
 def _srgb_to_cbcr(rgb: torch.Tensor) -> torch.Tensor:
     r, g, b = rgb[:, 0:1], rgb[:, 1:2], rgb[:, 2:3]
     y = 0.299 * r + 0.587 * g + 0.114 * b
@@ -309,6 +363,7 @@ def add_procedural_spots_and_silhouettes(
     silhouette_share: float = 0.03,
     gen: torch.Generator | None = None,
     return_core_mask: bool = False,
+    allow_micro_spots: bool = True,
 ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     """100% 程序化無版權合成增強：
     1) spot_share：在自然影像上以無重疊抖動格網配置 r = 1.6..2.4 px 與 r = 3.7..4.6 px 的全色相對手色色斑（直接監督 E2 與零吉布斯超調 E4）
@@ -347,7 +402,7 @@ def add_procedural_spots_and_silhouettes(
                 jy = (_rand(n_s, 1, 1) - 0.5) * min(16.0, cell_h - 22.0)
                 cx = 6.0 + (ix + 0.5) * cell_w + jx
                 cy = 6.0 + (iy + 0.5) * cell_h + jy
-                is_micro = (_rand(n_s, 1, 1) < 0.52)
+                is_micro = (_rand(n_s, 1, 1) < (0.52 if allow_micro_spots else 0.0))
                 rad = torch.where(
                     is_micro,
                     _rand(n_s, 1, 1) * 0.85 + 1.55,  # 1.55 ~ 2.40 px (微色斑核心增益拉升)

@@ -41,6 +41,7 @@ for _p in (str(HERE), str(LEARNED_ROOT), str(RADAE_SRC), str(HQ_DIR)):
 import channels_radae as ch  # noqa: E402
 from cleanroom_ops import (  # noqa: E402
     CppAlignedPhysicalModem,
+    achromatic_null_chroma_loss,
     add_procedural_spots_and_silhouettes,
     assert_cleanroom_init,
     build_legacy_crc_set,
@@ -51,6 +52,7 @@ from cleanroom_ops import (  # noqa: E402
     make_cleanroom_text_bank,
     add_sstv_colored_ribbons,
     oklab_hi8_chroma_loss,
+    random_grayscale_and_desaturate,
     random_hue_rotate,
 )
 from export import read_weights, write_weights  # noqa: E402
@@ -191,8 +193,10 @@ def parse_args():
     p.add_argument("--snr-balance", type=float, default=-1.0, help="跨 SNR 分桶動態誤差平衡指數（hf-balanced 預設 0.60，high-snr 預設 0.0）")
     p.add_argument("--k-balance", type=float, default=0.85, help="多組模式跨收組數 k 的動態誤差平衡指數")
     p.add_argument("--oklab-hi8", type=float, default=0.18, help="OKLab 8x8 格內高頻色度保護權重（設 0 即為 100% 純 RGB MSE）")
+    p.add_argument("--achrom-weight", type=float, default=0.0, help="無彩色（黑白／中性灰區域）像素與 4x4/8x8 區塊零色度正交懲罰權重")
     p.add_argument("--strong-edge", type=float, default=0.0, help="原圖相鄰亮度差 >= 16 階處的 1-px 亮度梯度 MSE 權重")
     p.add_argument("--spot-core-weight", type=float, default=0.0, help="高 SNR (24~34 dB) 雙半徑色斑核心平坦度與微色斑保留率輔助損失權重")
+    p.add_argument("--no-micro-spots", action="store_true", help="僅保留 r=3.65..4.65px 區塊級色斑（避免窄瓶頸模式強塞 r=1.6px 微色點造成黑白邊緣假色串擾）")
     p.add_argument("--pixel-block-share", type=float, default=0.0, help="選填：192x144 模式以 2x2 像素塊最近鄰放大的程序化比例（兼顧低解析度點陣／放大圖）")
     p.add_argument("--sstv-ribbon-share", type=float, default=0.0, help="選填：業餘無線電 SSTV 頂底不透明彩色呼號色帶程序化比例")
     p.add_argument("--hi-snr-anchor", type=float, default=0.0, help="在 low-snr-dec 階段將 >=15 dB 高訊雜比輸出錨定至自身 Clean-Room 初始解碼器的權重")
@@ -204,6 +208,8 @@ def parse_args():
     # 線上增強（全部零外部版權依賴）
     p.add_argument("--phase-jitter", type=int, default=3, help="未預留 +8px 邊距時的 reflect 次格網相位抖動像素（預留邊距時自動用滿真實邊距）")
     p.add_argument("--hue-share", type=float, default=0.25, help="OKLab 隨機色相旋轉比例")
+    p.add_argument("--gray-share", type=float, default=0.0, help="線上隨機轉為純黑白（R=G=B=Y）的比例（消除黑白照片彩色色塊）")
+    p.add_argument("--desat-share", type=float, default=0.0, help="線上隨機降低飽和度的比例（覆蓋陰天街景／低彩度照片）")
     p.add_argument("--spot-share", type=float, default=0.06, help="程序化 r=1.5..5px 高彩度微色斑比例")
     p.add_argument("--silhouette-share", type=float, default=0.03, help="程序化雙峰黑白幾何剪影比例")
     p.add_argument("--text-share", type=float, default=0.06, help="翻轉後線上疊字比例（預設 6%，避免 20% 搶奪自然照片邊緣）")
@@ -352,6 +358,19 @@ def probe_red_spots_and_edges(
     strong_num = (dx_p - dx_r).abs()[mx].sum() + (dy_p - dy_r).abs()[my].sum()
     strong_den = (mx.sum() + my.sum()).clamp_min(1)
     spot_metrics["strong20"] = float((strong_num / strong_den).item())
+
+    # 純黑白照片無雜訊假色度溢散診斷（直接對齊發射端預覽「沒有雜訊時」黑白照片色塊占比）
+    val_y = (0.299 * val_sample[:, 0:1] + 0.587 * val_sample[:, 1:2] + 0.114 * val_sample[:, 2:3]).expand_as(val_sample)
+    z_g = ch.normalize_latent(net.enc(val_y).float(), layout, norm_mode)
+    rel_g = torch.ones_like(z_g)
+    if single_group and layout.groups > 1:
+        z_g = z_g.clone()
+        z_g[:, layout.group_ch :] = 0.0
+        rel_g[:, layout.group_ch :] = 0.0
+    out_g = torch.round(net.dec(z_g, torch.full((len(val_y),), 30.0, device=dev), rel_g).clamp(0.0, 1.0) * 255.0)
+    sp_g = (out_g.max(dim=1).values - out_g.min(dim=1).values)
+    spot_metrics["gray_p99"] = float(torch.quantile(sp_g.flatten().float(), 0.99).item())
+    spot_metrics["gray_ge18"] = float((sp_g >= 18.0).float().mean().item() * 100.0)
     return spot_metrics
 
 
@@ -671,14 +690,19 @@ def main():
             if pb_mask.any():
                 x_blk = F.interpolate(F.avg_pool2d(x, kernel_size=2, stride=2), scale_factor=2, mode="nearest")
                 x = torch.where(pb_mask, x_blk, x)
-        # 4) 程序化微色斑（r=1.5..5px）與雙峰黑白幾何剪影
+        # 4) 程序化色斑與雙峰黑白幾何剪影
         eff_spot_share = args.spot_share if with_spots else 0.0
-        x = add_procedural_spots_and_silhouettes(x, eff_spot_share, args.silhouette_share)
+        x = add_procedural_spots_and_silhouettes(
+            x, eff_spot_share, args.silhouette_share, allow_micro_spots=(not args.no_micro_spots)
+        )
         # 5) 翻轉後疊加輕量抗鋸齒呼號／中日文字罩與業餘無線電 SSTV 彩色呼號色帶
         if text_bank is not None and args.text_share > 0.0:
             x, _ = hq_util.add_text(x, text_bank, args.text_share)
         if ribbon_alpha_bank is not None and args.sstv_ribbon_share > 0.0:
             x = add_sstv_colored_ribbons(x, ribbon_alpha_bank, ribbon_band_bank, args.sstv_ribbon_share)
+        # 6) 最後套用純黑白／低飽和轉換（確保黑白街景連同高反差字元／招牌皆嚴格落在 R=G=B 無彩色流形上）
+        if args.gray_share > 0.0 or args.desat_share > 0.0:
+            x = random_grayscale_and_desaturate(x, args.gray_share, args.desat_share)
         return x.contiguous()
 
     def sample_spot_aux_batch(n_aux: int = 4) -> tuple[torch.Tensor, torch.Tensor]:
@@ -689,7 +713,9 @@ def main():
             idx = rng.integers(0, n_train, size=n_aux)
         raw = torch.from_numpy(np.array(train_np[np.sort(idx)])).to(dev)
         x_sp = crop_with_phase_jitter(raw, pic_h, pic_w, jitter_px=args.phase_jitter)
-        x_sp, cmask = add_procedural_spots_and_silhouettes(x_sp, 1.0, 0.0, return_core_mask=True)
+        x_sp, cmask = add_procedural_spots_and_silhouettes(
+            x_sp, 1.0, 0.0, return_core_mask=True, allow_micro_spots=(not args.no_micro_spots)
+        )
         return x_sp.contiguous(), cmask.contiguous()
 
     def autocast_ctx():
@@ -798,8 +824,8 @@ def main():
     say(
         f"=== Clean-Room Trainer | Mode {args.mode_id} ({pic_w}x{pic_h}, {groups}x{group_ch}ch, clean={clean_ch}, w0={widths[0]}) "
         f"| stage={args.stage} | steps={args.steps} batch={args.batch} lr={args.lr:.2e}->{args.lr*args.min_lr_ratio:.2e} "
-        f"| snr_bal={args.snr_balance:g} k_bal={args.k_balance:g} oklab_hi8={args.oklab_hi8:g} "
-        f"| hue={args.hue_share:g} spot={args.spot_share:g} sil={args.silhouette_share:g} text={args.text_share:g} ({text_note}) "
+        f"| snr_bal={args.snr_balance:g} k_bal={args.k_balance:g} oklab_hi8={args.oklab_hi8:g} achrom={args.achrom_weight:g} "
+        f"| hue={args.hue_share:g} gray={args.gray_share:g}/{args.desat_share:g} spot={args.spot_share:g} sil={args.silhouette_share:g} text={args.text_share:g} ({text_note}) "
         f"| author_balanced={author_buckets is not None} | dev={dev} (modem={modem_dev}) ==="
     )
 
@@ -819,6 +845,7 @@ def main():
         + " ".join(f"{k}:{v:.2f}" for k, v in first_scores.items())
         + f" | avg:{first_avg:.2f} | spot2:{first_diag['spot2_ret']:.1f}%(E2={first_diag['E2']:.1f})"
         + f" spot4:{first_diag['spot4_ret']:.1f}%(E4={first_diag['E4']:.1f}) strong20:{first_diag['strong20']:.2f}"
+        + f" grayP99:{first_diag['gray_p99']:.1f}(>=18:{first_diag['gray_ge18']:.2f}%)"
     )
 
     best_metric = resumed["best_metric"] if resumed and "best_metric" in resumed else first_avg
@@ -924,6 +951,8 @@ def main():
                 hi_snr_gate = ((eff_snr.detach() - 12.0) / 4.0).clamp(0.0, 1.0)
             if args.oklab_hi8 > 0.0:
                 err = err + (args.oklab_hi8 * hi_snr_gate) * oklab_hi8_chroma_loss(out, x)
+            if args.achrom_weight > 0.0:
+                err = err + args.achrom_weight * achromatic_null_chroma_loss(out, x)
             if args.strong_edge > 0.0:
                 err = err + (args.strong_edge * hi_snr_gate) * luma_strong_edge_loss(out, x)
 
@@ -1022,10 +1051,14 @@ def main():
                 ev_net = ema if ema is not None else model
                 scores, diag = evaluate(ev_net)
                 avg_psnr = sum(scores.values()) / len(scores)
-                # 選模守門：除了平均 PSNR 提升，E2 小紅斑偏離度不得退化失控（兼顧 high-snr 接 hf-balanced 時的跨階段轉換）
-                e2_cap = max(first_diag["E2"] + 12.0, 42.0 if pic_w <= 192 else 28.0)
-                e2_ok = diag["E2"] <= e2_cap
-                improved = (avg_psnr >= best_metric) and e2_ok
+                # 選模守門：除了平均 PSNR 提升，若開啟 achrom_weight 則黑白假色塊占比須同步受控；若未關 spot_core 亦守住 E2
+                if args.achrom_weight > 0.0:
+                    gray_cap = max(0.35, min(first_diag.get("gray_ge18", 99.0) * 0.5, 0.80))
+                    gate_ok = diag["gray_ge18"] <= gray_cap
+                else:
+                    e2_cap = max(first_diag["E2"] + 12.0, 42.0 if pic_w <= 192 else 28.0)
+                    gate_ok = diag["E2"] <= e2_cap
+                improved = (avg_psnr >= best_metric) and gate_ok
                 if improved:
                     best_metric = avg_psnr
                     best_step = done
@@ -1050,6 +1083,7 @@ def main():
                     + " ".join(f"{k}:{v:.2f}" for k, v in scores.items())
                     + f" | avg:{avg_psnr:.2f}{'*' if improved else ''} | "
                     + f"spot2:{diag['spot2_ret']:.1f}%(E2={diag['E2']:.1f}) spot4:{diag['spot4_ret']:.1f}% strong20:{diag['strong20']:.2f}"
+                    + f" grayP99:{diag['gray_p99']:.1f}(>=18:{diag['gray_ge18']:.2f}%)"
                 )
                 (out_dir / "log.json").write_text(json.dumps(log_entries, indent=2), encoding="utf-8")
                 save_state()
@@ -1086,13 +1120,17 @@ def main():
         "snr_balance": args.snr_balance,
         "k_balance": args.k_balance,
         "oklab_hi8": args.oklab_hi8,
+        "achrom_weight": args.achrom_weight,
         "strong_edge": args.strong_edge,
         "spot_core_weight": args.spot_core_weight,
+        "no_micro_spots": bool(args.no_micro_spots),
         "hi_snr_anchor": args.hi_snr_anchor,
         "prog_residual_detach": args.prog_residual_detach,
         "augmentations": {
             "phase_jitter": args.phase_jitter,
             "hue_share": args.hue_share,
+            "gray_share": args.gray_share,
+            "desat_share": args.desat_share,
             "spot_share": args.spot_share,
             "silhouette_share": args.silhouette_share,
             "text_share": args.text_share,

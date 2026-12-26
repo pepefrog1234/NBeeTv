@@ -66,7 +66,7 @@ bool edge_header_matches(std::span<const cf> soft, const Mode& mode, const Frame
         if (tag != expected.model_tag && score(alt) >= limit) return false;
     }
     // HQ 的鄰幀也可能是獨立的單組圖，版本、模型和序號會同時改變。
-    for (std::uint32_t single_id : {mode.single_group_model_id, mode.alt_single_group_model_id}) {
+    for (std::uint32_t single_id : {mode.single_group_model_id, mode.alt_single_group_model_id, mode.prev_single_group_model_id}) {
         if (!single_id) continue;
         alt = expected;
         alt.version = mode.single_group_version;

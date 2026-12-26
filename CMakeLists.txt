@@ -60,15 +60,24 @@ if(NBTV_BUILD_TOOLS)
 endif()
 # 權重檔與說明：命令列工具與桌面 app 都要用，有建其中一樣就裝
 if(NBTV_BUILD_TOOLS OR NBTV_BUILD_DESKTOP_APP)
-  # 隨附 19 份舊版與 19 份無版權 Clean-Room 歸檔權重（261226-1..19），供新舊模型過渡期雙代自動接收與發射切換；
-  # 261224-20/30/36、261225-1/6 為實驗比較模型，不納入發行包。
+  # 隨附 19 份舊版與 19 份無版權 Clean-Room 現役定稿權重（含 261226-20..28 無彩色正交修正版），供新舊模型過渡期雙代自動接收與發射切換；
+  # 261224-20/30/36、261225-1/6 與已被 261226-20..28 取代的初版 261226-1/2/5/6/10/11/12/13/19 不納入發行包。
   install(DIRECTORY models/ DESTINATION "${NBTV_INSTALL_MODELDIR}" FILES_MATCHING
           PATTERN "*.bin"
           PATTERN "261224-20.bin" EXCLUDE
           PATTERN "261224-30.bin" EXCLUDE
           PATTERN "261224-36.bin" EXCLUDE
           PATTERN "261225-1.bin" EXCLUDE
-          PATTERN "261225-6.bin" EXCLUDE)
+          PATTERN "261225-6.bin" EXCLUDE
+          PATTERN "261226-1.bin" EXCLUDE
+          PATTERN "261226-2.bin" EXCLUDE
+          PATTERN "261226-5.bin" EXCLUDE
+          PATTERN "261226-6.bin" EXCLUDE
+          PATTERN "261226-10.bin" EXCLUDE
+          PATTERN "261226-11.bin" EXCLUDE
+          PATTERN "261226-12.bin" EXCLUDE
+          PATTERN "261226-13.bin" EXCLUDE
+          PATTERN "261226-19.bin" EXCLUDE)
   set(readmes README.md README.zh-CN.md README.ja.md README.es.md README.en.md)
   install(FILES LICENSE DESTINATION "${NBTV_INSTALL_DOCDIR}")
   if(NBTV_INSTALL_FLAT)

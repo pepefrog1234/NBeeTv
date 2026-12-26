@@ -71,7 +71,7 @@ std::string model_name_of(const std::string& path) {
 
 const char* single_group_model_name(int mode_id, ModelGeneration generation) {
     if (generation == ModelGeneration::clean_room)
-        return mode_id == 8 ? "261226-10" : mode_id == 9 ? "261226-19" : mode_id == 10 ? "261226-11" : nullptr;
+        return mode_id == 8 ? "261226-21" : mode_id == 9 ? "261226-22" : mode_id == 10 ? "261226-20" : nullptr;
     return mode_id == 8 ? "261202-1" : mode_id == 9 ? "261202-2" : mode_id == 10 ? "261202-3" : nullptr;
 }
 

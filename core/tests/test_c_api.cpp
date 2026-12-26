@@ -1818,13 +1818,13 @@ void test_dual_generation_rx() {
     // 應依標頭的 model_tag 自動切換對應權重解碼，互不干擾。
     const int rate = 48000;
     nbtv_model* m14_old = load_model("261123-4");
-    nbtv_model* m14_new = load_model("261226-1");
+    nbtv_model* m14_new = load_model("261226-25");
     nbtv_merge* g14_old = load_merge("261124-7");
-    nbtv_merge* g14_new = load_merge("261226-2");
+    nbtv_merge* g14_new = load_merge("261226-26");
     nbtv_model* m8_old = load_model("261201-1");
     nbtv_model* m8_new = load_model("261226-3");
     nbtv_model* m8s_old = load_model("261202-1");
-    nbtv_model* m8s_new = load_model("261226-10");
+    nbtv_model* m8s_new = load_model("261226-21");
     if (!m14_old || !m14_new || !g14_old || !g14_new || !m8_old || !m8_new || !m8s_old || !m8s_new) return;
 
     nbtv_rx* rx = nbtv_rx_create(rate);
@@ -2051,7 +2051,7 @@ void test_dual_generation_rx() {
         }
         nbtv_rx_finish(rx);
         drain();
-        std::printf("  單組 HQ 已鎖定無標頭續解（模式 8s，261226-10，10 dB → -3.5 dB）：共解出 %d/4 張（無標頭續解 %d 張）\n",
+        std::printf("  單組 HQ 已鎖定無標頭續解（模式 8s，261226-21，10 dB → -3.5 dB）：共解出 %d/4 張（無標頭續解 %d 張）\n",
                     total_dec, headerless_dec);
         CHECK_EQ(total_dec, 4);
         CHECK(headerless_dec >= 2);
@@ -2123,7 +2123,7 @@ void test_dual_generation_rx() {
         }
         nbtv_rx_finish(rx);
         drain();
-        std::printf("  深衰落重捕獲首幀回溯補解（模式 14，261226-1，2×2 幀 @ -4.0 dB）：解出 %d/4 張、模型正確 %d/%d、誤出圖 %d 張\n",
+        std::printf("  深衰落重捕獲首幀回溯補解（模式 14，261226-25，2×2 幀 @ -4.0 dB）：解出 %d/4 張、模型正確 %d/%d、誤出圖 %d 張\n",
                     decoded, matched, decoded, bogus);
         CHECK_EQ(bogus, 0);
         CHECK_EQ(decoded, 4);

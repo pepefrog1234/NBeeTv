@@ -5518,7 +5518,7 @@ void test_ux_transition(Check& c, const std::string& work) {
 
     // 5. 新舊模型過渡期：38 份雙代模型載入、自動雙代接收、一次性過渡橫幅與設定切換
     {
-        c.expect(Models::shared().has_clean_room_models(), "桌面版應載入新版無版權模型（261226-1..19）");
+        c.expect(Models::shared().has_clean_room_models(), "桌面版應載入新版無版權模型（19 份現役定稿）");
         c.expect(Models::shared().clean_models().size() == Models::shared().models().size(),
                  "新版模型數量應與舊版一致（載入 " + std::to_string(Models::shared().clean_models().size()) + " 份）");
         c.expect(Models::shared().clean_merges().size() == 4 && Models::shared().all_merges().size() == 8,
@@ -5568,7 +5568,7 @@ void test_ux_transition(Check& c, const std::string& work) {
             }
             char exp_hex[16];
             std::snprintf(exp_hex, sizeof exp_hex, "%08X", static_cast<unsigned int>(expected_id));
-            c.expect(matched, std::string("接收機應自動辨識並解碼") + (gen == ModelGeneration::clean_room ? "新版（261226-1）" : "舊版（261123-4）") +
+            c.expect(matched, std::string("接收機應自動辨識並解碼") + (gen == ModelGeneration::clean_room ? "新版（261226-25）" : "舊版（261123-4）") +
                                   "模式 14 訊號（期望 " + (expected ? expected->name : "null") + "/" + exp_hex + "，收到 " + std::to_string(frames.size()) + " 幀 " + diag + "）");
         }
 

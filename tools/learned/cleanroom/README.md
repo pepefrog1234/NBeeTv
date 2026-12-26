@@ -8,8 +8,8 @@
 - `cleanroom_ops.py`：
   - 舊版爭議權重 CRC-32 雙重攔截器（`assert_cleanroom_init`）。
   - 向量化重現 C++ `core/src/chanest.cpp:finish()` 與 `learned_frame.cpp:suppress_hq_tones()` 的純導頻殘差可靠度估計（`CppAlignedPhysicalModem`，不再洩漏上帝視角的 `|h_eff - h_hat|^2`）。
-  - 線上 `0..7 px` 相位抖動、OKLab 對手色空間隨機色相旋轉、`8×8` 格內高頻色度保護損失（`oklab_hi8_chroma_loss`），以及翻轉後才貼上的程序化微色斑／雙峰黑白剪影／抗鋸齒字罩。
-- `train_cleanroom.py`：支援 `--stage high-snr`（高訊雜比開頻／解毒階段）與 `--stage hf-balanced`（物理短波 + 跨 SNR 執行期 EMA 動態誤差平衡 `--snr-balance` + 分組新息分工 `--prog-residual-detach`），同時相容既有無邊距 `.npy` 與新 `+8 px` `.npy`。
+  - 線上 `0..7 px` 相位抖動、OKLab 對手色空間隨機色相旋轉、線上嚴格 `R=G=B` 灰階與低飽和度增強（`random_grayscale_and_desaturate`）、無彩色區域零色度正交損失（`achromatic_null_chroma_loss`）、`8×8` 格內高頻色度保護損失（`oklab_hi8_chroma_loss`），以及翻轉後才貼上的區塊級色斑（支援 `--no-micro-spots` 關閉次區塊微色斑以避免窄瓶頸高頻亮色交叉調變）／雙峰黑白剪影／抗鋸齒字罩。
+- `train_cleanroom.py`：支援 `--stage high-snr`（高訊雜比開頻／解毒階段）、`--stage hf-balanced`（物理短波 + 跨 SNR 執行期 EMA 動態誤差平衡 `--snr-balance` + 分組新息分工 `--prog-residual-detach` + 無彩色零色度正交約束 `--achrom-weight`），同時相容既有無邊距 `.npy` 與新 `+8 px` `.npy`，並於驗證階段即時監控 `grayP99` 與 `gray_ge18` 黑白假色指標。
 
 ## 兩種使用路徑
 

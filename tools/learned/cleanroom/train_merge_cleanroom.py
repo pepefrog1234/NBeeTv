@@ -223,6 +223,10 @@ def main():
         x = crop_with_phase_jitter(raw_b, H, W, jitter_px=3)
         flip = torch.rand((args.batch, 1, 1, 1), device=dev) < 0.5
         x = torch.where(flip, x.flip(3), x)
+        gray_m = torch.rand((args.batch, 1, 1, 1), device=dev) < 0.16
+        if gray_m.any():
+            x_y = (0.299 * x[:, 0:1] + 0.587 * x[:, 1:2] + 0.114 * x[:, 2:3]).expand_as(x)
+            x = torch.where(gray_m, x_y, x)
 
         with torch.no_grad():
             clips = make_clips(x, K, motion=args.motion, cut_share=args.cut_share)

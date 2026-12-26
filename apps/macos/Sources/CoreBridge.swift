@@ -91,9 +91,9 @@ enum LearnedModel {
     static let singleGroupNames = [8: "261202-1", 9: "261202-2", 10: "261202-3"]
     static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261201-3", "261201-2", "261201-1"] + singleGroupNames.values.sorted()
 
-    /// 新版無版權（Clean-Room）權重檔（261226-1..19，與舊版全模式 model_tag 互斥，可同時註冊給接收端）。
-    static let cleanSingleGroupNames = [8: "261226-10", 9: "261226-19", 10: "261226-11"]
-    static let cleanResourceNames = ["261226-16", "261226-12", "261226-14", "261226-1", "261226-7", "261226-8", "261226-9", "261226-6", "261226-5", "261226-4", "261226-18", "261226-3"] + cleanSingleGroupNames.values.sorted()
+    /// 新版無版權（Clean-Room）權重檔（含 261226-20..28 無彩色零色度正交修正定稿，與舊版全模式 model_tag 互斥，可同時註冊給接收端）。
+    static let cleanSingleGroupNames = [8: "261226-21", 9: "261226-22", 10: "261226-20"]
+    static let cleanResourceNames = ["261226-16", "261226-23", "261226-14", "261226-25", "261226-7", "261226-8", "261226-9", "261226-28", "261226-27", "261226-4", "261226-18", "261226-3"] + cleanSingleGroupNames.values.sorted()
 
     private static func loadResources(_ names: [String]) -> [(name: String, handle: OpaquePointer)] {
         names.compactMap { name in
@@ -178,7 +178,7 @@ enum MergeWeights {
     /// 舊版合併權重（模式 11、12、13、14）。
     static let resourceNames = ["261124-10", "261124-8", "261124-9", "261124-7"]
     /// 新版無版權（Clean-Room）合併權重（模式 11g、12g、13g、14g）。
-    static let cleanResourceNames = ["261226-17", "261226-13", "261226-15", "261226-2"]
+    static let cleanResourceNames = ["261226-17", "261226-24", "261226-15", "261226-26"]
 
     private static func loadResources(_ names: [String]) -> [(name: String, handle: OpaquePointer)] {
         names.compactMap { name in
