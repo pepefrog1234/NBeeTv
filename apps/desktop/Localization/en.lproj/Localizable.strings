@@ -66,3 +66,6 @@
 "長按 BAND（MODE）選 DATA，把選單 08-12「DATA BFO」設為 USB，再看螢幕有沒有顯示 D-U。" = "Hold BAND (MODE) and select DATA. In menu 08-12, set DATA BFO to USB, then check that the display shows D-U.";
 "有裝置同名。請拔掉其他同名裝置，再重新比對。" = "Several devices have the same name. Unplug the others, then start the check again.";
 "正在讀取型號清單…" = "Loading radio models…";
+
+// 快捷鍵（桌面版修飾鍵說明）
+"請搭配 Ctrl、Alt 或使用功能鍵（F1–F12），並避開系統快捷鍵。" = "Use Ctrl or Alt with a key, or a function key (F1–F12), avoiding reserved system shortcuts.";

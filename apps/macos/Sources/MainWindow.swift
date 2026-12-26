@@ -28,12 +28,26 @@ struct MainWindowView: View {
                 SidePanel().frame(width: 319)
             }
             .overlay(alignment: .top) {
-                // PTT 的指令沒有成功、電台可能還在發射：疊在最上面講，要使用者自己按掉（底列的一行字太容易沒看到）
-                if let warning = model.pttWarning {
-                    PTTWarningBanner(text: warning) { model.pttWarning = nil }
-                        .padding(.top, 14)
-                        .padding(.horizontal, 24)
+                VStack(spacing: 10) {
+                    // PTT 的指令沒有成功、電台可能還在發射：疊在最上面講，要使用者自己按掉（底列的一行字太容易沒看到）
+                    if let warning = model.pttWarning {
+                        PTTWarningBanner(text: warning) { model.pttWarning = nil }
+                    }
+                    // 新舊模型過渡期：首次使用舊版模型時顯示的一次性取代預告（非阻塞，不擋停止發射）
+                    if model.showLegacyModelNotice {
+                        LegacyModelTransitionBanner(
+                            canSwitchNow: model.txPhase == .idle && LearnedModel.hasCleanRoomModels,
+                            switchToNew: { model.switchToCleanRoomModels() },
+                            dismiss: { model.dismissLegacyModelNotice() }
+                        )
+                    }
                 }
+                .padding(.top, 14)
+                .padding(.horizontal, 24)
+            }
+            if let lsbWarning = model.lsbWarningText {
+                Rectangle().fill(Theme.barBorder).frame(height: 1)
+                LSBWarningBar(text: lsbWarning)
             }
             Rectangle().fill(Theme.barBorder).frame(height: 1)
             FooterBar()
@@ -196,6 +210,83 @@ struct PTTWarningBanner: View {
         .frame(maxWidth: 760)
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.tx))
         .shadow(color: .black.opacity(0.5), radius: 12, y: 4)
+    }
+}
+
+/// 新舊模型過渡期一次性說明橫幅：告知使用者目前使用的是舊版模型，未來會由新版無版權模型取代。
+struct LegacyModelTransitionBanner: View {
+    let canSwitchNow: Bool
+    let switchToNew: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "info.circle.fill")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundColor(Theme.rx)
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L("目前正處於新舊模型過渡期")).font(Theme.ui(14, .bold)).foregroundColor(Theme.text)
+                Text(L("你目前發射使用的是舊版影像模型，未來將會被新版模型取代並移除。接收端已同時支援新舊兩版模型，隨時可在「設定」中切換為新版模型。"))
+                    .font(Theme.ui(12.5))
+                    .foregroundColor(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                if canSwitchNow {
+                    Button(action: switchToNew) {
+                        Text(L("改用新版模型"))
+                            .font(Theme.ui(13, .semibold))
+                            .foregroundColor(Theme.background)
+                            .padding(.horizontal, 12)
+                            .frame(height: 28)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.rx))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button(action: dismiss) {
+                    Text(L("知道了"))
+                        .font(Theme.ui(13, .semibold))
+                        .foregroundColor(Theme.text)
+                        .padding(.horizontal, 12)
+                        .frame(height: 28)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.button))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 780)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panel))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.rxPillRing, lineWidth: 1))
+        .shadow(color: .black.opacity(0.5), radius: 12, y: 4)
+    }
+}
+
+/// 偵測到電台使用 LSB／LSB-D 模式時，顯示於主視窗下方的提醒列。
+struct LSBWarningBar: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .bold))
+                .accessibilityHidden(true)
+            Text(text)
+                .font(Theme.ui(12.5, .semibold))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundColor(Theme.txInk)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .background(Theme.tx)
     }
 }
 

@@ -236,6 +236,7 @@ enum SelfTest {
             if only == nil || key.contains(only ?? "") { test() }
         }
         run("update") { testUpdatePolicy() }
+        run("ux-transition") { testTransitionAndUXFeatures(coffee) }
         run("core") { testCoreLoopback(coffee) }
         run("channel") { testHfChannel(coffee, rocket) }
         run("hq10") { testHQ(coffee, rocket, modeID: 10) }
@@ -7610,5 +7611,200 @@ enum SelfTest {
         report("BlackHole 自發自收（\(mode.label)）", got && good.count == 2 && close,
                String(format: "收到 %d/2 張，收到 %.1f 秒的音訊，峰值 %.2f，輸出佇列中途空掉 %d 次", good.count,
                       Double(count) / Double(NBTV.sampleRate), level, max(0, output.underruns - 1)))
+    }
+
+    /// 驗證五項新功能：可自訂熱鍵、Spots 右鍵開 QRZ、鏡頭鎖定麥克風、CAT LSB 下方提醒、新舊模型過渡期（雙代收發＋一次性說明）。
+    private static func testTransitionAndUXFeatures(_ coffee: Data) {
+        // 1. 可自訂快捷鍵：預設值、序列化、合法性檢查與按鍵解析
+        let def = KeyShortcut.defaultTransmit
+        let rt = KeyShortcut.decode(def.encodedString)
+        let f2 = KeyShortcut(keyCode: 120, modifiers: 0, keyLabel: "F2")
+        let bareA = KeyShortcut(keyCode: 0, modifiers: 0, keyLabel: "A")
+        let cmdQ = KeyShortcut(keyCode: 12, modifiers: NSEvent.ModifierFlags.command.rawValue, keyLabel: "Q")
+        let optSpace = KeyShortcut(keyCode: 49, modifiers: NSEvent.ModifierFlags.option.rawValue, keyLabel: "Space")
+        let hotkeyModel = AppModel(settings: AppSettings(store: nil), live: true, allowReporting: false)
+        hotkeyModel.settings.callsign = ""
+        let keyEvent = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+                                        timestamp: 0, windowNumber: 0, context: nil, characters: "T",
+                                        charactersIgnoringModifiers: "t", isARepeat: false, keyCode: 17)
+        let handled = keyEvent.map { hotkeyModel.handleHotkeyEvent($0) } ?? false
+        let hotkeyOK = def.displayText == "⇧⌘T" && rt == def && f2.isAllowed && optSpace.isAllowed
+            && !bareA.isAllowed && !cmdQ.isAllowed && handled && hotkeyModel.notice != nil
+        report("可自訂快捷鍵（預設、驗證與觸發）", hotkeyOK,
+               "預設=\(def.displayText)，F2=\(f2.isAllowed)，裸鍵攔截=\(!bareA.isAllowed)，系統鍵攔截=\(!cmdQ.isAllowed)")
+
+        // 2. Spots 右鍵呼號開 QRZ.com：URL 格式化、安全字元過濾與呼叫外部開啟
+        var opened: [URL] = []
+        let prevOpen = SpotWindow.openExternalURL
+        SpotWindow.openExternalURL = { opened.append($0) }
+        defer { SpotWindow.openExternalURL = prevOpen }
+        let ok1 = SpotWindow.openQRZ(for: " bx4acp ")
+        let ok2 = SpotWindow.openQRZ(for: "W1AW/4")
+        let bad1 = SpotWindow.openQRZ(for: "BX4ACP?evil=1")
+        let bad2 = SpotWindow.openQRZ(for: "")
+        let bad3 = SpotWindow.openQRZ(for: "BX4ACP#frag")
+        let bad4 = SpotWindow.openQRZ(for: "/BX4ACP")
+        let bad5 = SpotWindow.openQRZ(for: "W1AW//4")
+        let qrzOK = ok1 && ok2 && !bad1 && !bad2 && !bad3 && !bad4 && !bad5
+            && opened.map(\.absoluteString) == ["https://www.qrz.com/db/BX4ACP", "https://www.qrz.com/db/W1AW/4"]
+        report("Spots 右鍵開 QRZ.com", qrzOK, opened.map(\.absoluteString).joined(separator: ", "))
+
+        // 3. 鏡頭模式鎖定語音來源為麥克風
+        let camSettings = AppSettings(store: nil)
+        let camModel = AppModel(settings: camSettings, live: false, allowReporting: false)
+        camModel.setSourceKind(.video)
+        camModel.setVoiceSource(.video)
+        let videoAllowsTrack = !camModel.voiceSourceLockedToMicrophone && camSettings.voiceSource == .video
+        camModel.setSourceKind(.camera)
+        let lockedAfterSwitch = camModel.voiceSourceLockedToMicrophone && camSettings.voiceSource == .microphone
+        camModel.setVoiceSource(.video)
+        let staysMicInCamera = camSettings.voiceSource == .microphone
+        report("鏡頭模式鎖定麥克風", videoAllowsTrack && lockedAfterSwitch && staysMicInCamera)
+
+        // 4. CAT 偵測到 LSB／LSB-D 時主畫面下方提醒（含實連假 rigctld 輪詢）
+        let lsbSettings = AppSettings(store: nil)
+        lsbSettings.pttMode = .rigctld
+        let lsbModel = AppModel(settings: lsbSettings, live: false, allowReporting: false)
+        lsbModel.catRigMode = Int(NBTV_CAT_USB)
+        let noWarnUSB = lsbModel.lsbWarningText == nil
+        lsbModel.catRigMode = Int(NBTV_CAT_LSB)
+        let warnLSB = lsbModel.lsbWarningText?.contains("LSB") == true
+        lsbModel.catRigMode = Int(NBTV_CAT_PKTLSB)
+        let warnPKTLSB = lsbModel.lsbWarningText?.contains("LSB-D") == true
+        lsbSettings.pttMode = .none
+        let noWarnWithoutCAT = lsbModel.lsbWarningText == nil
+        var liveLSBOK = false
+        var rigMode = "LSB"
+        if let rig = FakeRigctld(dropFirst: 0, reply: nil, respond: { cmd in
+            if cmd == "+f" { return "get_freq:\nFrequency: 7074000\nRPRT 0\n" }
+            if cmd == "+m" { return "get_mode:\nMode: \(rigMode)\nPassband: 2400\nRPRT 0\n" }
+            return "RPRT -4\n"
+        }) {
+            defer { rig.stop() }
+            let liveSettings = AppSettings(store: nil)
+            liveSettings.pttMode = .rigctld
+            liveSettings.rigHost = "127.0.0.1"
+            liveSettings.rigPort = String(rig.port)
+            let liveModel = AppModel(settings: liveSettings, live: true, allowReporting: false)
+            defer { liveModel.shutdown() }
+            let t0 = ProcessInfo.processInfo.systemUptime
+            liveModel.pollCATModeMonitor(now: t0, forceInTests: true)
+            liveModel.pollCATModeMonitor(now: t0 + 1, forceInTests: true)
+            let gotLSB = Demo.wait(timeout: 3) { liveModel.lsbWarningText?.contains("LSB") == true }
+            rigMode = "USB"
+            liveModel.pollCATModeMonitor(now: t0 + 5, forceInTests: true)
+            let clearedUSB = Demo.wait(timeout: 3) { liveModel.lsbWarningText == nil }
+            liveLSBOK = gotLSB && clearedUSB
+        }
+        report("CAT LSB 偵測下方提醒", noWarnUSB && warnLSB && warnPKTLSB && noWarnWithoutCAT && liveLSBOK)
+
+        // 5. 新舊模型過渡期：19 份新版權重全載入、單接收機同時解新舊兩代、舊版一次性取代說明
+        let cleanCountOK = LearnedModel.cleanLoaded.count == LearnedModel.cleanResourceNames.count
+            && MergeWeights.cleanLoaded.count == MergeWeights.cleanResourceNames.count
+            && MergeWeights.allModelIDs.allSatisfy { LearnedModel.allIDs.contains($0) }
+        // 單一 CoreReceiver 連續接收舊版 (261123-4) 與新版 (261226-1) 的模式 14
+        let rx = CoreReceiver()
+        rx.searchAllFamilies()
+        rx.setMerging(true)
+        func loopbackGen(_ gen: ModelGeneration, modeID: Int) -> UInt32 {
+            let tx = CoreTransmitter(generation: gen)
+            guard tx.setMode(modeID), let mode = Modes.find(modeID),
+                  let pic = Demo.enlarge(coffee, to: mode.pictureSize) else { return 0 }
+            tx.setCallsign("BX4ACP")
+            guard let f = tx.encode(rgb: pic) else { return 0 }
+            let audio = Demo.silence(seconds: 0.25) + f.samples + tx.finish() + Demo.silence(seconds: 0.5)
+            rx.reset()
+            var gotID: UInt32 = 0
+            for i in stride(from: 0, to: audio.count, by: 1920) {
+                rx.push(Array(audio[i..<min(i + 1920, audio.count)]))
+                while let frame = rx.pollFrame() {
+                    if frame.decoded { gotID = frame.decodedModelID }
+                }
+            }
+            rx.finish()
+            while let frame = rx.pollFrame() {
+                if frame.decoded { gotID = frame.decodedModelID }
+            }
+            return gotID
+        }
+        let rx14Old = loopbackGen(.legacy, modeID: 14)
+        let rx14New = loopbackGen(.cleanRoom, modeID: 14)
+        let rx8Old = loopbackGen(.legacy, modeID: 8)
+        let rx8New = loopbackGen(.cleanRoom, modeID: 8)
+        // 低訊雜比（-4.0 dB，標頭失敗時）仍能透過咬尾迴旋碼最大概似正確辨識新版模式 14（261226-1）
+        let rx14NewWeakOK: Bool = {
+            let tx = CoreTransmitter(generation: .cleanRoom)
+            guard tx.setMode(14), let mode = Modes.find(14),
+                  let pic = Demo.enlarge(coffee, to: mode.pictureSize) else { return false }
+            tx.setCallsign("BX4ACP")
+            var signal: [Float] = []
+            for _ in 0..<5 {
+                guard let f = tx.encode(rgb: pic) else { return false }
+                signal += f.samples
+            }
+            signal += tx.finish()
+            let power = signal.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(max(1, signal.count))
+            let sigma = sqrt(power / pow(10.0, -4.0 / 10.0) * (Double(NBTV.sampleRate) / 2.0) / 3000.0)
+            var audio = Demo.silence(seconds: 0.25) + signal + Demo.silence(seconds: 0.5)
+            var rng: UInt64 = 0x2468ACE013579BDF
+            func nextUniform() -> Double {
+                rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17
+                return (Double(rng >> 11) + 0.5) / 9007199254740992.0
+            }
+            for i in audio.indices {
+                let u1 = nextUniform(), u2 = nextUniform()
+                audio[i] += Float(sigma * sqrt(-2.0 * log(u1)) * cos(2.0 * .pi * u2))
+            }
+            rx.reset()
+            var decoded = 0, matched = 0, noHeader = 0
+            let expected = LearnedModel.id(modeID: 14, generation: .cleanRoom) ?? 0
+            for i in stride(from: 0, to: audio.count, by: 960) {
+                rx.push(Array(audio[i..<min(i + 960, audio.count)]))
+                while let frame = rx.pollFrame() {
+                    if frame.decoded {
+                        decoded += 1
+                        if !frame.headerOK { noHeader += 1 }
+                        if frame.decodedModelID == expected { matched += 1 }
+                    }
+                }
+            }
+            rx.finish()
+            while let frame = rx.pollFrame() {
+                if frame.decoded {
+                    decoded += 1
+                    if !frame.headerOK { noHeader += 1 }
+                    if frame.decodedModelID == expected { matched += 1 }
+                }
+            }
+            return decoded >= 3 && noHeader >= 1 && matched == decoded
+        }()
+        let dualRxOK = rx14Old == LearnedModel.id(modeID: 14, generation: .legacy)
+            && rx14New == LearnedModel.id(modeID: 14, generation: .cleanRoom)
+            && rx8Old == LearnedModel.id(modeID: 8, generation: .legacy)
+            && rx8New == LearnedModel.id(modeID: 8, generation: .cleanRoom)
+            && rx14NewWeakOK
+
+        let trSettings = AppSettings(store: nil)
+        let trModel = AppModel(settings: trSettings, live: true, allowReporting: false)
+        let defaultLegacy = trSettings.modelGeneration == .legacy && !trSettings.legacyModelNoticeSeen
+        trModel.checkLegacyModelNotice()
+        let poppedOnce = trModel.showLegacyModelNotice
+        trModel.dismissLegacyModelNotice()
+        let dismissed = !trModel.showLegacyModelNotice && trSettings.legacyModelNoticeSeen
+        trModel.setModelGeneration(.cleanRoom)
+        trModel.setModelGeneration(.legacy)
+        let staysDismissed = !trModel.showLegacyModelNotice
+        // 驗證「改用新版模型」按鈕也會同時標記已看過並切換世代
+        let trSettings2 = AppSettings(store: nil)
+        let trModel2 = AppModel(settings: trSettings2, live: true, allowReporting: false)
+        trModel2.checkLegacyModelNotice()
+        trModel2.switchToCleanRoomModels()
+        let switchedClean = trSettings2.modelGeneration == .cleanRoom && trSettings2.legacyModelNoticeSeen && !trModel2.showLegacyModelNotice
+
+        report("新舊模型過渡期（雙代載入、雙代自動接收、一次性說明）",
+               cleanCountOK && dualRxOK && defaultLegacy && poppedOnce && dismissed && staysDismissed && switchedClean,
+               String(format: "新版載入 %d+%d，M14 %08X/%08X，M8 %08X/%08X",
+                      LearnedModel.cleanLoaded.count, MergeWeights.cleanLoaded.count,
+                      rx14Old, rx14New, rx8Old, rx8New))
     }
 }

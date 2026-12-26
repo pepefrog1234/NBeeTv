@@ -1805,6 +1805,346 @@ void test_overlay(int layout, int mode_id, const char* weights, double min_psnr)
     nbtv_model_destroy(model);
 }
 
+nbtv_merge* load_merge(const char* name) {
+    const std::vector<std::uint8_t> file = read_weights(name);
+    if (file.empty()) return nullptr;
+    nbtv_merge* merge = nbtv_merge_load(file.data(), file.size());
+    CHECK(merge != nullptr);
+    return merge;
+}
+
+void test_dual_generation_rx() {
+    // 新舊模型過渡期：單一接收機同時註冊舊版與 Clean-Room 新版模型（含合併權重與 HQ 單組），
+    // 應依標頭的 model_tag 自動切換對應權重解碼，互不干擾。
+    const int rate = 48000;
+    nbtv_model* m14_old = load_model("261123-4");
+    nbtv_model* m14_new = load_model("261226-1");
+    nbtv_merge* g14_old = load_merge("261124-7");
+    nbtv_merge* g14_new = load_merge("261226-2");
+    nbtv_model* m8_old = load_model("261201-1");
+    nbtv_model* m8_new = load_model("261226-3");
+    nbtv_model* m8s_old = load_model("261202-1");
+    nbtv_model* m8s_new = load_model("261226-10");
+    if (!m14_old || !m14_new || !g14_old || !g14_new || !m8_old || !m8_new || !m8s_old || !m8s_new) return;
+
+    nbtv_rx* rx = nbtv_rx_create(rate);
+    nbtv_rx_set_model(rx, m14_new);
+    nbtv_rx_set_model(rx, m14_old);
+    nbtv_rx_set_merge(rx, g14_new);
+    nbtv_rx_set_merge(rx, g14_old);
+    nbtv_rx_set_merging(rx, 1);
+    nbtv_rx_set_model(rx, m8_new);
+    nbtv_rx_set_model(rx, m8_old);
+    nbtv_rx_set_model(rx, m8s_new);
+    nbtv_rx_set_model(rx, m8s_old);
+
+    auto run_one = [&](int mode_id, nbtv_model* tx_model, int hq_groups, const char* pic_name, double min_psnr) {
+        nbtv_mode_info mi{};
+        CHECK_EQ(nbtv_mode_by_id(mode_id, &mi), 0);
+        const auto rgb = test_images::load(pic_name, mi.image_width, mi.image_height);
+        nbtv_tx* tx = nbtv_tx_create(rate);
+        nbtv_tx_set_callsign(tx, "BX4ACP");
+        nbtv_tx_set_model(tx, tx_model);
+        CHECK_EQ(nbtv_tx_set_mode(tx, mode_id), 0);
+        if (hq_groups > 0) CHECK_EQ(nbtv_tx_set_picture_groups(tx, mode_id, hq_groups), 0);
+        const int cap = nbtv_tx_frame_samples(tx);
+        std::vector<float> buf(static_cast<std::size_t>(cap));
+        nbtv_tx_frame_info info{};
+        const int written = nbtv_tx_encode_image(tx, rgb.data(), buf.data(), cap, nullptr, &info);
+        CHECK(written > 0);
+        buf.resize(static_cast<std::size_t>(written));
+        std::vector<float> tail(static_cast<std::size_t>(nbtv_tx_tail_samples(tx)));
+        const int nt = nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size()));
+        if (nt > 0) buf.insert(buf.end(), tail.begin(), tail.begin() + nt);
+        buf.insert(buf.begin(), 12000, 0.0f);
+        buf.resize(buf.size() + 24000, 0.0f);
+        nbtv_tx_destroy(tx);
+
+        nbtv_rx_reset(rx);
+        std::uint32_t last_id = 0;
+        double best_psnr = 0.0;
+        auto drain = [&] {
+            nbtv_rx_frame f{};
+            while (nbtv_rx_poll_frame(rx, &f)) {
+                if (!f.decoded) continue;
+                CHECK_EQ(f.mode_id, mode_id);
+                last_id = f.decoded_model_id;
+                best_psnr = std::max(best_psnr, test_images::psnr(std::vector<std::uint8_t>(f.rgb, f.rgb + rgb.size()), rgb));
+            }
+        };
+        for (std::size_t i = 0; i < buf.size(); i += 1920) {
+            nbtv_rx_push(rx, buf.data() + i, static_cast<int>(std::min<std::size_t>(1920, buf.size() - i)));
+            drain();
+        }
+        nbtv_rx_finish(rx);
+        drain();
+        CHECK_EQ(last_id, nbtv_model_id(tx_model));
+        CHECK(best_psnr >= min_psnr);
+    };
+
+    run_one(14, m14_old, 0, "rocket", 22.0);
+    run_one(14, m14_new, 0, "rocket", 22.0);
+    run_one(8, m8_old, 2, "coffee", 25.0);
+    run_one(8, m8_new, 2, "coffee", 25.0);
+    run_one(8, m8s_old, 1, "coffee", 22.0);
+    run_one(8, m8s_new, 1, "coffee", 22.0);
+
+    // 極低訊雜比（-3.5 dB 與 -5.0 dB，標頭 CRC 大量失敗）：
+    // 即使舊版模型為預設且無有效標頭，接收機仍應透過咬尾迴旋碼 model_tag 最大概似辨識正確模型世代（含最小漢明距=2 的模式 13）。
+    nbtv_model* m13_old = load_model("261122-4");
+    nbtv_model* m13_new = load_model("261226-14");
+    nbtv_merge* g13_old = load_merge("261124-9");
+    nbtv_merge* g13_new = load_merge("261226-15");
+    if (m13_old && m13_new && g13_old && g13_new) {
+        nbtv_rx_set_model(rx, m13_new);
+        nbtv_rx_set_model(rx, m13_old);
+        nbtv_rx_set_merge(rx, g13_new);
+        nbtv_rx_set_merge(rx, g13_old);
+    }
+
+    auto run_low_snr = [&](int mode_id, nbtv_model* tx_model, double snr_db, std::uint64_t seed, int min_decoded) {
+        nbtv_mode_info mi{};
+        CHECK_EQ(nbtv_mode_by_id(mode_id, &mi), 0);
+        const auto rgb = test_images::load("rocket", mi.image_width, mi.image_height);
+        nbtv_tx* tx = nbtv_tx_create(rate);
+        nbtv_tx_set_callsign(tx, "BX4ACP");
+        nbtv_tx_set_model(tx, tx_model);
+        CHECK_EQ(nbtv_tx_set_mode(tx, mode_id), 0);
+        const int cap = nbtv_tx_frame_samples(tx);
+        std::vector<float> frame(static_cast<std::size_t>(cap)), signal;
+        constexpr int kFrames = 6;
+        for (int i = 0; i < kFrames; ++i) {
+            const int written = nbtv_tx_encode_image(tx, rgb.data(), frame.data(), cap, nullptr, nullptr);
+            CHECK_EQ(written, cap);
+            signal.insert(signal.end(), frame.begin(), frame.end());
+        }
+        std::vector<float> tail(static_cast<std::size_t>(nbtv_tx_tail_samples(tx)));
+        const int nt = nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size()));
+        if (nt > 0) signal.insert(signal.end(), tail.begin(), tail.begin() + nt);
+        nbtv_tx_destroy(tx);
+
+        double power = 0.0;
+        for (float v : signal) power += static_cast<double>(v) * v;
+        power /= static_cast<double>(signal.size());
+        const double sigma = std::sqrt(power / std::pow(10.0, snr_db / 10.0) * (rate / 2.0) / 3000.0);
+        std::vector<float> audio(static_cast<std::size_t>(rate / 4), 0.0f);
+        audio.insert(audio.end(), signal.begin(), signal.end());
+        audio.insert(audio.end(), static_cast<std::size_t>(rate / 2), 0.0f);
+        std::uint64_t state = seed;
+        const auto uniform = [&state] {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            return (static_cast<double>(state >> 11) + 0.5) / 9007199254740992.0;
+        };
+        for (float& v : audio) {
+            const double u1 = uniform();
+            const double u2 = uniform();
+            v += static_cast<float>(sigma * std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * kPi * u2));
+        }
+
+        nbtv_rx_reset(rx);
+        int decoded = 0, matched = 0, no_header = 0;
+        double best_psnr = 0.0;
+        auto drain = [&] {
+            nbtv_rx_frame f{};
+            while (nbtv_rx_poll_frame(rx, &f)) {
+                if (!f.decoded) continue;
+                ++decoded;
+                if (!f.header_ok) ++no_header;
+                if (f.decoded_model_id == nbtv_model_id(tx_model)) ++matched;
+                best_psnr = std::max(best_psnr, test_images::psnr(std::vector<std::uint8_t>(f.rgb, f.rgb + rgb.size()), rgb));
+            }
+        };
+        for (std::size_t i = 0; i < audio.size(); i += 960) {
+            nbtv_rx_push(rx, audio.data() + i, static_cast<int>(std::min<std::size_t>(960, audio.size() - i)));
+            drain();
+        }
+        nbtv_rx_finish(rx);
+        drain();
+        std::printf("  雙代低訊雜比辨識（模式 %d，模型 %08X，%.1f dB）：解出 %d 幀（無標頭 %d 幀）、辨識正確 %d/%d、最佳 PSNR %.1f dB\n",
+                    mode_id, nbtv_model_id(tx_model), snr_db, decoded, no_header, matched, decoded, best_psnr);
+        CHECK(decoded >= min_decoded);
+        CHECK(no_header >= 1);
+        CHECK_EQ(matched, decoded);
+        CHECK(best_psnr >= 17.0);
+    };
+
+    run_low_snr(14, m14_new, -3.5, 0xA1B2C3D4E5F60718ull, 4);
+    run_low_snr(14, m14_old, -3.5, 0x1827364554637281ull, 4);
+    run_low_snr(14, m14_new, -5.0, 0xCAFEBABE12345678ull, 1);
+    if (m13_old && m13_new && g13_old && g13_new) {
+        run_low_snr(13, m13_new, -3.5, 0x1122334455667788ull, 4);
+        run_low_snr(13, m13_old, -3.5, 0x8877665544332211ull, 4);
+    }
+
+    // 單組 HQ（例如模式 8s / 10s）先以一張有效標頭鎖定後，後續幀若掉入 -3.5 dB 衰落導致標頭 CRC 失敗，
+    // 仍應以已鎖定的單組權重獨立解出畫面（reception_id = 0、hq_groups = 1、hq_received = 1），不覆寫前一張圖。
+    {
+        nbtv_mode_info mi{};
+        CHECK_EQ(nbtv_mode_by_id(8, &mi), 0);
+        const auto anchor_rgb = test_images::load("coffee", mi.image_width, mi.image_height);
+        const auto faded_rgb = test_images::load("rocket", mi.image_width, mi.image_height);
+        nbtv_tx* tx = nbtv_tx_create(rate);
+        nbtv_tx_set_callsign(tx, "BX4ACP");
+        nbtv_tx_set_model(tx, m8s_new);
+        CHECK_EQ(nbtv_tx_set_mode(tx, 8), 0);
+        CHECK_EQ(nbtv_tx_set_picture_groups(tx, 8, 1), 0);
+        const int cap = nbtv_tx_frame_samples(tx);
+        std::vector<float> f0(static_cast<std::size_t>(cap)), faded;
+        CHECK_EQ(nbtv_tx_encode_image(tx, anchor_rgb.data(), f0.data(), cap, nullptr, nullptr), cap);
+        for (int i = 0; i < 3; ++i) {
+            std::vector<float> fi(static_cast<std::size_t>(cap));
+            CHECK_EQ(nbtv_tx_encode_image(tx, faded_rgb.data(), fi.data(), cap, nullptr, nullptr), cap);
+            faded.insert(faded.end(), fi.begin(), fi.end());
+        }
+        std::vector<float> tail(static_cast<std::size_t>(nbtv_tx_tail_samples(tx)));
+        const int nt = nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size()));
+        if (nt > 0) faded.insert(faded.end(), tail.begin(), tail.begin() + nt);
+        nbtv_tx_destroy(tx);
+
+        double power = 0.0;
+        for (float v : f0) power += static_cast<double>(v) * v;
+        power /= static_cast<double>(f0.size());
+        const double sigma_hi = std::sqrt(power / std::pow(10.0, 10.0 / 10.0) * (rate / 2.0) / 3000.0);
+        const double sigma_lo = std::sqrt(power / std::pow(10.0, -3.5 / 10.0) * (rate / 2.0) / 3000.0);
+        std::uint64_t state = 0x20261226084440ull;
+        const auto gauss = [&state] {
+            auto uniform = [&state] {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                return (static_cast<double>(state >> 11) + 0.5) / 9007199254740992.0;
+            };
+            return std::sqrt(-2.0 * std::log(uniform())) * std::cos(2.0 * kPi * uniform());
+        };
+        std::vector<float> audio(static_cast<std::size_t>(rate / 4), 0.0f);
+        for (float& v : audio) v += static_cast<float>(sigma_hi * gauss());
+        for (float v : f0) audio.push_back(v + static_cast<float>(sigma_hi * gauss()));
+        for (float v : faded) audio.push_back(v + static_cast<float>(sigma_lo * gauss()));
+        for (int i = 0; i < rate / 2; ++i) audio.push_back(static_cast<float>(sigma_lo * gauss()));
+
+        nbtv_rx_reset(rx);
+        int total_dec = 0, headerless_dec = 0;
+        auto drain = [&] {
+            nbtv_rx_frame f{};
+            nbtv_hq_picture_id hq_id{};
+            while (nbtv_rx_poll_frame_with_hq_id(rx, &f, &hq_id)) {
+                if (!f.decoded) continue;
+                ++total_dec;
+                CHECK_EQ(f.mode_id, 8);
+                CHECK_EQ(f.hq_groups, 1);
+                CHECK_EQ(f.hq_received, 1);
+                CHECK_EQ(f.decoded_model_id, nbtv_model_id(m8s_new));
+                if (!f.header_ok) {
+                    ++headerless_dec;
+                    CHECK_EQ(hq_id.reception_id, 0u);
+                    CHECK_EQ(hq_id.picture_number, -1);
+                } else {
+                    CHECK(hq_id.reception_id != 0u);
+                }
+            }
+        };
+        for (std::size_t i = 0; i < audio.size(); i += 960) {
+            nbtv_rx_push(rx, audio.data() + i, static_cast<int>(std::min<std::size_t>(960, audio.size() - i)));
+            drain();
+        }
+        nbtv_rx_finish(rx);
+        drain();
+        std::printf("  單組 HQ 已鎖定無標頭續解（模式 8s，261226-10，10 dB → -3.5 dB）：共解出 %d/4 張（無標頭續解 %d 張）\n",
+                    total_dec, headerless_dec);
+        CHECK_EQ(total_dec, 4);
+        CHECK(headerless_dec >= 2);
+    }
+
+    // 深衰落重捕獲首幀回溯補解：兩段各 2 幀的模式 14（-4.0 dB）中間隔 3 秒純雜訊深衰落，後接 5 秒純雜訊。
+    // 每段重捕獲的首幀雖無有效標頭且前導分數處於 tentative 區間，經下一幀準時確認節拍與導頻連續後應回溯補解，且純雜訊段不可誤出圖。
+    {
+        const auto rgb = test_images::load("cat");
+        nbtv_tx* tx = nbtv_tx_create(rate);
+        nbtv_tx_set_callsign(tx, "BX4ACP");
+        nbtv_tx_set_model(tx, m14_new);
+        CHECK_EQ(nbtv_tx_set_mode(tx, 14), 0);
+        const int cap = nbtv_tx_frame_samples(tx);
+        auto make_burst = [&](int count) {
+            std::vector<float> out, frm(static_cast<std::size_t>(cap));
+            for (int i = 0; i < count; ++i) {
+                CHECK_EQ(nbtv_tx_encode_image(tx, rgb.data(), frm.data(), cap, nullptr, nullptr), cap);
+                out.insert(out.end(), frm.begin(), frm.end());
+            }
+            return out;
+        };
+        const auto b1 = make_burst(2);
+        const auto b2 = make_burst(2);
+        nbtv_tx_destroy(tx);
+
+        double power = 0.0;
+        for (float v : b1) power += static_cast<double>(v) * v;
+        power /= static_cast<double>(b1.size());
+        const double sigma = std::sqrt(power / std::pow(10.0, -4.0 / 10.0) * (rate / 2.0) / 3000.0);
+        std::uint64_t state = 0x2026122614240ull;
+        const auto gauss = [&state] {
+            auto uniform = [&state] {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                return (static_cast<double>(state >> 11) + 0.5) / 9007199254740992.0;
+            };
+            return std::sqrt(-2.0 * std::log(uniform())) * std::cos(2.0 * kPi * uniform());
+        };
+        const int lead = rate;
+        const int gap = 3 * rate;
+        const int tail_noise = 5 * rate;
+        std::vector<float> audio(static_cast<std::size_t>(lead), 0.0f);
+        audio.insert(audio.end(), b1.begin(), b1.end());
+        audio.insert(audio.end(), static_cast<std::size_t>(gap), 0.0f);
+        audio.insert(audio.end(), b2.begin(), b2.end());
+        audio.insert(audio.end(), static_cast<std::size_t>(tail_noise), 0.0f);
+        for (float& v : audio) v += static_cast<float>(sigma * gauss());
+
+        nbtv_rx_reset(rx);
+        int decoded = 0, bogus = 0, matched = 0;
+        auto drain = [&] {
+            nbtv_rx_frame f{};
+            while (nbtv_rx_poll_frame(rx, &f)) {
+                if (!f.decoded) continue;
+                const double p = test_images::psnr(std::vector<std::uint8_t>(f.rgb, f.rgb + rgb.size()), rgb);
+                if (f.mode_id == 14 && p > 14.0) {
+                    ++decoded;
+                    if (f.decoded_model_id == nbtv_model_id(m14_new)) ++matched;
+                } else {
+                    ++bogus;
+                }
+            }
+        };
+        for (std::size_t i = 0; i < audio.size(); i += 960) {
+            nbtv_rx_push(rx, audio.data() + i, static_cast<int>(std::min<std::size_t>(960, audio.size() - i)));
+            drain();
+        }
+        nbtv_rx_finish(rx);
+        drain();
+        std::printf("  深衰落重捕獲首幀回溯補解（模式 14，261226-1，2×2 幀 @ -4.0 dB）：解出 %d/4 張、模型正確 %d/%d、誤出圖 %d 張\n",
+                    decoded, matched, decoded, bogus);
+        CHECK_EQ(bogus, 0);
+        CHECK_EQ(decoded, 4);
+        CHECK_EQ(matched, decoded);
+    }
+
+    nbtv_rx_destroy(rx);
+    nbtv_model_destroy(m14_old);
+    nbtv_model_destroy(m14_new);
+    nbtv_merge_destroy(g14_old);
+    nbtv_merge_destroy(g14_new);
+    nbtv_model_destroy(m8_old);
+    nbtv_model_destroy(m8_new);
+    nbtv_model_destroy(m8s_old);
+    nbtv_model_destroy(m8s_new);
+    nbtv_model_destroy(m13_old);
+    nbtv_model_destroy(m13_new);
+    nbtv_merge_destroy(g13_old);
+    nbtv_merge_destroy(g13_new);
+}
+
 int main() {
     test_helpers();
     test_hf_split_standard_merge(*nbtv::find_mode(11), "261123-1", "261124-10");
@@ -1843,6 +2183,7 @@ int main() {
     test_merging(12, "261122-3", "261124-8");
     test_two_models();
     test_two_widths();
+    test_dual_generation_rx();
     test_duplex(3, "261126-4", 24.2);  // 語音與畫面共用 FM 語音通道（下限：那張圖直接收是 24.7 dB）
     test_overlay(NBTV_DUPLEX_OVERLAY_V2, 13, "261122-4", 29.2);
     test_overlay(NBTV_DUPLEX_OVERLAY, 13, "261122-4", 29.2);  // 語音疊在畫面上（短波的模式；下限同上面 loopback 的）

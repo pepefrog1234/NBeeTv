@@ -352,6 +352,10 @@ std::optional<RigReply> exchange(const AddressList& list, const std::string& com
                 auto field = std::string_view(output).substr(start, end-start);
                 if (field.ends_with('\r')) field.remove_suffix(1);
                 if (command == "f") return RigReply{std::string(field), peer};
+                if (command == "m") {
+                    if (field.starts_with("RPRT ")) return std::nullopt;
+                    if (start > 0) return RigReply{output.substr(0, end), peer};
+                }
                 if (field.starts_with("RPRT ")) {
                     if (field != "RPRT 0" || cancel.load()) return std::nullopt;
                     output.resize(start);
@@ -382,7 +386,7 @@ bool rig_write(std::string_view command) {
 std::optional<RigReply> rigctld_request(const std::string& host, const std::string& port, const std::string& command,
                                        const std::atomic<bool>& cancel, Clock::time_point deadline) {
     const auto [name, service] = normalized_endpoint(host, port);
-    const bool query = command == "f" || command == "+f" || command == "+1" || command == "+m" || command == "+t";
+    const bool query = command == "f" || command == "+f" || command == "+1" || command == "m" || command == "+m" || command == "+t";
     if (cancel.load() || name.empty() || (!query && !rig_write(command))) return std::nullopt;
     startup();
     const auto list = resolve_until(name, service, deadline, cancel);

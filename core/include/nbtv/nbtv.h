@@ -89,6 +89,9 @@ int nbtv_mode_picture_samples(int mode_id, int hq_groups);
 #define NBTV_MODE8_SINGLE_MODEL_ID 0x45470107u  /* 261202-1，模式 8 單組分頻權重 */
 #define NBTV_MODE9_SINGLE_MODEL_ID 0x0CF4BF95u  /* 261202-2，模式 9 單組分頻權重 */
 #define NBTV_MODE10_SINGLE_MODEL_ID 0xE07E4DB5u /* 261202-3，模式 10 單組分頻權重 */
+#define NBTV_MODE8_CLEAN_SINGLE_MODEL_ID 0xF44C82BEu  /* 261226-10，模式 8 Clean-Room 單組分頻權重 */
+#define NBTV_MODE9_CLEAN_SINGLE_MODEL_ID 0x3A955D0Bu  /* 261226-19，模式 9 Clean-Room 單組分頻權重 */
+#define NBTV_MODE10_CLEAN_SINGLE_MODEL_ID 0xA40A0F99u /* 261226-11，模式 10 Clean-Room 單組分頻權重 */
 
 /*
  * 畫面的編解碼是一個類神經網路，權重放在獨立的檔案裡（models/ 底下的 .bin）。

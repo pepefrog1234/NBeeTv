@@ -163,4 +163,60 @@ void conv_decode_tailbiting_list4(std::span<const float> llr, std::span<std::uin
     }
 }
 
+double conv_tailbiting_constrained_score(std::span<const float> llr, std::span<const std::int8_t> fixed) {
+    const std::size_t n = fixed.size();
+    assert(n >= 6 && llr.size() == 2 * n);
+    constexpr double kNegInf = -std::numeric_limits<double>::infinity();
+    for (float v : llr) {
+        if (!(v == v) || v == std::numeric_limits<float>::infinity() || v == -std::numeric_limits<float>::infinity())
+            return kNegInf;
+    }
+    // 找一段連續 6 個已知位元的終點：該位置的 6 位元暫存器狀態唯一確定，單趟 n 步即得精確咬尾最大概似分數。
+    std::size_t start_pos = n;
+    for (std::size_t pos = 0; pos < n; ++pos) {
+        bool ok = true;
+        for (std::size_t k = 0; k < 6; ++k) {
+            if (fixed[(pos + n - 6 + k) % n] < 0) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) {
+            start_pos = pos;
+            break;
+        }
+    }
+    if (start_pos == n) return kNegInf;
+
+    unsigned start_state = 0;
+    for (std::size_t k = 0; k < 6; ++k) {
+        const unsigned bit = static_cast<unsigned>(fixed[(start_pos + n - 6 + k) % n] & 1);
+        start_state = (start_state >> 1) | (bit << 5);
+    }
+
+    std::array<double, kStates> cur{}, next{};
+    cur.fill(kNegInf);
+    cur[start_state] = 0.0;
+    for (std::size_t step = 0; step < n; ++step) {
+        const std::size_t t = (start_pos + step) % n;
+        const double l0 = llr[2 * t], l1 = llr[2 * t + 1];
+        const double bm[4] = {l0 + l1, l0 - l1, -l0 + l1, -l0 - l1};
+        const int f = fixed[t];
+        next.fill(kNegInf);
+        for (int prev = 0; prev < kStates; ++prev) {
+            const double base = cur[static_cast<std::size_t>(prev)];
+            if (base == kNegInf) continue;
+            for (unsigned bit = 0; bit <= 1; ++bit) {
+                if (f >= 0 && static_cast<int>(bit) != f) continue;
+                const unsigned reg = (bit << 6) | static_cast<unsigned>(prev);
+                const unsigned ns = reg >> 1;
+                const double cand = base + bm[output_bits(reg)];
+                if (cand > next[ns]) next[ns] = cand;
+            }
+        }
+        cur = next;
+    }
+    return 0.5 * cur[start_state];
+}
+
 }  // namespace nbtv

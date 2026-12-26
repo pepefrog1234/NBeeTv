@@ -515,7 +515,10 @@ void Receiver::reset() {
     level_ = 0.0;
     frames_.clear();
     earlier_.clear();
+    model_ev_ = {};
     hq_ = {};
+    hq_single_mode_ = -1;
+    hq_single_last_start_ = -1;
     frames_decoded_ = 0;
     frames_failed_ = 0;
     frames_skipped_ = 0;
@@ -532,6 +535,7 @@ void Receiver::reset() {
     pending_start_ = -1;
     done_start_ = INT64_MIN;
     mend_ = Mend{};
+    tentative_ = {};
     trend_sum_ = trend_weight_ = 0.0;
     from_previous_ = false;
     last_mode_ = nullptr;
@@ -540,6 +544,7 @@ void Receiver::reset() {
 }
 
 void Receiver::enter_search(std::int64_t from) {
+    flush_tentative(false);
     state_ = State::Search;
     snr_valid_ = false;
     start_scan(from, INT64_MAX);
@@ -574,7 +579,10 @@ void Receiver::push(std::span<const float> raw) {
     trim();
 }
 
-void Receiver::finish() { drop_mend(); }
+void Receiver::finish() {
+    flush_tentative(false);
+    drop_mend();
+}
 
 bool Receiver::poll(RxFrame& out) {
     if (frames_.empty()) return false;
@@ -1114,6 +1122,15 @@ bool Receiver::try_acquire(std::int64_t s0_start, cd corr, double metric) {
 
 // 開始收一幀。前導符號已經通過 try_acquire 或 retime_hq 的檢查。
 void Receiver::begin_frame(const Acquisition& found) {
+    if (tentative_.valid) {
+        const std::int64_t base_next = tentative_.frame.start_sample + tentative_.mode->frame_samples();
+        const std::int64_t guard = tentative_.mode->picture_guard_samples;
+        const bool on_beat = found.mode == tentative_.mode &&
+                             (std::llabs(found.t0 - base_next) <= kCyclicPrefix ||
+                              (guard > 0 && std::llabs(found.t0 - (base_next + guard)) <= kCyclicPrefix)) &&
+                             std::fabs((found.cfo - tentative_.cfo) * kSampleRate) <= 5.0;
+        if (!on_beat) flush_tentative(false);
+    }
     // 上一幀沒有交出去（或留著還沒交），而這一幀的起點不在它之後整數幀的位置：它可能是中途斷開了，先回頭補救
     // （要趁這一幀還沒處理）。沒補救成的話，留著的照原樣交出去。
     // 模式 10 的酬載中途也可能誤認出很弱的前導。照常暫定接收，但它太早，還不能拿來推算斷點。
@@ -1866,6 +1883,7 @@ void Receiver::process_frame_free() {
     }
     const bool by_preamble = !l.header_ok && confirmed_ && (previous_ok || !tentative()) && intact && spread;
     const bool whole = l.header_ok || by_preamble;
+    if (tentative_.valid) flush_tentative(false);
     decode_picture(mode, l, whole, frame);
     const bool emit = whole || (confirmed_ && intact && spread);
     if (trace_) std::fprintf(stderr, "[rx]   → 標頭%s、%s\n", ok ? "正確" : "沒解出來", frame.decoded ? "有畫面" : "沒有畫面");
@@ -2027,13 +2045,135 @@ void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge
     while (earlier_.size() > earlier.size()) earlier_.pop_back();
 }
 
+const LearnedCodec* Receiver::select_model(const Mode& mode, const LearnedUnpacked& l, int groups, int anchor_tag,
+                                           std::uint32_t recent_id, std::int64_t start_sample,
+                                           const LearnedUnpacked* lookahead) {
+    const auto& list = models_.candidates(mode, groups);
+    if (list.empty()) return nullptr;
+    const bool single = (mode.single_group_model_id || mode.alt_single_group_model_id) && groups == 1;
+    if (l.header_ok) {
+        const LearnedCodec* matched = models_.find_for_frame(mode, l, groups, anchor_tag, recent_id);
+        if (matched && (mode.groups == 1 || single) && list.size() > 1) {
+            model_ev_.mode_id = mode.id;
+            model_ev_.single_group = single;
+            model_ev_.last_sample = start_sample;
+            model_ev_.confirmed_id = matched->model_id();
+            model_ev_.scores.clear();
+            for (const auto& m : list) {
+                model_ev_.scores.push_back({m->model_id(), m->model_id() == matched->model_id() ? 0.0 : -15.0});
+            }
+        }
+        return matched;
+    }
+    if (list.size() == 1) return list.front().get();
+    if (mode.groups > 1 && !single && anchor_tag >= 0) return models_.find_for_frame(mode, l, groups, anchor_tag, recent_id);
+    if (!l.has_header_llr) return models_.find_for_frame(mode, l, groups, anchor_tag, recent_id);
+
+    const std::int64_t frame_len = std::max<std::int64_t>(1, single ? mode.picture_samples(1) : mode.frame_samples());
+    const std::int64_t gap = start_sample - model_ev_.last_sample;
+    if (model_ev_.mode_id != mode.id || model_ev_.single_group != single || gap < -frame_len || gap > 12 * frame_len) {
+        model_ev_.mode_id = mode.id;
+        model_ev_.single_group = single;
+        model_ev_.confirmed_id = 0;
+        model_ev_.scores.clear();
+    }
+
+    // 對齊目前候選模型清單，並對既有累計證據套用溫和衰減（抗單幀深衰落，又能在換台時數幀內切換）。
+    std::vector<ModelEvidence::Entry> next_scores;
+    next_scores.reserve(list.size());
+    for (const auto& m : list) {
+        double prev = 0.0;
+        for (const auto& e : model_ev_.scores) {
+            if (e.id == m->model_id()) {
+                prev = e.score * 0.85;
+                break;
+            }
+        }
+        next_scores.push_back({m->model_id(), prev});
+    }
+
+    std::vector<double> raw(list.size(), -std::numeric_limits<double>::infinity());
+    double max_raw = -std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        const int tag = static_cast<int>(list[i]->model_id() & 0xFFu);
+        raw[i] = header_tag_score(l.header_llr, mode, tag, single);
+        if (std::isfinite(raw[i]) && raw[i] > max_raw) max_raw = raw[i];
+    }
+
+    if (std::isfinite(max_raw)) {
+        double max_acc = -std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const double delta = std::isfinite(raw[i]) ? std::clamp(raw[i] - max_raw, -15.0, 0.0) : -15.0;
+            next_scores[i].score += delta;
+            if (next_scores[i].score > max_acc) max_acc = next_scores[i].score;
+        }
+        for (auto& e : next_scores) e.score = std::max(e.score - max_acc, -45.0);
+    }
+
+    model_ev_.scores = std::move(next_scores);
+    model_ev_.last_sample = start_sample;
+
+    if (lookahead && lookahead->header_ok) {
+        if (const LearnedCodec* next_matched = models_.find_for_frame(mode, *lookahead, groups, anchor_tag, recent_id)) {
+            return next_matched;
+        }
+    }
+    std::vector<double> la_delta;
+    if (lookahead && !lookahead->header_ok && lookahead->has_header_llr) {
+        std::vector<double> la_raw(list.size(), -std::numeric_limits<double>::infinity());
+        double max_la = -std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const int tag = static_cast<int>(list[i]->model_id() & 0xFFu);
+            la_raw[i] = header_tag_score(lookahead->header_llr, mode, tag, single);
+            if (std::isfinite(la_raw[i]) && la_raw[i] > max_la) max_la = la_raw[i];
+        }
+        if (std::isfinite(max_la)) {
+            la_delta.resize(list.size());
+            for (std::size_t i = 0; i < list.size(); ++i) {
+                la_delta[i] = std::isfinite(la_raw[i]) ? std::clamp(la_raw[i] - max_la, -15.0, 0.0) : -15.0;
+            }
+        }
+    }
+
+    const LearnedCodec* fallback = models_.find(mode, groups);
+    const std::uint32_t default_id = fallback ? fallback->model_id() : 0;
+    std::size_t best_idx = 0;
+    double best_score = -std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        const double sc = la_delta.empty() ? model_ev_.scores[i].score
+                                           : (model_ev_.scores[i].score * 0.85 + la_delta[i]);
+        const std::uint32_t id = list[i]->model_id();
+        const std::uint32_t cur_id = list[best_idx]->model_id();
+        const bool better = sc > best_score + 1e-9 ||
+                            (std::abs(sc - best_score) <= 1e-9 &&
+                             ((id == model_ev_.confirmed_id && cur_id != model_ev_.confirmed_id) ||
+                              (cur_id != model_ev_.confirmed_id && id == default_id)));
+        if (better) {
+            best_score = sc;
+            best_idx = i;
+        }
+    }
+    if (trace_) {
+        std::fprintf(stderr, "[rx]   無標頭多代模型判別：選定 %08X（累計分差", list[best_idx]->model_id());
+        for (const auto& e : model_ev_.scores) std::fprintf(stderr, " %08X:%.1f", e.id, e.score);
+        std::fprintf(stderr, "）\n");
+    }
+    return list[best_idx].get();
+}
+
 // 把一幀收到的值解成畫面（whole：確定這是一整幀）。兩種幀共用。
-void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame, std::int64_t timing_step) {
+void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame, std::int64_t timing_step,
+                              const LearnedUnpacked* lookahead) {
     frame.tag = l.tag;
     // 沒有這個模式用的模型，或標頭說對方用的是另一份權重：解出來只會是雜訊，不交出畫面，只回報收到了一幀
     const int groups = l.header_ok ? hq_group_count(mode, l.header) :
                        (hq_.mode_id() == mode.id ? hq_.group_count(mode) : 0);
-    const LearnedCodec* model = models_.find(mode, groups);
+    const int anchor_tag = (mode.groups > 1 && hq_.mode_id() == mode.id && hq_.received() > 0) ? hq_.anchor().model_tag : -1;
+    const std::uint32_t recent_id = (mode.groups == 1 && !earlier_.empty() && earlier_.front().mode_id == mode.id)
+                                        ? earlier_.front().model_id
+                                        : 0;
+    const LearnedCodec* model = whole ? select_model(mode, l, groups, anchor_tag, recent_id, frame.start_sample, lookahead)
+                                      : models_.find_for_frame(mode, l, groups, anchor_tag, recent_id);
     const bool valid_group = mode.groups == 1 || !l.header_ok || groups > 0;
     const bool usable = valid_group && model != nullptr && learned_model_matches(l, *model);
     frame.model_missing = whole && !usable;
@@ -2043,9 +2183,59 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
         if (!whole) return;
         if (!usable) {
             hq_ = {};
+            hq_single_mode_ = -1;
+            hq_single_last_start_ = -1;
             return;
         }
+        // 已由先前 CRC 有效標頭鎖定為單組 HQ（模式 8s、9s、10s）時，每個空中幀本身就是一張獨立畫面：
+        // 若後續幀因衰落未過標頭 CRC，只要仍在連續時間窗內且軟標頭未轉為多組格式，即獨立解出單組圖（不賦予舊圖的 reception_id 與圖號）。
+        if (!l.header_ok && groups == 1 && hq_single_mode_ == mode.id && hq_single_last_start_ >= 0) {
+            const std::int64_t single_period = mode.picture_samples(1);
+            const std::int64_t gap = frame.start_sample - hq_single_last_start_;
+            bool allow_single = gap >= static_cast<std::int64_t>(mode.frame_samples()) / 2 && gap <= 12 * single_period;
+            bool switched_to_multi = false;
+            if (allow_single && l.has_header_llr) {
+                const auto& multi_list = models_.candidates(mode, mode.groups);
+                if (!multi_list.empty()) {
+                    const double single_sc = header_tag_score(l.header_llr, mode, static_cast<int>(model->model_id() & 0xFFu), true);
+                    double best_multi = -std::numeric_limits<double>::infinity();
+                    for (const auto& m : multi_list) {
+                        best_multi = std::max(best_multi, header_multi_tag_score(l.header_llr, mode, static_cast<int>(m->model_id() & 0xFFu)));
+                    }
+                    if (std::isfinite(best_multi) && (!std::isfinite(single_sc) || best_multi > single_sc + 4.0)) {
+                        allow_single = false;
+                        switched_to_multi = true;
+                    }
+                }
+            }
+            if (allow_single) {
+                hq_single_last_start_ = frame.start_sample + timing_step;
+                frame.hq_groups = 1;
+                frame.hq_received = 1;
+                frame.skipped = tuning_.skip_pictures;
+                if (frame.skipped) return;
+                std::vector<float> values, weight;
+                const float snr = hq_single_decoder_input(mode, l, model->min_snr_db(), values, weight);
+                frame.rgb.resize(static_cast<std::size_t>(model->rgb_bytes()));
+                frame.decoded = model->decode(values, weight, snr, frame.rgb);
+                if (frame.decoded) frame.decoded_model_id = model->model_id();
+                if (trace_) std::fprintf(stderr, "[rx]   單組 HQ 已鎖定無標頭解圖：模型 %08X、訊雜比 %.1f dB\n", model->model_id(), snr);
+                return;
+            }
+            if (switched_to_multi) {
+                hq_ = {};
+                hq_single_mode_ = -1;
+                hq_single_last_start_ = -1;
+            }
+        }
         if (!hq_.receive(mode, l, frame.start_sample, tuning_.hq_recover_edges, timing_step)) return;
+        if (hq_.group_count(mode) == 1) {
+            hq_single_mode_ = mode.id;
+            hq_single_last_start_ = frame.start_sample + timing_step;
+        } else {
+            hq_single_mode_ = -1;
+            hq_single_last_start_ = -1;
+        }
         frame.hq_groups = hq_.group_count(mode);
         frame.hq_received = hq_.received();
         frame.hq_reception_id = hq_.reception_id();
@@ -2061,6 +2251,11 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
         frame.decoded = model->decode(values, weight, snr, frame.rgb);
         if (frame.decoded) frame.decoded_model_id = model->model_id();
         return;
+    }
+    if (whole && hq_single_mode_ != -1) {
+        hq_ = {};
+        hq_single_mode_ = -1;
+        hq_single_last_start_ = -1;
     }
     if (!whole || !usable) {
         if (frame.model_missing && mode.id == 14 && tuning_.motion_compensation) earlier_.clear();
@@ -2093,6 +2288,23 @@ void Receiver::drop_mend() {
     release_held();
     mend_.valid = false;
     mend_.preamble_only = false;
+}
+
+void Receiver::flush_tentative(bool confirmed, const LearnedUnpacked* lookahead) {
+    if (!tentative_.valid) return;
+    TentativeFrame held = std::move(tentative_);
+    tentative_ = {};
+    if (confirmed) {
+        if (trace_) {
+            std::fprintf(stderr, "[rx] 幀 @%lld 經下一幀確認節拍與導頻連續，回溯補解畫面\n",
+                         static_cast<long long>(held.frame.start_sample));
+        }
+        decode_picture(*held.mode, held.unpacked, true, held.frame, 0, lookahead);
+    }
+    if (held.frame.decoded) ++frames_decoded_;
+    else if (held.frame.skipped) ++frames_skipped_;
+    else ++frames_failed_;
+    frames_.push_back(std::move(held.frame));
 }
 
 // 回頭補救中途斷開過的一幀（RxTuning::mend_steps）。next 是剛捕獲的下一幀；補救回來、交出去了回傳 true。
@@ -2372,7 +2584,7 @@ bool Receiver::try_mend_frame(const Acquisition& next, int guard, bool recover_s
     if (recover_start) {
         if (!clear || !l.header_ok || !l.header.callsign_valid) return false;
         const int groups = hq_group_count(mode, l.header);
-        const LearnedCodec* model = groups ? models_.find(mode, groups) : nullptr;
+        const LearnedCodec* model = groups ? models_.find_for_frame(mode, l, groups) : nullptr;
         if (!model || !learned_model_matches(l, *model)) return false;
     }
     // 多段對時有整個符號的週期歧義。下一幀若能直接量到總偏移，仍試原本的拼接。
@@ -2588,7 +2800,11 @@ void Receiver::process_frame() {
     //   - 照節拍接著收的幀。對方換了模式、後面緊接著別種模式的幀、或這裡根本不是一幀的開頭時對不上。
     //     S1 沒對上的那一幀不交出去，但只有一次的話先不放棄，下一幀再看（見下面 last_clear_ 的更新）。
     const bool suspect = by_preamble && (!spread || switched);
-    const S1Match s1 = (chained || suspect || trace_) ? s1_agreement(mode, grid, est) : S1Match{};
+    const bool tentative_candidate = !l.header_ok && confirmed_ && !switched && clear;
+    const bool check_confirm_s1 = tentative_.valid && confirmed_ && !switched && intact && spread;
+    const S1Match s1 = (chained || suspect || tentative_candidate || check_confirm_s1 || trace_)
+                           ? s1_agreement(mode, grid, est)
+                           : S1Match{};
     const bool s1_margin = s1.other - s1.own <= kFollowS1Margin;
     const bool followed = chained && s1.own >= kFollowS1 && s1_margin;
     const double required_s1 = spread ? kFollowS1 : kCarrierS1;
@@ -2599,7 +2815,22 @@ void Receiver::process_frame() {
                              : suspect && switched ? (usual ? "；切換模式，S1 對得上" : "；切換模式，S1 對不上，不算")
                              : suspect ? (usual ? "；有強的載波，S1 對得上，算一幀" : "；有強的載波，S1 對不上，不算") : "");
     }
-    const bool whole = usual || followed;
+    bool rescued_previous = false;
+    if (tentative_.valid) {
+        const std::int64_t base_next = tentative_.frame.start_sample + tentative_.mode->frame_samples();
+        const std::int64_t guard = tentative_.mode->picture_guard_samples;
+        const bool on_beat = mode.id == tentative_.mode->id &&
+                             (std::llabs(t0_ - base_next) <= kCyclicPrefix ||
+                              (guard > 0 && std::llabs(t0_ - (base_next + guard)) <= kCyclicPrefix)) &&
+                             std::fabs((cfo_ - tentative_.cfo) * kSampleRate) <= 5.0;
+        const bool confirms_prev = on_beat &&
+                                   (usual || followed ||
+                                    (check_confirm_s1 && s1.own >= required_s1 && s1_margin));
+        flush_tentative(confirms_prev, confirms_prev ? &l : nullptr);
+        rescued_previous = confirms_prev;
+    }
+    const bool whole = usual || followed || (rescued_previous && check_confirm_s1 && s1.own >= required_s1 && s1_margin);
+    const bool tentative_hold = !whole && tentative_candidate && s1.own >= kFollowS1 && s1_margin;
     // 可疑的幀先留著不交（RxTuning::mend_steps）：標頭沒解出來、有一段沒有導頻，或導頻中間有連著幾對對不上（pilot_dip）。
     // 這一幀可能收到一半時音訊斷開過——斷開之後的符號錯位了，照這個對時解出來的畫面有一截是壞的，而導頻「還在」、
     // 標頭有重複與迴旋碼保護也常常還解得出來，所以從這一幀自己看不出來。等下一幀的位置確定：就在原來的節拍上的話
@@ -2607,16 +2838,24 @@ void Receiver::process_frame() {
     const bool dip = tuning_.mend_steps && whole && l.header_ok && intact && pilot_dip(grid, mode.payload_symbols);
     const bool hold = tuning_.mend_steps && whole && (realigned || !l.header_ok || !intact || dip);
     if (trace_ && dip) std::fprintf(stderr, "[rx]   導頻中間有連著三對對不上\n");
-    if (!hold) decode_picture(mode, l, whole, frame);
+    if (!hold && !tentative_hold) decode_picture(mode, l, whole, frame);
     // 沒有畫面的幀：前導符號確認過、從頭到尾都有導頻、中途也沒有出現別的前導符號，才回報「有一幀沒解出來」。
     // 只有開頭一段有導頻的，是對方送到一半就停了，或是誤認的前導符號剛好落在別人的酬載裡。
     const bool emit = whole || (confirmed_ && intact && spread);  // 有強的載波、S1 又對不上的，多半不是一幀，不回報
 
     if (trace_) {
         std::fprintf(stderr, "[rx]   → 標頭%s、%s\n", ok ? "正確" : "沒解出來",
-                     hold ? "有畫面（先留著，等下一幀的位置確定）" : frame.decoded ? "有畫面" : "沒有畫面");
+                     hold ? "有畫面（先留著，等下一幀的位置確定）"
+                          : tentative_hold ? "暫留首幀（等下一幀確認節拍再補解）"
+                          : frame.decoded ? "有畫面" : "沒有畫面");
     }
-    if (emit && !hold) {
+    if (tentative_hold) {
+        tentative_.valid = true;
+        tentative_.mode = mode_;
+        tentative_.cfo = cfo_;
+        tentative_.frame = std::move(frame);
+        tentative_.unpacked = l;
+    } else if (emit && !hold) {
         if (frame.decoded) ++frames_decoded_;
         else if (frame.skipped) ++frames_skipped_;
         else ++frames_failed_;
@@ -2808,6 +3047,7 @@ void Receiver::confirm_next() {
     }
 
     if (confirmed) {
+        if (tentative_.valid && mode_ != tentative_.mode) flush_tentative(false);
         drop_mend();  // 下一幀在原來的節拍上，無法再推算單一斷點，交出留著的最佳結果
         hq_.set_mode(*mode_);
         confirmed_ = true;

@@ -18,4 +18,8 @@ void conv_decode_tailbiting(std::span<const float> llr, std::span<std::uint8_t> 
 inline constexpr int kConvListSize = 4;
 void conv_decode_tailbiting_list4(std::span<const float> llr, std::span<std::uint8_t> candidates);
 
+// 給定 2n 個編碼位元 LLR 與部分已知資訊位元（fixed[i] 為 0 或 1，-1 表示未知），
+// 若存在至少 6 個連續已知位元，計算符合這些固定位元的最佳咬尾路徑對數概似分數（nats + 常數）。
+double conv_tailbiting_constrained_score(std::span<const float> llr, std::span<const std::int8_t> fixed);
+
 }  // namespace nbtv

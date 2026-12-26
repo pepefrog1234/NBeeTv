@@ -21,6 +21,10 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     section(L("電台")) { station }
+                    if LearnedModel.hasCleanRoomModels {
+                        section(L("影像模型")) { modelsSection }
+                    }
+                    section(L("快捷鍵")) { hotkeysSection }
                     section(L("音訊")) { audio }
                     section(L("PTT 控制")) { ptt.disabled(model.pttTesting || model.catBusy) }
                     section(L("顯示")) { display }
@@ -180,6 +184,40 @@ struct SettingsView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14).padding(.bottom, 10)
+        }
+    }
+
+    // MARK: 影像模型（新舊模型過渡期）
+
+    @ViewBuilder private var modelsSection: some View {
+        let settings = model.settings
+        row(L("發射模型版本"), L("接收端已同時支援新舊兩版模型"), first: true) {
+            SegmentedControl(options: ModelGeneration.allCases.map { ($0, $0.title) },
+                             selection: Binding(get: { settings.modelGeneration }, set: { model.setModelGeneration($0) }),
+                             horizontalPadding: 12, fillWidth: false)
+                .disabled(model.txPhase != .idle)
+                .accessibilityLabel(L("發射模型版本"))
+        }
+        Text(settings.modelGeneration == .legacy
+             ? L("目前使用舊版模型（與現有版本相容）。舊版模型未來將會被新版模型取代並移除。")
+             : L("目前使用新版無版權模型，畫質與弱訊號表現更佳；對手端須升級至支援新版模型的 NBeeTV。"))
+            .font(Theme.ui(12))
+            .foregroundColor(settings.modelGeneration == .legacy ? Theme.tx : Theme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+    }
+
+    // MARK: 快捷鍵
+
+    @ViewBuilder private var hotkeysSection: some View {
+        let settings = model.settings
+        row(L("開始／停止發射"), L("點擊按鈕後按下組合鍵或功能鍵（F1–F12），按 Esc 取消"), first: true) {
+            HotkeyRecorderButton(
+                shortcut: Binding(get: { settings.transmitHotkey }, set: { settings.transmitHotkey = $0 }),
+                defaultShortcut: .defaultTransmit
+            )
         }
     }
 

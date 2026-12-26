@@ -317,7 +317,7 @@ void test_settings(Check& c, const std::string& work) {
     fresh.rig_model_name = "Icom IC-7300";
     fresh.serial_baud = 19200;
     fresh.tx_mode_id = 13;
-    fresh.source_kind = SourceKind::camera;
+    fresh.source_kind = SourceKind::video;
     fresh.scale_mode = ScaleMode::fit;
     fresh.camera_name = "HD Webcam";
     fresh.loop_video = false;
@@ -356,10 +356,19 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(back.reporter_enabled && back.reporter_grid == "PL05" && back.reporter_khz == "7140.125", "記住回報開關、網格與手動頻率");
     c.expect(back.output_level_db == -12 && back.ptt_mode == PTTMode::cat && back.serial_port == "COM7" && back.serial_line == SerialLine::dtr, "音量、PTT、序列埠");
     c.expect(back.rig_host == "radio.local" && back.rig_port == "4533" && back.rig_model == 3073 && back.rig_model_name == "Icom IC-7300" && back.serial_baud == 19200, "電台");
-    c.expect(back.hq_groups == 6 && back.tx_mode_id == 13 && back.source_kind == SourceKind::camera && back.scale_mode == ScaleMode::fit && back.camera_name == "HD Webcam", "模式、來源");
+    c.expect(back.hq_groups == 6 && back.tx_mode_id == 13 && back.source_kind == SourceKind::video && back.scale_mode == ScaleMode::fit && back.camera_name == "HD Webcam", "模式、來源");
     c.expect(!back.loop_video && back.video_path == work + "/影片 video.mp4" && back.schedule_interval_minutes == 30 && !back.schedule_skip_when_busy, "影片、定時");
     c.expect(back.show_frame_snr && back.canvas_enabled && back.canvas_text == "CQ CQ de BX4ACP" && back.canvas_position == CanvasPosition::bottom, "顯示、畫布");
     c.expect(back.voice_enabled && back.voice_layout == VoiceLayout::narrow && back.voice_source == VoiceSource::video, "窄版面與影片音軌的設定存檔後讀回");
+    {
+        Settings cam = back;
+        cam.source_kind = SourceKind::camera;
+        cam.voice_source = VoiceSource::video;
+        cam.save();
+        const Settings loaded_cam = Settings::load(path);
+        c.expect(loaded_cam.source_kind == SourceKind::camera && loaded_cam.voice_source == VoiceSource::microphone,
+                 "鏡頭模式載入設定時語音來源必須鎖定為麥克風");
+    }
     c.expect(back.voice_only_enabled && back.voice_only_layout == VoiceLayout::voice_only_v1, "純語音選擇和版本與影像設定分別儲存");
     c.expect(back.language == "ja" && back.window_width == 1400 && back.window_height == 900, "語言、視窗大小");
     c.expect(back.loop_images && back.stamp_video_snr && back.image_paths == fresh.image_paths, "圖片序列的循環播放與那一批路徑、存影片時印上訊雜比");
@@ -5158,10 +5167,14 @@ void test_voice_source_switch(Check& c) {
     app.settings.voice_source = VoiceSource::microphone;
     app.set_source_kind(SourceKind::camera);
     c.expect(app.settings.voice_source == VoiceSource::microphone, "原本就是麥克風：切到鏡頭之後應該還是麥克風");
-    // 來源沒有改變（已經是鏡頭又按一次鏡頭）：語音來源不動
+    // 鏡頭模式固定鎖定為麥克風，即使試圖更改語音來源或重複切到鏡頭也必須維持麥克風
+    app.set_voice_source(VoiceSource::video);
+    c.expect(app.settings.voice_source == VoiceSource::microphone && app.voice_source_locked_to_microphone(),
+             "鏡頭模式下嘗試切換語音來源應鎖定為麥克風");
     app.settings.voice_source = VoiceSource::video;
     app.set_source_kind(SourceKind::camera);
-    c.expect(app.settings.voice_source == VoiceSource::video, "來源沒有改變時，不應該動語音來源");
+    c.expect(app.settings.voice_source == VoiceSource::microphone && app.effective_voice_source() == VoiceSource::microphone,
+             "鏡頭模式下再次設為鏡頭時，語音來源仍須維持麥克風");
 }
 
 /// 測試用：48 kHz 的音訊照指定的格式寫成 WAV（取樣率、聲道數、位元數；32 位元寫成浮點）。每個聲道內容相同。
@@ -5320,6 +5333,281 @@ void test_reporter_frequency(Check& c) {
     c.expect(rig.wait(2, [&] { return app.reporter_frequency() == "7113.333"; }), "取消發射後完成首讀");
     rig.wait(0.2, [] { return false; });
     c.expect(rig.ptt->keys().empty() && app.tx_phase == App::TxPhase::idle, "等候讀頻期間取消發射不可短按 PTT");
+}
+
+void test_ux_transition(Check& c, const std::string& work) {
+    // 1. 自訂快捷鍵：解析、合法性、存取、錄製與觸發發射
+    {
+        const KeyShortcut def = KeyShortcut::default_transmit();
+        c.expect(def.is_allowed() && !def.display_text().empty() && !def.encode().empty(), "預設發射快捷鍵應合法且有顯示名稱");
+        c.expect(KeyShortcut::decode(def.encode()) == def, "預設快捷鍵編碼與解碼應一致");
+        const auto f8 = KeyShortcut::decode("F8");
+        const auto alt_t = KeyShortcut::decode("Alt+T");
+        c.expect(f8.has_value() && f8->is_allowed() && f8->matches(SDLK_F8, SDL_KMOD_NONE), "功能鍵 F8 應允許單獨作為快捷鍵");
+        c.expect(alt_t.has_value() && alt_t->is_allowed() && alt_t->matches(SDLK_T, SDL_KMOD_LALT), "Alt+T 應允許且不分左右 Alt");
+        c.expect(!KeyShortcut::decode("T").has_value() && !KeyShortcut::decode("Shift+T").has_value(), "裸按打字鍵與僅 Shift+字母必須拒絕");
+        c.expect(!KeyShortcut::decode("Alt+F4").has_value() && !KeyShortcut::decode("Ctrl+C").has_value() && !KeyShortcut::decode("Ctrl+Q").has_value(),
+                 "系統保留快捷鍵必須拒絕");
+        c.expect(KeyShortcut::parse_key(SDLK_ESCAPE, SDL_KMOD_NONE).action == KeyShortcut::ParseAction::cancel, "單按 Esc 應取消錄製");
+        c.expect(KeyShortcut::parse_key(SDLK_BACKSPACE, SDL_KMOD_NONE).action == KeyShortcut::ParseAction::clear, "單按 Backspace 應清除快捷鍵");
+        c.expect(KeyShortcut::parse_key(SDLK_LCTRL, SDL_KMOD_LCTRL).action == KeyShortcut::ParseAction::modifier_only, "純修飾鍵不應視為錯誤輸入");
+        c.expect(KeyShortcut::parse_key(SDLK_A, SDL_KMOD_NONE).action == KeyShortcut::ParseAction::rejected, "裸按 A 應拒絕");
+
+        // 設定檔持久化：自訂值、明確清除（none）與模型過渡期旗標
+        const std::string path = work + "/ux-settings.txt";
+        SDL_RemovePath(path.c_str());
+        Settings s = Settings::load(path);
+        c.expect(s.transmit_hotkey == def && s.model_generation == ModelGeneration::legacy && !s.legacy_model_notice_seen,
+                 "初次載入應有預設快捷鍵、舊版模型與未看過過渡說明");
+        s.transmit_hotkey = *f8;
+        s.model_generation = ModelGeneration::clean_room;
+        s.legacy_model_notice_seen = true;
+        s.save();
+        Settings back = Settings::load(path);
+        c.expect(back.transmit_hotkey == *f8, "自訂快捷鍵應存檔後讀回");
+        c.expect(back.model_generation == (Models::shared().has_clean_room_models() ? ModelGeneration::clean_room : ModelGeneration::legacy),
+                 "模型世代應存檔後讀回");
+        c.expect(back.legacy_model_notice_seen, "過渡說明已看過旗標應存檔後讀回");
+        back.transmit_hotkey.reset();
+        back.save();
+        const Settings cleared = Settings::load(path);
+        c.expect(!cleared.transmit_hotkey.has_value(), "明確清除快捷鍵後重新載入不得還原為預設值");
+    }
+
+    // 快捷鍵錄製 UI 與主視窗觸發／停止發射（忽略重複鍵與輸入中狀態）
+    {
+        Rig rig(14);
+        rig.set_still(picture_or_gray("cat"));
+        App& app = *rig.app;
+        app.settings.legacy_model_notice_seen = true;
+        OffscreenUI screen(app, 1280, 840, 1.0f);
+        if (!screen.ok()) return c.expect(false, screen.error());
+        screen.frames(3);
+        c.expect(screen.click("##settings") && screen.ui().show_settings, "打開設定以錄製快捷鍵");
+        screen.frames(3);
+        screen.move_mouse(640, 520);
+        screen.scroll(-20);
+        c.expect(screen.click("##hotkeyrecord") && screen.ui().recording_hotkey(), "點擊錄製按鈕應進入錄製狀態");
+        SDL_KeyboardEvent ev{};
+        ev.down = true;
+        ev.key = SDLK_T;
+        ev.mod = SDL_KMOD_NONE;
+        c.expect(screen.ui().handle_key_event(ev) && screen.ui().recording_hotkey(), "裸按 T 應被拒絕且維持錄製狀態");
+        ev.key = SDLK_F9;
+        ev.mod = SDL_KMOD_NONE;
+        c.expect(screen.ui().handle_key_event(ev) && !screen.ui().recording_hotkey() &&
+                     app.settings.transmit_hotkey == KeyShortcut{SDLK_F9, SDL_KMOD_NONE},
+                 "按下 F9 應儲存新快捷鍵並結束錄製");
+        screen.frames(2);
+        screen.press_escape();
+        c.expect(!screen.ui().show_settings, "按 Esc 關閉設定視窗");
+        screen.frames(2);
+        // 按鍵重複不應觸發
+        ev.repeat = true;
+        c.expect(!screen.ui().handle_key_event(ev) && app.tx_phase == App::TxPhase::idle, "按鍵長按重複不應觸發發射");
+        ev.repeat = false;
+        c.expect(screen.ui().handle_key_event(ev), "按下 F9 應觸發開始發射");
+        c.expect(rig.wait(4, [&] { return app.tx_phase == App::TxPhase::transmitting; }), "快捷鍵應實際進入發射中");
+        c.expect(screen.ui().handle_key_event(ev), "再次按下 F9 應觸發停止發射");
+        c.expect(rig.wait_idle(6) && rig.ptt->take() == std::vector<bool>({true, false}), "快捷鍵停止發射後應正常放開 PTT");
+    }
+
+    // 2. Spots 右鍵點擊呼號直接開啟 QRZ.com（不干擾左鍵雙擊 CAT 調頻）
+    {
+        c.expect(App::qrz_url("k1abc") == std::optional<std::string>("https://www.qrz.com/db/K1ABC"), "一般呼號應轉為 QRZ URL");
+        c.expect(App::qrz_url(" w1aw/4 ") == std::optional<std::string>("https://www.qrz.com/db/W1AW/4"), "可攜呼號斜線應保留原樣");
+        c.expect(!App::qrz_url("").has_value() && !App::qrz_url("/W1AW").has_value() && !App::qrz_url("W1AW/").has_value() &&
+                     !App::qrz_url("W1//AW").has_value() && !App::qrz_url("W1AW?x=1").has_value(),
+                 "不合法呼號不可產生 QRZ URL");
+        if (voice::available()) {
+            Rig rig(10);
+            App& app = *rig.app;
+            app.settings.legacy_model_notice_seen = true;
+            app.debug_spots = {{7, 14236125, 0, "W1AW/4", "FN31", "CQ NBeeTV", 0, 0, 0, 0}};
+            std::vector<std::string> opened;
+            const auto saved_opener = App::open_external_url;
+            App::open_external_url = [&](const std::string& url) {
+                opened.push_back(url);
+                return true;
+            };
+            OffscreenUI screen(app, 1120, 720, 1.0f);
+            if (!screen.ok()) {
+                App::open_external_url = saved_opener;
+                return c.expect(false, screen.error());
+            }
+            screen.frames(3);
+            c.expect(screen.click("##spots"), "開啟 Spots 視窗");
+            screen.frames(3);
+            c.expect(screen.right_click("##spot/7/call"), "右鍵點擊 Spots 呼號欄");
+            App::open_external_url = saved_opener;
+            c.expect(opened == std::vector<std::string>{"https://www.qrz.com/db/W1AW/4"}, "右鍵點擊呼號應直接開啟 QRZ.com");
+            c.expect(!app.cat_busy, "右鍵點擊呼號不應觸發 CAT 調頻");
+        }
+    }
+
+    // 3. 鏡頭模式鎖定語音來源為麥克風（UI 與邏輯）
+    if (voice::available()) {
+        Rig rig(14);
+        App& app = *rig.app;
+        app.settings.legacy_model_notice_seen = true;
+        app.settings.voice_enabled = true;
+        app.settings.voice_layout = VoiceLayout::hf_split_v2;
+        app.settings.source_kind = SourceKind::video;
+        app.set_voice_source(VoiceSource::video);
+        OffscreenUI screen(app, 1280, 840, 1.0f);
+        if (!screen.ok()) return c.expect(false, screen.error());
+        screen.frames(3);
+        c.expect(screen.ui().rect_of("##voicesource/0").has_value() && !screen.ui().rect_of("##voicesourcelocked").has_value(),
+                 "影片檔模式應可自由切換語音來源");
+        app.set_source_kind(SourceKind::camera);
+        screen.frames(3);
+        c.expect(app.settings.voice_source == VoiceSource::microphone && !app.video_voice_problem().has_value(),
+                 "切到鏡頭模式應鎖定為麥克風且不顯示影片音軌警告");
+        c.expect(screen.ui().rect_of("##voicesourcelocked").has_value() && !screen.ui().rect_of("##voicesource/0").has_value(),
+                 "鏡頭模式下側欄語音來源應顯示鎖定狀態");
+    }
+
+    // 4. CAT LSB／LSB-D 模式偵測與主視窗下方提醒列
+    {
+        std::atomic<int> mode_state{0};   // 0=LSB, 1=PKTLSB, 2=PKTUSB
+        net::LineServer radio([&](const std::string& cmd) -> std::string {
+            if (cmd == "+f") return "get_freq:\nFrequency: 7128000\nRPRT 0\n";
+            if (cmd == "+m") {
+                const int st = mode_state.load();
+                const char* m = st == 0 ? "LSB" : st == 1 ? "PKTLSB" : "PKTUSB";
+                return std::string("get_mode:\nMode: ") + m + "\nPassband: 2700\nRPRT 0\n";
+            }
+            return "RPRT -11\n";
+        });
+        if (!radio.port()) return c.expect(false, "LSB 提醒測試無法啟動假電台");
+        Rig rig(14);
+        App& app = *rig.app;
+        app.settings.legacy_model_notice_seen = true;
+        app.settings.ptt_mode = PTTMode::rigctld;
+        app.settings.rig_host = "127.0.0.1";
+        app.settings.rig_port = std::to_string(radio.port());
+        OffscreenUI screen(app, 1280, 840, 1.0f);
+        if (!screen.ok()) return c.expect(false, screen.error());
+        screen.frames(2);
+        app.poll_cat_mode_monitor(true);
+        c.expect(rig.wait(3, [&] {
+                     app.poll_cat_mode_monitor(true);
+                     return app.cat_rig_mode == NBTV_CAT_LSB;
+                 }),
+                 "背景 CAT 監測應偵測到 LSB 模式");
+        screen.frames(3);
+        const auto bar = screen.ui().rect_of("##lsbwarning");
+        c.expect(app.lsb_warning_text().has_value() && bar.has_value() && bar->y > 700,
+                 "偵測到 LSB 時主視窗下方應顯示提醒列");
+        mode_state = 1;
+        app.cat_rig_mode = NBTV_CAT_PKTLSB;
+        screen.frames(2);
+        c.expect(app.lsb_warning_text().has_value() && contains(*app.lsb_warning_text(), "LSB-D") &&
+                     screen.ui().rect_of("##lsbwarning").has_value(),
+                 "LSB-D 模式應顯示對應提醒");
+        app.cat_rig_mode = NBTV_CAT_PKTUSB;
+        screen.frames(2);
+        c.expect(!app.lsb_warning_text().has_value() && !screen.ui().rect_of("##lsbwarning").has_value(),
+                 "切回 USB-D 後應隱藏 LSB 提醒列");
+        app.cat_rig_mode = NBTV_CAT_LSB;
+        app.settings.ptt_mode = PTTMode::none;
+        screen.frames(2);
+        c.expect(!app.lsb_warning_text().has_value() && !screen.ui().rect_of("##lsbwarning").has_value(),
+                 "停用 CAT（VOX）時不可顯示 LSB 提醒列");
+    }
+
+    // 5. 新舊模型過渡期：38 份雙代模型載入、自動雙代接收、一次性過渡橫幅與設定切換
+    {
+        c.expect(Models::shared().has_clean_room_models(), "桌面版應載入新版無版權模型（261226-1..19）");
+        c.expect(Models::shared().clean_models().size() == Models::shared().models().size(),
+                 "新版模型數量應與舊版一致（載入 " + std::to_string(Models::shared().clean_models().size()) + " 份）");
+        c.expect(Models::shared().clean_merges().size() == 4 && Models::shared().all_merges().size() == 8,
+                 "新舊合併權重各應載入 4 份（共 8 份）");
+        for (const ModeInfo& mode : modes::all()) {
+            const LoadedModel* cm = Models::shared().find(mode.id, 0, ModelGeneration::clean_room);
+            c.expect(cm != nullptr && cm->name == nbtv::tools::clean_model_name(mode.id, 0),
+                     "模式 " + std::to_string(mode.id) + " 應對應新版模型");
+        }
+        for (const int id : {8, 9, 10}) {
+            const LoadedModel* cm1 = Models::shared().find(id, 1, ModelGeneration::clean_room);
+            c.expect(cm1 != nullptr && cm1->name == nbtv::tools::clean_model_name(id, 1),
+                     "模式 " + std::to_string(id) + " 單組應對應新版單組模型");
+        }
+
+        // 雙代收發端驗證：新版發射、舊版發射，同一個 CoreReceiver 都應自動辨識並解回正確模型名稱
+        const Picture cat = picture_or_gray("cat");
+        for (const ModelGeneration gen : {ModelGeneration::clean_room, ModelGeneration::legacy}) {
+            CoreTransmitter tx(kSampleRate, gen);
+            c.expect(tx.set_mode(14), "切到模式 14");
+            tx.set_callsign("BX4ACP");
+            std::vector<float> audio = demo::silence(0.2);
+            for (int i = 0; i < 2; ++i) {
+                const auto encoded = tx.encode(cat);
+                c.expect(encoded.has_value(), "模式 14 編碼失敗");
+                if (encoded) audio.insert(audio.end(), encoded->samples.begin(), encoded->samples.end());
+            }
+            const auto tail = tx.finish();
+            audio.insert(audio.end(), tail.begin(), tail.end());
+            const auto frames = decode(std::move(audio));
+            const LoadedModel* expected = Models::shared().find(14, 0, gen);
+            const std::uint32_t expected_id = expected ? nbtv_model_id(expected->handle) : 0;
+            bool matched = false;
+            std::string diag;
+            for (const DecodedFrame& f : frames) {
+                char hex[16];
+                std::snprintf(hex, sizeof hex, "%08X", static_cast<unsigned int>(f.decoded_model_id));
+                diag += "[m=" + std::to_string(f.mode_id) + ",dec=" + std::to_string(f.decoded) +
+                        ",hdr=" + std::to_string(f.header_ok) + ",id=" + hex +
+                        ",name=" + Models::shared().name_by_id(f.decoded_model_id) + "]";
+                if (f.decoded && f.mode_id == 14 && f.decoded_model_id == expected_id) {
+                    App::ReceivedFrame rf;
+                    rf.mode_id = f.mode_id;
+                    rf.decoded_model_id = f.decoded_model_id;
+                    if (App::frame_model_name(rf) == expected->name) matched = true;
+                }
+            }
+            char exp_hex[16];
+            std::snprintf(exp_hex, sizeof exp_hex, "%08X", static_cast<unsigned int>(expected_id));
+            c.expect(matched, std::string("接收機應自動辨識並解碼") + (gen == ModelGeneration::clean_room ? "新版（261226-1）" : "舊版（261123-4）") +
+                                  "模式 14 訊號（期望 " + (expected ? expected->name : "null") + "/" + exp_hex + "，收到 " + std::to_string(frames.size()) + " 幀 " + diag + "）");
+        }
+
+        // 一次性過渡橫幅（非阻塞）與按鈕操作
+        Rig rig(14);
+        App& app = *rig.app;
+        app.check_legacy_model_notice();
+        OffscreenUI screen(app, 1280, 840, 1.0f);
+        if (!screen.ok()) return c.expect(false, screen.error());
+        screen.frames(3);
+        c.expect(app.show_legacy_model_notice && screen.ui().rect_of("##legacymodelnotice").has_value() &&
+                     screen.ui().rect_of("##switchnewmodels").has_value() && screen.ui().rect_of("##dismisslegacynotice").has_value(),
+                 "首次使用舊版模型應顯示一次性過渡橫幅與兩個操作按鈕");
+        c.expect(screen.click("##dismisslegacynotice"), "按下「知道了」關閉過渡橫幅");
+        screen.frames(2);
+        c.expect(!app.show_legacy_model_notice && app.settings.legacy_model_notice_seen &&
+                     app.settings.model_generation == ModelGeneration::legacy,
+                 "關閉後應記住已看過且維持舊版模型");
+        app.check_legacy_model_notice();
+        c.expect(!app.show_legacy_model_notice, "已看過之後不應重複跳出過渡橫幅");
+
+        // 重設旗標並測試「改用新版模型」與設定頁切換
+        app.settings.legacy_model_notice_seen = false;
+        app.check_legacy_model_notice();
+        screen.frames(2);
+        c.expect(screen.click("##switchnewmodels"), "按下「改用新版模型」");
+        screen.frames(2);
+        c.expect(!app.show_legacy_model_notice && app.settings.legacy_model_notice_seen &&
+                     app.settings.model_generation == ModelGeneration::clean_room,
+                 "改用新版模型後應切換世代並關閉橫幅");
+        c.expect(screen.click("##settings") && screen.ui().show_settings, "開啟設定檢視模型版本切換");
+        screen.frames(2);
+        screen.move_mouse(640, 520);
+        screen.scroll(-20);
+        c.expect(screen.click("##modelgeneration/0") && app.settings.model_generation == ModelGeneration::legacy,
+                 "設定中應可切回舊版模型");
+        c.expect(screen.click("##modelgeneration/1") && app.settings.model_generation == ModelGeneration::clean_room,
+                 "設定中應可切到新版模型");
+    }
 }
 
 void test_reporter_spots(Check& c) {
@@ -7890,6 +8178,7 @@ int run(const Options& options) {
         {"freedv-reporter", "FreeDV Reporter 通報設定與收發狀態", test_freedv_reporter},
         {"reporter-spots", "NBeeTV Spots 電台列表與雙擊調頻", test_reporter_spots},
         {"reporter-frequency", "FreeDV Reporter 自動讀取 CAT 頻率", test_reporter_frequency},
+        {"ux-transition", "快捷鍵、Spots QRZ 右鍵、鏡頭鎖麥、LSB 提醒與新舊模型過渡期", [&work](Check& c) { test_ux_transition(c, work); }},
         {"picture-pause", "短波分頻 V2 發射中暫停與恢復影像", [&work](Check& c) { test_picture_pause(c, work); }},
         {"picture-pause-standard", "暫停影像切換標準 RADE V2 與自動跟隨接收", test_standard_picture_pause},
         {"voice-only", "純語音 V1/V2 收發與錄音", [&work](Check& c) { test_voice_only(c, work); }},

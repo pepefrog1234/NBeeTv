@@ -154,6 +154,10 @@ def default_checks_for(mode_id: int, stage: str, single_group: bool = False) -> 
         if groups > 1:
             return "awgn15,awgn20,awgn28,mpp20,mpp20@1"
         return "awgn15,awgn20,awgn28,mpp20"
+    if stage == "harsh-hf-dec":
+        if mode_id == 10:
+            return "awgn_m3,awgn0,awgn20,mpp5,mpp20,tone_mpp5,ov2_mpp10@4,mpp10@1"
+        return "awgn_m3,awgn0,awgn20,mpp5,mpp20,tone_mpp5,ov2_mpp10,mpp10@1"
     if mode_id == 8:
         return "awgn0,awgn20,mpp5,mpp20,ov2_mpp10,mpp10@1"
     if mode_id == 10:
@@ -166,7 +170,7 @@ def default_checks_for(mode_id: int, stage: str, single_group: bool = False) -> 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--mode-id", type=int, required=True, choices=sorted(ALL_MODE_SPECS.keys()))
-    p.add_argument("--stage", required=True, choices=["high-snr", "hf-balanced", "low-snr-dec", "fm"])
+    p.add_argument("--stage", required=True, choices=["high-snr", "hf-balanced", "low-snr-dec", "harsh-hf-dec", "fm"])
     p.add_argument("--single-group", action="store_true", help="HQ 單組專用模式（8s / 9s / 10s）：全程僅傳送與重建第 0 組 (k=1)")
     p.add_argument("--train", required=True, help="訓練 .npy（支援目標大小或含 +8px 邊距的大小）")
     p.add_argument("--val", required=True, help="驗證 .npy（目標大小，或含邊距時自動置中裁切）")
@@ -516,6 +520,49 @@ def main():
             "drop_p": 0.0,
         }
         max_snr_db = 40.0
+    elif args.stage == "harsh-hf-dec":
+        # 針對惡劣短波邊界（AWGN -3 dB、部分收組、+6 dB 強單音 QRM、SSB+ALC 削波、脈衝雜訊）做解碼器微調，
+        # 搭配 --freeze-enc 與 --hi-snr-anchor 鎖住 20 dB 與紅斑表現。
+        profile = {
+            "snr_lo": -5.5,
+            "snr_hi": 8.5,
+            "awgn_share": 0.30,
+            "clip_share": 0.14,
+            "ssb_share": 0.18,
+            "impulse_share": 0.14,
+            "lost_share": 0.10,
+            "lost_max": 0.35,
+            "lost_db": (12.0, 28.0),
+            "tone_share": 0.28,
+            "tone_db": (-2.0, 9.0),
+            "v1_share": 0.10 if groups > 1 else 0.04,
+            "v2_share": 0.14 if groups > 1 else 0.06,
+            "overlay_snr": (-1.0, 10.0),
+            "full_share": 0.52 if groups > 1 else 1.0,
+            "join_share": 0.08,
+            "drop_share": 0.14,
+            "drop_p": 0.12,
+        }
+        low_snr_hi_profile = {
+            "snr_lo": 14.0,
+            "snr_hi": 30.0,
+            "awgn_share": 0.50,
+            "clip_share": 0.0,
+            "ssb_share": 0.05,
+            "impulse_share": 0.0,
+            "lost_share": 0.0,
+            "lost_max": 0.0,
+            "lost_db": (14.0, 28.0),
+            "tone_share": 0.0,
+            "v1_share": 0.15 if groups > 1 else 0.05,
+            "v2_share": 0.20 if groups > 1 else 0.08,
+            "overlay_snr": (15.0, 30.0),
+            "full_share": 0.90 if groups > 1 else 1.0,
+            "join_share": 0.0,
+            "drop_share": 0.0,
+            "drop_p": 0.0,
+        }
+        max_snr_db = MAX_SNR_DB
     elif args.stage == "low-snr-dec":
         profile = {
             "snr_lo": -2.5,
@@ -857,17 +904,23 @@ def main():
 
             rgb_err = (out - x).pow(2).mean(dim=(1, 2, 3))
             err = rgb_err
-            if args.stage == "low-snr-dec":
+            if args.stage in ("low-snr-dec", "harsh-hf-dec"):
                 lo_gate = ((11.0 - eff_snr.detach()) / 4.0).clamp(0.0, 1.0)
                 if (lo_gate > 0.0).any():
                     p_err = low_snr_perceptual_c8_loss(out, x)
-                    err = (1.0 - lo_gate) * err + lo_gate * p_err
+                    if args.stage == "harsh-hf-dec":
+                        # 極低訊雜比 (<= 1 dB) 下加重純 RGB MSE 占比，抑制雜訊顆粒與單音色斑，同時保留中弱訊號結構銳度。
+                        ext_lo = ((2.0 - eff_snr.detach()) / 4.0).clamp(0.0, 1.0)
+                        p_weight = lo_gate * (0.75 - 0.35 * ext_lo)
+                        err = (1.0 - p_weight) * err + p_weight * p_err
+                    else:
+                        err = (1.0 - lo_gate) * err + lo_gate * p_err
                 if anchor_out is not None and args.hi_snr_anchor > 0.0:
                     hi_anchor_g = ((eff_snr.detach() - 14.0) / 3.0).clamp(0.0, 1.0)
                     err = err + (args.hi_snr_anchor * hi_anchor_g) * (out - anchor_out).pow(2).mean(dim=(1, 2, 3))
             # 僅在中高等效訊雜比（>= 8 dB）開啟次格點高頻色度與強邊緣項，確保弱訊號維持專屬目標
             hi_snr_gate = ((eff_snr.detach() - 6.0) / 4.0).clamp(0.0, 1.0)
-            if args.stage == "low-snr-dec":
+            if args.stage in ("low-snr-dec", "harsh-hf-dec"):
                 hi_snr_gate = ((eff_snr.detach() - 12.0) / 4.0).clamp(0.0, 1.0)
             if args.oklab_hi8 > 0.0:
                 err = err + (args.oklab_hi8 * hi_snr_gate) * oklab_hi8_chroma_loss(out, x)

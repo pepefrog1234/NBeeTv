@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "bits.hpp"
 #include "callsign.hpp"
@@ -17,10 +18,10 @@ namespace {
 
 constexpr int kHeaderBytes = 11;
 constexpr int kHeaderBits = kHeaderBytes * 8;        // 88
-constexpr int kHeaderCodedBits = 2 * kHeaderBits;    // 176
 constexpr int kHeaderRepeats = 2;
 constexpr int kCopyCells = kHeaderCodedBits / 2;     // 一份佔 88 格：每格兩個位元
 
+static_assert(kHeaderCodedBits == 2 * kHeaderBits);
 static_assert(kCopyCells * kHeaderRepeats == kHeaderCells);
 
 // QPSK：每格兩個位元，第一個決定實部、第二個決定虛部；0 是 +1/√2、1 是 −1/√2，平均功率 1
@@ -82,17 +83,25 @@ void header_encode(const FrameHeader& header, std::span<cf> cells) {
     }
 }
 
-bool header_decode(std::span<const cf> cells, std::span<const float> noise_var, FrameHeader& header, const Mode* list_mode) {
+void header_soft_llr(std::span<const cf> cells, std::span<const float> noise_var, std::array<float, kHeaderCodedBits>& llr) {
     assert(static_cast<int>(cells.size()) == kHeaderCells && noise_var.size() == cells.size());
-    std::array<float, kHeaderCodedBits> llr{};
+    llr.fill(0.0f);
     for (int r = 0; r < kHeaderRepeats; ++r) {
         for (int i = 0; i < kCopyCells; ++i) {
             const std::size_t cell = static_cast<std::size_t>(r * kCopyCells + i);
-            const float inv_var = 1.0f / std::max(noise_var[cell], 1e-9f);
-            llr[static_cast<std::size_t>(2 * i)] += axis_llr(cells[cell].real(), inv_var);
-            llr[static_cast<std::size_t>(2 * i + 1)] += axis_llr(cells[cell].imag(), inv_var);
+            const float re = cells[cell].real(), im = cells[cell].imag(), nv = noise_var[cell];
+            if (!std::isfinite(re) || !std::isfinite(im) || !std::isfinite(nv)) continue;
+            const float inv_var = 1.0f / std::max(nv, 1e-9f);
+            llr[static_cast<std::size_t>(2 * i)] += axis_llr(re, inv_var);
+            llr[static_cast<std::size_t>(2 * i + 1)] += axis_llr(im, inv_var);
         }
     }
+}
+
+bool header_decode(std::span<const cf> cells, std::span<const float> noise_var, FrameHeader& header, const Mode* list_mode) {
+    assert(static_cast<int>(cells.size()) == kHeaderCells && noise_var.size() == cells.size());
+    std::array<float, kHeaderCodedBits> llr{};
+    header_soft_llr(cells, noise_var, llr);
     std::array<std::uint8_t, kHeaderBits> info{};
     conv_decode_tailbiting(llr, info);
     if (unpack_header(info, header)) return true;
@@ -112,6 +121,44 @@ bool header_decode(std::span<const cf> cells, std::span<const float> noise_var, 
         }
     }
     return false;
+}
+
+double header_tag_score(std::span<const float> llr, const Mode& mode, int model_tag, bool single_group) {
+    std::array<std::int8_t, kHeaderBits> fixed{};
+    fixed.fill(-1);
+    auto set_byte = [&](std::size_t byte_index, std::uint8_t value) {
+        for (int b = 0; b < 8; ++b) fixed[byte_index * 8 + static_cast<std::size_t>(b)] = static_cast<std::int8_t>((value >> (7 - b)) & 1u);
+    };
+    auto set_nibble = [&](std::size_t bit_offset, int value) {
+        for (int b = 0; b < 4; ++b) fixed[bit_offset + static_cast<std::size_t>(b)] = static_cast<std::int8_t>((value >> (3 - b)) & 1);
+    };
+    if (mode.groups == 1) {
+        set_byte(0, static_cast<std::uint8_t>(kLearnedFrameFormat & 0xF));
+    } else if (single_group) {
+        set_byte(0, static_cast<std::uint8_t>(((mode.single_group_version & 0xF) << 4) | (kHqFrameFormat & 0xF)));
+    } else {
+        set_nibble(4, kHqFrameFormat);
+        if (mode.id != kHqMode.id) set_nibble(0, 0);
+    }
+    set_byte(8, static_cast<std::uint8_t>(model_tag & 0xFF));
+    return conv_tailbiting_constrained_score(llr, fixed);
+}
+
+double header_multi_tag_score(std::span<const float> llr, const Mode& mode, int model_tag) {
+    if (mode.groups <= 1) return -std::numeric_limits<double>::infinity();
+    if (mode.id != kHqMode.id) return header_tag_score(llr, mode, model_tag, false);
+    std::array<std::int8_t, kHeaderBits> fixed{};
+    fixed.fill(-1);
+    auto set_byte = [&](std::size_t byte_index, std::uint8_t value) {
+        for (int b = 0; b < 8; ++b) fixed[byte_index * 8 + static_cast<std::size_t>(b)] = static_cast<std::int8_t>((value >> (7 - b)) & 1u);
+    };
+    set_byte(8, static_cast<std::uint8_t>(model_tag & 0xFF));
+    double best = -std::numeric_limits<double>::infinity();
+    for (int version = 0; version <= mode.groups - kMinHqGroups; ++version) {
+        set_byte(0, static_cast<std::uint8_t>(((version & 0xF) << 4) | (kHqFrameFormat & 0xF)));
+        best = std::max(best, conv_tailbiting_constrained_score(llr, fixed));
+    }
+    return best;
 }
 
 }  // namespace nbtv

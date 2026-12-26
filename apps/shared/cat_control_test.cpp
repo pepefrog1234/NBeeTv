@@ -25,7 +25,7 @@ nbtv_cat_state run(const LineServer& rig, int model = 0, int64_t hz = 0, int mod
 std::vector<std::string> writes(const LineServer& rig) {
     auto log = rig.received();
     std::erase_if(log, [](const auto& line) {
-        return line == "+f" || line == "f" || line == "+1" || line == "+t" || line == "+m";
+        return line == "+f" || line == "f" || line == "+1" || line == "+t" || line == "+m" || line == "m";
     });
     return log;
 }
@@ -89,6 +89,31 @@ void reporterFrequency() {
         return command == "+f" ? "get_freq:\nFrequency: 7140000\nRPRT -1\n" : "nan\n";
     });
     check(!poll(broken) && writes(broken).empty() && !nbtv_cat_read_frequency(nullptr, "4532"), "ignore bad replies");
+}
+
+void readStatus() {
+    auto poll = [](const LineServer& rig, int64_t& hz, int& mode) {
+        return nbtv_cat_read_status("127.0.0.1", std::to_string(rig.port()).c_str(), &hz, &mode);
+    };
+    MockRadio mock;
+    mock.mode = "LSB";
+    LineServer rig(mock);
+    int64_t hz = 0;
+    int mode = 0;
+    check(poll(rig, hz, mode) == NBTV_CAT_OK && hz == 7128000 && mode == NBTV_CAT_LSB &&
+          rig.received() == std::vector<std::string>{"+f", "+m"}, "read frequency and LSB mode");
+    MockRadio pktlsb;
+    pktlsb.mode = "PKTLSB";
+    LineServer rig2(pktlsb);
+    check(poll(rig2, hz, mode) == NBTV_CAT_OK && hz == 7128000 && mode == NBTV_CAT_PKTLSB, "read PKTLSB mode");
+    LineServer plain([](const auto& command) {
+        if (command == "f") return std::string("7128500\r\n");
+        if (command == "m") return std::string("LSB\n2400\n");
+        return std::string("RPRT -4\n");
+    });
+    check(poll(plain, hz, mode) == NBTV_CAT_OK && hz == 7128500 && mode == NBTV_CAT_LSB, "plain f/m fallback");
+    check(nbtv_cat_read_status(nullptr, "4532", &hz, &mode) == NBTV_CAT_UNAVAILABLE && hz == 0 && mode == 0,
+          "null host status unavailable");
 }
 
 void readWrite() {
@@ -231,6 +256,7 @@ void pttAndTimeout() {
 int main() try {
     validateInput();
     reporterFrequency();
+    readStatus();
     readWrite();
     readOnly();
     smartSDR();

@@ -41,6 +41,10 @@ int64_t nbtv_cat_parse_khz(const char* text);
 // Reporter 背景讀值：只查詢頻率（+f 或 f），不查能力、不切模式、不操作 PTT。失敗回傳 0。
 int64_t nbtv_cat_read_frequency(const char* host, const char* port);
 
+// 背景讀值：同時查詢頻率（+f／f）與目前模式（+m／m，用於偵測 LSB／LSB-D 提醒），不查能力、不寫入、不操作 PTT。
+// 至少讀到頻率或模式其中一項時回傳 NBTV_CAT_OK，否則回傳 NBTV_CAT_UNAVAILABLE。
+int nbtv_cat_read_status(const char* host, const char* port, int64_t* hz_out, int* mode_out);
+
 // 在背景執行。set_hz 和 set_mode 皆為 0 時只查詢，否則一次只寫一項並讀回確認。
 // 第一次查詢的型號與 Slice 可填 0，寫入時必須帶上先前讀到的兩項值。
 void nbtv_cat_run(const char* host, const char* port, int expected_model, int expected_receiver, int64_t set_hz,

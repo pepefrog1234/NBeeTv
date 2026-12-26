@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -82,9 +83,17 @@ std::string normalize_callsign(const std::string& text);
 std::optional<std::uint64_t> qsy_frequency_hz(const std::string& khz);
 std::string contact_tag_text(nbtv_contact_tag tag);
 
+/// 影像模型世代（新舊模型過渡期）：
+/// 過渡期預設發射沿用舊版權重以相容現有軟體，同時接收端會自動辨識並解碼新舊兩套模型；
+/// 使用者隨時可切換為新版無版權模型，舊版模型未來將被取代移除。
+enum class ModelGeneration { legacy, clean_room };
+const char* to_string(ModelGeneration generation);
+ModelGeneration model_generation_from(const std::string& text);
+std::string title(ModelGeneration generation);
+
 /// 各個模式用的模型與「合併最近幾幀」用的權重：從 models/ 載入一次，之後大家共用。
-/// 哪個模式用哪一份權重檔，照命令列工具的那一份對照（tools/model_file.hpp 的 default_model_path、default_merge_path；
-/// 找檔案的地方也見那裡），所以核心的模式表多了一個模式、那邊補上它的權重檔之後，這裡不必改就會載入。
+/// 哪個模式用哪一份權重檔，照命令列工具的那一份對照（tools/model_file.hpp 的 default_model_path、default_merge_path、
+/// clean_model_path、clean_merge_path；找檔案的地方也見那裡）。
 /// 找不到或損壞的那一份不在裡面：對應的模式不會列在選單裡，收到那種幀也不會有畫面。
 struct LoadedModel {
     std::string name;   // 模型的名稱（訓練完成的年月日-當天第幾個），例如「261123-1」
@@ -96,20 +105,39 @@ struct LoadedMerge {
 };
 class Models {
 public:
-    /// 第一次呼叫時載入（九份模型共約兩百四十 MB，要一秒上下）。
+    /// 第一次呼叫時載入（新舊兩代模型與合併權重，之後所有發射機與接收機共用）。
     static const Models& shared();
 
-    const std::vector<LoadedModel>& models() const { return models_; }
-    const std::vector<LoadedMerge>& merges() const { return merges_; }
-    /// 核心能用於該模式的模型；沒有的話是 nullptr。
-    const LoadedModel* find(int mode_id, int groups = 0) const;
+    /// 舊版模型清單（向下相容）。
+    const std::vector<LoadedModel>& models() const { return legacy_models_; }
+    const std::vector<LoadedModel>& clean_models() const { return clean_models_; }
+    /// 全部載入成功的模型（先新版、再舊版，讓接收端兩代皆可依標頭與弱訊號似然自動解碼，無證據時退回舊版預設）。
+    const std::vector<LoadedModel>& all_models() const { return all_models_; }
+    const std::vector<LoadedModel>& models_for(ModelGeneration generation) const {
+        return generation == ModelGeneration::clean_room ? clean_models_ : legacy_models_;
+    }
+    bool has_clean_room_models() const { return !clean_models_.empty(); }
+
+    const std::vector<LoadedMerge>& merges() const { return legacy_merges_; }
+    const std::vector<LoadedMerge>& clean_merges() const { return clean_merges_; }
+    const std::vector<LoadedMerge>& all_merges() const { return all_merges_; }
+
+    /// 核心能用於該模式與模型世代的模型；沒有的話是 nullptr。
+    const LoadedModel* find(int mode_id, int groups = 0, ModelGeneration generation = ModelGeneration::legacy) const;
+    /// 以模型 CRC32 識別碼查詢權重檔名稱（含新舊兩代）；查不到回傳空字串。
+    std::string name_by_id(std::uint32_t model_id) const;
     /// 這個畫面模型（以識別碼表示）有沒有配合併用的權重（192×144 的大畫面沒有）
     bool merge_covers(std::uint32_t model_id) const;
 
 private:
     Models();
-    std::vector<LoadedModel> models_;
-    std::vector<LoadedMerge> merges_;
+    std::vector<LoadedModel> legacy_models_;
+    std::vector<LoadedModel> clean_models_;
+    std::vector<LoadedModel> all_models_;
+    std::vector<LoadedMerge> legacy_merges_;
+    std::vector<LoadedMerge> clean_merges_;
+    std::vector<LoadedMerge> all_merges_;
+    std::map<std::uint32_t, std::string> names_by_id_;
 };
 
 /// 一個傳輸模式，資料取自 nbtv_mode_at()。
@@ -124,7 +152,7 @@ struct ModeInfo {
     PictureSize picture;      // 畫面的大小：96×72、192×144 或 288×216
     bool scattered_pilots = true;   // 酬載裡有沒有散佈導頻；沒有的是給 FM 用的幀（模式 3–7），同樣的時間多送 2 成的資料
     std::string model_name;   // 用的模型的名稱，例如「261123-1」
-    std::string model_name_for_groups(int groups) const;
+    std::string model_name_for_groups(int groups, ModelGeneration generation = ModelGeneration::legacy) const;
     bool large_model = false; // 用的是加寬的大型網路（運算量約四倍）
 
     bool progressive() const { return id == 8 || id == 9 || id == 10; }
@@ -147,7 +175,7 @@ struct ModeInfo {
     std::string label() const;         // 「模式 11 · 中等」「模式 15 · FM 大畫面」
     std::string seconds_text(int groups = 11, double slow = 1.0) const;  // 「2.72 秒」
     std::string content_text() const;  // 「類神經網路」或「大型網路」；大畫面的模式是畫面的大小「192×144」
-    std::string summary(int groups = 11, double slow = 1.0) const;  // 右側欄模式鈕下面的說明
+    std::string summary(int groups = 11, double slow = 1.0, ModelGeneration generation = ModelGeneration::legacy) const;  // 右側欄模式鈕下面的說明
 };
 
 namespace modes {
@@ -194,6 +222,7 @@ struct DecodedFrame {
     nbtv_hq_picture_id hq_id{};
     nbtv_contact_tag contact_tag{};
     double air_time_factor = 1.0;
+    std::uint32_t decoded_model_id = 0;  // 實際產生畫面的模型 CRC32，沒有畫面時為 0
     /// 這一幀（HQ 是那張圖的第 0 組）從哪裡開始：從接收機上次重設起算的 12 kHz 取樣（和語音一起送的放慢之前）
     std::int64_t picture_start_sample = 0;
     std::shared_ptr<const SpeechWindow> speech;  // Split-band picture, on the receive session clock.
@@ -241,14 +270,18 @@ struct EncodedFrame {
 /// 沒有雜訊時對方看到的畫面：把一張畫面的通道值（EncodedFrame::values）用那個模式的模型解回來。
 /// 和發射機編碼時順便給的預覽是同一個結果；分開來是為了放到別的執行緒上做（見 ModeInfo::preview_apart）。
 /// 模型載入之後不會被改動，所以可以和發射、接收同時進行。個數對不上、沒有那個模式的模型回傳空的。
-PicturePtr preview_from_values(const std::vector<float>& values, int mode_id);
+PicturePtr preview_from_values(const std::vector<float>& values, int mode_id, ModelGeneration generation = ModelGeneration::legacy);
 
 class CoreTransmitter {
 public:
-    explicit CoreTransmitter(int sample_rate = kSampleRate);
+    explicit CoreTransmitter(int sample_rate = kSampleRate, ModelGeneration generation = ModelGeneration::legacy);
     ~CoreTransmitter();
     CoreTransmitter(const CoreTransmitter&) = delete;
     CoreTransmitter& operator=(const CoreTransmitter&) = delete;
+
+    /// 切換發射使用的模型世代（新舊模型過渡期）。
+    void set_model_generation(ModelGeneration generation);
+    ModelGeneration model_generation() const { return active_generation_; }
 
     /// 換模式，下一幀生效。模式編號沒有定義時回傳 false，模式與畫面的大小都不變。
     bool set_mode(int id);
@@ -276,6 +309,7 @@ public:
 
 private:
     nbtv_tx* handle_;
+    ModelGeneration active_generation_ = ModelGeneration::legacy;
     PictureSize picture_size_;
 };
 

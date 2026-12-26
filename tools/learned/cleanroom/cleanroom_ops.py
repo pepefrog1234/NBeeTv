@@ -845,6 +845,8 @@ class CppAlignedPhysicalModem(ch.PhysicalOfdmModem):
         gen: torch.Generator | None = None,
         fixed_regime: str | None = None,
         fixed_snr_db: float | None = None,
+        fixed_tone_hz: float | None = None,
+        fixed_tone_db: float | None = None,
     ):
         """與 forward_physical 相同的可微分 OFDM + Watterson 短波物理層，但回傳：
         (y_vals, cpp_believed_var, mask, papr_excess, snr_3k_flat)
@@ -1054,7 +1056,37 @@ class CppAlignedPhysicalModem(ch.PhysicalOfdmModem):
         noise_complex = torch.complex(randn(b, g, self.rows, ch.CARRIERS), randn(b, g, self.rows, ch.CARRIERS)) * torch.sqrt(
             total_cell_var / 2.0
         )
-        y_rx = h_tf * x_tx + noise_complex
+
+        # 連續窄頻單音干擾 QRM（含非整數頻格 Dirichlet 頻譜洩漏與跨符號相位遞進，對齊 sim/channel.cpp）
+        tone_grid = None
+        tone_share = float(profile.get("tone_share", 0.0)) if fixed_regime is None else 0.0
+        if fixed_tone_hz is not None or tone_share > 0.0:
+            if fixed_tone_hz is not None:
+                has_tone = torch.ones((b,), dtype=torch.bool, device=dev)
+                tone_hz = torch.full((b,), float(fixed_tone_hz), device=dev)
+                tone_db = torch.full((b,), float(fixed_tone_db if fixed_tone_db is not None else 6.0), device=dev)
+            else:
+                has_tone = rand(b) < tone_share
+                tone_hz = unif((b,), 350.0, 2650.0)
+                t_lo, t_hi = profile.get("tone_db", (-2.0, 9.0))
+                tone_db = unif((b,), float(t_lo), float(t_hi))
+            if has_tone.any():
+                df_hz = float(ch.SAMPLE_RATE) / float(ch.FFT_SIZE)
+                f_bin = tone_hz / df_hz  # [B]
+                bins = torch.arange(ch.FIRST_BIN, ch.LAST_BIN + 1, device=dev, dtype=torch.float32)  # [49]
+                delta = f_bin[:, None] - bins[None, :]  # [B, 49]
+                near_zero = delta.abs() < 1e-5
+                safe_d = torch.where(near_zero, torch.ones_like(delta), delta)
+                mag = torch.sin(math.pi * safe_d) / (float(ch.FFT_SIZE) * torch.sin(math.pi * safe_d / float(ch.FFT_SIZE)))
+                ang = math.pi * safe_d * ((float(ch.FFT_SIZE) - 1.0) / float(ch.FFT_SIZE))
+                dirichlet = torch.where(near_zero, torch.ones_like(delta, dtype=torch.complex64), torch.polar(mag, ang))
+                phi0 = unif((b, 1), 0.0, 2.0 * math.pi)
+                sym_phi = phi0 + 2.0 * math.pi * tone_hz[:, None] * t_sec  # [B, G*R]
+                sym_rot = torch.polar(torch.ones_like(sym_phi), sym_phi).reshape(b, g, self.rows, 1)
+                amp = torch.sqrt(float(ch.MEAN_SYM_POWER) * torch.pow(10.0, tone_db / 10.0)) * has_tone.float()
+                tone_grid = amp[:, None, None, None] * sym_rot * dirichlet[:, None, None, :] * ssb_resp[:, None, None, :]
+
+        y_rx = h_tf * x_tx + noise_complex + (tone_grid if tone_grid is not None else 0.0)
 
         # 2D Wiener 導頻內插與 ZF 等化
         y_even = y_rx.index_select(3, self.even_cols)
@@ -1130,14 +1162,29 @@ class CppAlignedPhysicalModem(ch.PhysicalOfdmModem):
             received = received | (~received.any(dim=1, keepdim=True) & (idx_g == start_g[:, None]))
             mask = received.repeat_interleave(layout.group_ch, dim=1)[:, :, None, None]
 
-        # 有效訊雜比估計（考慮語音干擾降低的等效 SNR，供 snr-balance 分桶）
-        eff_snr_db = torch.where(is_v1 | is_v2, torch.minimum(snr_3k, torch.full_like(snr_3k, 6.0)), snr_3k).reshape(b)
+        # 有效訊雜比估計（考慮語音干擾或強單音 QRM 降低的等效 SNR，供 snr-balance 與極弱損失分桶）
+        eff_snr_t = torch.where(is_v1 | is_v2, torch.minimum(snr_3k, torch.full_like(snr_3k, 6.0)), snr_3k)
+        if tone_grid is not None:
+            tone_eff = (2.0 - 0.5 * tone_db).clamp(-6.0, 6.0)[:, None, None, None]
+            eff_snr_t = torch.where(has_tone[:, None, None, None], torch.minimum(eff_snr_t, tone_eff), eff_snr_t)
+        eff_snr_db = eff_snr_t.reshape(b)
         return y_vals, believed_var, mask, papr_excess, eff_snr_db
 
     def forward_eval_cpp(self, z: torch.Tensor, layout: ch.Layout, spec: str, gen: torch.Generator):
-        kind, val, mask_1d = ch.parse_eval_spec(spec, self.groups)
         b = z.shape[0]
         dev = self.dev
+        if spec == "tone_mpp5":
+            y_vals, believed_var, _, _, _ = self.forward_physical_cpp(
+                z, layout, {}, gen=gen, fixed_regime="mpp", fixed_snr_db=5.0, fixed_tone_hz=1350.0, fixed_tone_db=6.0
+            )
+            return y_vals, believed_var, None
+        if spec.startswith("awgn_m") and "@" not in spec:
+            snr_neg = -float(spec[len("awgn_m"):])
+            y_vals, believed_var, _, _, _ = self.forward_physical_cpp(
+                z, layout, {}, gen=gen, fixed_regime="awgn", fixed_snr_db=snr_neg
+            )
+            return y_vals, believed_var, None
+        kind, val, mask_1d = ch.parse_eval_spec(spec, self.groups)
         if kind == "lost":
             y_vals, believed_var, _, _, _ = self.forward_physical_cpp(z, layout, {}, gen=gen, fixed_regime="awgn", fixed_snr_db=12.0)
             frac = val / 100.0

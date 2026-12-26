@@ -524,6 +524,17 @@ int64_t HamlibPTT::read_frequency(int model, const std::string& port, int baud, 
     return nbtv_cat_read_frequency("127.0.0.1", std::to_string(tcp).c_str());
 }
 
+HamlibPTT::CatStatus HamlibPTT::read_status(int model, const std::string& port, int baud, const std::atomic_bool& cancel) {
+    HamlibPTT session(model, port, baud);
+    int tcp = 0;
+    if (cancel || session.start(tcp, false, &cancel)) return {};
+    if (cancel) return {};
+    int64_t hz = 0;
+    int mode = 0;
+    const int status = nbtv_cat_read_status("127.0.0.1", std::to_string(tcp).c_str(), &hz, &mode);
+    return {hz, mode, status == NBTV_CAT_OK};
+}
+
 PTTResult HamlibPTT::start(int& tcp_port, bool for_ptt, const std::atomic_bool* cancel) {
     {
         std::lock_guard<std::mutex> lock(mutex_);

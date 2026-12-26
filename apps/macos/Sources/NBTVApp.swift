@@ -48,11 +48,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   window.identifier?.rawValue.hasPrefix("main") == true else { return }
             DispatchQueue.main.async { NSApp.terminate(nil) }   // 等這個視窗關完
         }
+
+        HotkeyMonitor.shared.install { event in
+            AppDelegate.model?.handleHotkeyEvent(event) ?? false
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
+        HotkeyMonitor.shared.uninstall()
         AppDelegate.model?.shutdown()
     }
 }

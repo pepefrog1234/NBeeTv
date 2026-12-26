@@ -104,6 +104,23 @@ bool OffscreenUI::click(const std::string& id) {
     return true;
 }
 
+void OffscreenUI::right_click(float x, float y) {
+    if (!ok()) return;
+    move_mouse(x, y);
+    ImGui::GetIO().AddMouseButtonEvent(1, true);
+    frames(1);
+    ImGui::GetIO().AddMouseButtonEvent(1, false);
+    frames(2);
+}
+
+bool OffscreenUI::right_click(const std::string& id) {
+    if (!ok()) return false;
+    const std::optional<UI::HitRect> rect = ui_->rect_of(id);
+    if (!rect) return false;
+    right_click(rect->x + rect->w / 2, rect->y + rect->h / 2);
+    return true;
+}
+
 void OffscreenUI::type_text(const std::string& text) {
     if (!ok()) return;
     ImGui::SetCurrentContext(context_);

@@ -83,6 +83,7 @@ public:
         int hq_groups = 0, hq_received = 0;
         std::uint64_t hq_reception_id = 0;
         double air_time_factor = 1.0;
+        std::uint32_t decoded_model_id = 0;  // 實際產生畫面的權重 CRC32，沒有時為 0
         /// 從哪一個錄音檔解出來的（解錄音檔時每個檔案一個編號，見 decode_recordings）；即時收到的是 0
         int recording = 0;
         int rx_session = 0;
@@ -165,6 +166,11 @@ public:
     std::optional<std::string> speaker_warning;  // 喇叭故障持續到路由恢復，與可關閉的一般訊息分開
     bool show_speaker_warning() const;
     bool voice_tx_on = false;
+    bool tx_using_video_voice() const { return tx_video_voice_; }
+    /// 鏡頭模式固定鎖定語音來源為麥克風。
+    bool voice_source_locked_to_microphone() const { return settings.source_kind == SourceKind::camera; }
+    VoiceSource effective_voice_source() const { return voice_source_locked_to_microphone() ? VoiceSource::microphone : settings.voice_source; }
+    void set_voice_source(VoiceSource source);
     std::optional<double> voice_tx_level_db;     // 影片送入編碼器的峰值或麥克風的均方根（dBFS）
     /// 「同時送語音」現在有沒有作用：程式裡有語音的編解碼器，而且開關開著。
     bool voice_on() const;
@@ -210,6 +216,28 @@ public:
     SpotList spot_list();
     void tune_spot(std::uint64_t id, std::int64_t hz);
     std::string spot_notice;
+    /// Spots 右鍵點擊呼號直接開啟 QRZ.com（保留可攜呼號的斜線，例如 W1AW/4）。
+    static std::optional<std::string> qrz_url(const std::string& callsign);
+    static std::function<bool(const std::string&)> open_external_url;
+    static bool open_spot_qrz(const std::string& callsign);
+
+    /// 由 CAT 偵測到的電台目前模式（NBTV_CAT_*）；停用 CAT 或切換目標時歸零。
+    int cat_rig_mode = 0;
+    static bool is_lsb_mode(int mode) { return mode == NBTV_CAT_LSB || mode == NBTV_CAT_PKTLSB; }
+    /// 偵測到電台為 LSB／LSB-D 時，於主視窗下方顯示的提醒文字。
+    std::optional<std::string> lsb_warning_text() const;
+    void poll_cat_mode_monitor(bool force_in_tests = false);
+
+    /// 新舊模型過渡期：發射使用的模型世代與一次性取代預告橫幅（非阻塞）。
+    bool show_legacy_model_notice = false;
+    ModelGeneration tx_model_generation() const { return tx_phase == TxPhase::idle ? settings.model_generation : tx_model_generation_; }
+    void set_model_generation(ModelGeneration generation);
+    void check_legacy_model_notice();
+    void dismiss_legacy_model_notice();
+    void switch_to_clean_room_models();
+
+    /// 快捷鍵觸發開始／停止發射。
+    bool handle_transmit_hotkey();
 
     /// 要讓使用者看到的訊息（裝置或 PTT 出錯等），顯示在底列。
     std::optional<std::string> notice;
@@ -284,6 +312,7 @@ public:
     static std::vector<ReceivedFrame> sequence(std::uint64_t id, const std::deque<ReceivedFrame>& history);
     std::vector<ReceivedFrame> displayed_sequence() const;
     std::vector<ReceivedFrame> video_frames() const;
+    static std::string frame_model_name(const ReceivedFrame& frame);
     static std::string frame_stamp(const ReceivedFrame& frame, bool for_video = false);
     static std::string video_file_name(const std::vector<ReceivedFrame>& frames);
     /// 影片裡的一張畫面：從影片的第幾秒開始顯示，顯示到下一張開始為止。label 不是空的話，印在這一張的左上角（例如「SNR 12.3 dB · 261129-1」）。
@@ -462,6 +491,7 @@ private:
     struct PendingPreview {
         std::vector<float> values;
         int mode_id = 0;
+        ModelGeneration generation = ModelGeneration::legacy;
         int number = 0;
         int session = 0;
     };
@@ -611,6 +641,12 @@ private:
     std::optional<CatTarget> cat_target() const;
     std::optional<CatTarget> last_cat_target_;
     CatReading cat_reading_;
+    std::optional<CatTarget> cat_mode_target_;
+    bool cat_mode_needs_read_ = false;
+    double cat_mode_next_read_ = 0;
+    std::shared_ptr<std::atomic_bool> cat_mode_read_;
+    void cancel_cat_mode_read();
+    void accept_cat_mode(const CatTarget& target, int mode, bool ok);
     // 通報頻率不依賴 CAT 面板。這部電台的首次查詢完成後才可用手動頻率通報。
     std::optional<CatTarget> reporter_target_;
     std::int64_t reporter_cat_hz_ = 0;
@@ -674,7 +710,9 @@ private:
     std::optional<VoiceLayout> tx_voice_layout_;   // 這一次發射是和語音一起送的話，用的是哪一種版面
     bool tx_voice_active_ = false;         // 語音那一條路真的開起來了（麥克風開不了的話畫面照送，只是沒有語音）
     bool tx_mic_ = false;                  // 這次實際開的是麥克風；切換畫面來源可能改到下一次的設定
+    bool tx_video_voice_ = false;          // 這次實際送的是影片音軌
     bool tx_voice_finished_ = false;       // 這一次發射的語音已經收尾了
+    ModelGeneration tx_model_generation_ = ModelGeneration::legacy;
     double prepare_lead() const;
 
     // 定時發射

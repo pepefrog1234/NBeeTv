@@ -592,9 +592,8 @@ void UI::update_waterfall_texture() {
 
 /// 縮圖分兩行，讓接收模型名稱留在縮圖內。
 void UI::draw_snr_badge(ImDrawList* dl, float x, float y, const App::ReceivedFrame& frame, float size, bool compact) const {
-    const ModeInfo* mode = modes::find(frame.mode_id);
     const std::string first = compact ? App::snr_text(frame.snr_db) : App::frame_stamp(frame);
-    const std::string second = compact && mode ? mode->model_name_for_groups(frame.hq_groups) : std::string();
+    const std::string second = compact ? App::frame_model_name(frame) : std::string();
     const float pad = S(size * 0.35f), line = S(size * 1.25f);
     const float w = std::max(text_width(mono_, size, first), text_width(mono_, size, second)) + 2 * pad;
     const float h = (second.empty() ? line : 2 * line) + S(2);
@@ -603,11 +602,51 @@ void UI::draw_snr_badge(ImDrawList* dl, float x, float y, const App::ReceivedFra
     if (!second.empty()) text(dl, mono_, size, x + pad, y + line, kText, second);
 }
 
+bool UI::handle_key_event(const SDL_KeyboardEvent& event) {
+    if (!event.down || event.repeat) return false;
+    if (recording_hotkey_) {
+        if (!show_settings) {
+            recording_hotkey_ = false;
+            hotkey_rejected_ = false;
+            return false;
+        }
+        const auto parsed = KeyShortcut::parse_key(event.key, event.mod);
+        switch (parsed.action) {
+        case KeyShortcut::ParseAction::shortcut:
+            app_.settings.transmit_hotkey = parsed.shortcut;
+            recording_hotkey_ = false;
+            hotkey_rejected_ = false;
+            app_.settings.save();
+            return true;
+        case KeyShortcut::ParseAction::clear:
+            app_.settings.transmit_hotkey.reset();
+            recording_hotkey_ = false;
+            hotkey_rejected_ = false;
+            app_.settings.save();
+            return true;
+        case KeyShortcut::ParseAction::cancel:
+            recording_hotkey_ = false;
+            hotkey_rejected_ = false;
+            return true;
+        case KeyShortcut::ParseAction::modifier_only:
+            return true;
+        case KeyShortcut::ParseAction::rejected:
+            hotkey_rejected_ = true;
+            return true;
+        }
+    }
+    const bool want_text = ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput;
+    if (setup_wizard_.active() || show_settings || modal_open_ || want_text) return false;
+    if (!app_.settings.transmit_hotkey || !app_.settings.transmit_hotkey->matches(event.key, event.mod)) return false;
+    return app_.handle_transmit_hotkey();
+}
+
 // ---------------------------------------------------------------- 整個視窗
 
 void UI::draw(float width, float height) {
     ++frame_counter_;
     hits_.clear();
+    modal_open_ = false;
     // 很久沒用到的貼圖還回去（「最近收到」最多 5000 張，只留看得到的那些）
     if (textures_.size() > 96) {
         for (auto it = textures_.begin(); it != textures_.end();) {
@@ -631,9 +670,12 @@ void UI::draw(float width, float height) {
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(width, height), kBackground);
 
     const float top = S(52), bottom = S(28), side = std::min(S(320), width * 0.36f);
+    const auto lsb_warning = app_.lsb_warning_text();
+    const float lsb_h = lsb_warning ? std::max(S(32), S(14) + paragraph_height(bold_, 12.5f, *lsb_warning, std::max(S(160), width - S(52)))) : 0;
     const Rect top_bar{0, 0, width, top}, bottom_bar{0, height - bottom, width, bottom};
-    const Rect aside{width - side, top, side, height - top - bottom};
-    const Rect main{0, top, width - side, height - top - bottom};
+    const Rect lsb_bar{0, height - bottom - lsb_h, width, lsb_h};
+    const Rect aside{width - side, top, side, height - top - bottom - lsb_h};
+    const Rect main{0, top, width - side, height - top - bottom - lsb_h};
 
     // 主要的區域：上面是畫面與兩個面板，下面是瀑布圖
     const float pad = S(20), gap = S(14);
@@ -674,10 +716,12 @@ void UI::draw(float width, float height) {
     draw_recording_banner(spectrum);
     draw_side_panel(aside);
     draw_top_bar(top_bar);
+    if (lsb_warning) draw_lsb_warning(lsb_bar, *lsb_warning);
     draw_bottom_bar(bottom_bar);
     float banner_y = main.y + S(10);
     if (modes::all().empty() && !app_.pure_voice_selected()) banner_y += draw_models_missing(Rect{main.x + pad, banner_y, content_w, 0}) + S(8);
-    if (app_.ptt_warning) draw_ptt_warning(Rect{main.x + pad, banner_y, content_w, 0});
+    if (app_.ptt_warning) banner_y += draw_ptt_warning(Rect{main.x + pad, banner_y, content_w, 0}) + S(8);
+    if (app_.show_legacy_model_notice) draw_legacy_model_notice(Rect{main.x + pad, banner_y, content_w, 0});
 
     draw_mode_menu();
     draw_schedule_menu();
@@ -866,7 +910,7 @@ void UI::draw_bottom_bar(const Rect& rect) {
 }
 
 /// PTT 的指令沒有成功、電台可能還按著：主視窗上方疊一條橘色的警告，按了「知道了」才消失。
-void UI::draw_ptt_warning(const Rect& rect) {
+float UI::draw_ptt_warning(const Rect& rect) {
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const std::string title = L("PTT 可能還按著"), body = *app_.ptt_warning, ok = L("知道了");
     const float ok_w = text_width(bold_, 12.5f, ok) + S(28);
@@ -882,6 +926,66 @@ void UI::draw_ptt_warning(const Rect& rect) {
     text(dl, bold_, 12.5f, button_rect.x + (ok_w - text_width(bold_, 12.5f, ok)) / 2, button_rect.y + S(7), kTx, ok);
     ImGui::SetCursorScreenPos(ImVec2(button_rect.x, button_rect.y));
     if (ImGui::InvisibleButton("##pttwarning", ImVec2(button_rect.w, button_rect.h))) app_.ptt_warning.reset();
+    return h;
+}
+
+/// 新舊模型過渡期一次性說明橫幅（非阻塞，不擋停止發射，設定與選單蓋在上面）。
+float UI::draw_legacy_model_notice(const Rect& rect) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const std::string title = L("目前正處於新舊模型過渡期");
+    const std::string body = L("你目前發射使用的是舊版影像模型，未來將會被新版模型取代並移除。接收端已同時支援新舊兩版模型，隨時可在「設定」中切換為新版模型。");
+    const std::string switch_label = L("改用新版模型");
+    const std::string ok_label = L("知道了");
+    const bool can_switch = app_.tx_phase == App::TxPhase::idle && Models::shared().has_clean_room_models();
+    const float ok_w = text_width(regular_, 12.5f, ok_label) + S(26);
+    const float switch_w = can_switch ? text_width(bold_, 12.5f, switch_label) + S(26) : 0;
+    const float buttons_w = ok_w + (can_switch ? switch_w + S(8) : 0);
+    const float pad = S(16), mark = S(20);
+    const float text_x = rect.x + pad + mark + S(12);
+    const float wrap_w = std::max(S(140), rect.right() - pad - buttons_w - S(14) - text_x);
+    const float body_h = paragraph_height(regular_, 12.5f, body, wrap_w);
+    const float h = std::max(S(64), S(12) + S(22) + body_h + S(12));
+    note_hit("##legacymodelnotice", Rect{rect.x, rect.y, rect.w, h});
+    dl->AddRectFilled(ImVec2(rect.x, rect.y), ImVec2(rect.right(), rect.y + h), kPanel, S(10));
+    dl->AddRect(ImVec2(rect.x + 0.5f, rect.y + 0.5f), ImVec2(rect.right() - 0.5f, rect.y + h - 0.5f), kRxPillRing, S(10));
+    // 資訊圓示
+    const float cx = rect.x + pad + mark / 2, cy = rect.y + S(22);
+    dl->AddCircleFilled(ImVec2(cx, cy), mark / 2, kRx);
+    dl->AddCircleFilled(ImVec2(cx, cy - S(4.5f)), S(1.3f), kPanel);
+    dl->AddLine(ImVec2(cx, cy - S(1.5f)), ImVec2(cx, cy + S(5.0f)), kPanel, S(2.0f));
+    text(dl, bold_, 13.5f, text_x, rect.y + S(12), kText, title);
+    paragraph(dl, regular_, 12.5f, text_x, rect.y + S(12) + S(22), wrap_w, kSecondary, body);
+    const float by = rect.y + (h - S(30)) / 2;
+    const Rect ok_rect{rect.right() - pad - ok_w, by, ok_w, S(30)};
+    if (button("##dismisslegacynotice", ok_rect, ok_label)) app_.dismiss_legacy_model_notice();
+    if (can_switch) {
+        const Rect sw_rect{ok_rect.x - S(8) - switch_w, by, switch_w, S(30)};
+        note_hit("##switchnewmodels", sw_rect);
+        ImGui::SetCursorScreenPos(ImVec2(sw_rect.x, sw_rect.y));
+        const bool clicked = ImGui::InvisibleButton("##switchnewmodels", ImVec2(sw_rect.w, sw_rect.h));
+        const bool hovered = ImGui::IsItemHovered();
+        dl->AddRectFilled(ImVec2(sw_rect.x, sw_rect.y), ImVec2(sw_rect.right(), sw_rect.bottom()), hovered ? rgb(0x5AE2E2) : kRx, S(7));
+        text(dl, bold_, 12.5f, sw_rect.x + (sw_rect.w - text_width(bold_, 12.5f, switch_label)) / 2,
+             sw_rect.y + (sw_rect.h - S(12.5f)) / 2 - S(1.5f), rgb(0x0C1A1C), switch_label);
+        if (clicked) app_.switch_to_clean_room_models();
+    }
+    return h;
+}
+
+/// 偵測到電台為 LSB／LSB-D 模式時，顯示在主視窗下方（底列之上）的提醒列。
+void UI::draw_lsb_warning(const Rect& rect, const std::string& message) {
+    note_hit("##lsbwarning", rect);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(rect.x, rect.y), ImVec2(rect.right(), rect.bottom()), kTx);
+    dl->AddLine(ImVec2(rect.x, rect.y + 0.5f), ImVec2(rect.right(), rect.y + 0.5f), kBarBorder);
+    // 三角警告標誌
+    const float tx = rect.x + S(16), cy = rect.y + rect.h / 2;
+    dl->AddTriangleFilled(ImVec2(tx + S(7), cy - S(6.5f)), ImVec2(tx, cy + S(6.5f)), ImVec2(tx + S(14), cy + S(6.5f)), kTxInk);
+    dl->AddLine(ImVec2(tx + S(7), cy - S(2.5f)), ImVec2(tx + S(7), cy + S(2.0f)), kTx, S(1.8f));
+    dl->AddCircleFilled(ImVec2(tx + S(7), cy + S(4.3f)), S(1.0f), kTx);
+    const float text_x = tx + S(22), wrap_w = std::max(S(160), rect.right() - S(16) - text_x);
+    const float text_h = paragraph_height(bold_, 12.5f, message, wrap_w);
+    paragraph(dl, bold_, 12.5f, text_x, rect.y + (rect.h - text_h) / 2, wrap_w, kTxInk, message);
 }
 
 /// 解錄音檔的進度與結果：疊在瀑布圖的下半，不擋住正在進來的畫面，也不擋住右側欄。解的時候可以停止；
@@ -1339,6 +1443,7 @@ void UI::draw_clear_recent_dialog() {
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
     if (!open) return;
+    modal_open_ = true;
     const ImVec2 pos = ImGui::GetWindowPos();
     auto* dl = ImGui::GetWindowDrawList();
     paragraph(dl, bold_, 15, pos.x + pad, pos.y + pad, inner, kText, title);
@@ -1572,7 +1677,7 @@ void UI::draw_side_panel(const Rect& rect) {
     const bool split_tx = hf_split && app_.voice_with_transmit();
     const double slow = split_tx ? voice::slow_factor(settings.voice_layout) : 1.0;
     const int groups = settings.picture_groups(settings.tx_mode_id, split_tx);
-    const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(groups, slow) : L("找不到模型的權重檔");
+    const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(groups, slow, app_.tx_model_generation()) : L("找不到模型的權重檔");
     const std::string mode_heading = L("發射模式");
     const std::string scope = L("接收範圍：自動偵測全部模式");
     const float scope_w = text_width(regular_, 12, scope);
@@ -1605,7 +1710,7 @@ void UI::draw_side_panel(const Rect& rect) {
         const ModeInfo* chosen = modes::find(settings.tx_mode_id);
         if (app_.voice_tx_on) {
             if (!app_.voice_tx_level_db) voice_note = L("語音發射中");
-            else if (!app_.pure_voice_selected() && settings.voice_source == VoiceSource::video)
+            else if (!app_.pure_voice_selected() && app_.tx_using_video_voice())
                 voice_note = LF("語音發射中 · 影片編碼輸入峰值 %.0f dBFS", {*app_.voice_tx_level_db});
             else voice_note = LF("語音發射中 · 麥克風 %@", {App::db_text(*app_.voice_tx_level_db)});
         } else if (pure && app_.tx_phase == App::TxPhase::stopping) {
@@ -1941,11 +2046,14 @@ void UI::draw_side_panel(const Rect& rect) {
             const std::string label = L("語音來源");
             text(dl, regular_, 12, left, y + S(5), kSecondary, label);
             const float sx = left + text_width(regular_, 12, label) + S(10);
-            const int current = settings.voice_source == VoiceSource::video ? 1 : 0;
-            const int selected = segmented("##voicesource", Rect{sx, y, left + width - sx, S(26)}, {L("麥克風"), L("影片音軌")}, current, !busy);
-            if (selected != current) {
-                settings.voice_source = selected == 1 ? VoiceSource::video : VoiceSource::microphone;
-                settings.save();
+            const Rect source_rect{sx, y, left + width - sx, S(26)};
+            if (app_.voice_source_locked_to_microphone()) {
+                popup_button("##voicesourcelocked", source_rect, L("麥克風"), true, nullptr, true);
+                tooltip(L("鏡頭模式固定使用麥克風"));
+            } else {
+                const int current = settings.voice_source == VoiceSource::video ? 1 : 0;
+                const int selected = segmented("##voicesource", source_rect, {L("麥克風"), L("影片音軌")}, current, !busy);
+                if (selected != current) app_.set_voice_source(selected == 1 ? VoiceSource::video : VoiceSource::microphone);
             }
         }
         y += S(30);
@@ -1969,6 +2077,8 @@ void UI::draw_side_panel(const Rect& rect) {
     if (ImGui::InvisibleButton("##transmit", ImVec2(tx_button.w, tx_button.h))) app_.toggle_transmit();
     const bool tx_hovered = ImGui::IsItemHovered();
     ImGui::EndDisabled();
+    const std::string tx_action = app_.tx_phase == App::TxPhase::idle ? L("開始發射") : L("停止發射");
+    tooltip(settings.transmit_hotkey ? tx_action + " (" + settings.transmit_hotkey->display_text() + ")" : tx_action);
     const std::string tx_label = app_.tx_phase == App::TxPhase::idle ? L("開始發射") : app_.tx_phase == App::TxPhase::stopping ? (pure || paused ? L("語音收尾中") : L("這張送完就停止…")) : L("停止發射");
     if (busy) {
         dl->AddRectFilled(ImVec2(tx_button.x, tx_button.y), ImVec2(tx_button.right(), tx_button.bottom()), tx_hovered ? rgb(0x2B2118) : kAside, S(9));
@@ -2197,7 +2307,7 @@ void UI::draw_spots() {
         else if (!app_.cat_configured()) hint = L("未啟用 CAT，僅供查看。");
         else if (app_.cat_busy) hint = L("正在與電台通訊…");
         else if (!ready) hint = L("請在接收時操作，並先關閉定時發射。");
-        else hint = L("連按兩下電台可用 CAT 切換頻率。");
+        else hint = L("連按兩下電台可用 CAT 切換頻率；右鍵點擊呼號可開啟 QRZ.com。");
         ImGui::TextUnformatted(hint.c_str());
         ImGui::Spacing();
         const auto previous = spot_click_;
@@ -2225,17 +2335,28 @@ void UI::draw_spots() {
                     ImGui::TableSetColumnIndex(0);
                     const auto id = "##spot/" + std::to_string(row.id);
                     const auto pos = ImGui::GetCursorScreenPos();
+                    const float call_w = ImGui::GetColumnWidth(0);
                     const auto key = std::make_pair(row.id, row.hz);
                     ImGui::Selectable(id.c_str(), previous == key, ImGuiSelectableFlags_SpanAllColumns);
                     const auto min = ImGui::GetItemRectMin(), extent = ImGui::GetItemRectSize();
                     note_hit(id, {min.x, min.y, extent.x, extent.y});
-                    if (ready && row.hz > 0 && ImGui::IsItemClicked()) {
+                    const Rect call_rect{min.x, min.y, call_w, extent.y};
+                    note_hit(id + "/call", call_rect);
+                    if (ready && row.hz > 0 && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                         // 更新列表可能會讓同一位置換成別台，兩下必須點到同一連線、同一頻率。
                         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && previous == key)
                             app_.tune_spot(row.id, row.hz);
                         spot_click_ = key;
                     }
-                    if (text_width(mono_bold_, 13, row.callsign) > S(105)) tooltip(row.callsign);
+                    const ImVec2 mouse = ImGui::GetIO().MousePos;
+                    const bool on_call = mouse.x >= call_rect.x && mouse.x <= call_rect.right() &&
+                                         mouse.y >= call_rect.y && mouse.y <= call_rect.bottom();
+                    if (on_call && ImGui::IsItemHovered()) {
+                        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) app_.open_spot_qrz(row.callsign);
+                        const bool clipped = text_width(mono_bold_, 13, row.callsign) > call_w - S(6);
+                        tooltip(clipped ? std::string(row.callsign) + "\n" + L("右鍵點擊呼號可直接開啟 QRZ.com")
+                                        : L("右鍵點擊呼號可直接開啟 QRZ.com"));
+                    }
                     text(ImGui::GetWindowDrawList(), mono_bold_, 13, pos.x, pos.y, kText, row.callsign);
                     ImGui::TableSetColumnIndex(1);
                     ImGui::TextUnformatted(row.grid);
@@ -2554,7 +2675,9 @@ void UI::draw_settings() {
     if (ImGui::IsWindowFocused()) {
         const ImVec2 m = io.MousePos;
         const bool outside = m.x < corner.x || m.x > corner.x + w || m.y < corner.y || m.y > corner.y + h;
-        if ((outside && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) show_settings = false;
+        if ((outside && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) ||
+            (!recording_hotkey_ && ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive()))
+            show_settings = false;
     }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -2880,12 +3003,99 @@ void UI::draw_settings() {
                 if (ImGui::Selectable(i18n::native_name(language), language == settings.language)) settings.language = language;
             }
         });
-        y += row_h * 2 + S(24);
+        y += row_h * 2 + S(16);
+    }
+
+    // ---- 影像模型（新舊模型過渡期）
+    if (Models::shared().has_clean_room_models()) {
+        section(L("影像模型"));
+        const std::string legacy_note = L("目前使用舊版模型（與現有版本相容）。舊版模型未來將會被新版模型取代並移除。");
+        const std::string clean_note = L("目前使用新版無版權模型，畫質與弱訊號表現更佳；對手端須升級至支援新版模型的 NBeeTV。");
+        const std::string& model_note = settings.model_generation == ModelGeneration::legacy ? legacy_note : clean_note;
+        const float note_w = inner - S(28);
+        const float note_h = std::max(paragraph_height(regular_, 12, legacy_note, note_w),
+                                      paragraph_height(regular_, 12, clean_note, note_w)) + S(14);
+        const float top = card(row_h + note_h);
+        labels(top, L("發射模型版本"), L("接收端已同時支援新舊兩版模型"));
+        const int cur_gen = settings.model_generation == ModelGeneration::clean_room ? 1 : 0;
+        const int chosen_gen = segmented("##modelgeneration", Rect{field_x, top + field_y, field_w, S(32)},
+                                         {L("舊版模型"), L("新版模型")}, cur_gen, app_.tx_phase == App::TxPhase::idle);
+        if (chosen_gen != cur_gen) app_.set_model_generation(chosen_gen == 1 ? ModelGeneration::clean_room : ModelGeneration::legacy);
+        divider(top + row_h);
+        paragraph(dl, regular_, 12, left + S(14), top + row_h + S(7), note_w,
+                  settings.model_generation == ModelGeneration::legacy ? kTx : kSecondary, model_note);
+        y += row_h + note_h + S(16);
+    }
+
+    // ---- 快捷鍵
+    section(L("快捷鍵"));
+    {
+        const std::string rejected_msg = L("請搭配 Ctrl、Alt 或使用功能鍵（F1–F12），並避開系統快捷鍵。");
+        const float note_w = inner - S(28);
+        const float rejected_h = hotkey_rejected_ ? paragraph_height(regular_, 11.5f, rejected_msg, note_w) + S(12) : 0;
+        const float top = card(row_h + rejected_h);
+        const bool has_hotkey = settings.transmit_hotkey.has_value();
+        const bool differs_default = settings.transmit_hotkey != KeyShortcut::default_transmit();
+        const std::string clear_label = L("清除"), reset_label = L("恢復預設");
+        const std::string record_label = recording_hotkey_ ? L("請按下快捷鍵…")
+                                         : has_hotkey      ? settings.transmit_hotkey->display_text()
+                                                           : L("未設定");
+        const float clear_w = has_hotkey ? text_width(regular_, 12.5f, clear_label) + S(20) : 0;
+        const float reset_w = differs_default ? text_width(regular_, 12.5f, reset_label) + S(20) : 0;
+        const float record_w = std::max(S(116), text_width(recording_hotkey_ ? bold_ : mono_bold_, 12.5f, record_label) + S(24));
+        float right_x = left + inner - S(14);
+        Rect reset_rect{}, clear_rect{};
+        if (differs_default) {
+            reset_rect = Rect{right_x - reset_w, top + field_y, reset_w, S(32)};
+            right_x = reset_rect.x - S(6);
+        }
+        if (has_hotkey) {
+            clear_rect = Rect{right_x - clear_w, top + field_y, clear_w, S(32)};
+            right_x = clear_rect.x - S(6);
+        }
+        const Rect record_rect{right_x - record_w, top + field_y, record_w, S(32)};
+        labels(top, L("開始／停止發射"), L("點擊按鈕後按下組合鍵或功能鍵（F1–F12），按 Esc 取消"), record_rect.x);
+        note_hit("##hotkeyrecord", record_rect);
+        ImGui::SetCursorScreenPos(ImVec2(record_rect.x, record_rect.y));
+        const bool clicked_record = ImGui::InvisibleButton("##hotkeyrecord", ImVec2(record_rect.w, record_rect.h));
+        const bool hovered_record = ImGui::IsItemHovered();
+        dl->AddRectFilled(ImVec2(record_rect.x, record_rect.y), ImVec2(record_rect.right(), record_rect.bottom()),
+                          recording_hotkey_ ? kRxPill : hovered_record ? kButtonHover : kWell, S(6));
+        dl->AddRect(ImVec2(record_rect.x + 0.5f, record_rect.y + 0.5f), ImVec2(record_rect.right() - 0.5f, record_rect.bottom() - 0.5f),
+                    recording_hotkey_ ? kRx : kButtonRing, S(6));
+        ImFont* rfont = recording_hotkey_ ? bold_ : has_hotkey ? mono_bold_ : regular_;
+        const float rsize = recording_hotkey_ ? 12.0f : 12.5f;
+        const ImU32 rink = recording_hotkey_ ? kRx : has_hotkey ? kText : kTertiary;
+        text(dl, rfont, rsize, record_rect.x + (record_rect.w - text_width(rfont, rsize, record_label)) / 2,
+             record_rect.y + (record_rect.h - S(rsize)) / 2 - S(1.5f), rink, record_label);
+        if (clicked_record) {
+            recording_hotkey_ = !recording_hotkey_;
+            hotkey_rejected_ = false;
+        }
+        if (has_hotkey && button("##hotkeyclear", clear_rect, clear_label)) {
+            recording_hotkey_ = false;
+            hotkey_rejected_ = false;
+            settings.transmit_hotkey.reset();
+            settings.save();
+        }
+        if (differs_default && button("##hotkeyreset", reset_rect, reset_label)) {
+            recording_hotkey_ = false;
+            hotkey_rejected_ = false;
+            settings.transmit_hotkey = KeyShortcut::default_transmit();
+            settings.save();
+        }
+        if (hotkey_rejected_) {
+            divider(top + row_h);
+            paragraph(dl, regular_, 11.5f, left + S(14), top + row_h + S(6), note_w, kTx, rejected_msg);
+        }
+        y += row_h + rejected_h + S(24);
     }
 
     ImGui::SetCursorScreenPos(origin);
     ImGui::Dummy(ImVec2(w - S(12), y - origin.y));
     if (!show_settings) {
+        recording_hotkey_ = false;
+        hotkey_rejected_ = false;
         app_.cancel_ptt_test();
         ImGui::CloseCurrentPopup();
     }

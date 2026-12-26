@@ -1,4 +1,5 @@
 // qso.freedv.org 的唯讀連線和公開通報有各自的生命週期。只有開著 Spots 才接收清單。
+import AppKit
 import CNBTV
 import Combine
 import SwiftUI
@@ -199,12 +200,47 @@ struct SpotWindow: View {
         }
     }
 
+    static func qrzURL(for callsign: String) -> URL? {
+        let trimmed = callsign.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("/"),
+              !trimmed.hasSuffix("/"),
+              !trimmed.contains("//") else { return nil }
+        // 僅允許標準業餘無線電呼號字元，保留可攜呼號的斜線（QRZ 使用 /db/CALL/P 路徑），避免注入非預期 URL 結構。
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-")
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return URL(string: "https://www.qrz.com/db/\(trimmed)")
+    }
+
+    static var openExternalURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    static func openQRZ(for callsign: String) -> Bool {
+        guard let url = qrzURL(for: callsign) else { return false }
+        openExternalURL(url)
+        return true
+    }
+
     private func columns(_ spot: StationSpot?) -> some View {
         let label = Theme.ui(12, .semibold)
         return HStack(spacing: 12) {
-            Text(verbatim: spot?.callsign ?? L("呼號"))
-                .font(spot == nil ? label : Theme.mono(13, .semibold))
-                .frame(width: 126, alignment: .leading)
+            Group {
+                if let spot {
+                    Text(verbatim: spot.callsign)
+                        .font(Theme.mono(13, .semibold))
+                        .frame(width: 126, height: 38, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .overlay {
+                            RightClickOverlay {
+                                _ = SpotWindow.openQRZ(for: spot.callsign)
+                            }
+                        }
+                        .help(L("右鍵點擊呼號可直接開啟 QRZ.com"))
+                } else {
+                    Text(verbatim: L("呼號"))
+                        .font(label)
+                        .frame(width: 126, alignment: .leading)
+                }
+            }
             Text(verbatim: spot?.grid ?? L("網格"))
                 .font(spot == nil ? label : Theme.mono(12))
                 .frame(width: 78, alignment: .leading)
@@ -267,7 +303,51 @@ struct SpotWindow: View {
                 Text(message).foregroundColor(Theme.tx)
             }
         } else {
-            Text(L("連按兩下電台可用 CAT 切換頻率。"))
+            Text(L("連按兩下電台可用 CAT 切換頻率；右鍵點擊呼號可開啟 QRZ.com。"))
         }
+    }
+}
+
+/// 攔截右鍵點擊並直接觸發動作，同時讓左鍵（含連按兩下）與游標懸停事件正常穿透給底下的 SwiftUI 視圖。
+private struct RightClickOverlay: NSViewRepresentable {
+    let onRightClick: () -> Void
+
+    func makeNSView(context: Context) -> RightClickCatcherView {
+        let view = RightClickCatcherView()
+        view.onRightClick = onRightClick
+        return view
+    }
+
+    func updateNSView(_ nsView: RightClickCatcherView, context: Context) {
+        nsView.onRightClick = onRightClick
+    }
+}
+
+private final class RightClickCatcherView: NSView {
+    var onRightClick: (() -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let event = NSApp.currentEvent else { return nil }
+        // 只接右鍵（含 macOS Control+左鍵）；一般左鍵單擊／雙擊與游標移動直接交還底層列，避免干擾連按兩下 CAT 調頻。
+        switch event.type {
+        case .rightMouseDown, .rightMouseUp:
+            return bounds.contains(convert(point, from: superview)) ? self : nil
+        case .leftMouseDown where event.modifierFlags.contains(.control):
+            return bounds.contains(convert(point, from: superview)) ? self : nil
+        default:
+            return nil
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            onRightClick?()
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onRightClick?()
     }
 }

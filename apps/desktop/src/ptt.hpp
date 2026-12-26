@@ -148,6 +148,12 @@ public:
     /// 用獨立、短暫的本機連線讀寫 CAT。這個連線不會操作 PTT。
     static PTTResult control(int model, const std::string& port, int baud, int64_t hz, int mode, nbtv_cat_state& state);
     static int64_t read_frequency(int model, const std::string& port, int baud, const std::atomic_bool& cancel);
+    struct CatStatus {
+        int64_t hz = 0;
+        int mode = 0;
+        bool ok = false;
+    };
+    static CatStatus read_status(int model, const std::string& port, int baud, const std::atomic_bool& cancel);
 
     /// rigctld 聽的本機連接埠；沒有在執行時是空的（測試時用它查詢 PTT 的狀態）
     std::optional<int> tcp_port() const;

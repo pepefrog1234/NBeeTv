@@ -35,7 +35,7 @@ inline constexpr float kLostNoise = 1e6f;  // 音訊中斷時用來標記缺失�
 // 原版 8、9 用版本 0，10 用組數減 4。單組三者各用專用的版本、模型標記與組號 0。
 inline int hq_group_count(const Mode& mode, const FrameHeader& h) {
     if (h.format != kHqFrameFormat || mode.groups <= 1) return 0;
-    if (mode.single_group_model_id && h.model_tag == static_cast<int>(mode.single_group_model_id & 0xffu))
+    if (mode.is_single_group_tag(h.model_tag))
         return h.version == mode.single_group_version && (h.sequence & 15) == 0 ? 1 : 0;
     const int groups = mode.id == kHqMode.id ? kMinHqGroups + h.version : (h.version == 0 ? mode.groups : 0);
     const int min_groups = mode.id == kHqMode.id ? kMinHqGroups : mode.groups;
@@ -58,16 +58,27 @@ std::vector<cf> learned_pack_group(const Mode& mode, const FrameHeader& header, 
 bool learned_model_fits(const Mode& mode, const LearnedCodec& codec);
 
 // 註冊時就把模型對到相容的模式；收到前導符號後直接按模式編號取用。
+struct LearnedUnpacked;
+
 class LearnedModels {
 public:
     // 各模式分別登錄原版與 HQ 單組分頻權重。5、15 共用權重，空指標清除全部。
+    // 同一模式可先後登錄多份不同識別碼的模型（例如新舊模型過渡期），接收端會依標頭的 model_tag 自動匹配；
+    // 發射端（find）固定取最後登錄的那一份。
     void set(std::shared_ptr<const LearnedCodec> model);
-    // 這個模式用的模型；沒有的話是空指標。
+    // 這個模式用的主要模型；沒有的話是空指標。
     const LearnedCodec* find(const Mode& mode, int picture_groups = 0) const;
+    // 依收到的標頭 model_tag（或既有的錨點／歷史識別碼）挑選相符的模型。
+    const LearnedCodec* find_for_frame(const Mode& mode, const LearnedUnpacked& frame, int picture_groups = 0,
+                                       int fallback_tag = -1, std::uint32_t preferred_model_id = 0) const;
+    // 該模式目前登錄的全部候選模型（單組／非單組分開）。
+    const std::vector<std::shared_ptr<const LearnedCodec>>& candidates(const Mode& mode, int picture_groups = 0) const;
 
 private:
     std::array<std::shared_ptr<const LearnedCodec>, kModeIdCount> by_mode_{};
     std::array<std::shared_ptr<const LearnedCodec>, kModeIdCount> single_by_mode_{};
+    std::array<std::vector<std::shared_ptr<const LearnedCodec>>, kModeIdCount> all_by_mode_{};
+    std::array<std::vector<std::shared_ptr<const LearnedCodec>>, kModeIdCount> all_single_by_mode_{};
 };
 
 // 單幀模式：畫面（mode.image_rgb_bytes() 個位元組）→ mode.data_cells() 個格點。HQ 由 TX 編碼一次再分組傳送。
@@ -84,6 +95,9 @@ struct LearnedUnpacked {
     std::vector<float> noise_var;  // 各實數所在格點的複數雜訊變異數
     // HQ 標頭解不出來時，兩份 QPSK 依雜訊倒數合併並正規化。只用於對照已有錨點的候選組。
     std::vector<cf> header_soft;
+    // 標頭 CRC 失敗時保留合併後的 176 個編碼位元 LLR，供多代模型共存時以咬尾迴旋碼最大概似辨識 model_tag。
+    std::array<float, kHeaderCodedBits> header_llr{};
+    bool has_header_llr = false;
 };
 
 // cells 是等化後的資料格（mode.data_cells() 個，依傳送順序），noise_var 是各格點等化後的複數雜訊變異數。
@@ -146,5 +160,9 @@ struct LearnedRxOptions {
 // 取出的實數 → 畫面（rgb 要有 codec.rgb_bytes() 個位元組）。回傳告訴解碼器的訊雜比（dB）。
 float learned_picture(const LearnedCodec& codec, const LearnedUnpacked& frame, const LearnedRxOptions& options,
                       std::span<std::uint8_t> rgb);
+
+// 單組 HQ（模式 8s、9s、10s）在已鎖定狀態下的無標頭單幀解碼輸入：沿用 HqPicture 第 10 百分位雜訊參考與第 0 組權重配置，不更動既有錨點。
+float hq_single_decoder_input(const Mode& mode, const LearnedUnpacked& frame, float min_snr_db,
+                              std::vector<float>& values, std::vector<float>& weight);
 
 }  // namespace nbtv

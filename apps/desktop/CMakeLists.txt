@@ -103,6 +103,7 @@ set(NBTV_DESKTOP_SOURCES
   src/main.cpp
   src/update.cpp
   src/i18n.cpp
+  src/hotkeys.cpp
   src/core_bridge.cpp
   src/audio.cpp
   src/process.cpp
@@ -130,6 +131,7 @@ set(NBTV_DESKTOP_SOURCES
 )
 set(NBTV_DESKTOP_HEADERS
   src/i18n.hpp
+  src/hotkeys.hpp
   src/update.hpp
   src/tasks.hpp
   src/log.hpp

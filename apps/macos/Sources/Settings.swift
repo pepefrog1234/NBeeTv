@@ -92,6 +92,20 @@ final class AppSettings: ObservableObject {
     @Published var voiceLayout: VoiceLayout { didSet { store?.set(voiceLayout.rawValue, forKey: "voiceLayout") } }
     @Published var voiceSource: VoiceSource { didSet { store?.set(voiceSource.rawValue, forKey: "voiceSource") } }
     @Published var standardV2OnPause: Bool { didSet { store?.set(standardV2OnPause, forKey: "standardV2OnPause") } }
+    /// 發射使用的影像模型世代：過渡期預設舊版（相容現有軟體），可切換新版無版權模型。
+    @Published var modelGeneration: ModelGeneration { didSet { store?.set(modelGeneration.rawValue, forKey: "modelGeneration") } }
+    /// 是否已經顯示過「舊版模型未來將會被取代」的一次性說明。
+    @Published var legacyModelNoticeSeen: Bool { didSet { store?.set(legacyModelNoticeSeen, forKey: "legacyModelNoticeSeen") } }
+    /// 開始／停止發射快捷鍵（可自訂，nil 表示停用）。
+    @Published var transmitHotkey: KeyShortcut? {
+        didSet {
+            if let transmitHotkey {
+                store?.set(transmitHotkey.encodedString, forKey: "transmitHotkey")
+            } else {
+                store?.set("", forKey: "transmitHotkey")
+            }
+        }
+    }
     /// 語音用的麥克風與喇叭的 UID；空字串表示用系統預設
     @Published var microphoneUID: String { didSet { store?.set(microphoneUID, forKey: "microphoneUID") } }
     @Published var speakerUID: String { didSet { store?.set(speakerUID, forKey: "speakerUID") } }
@@ -147,7 +161,8 @@ final class AppSettings: ObservableObject {
         } else {
             hfSplitSingleModes = store?.integer(forKey: "hfSplitGroups") == 1 ? [8] : []
         }
-        sourceKind = SourceKind(rawValue: store?.string(forKey: "sourceKind") ?? "") ?? .camera
+        let initialSourceKind = SourceKind(rawValue: store?.string(forKey: "sourceKind") ?? "") ?? .camera
+        sourceKind = initialSourceKind
         scaleMode = ScaleMode(rawValue: store?.string(forKey: "scaleMode") ?? "") ?? .fill
         cameraID = store?.string(forKey: "cameraID") ?? ""
         loopVideo = (store?.object(forKey: "loopVideo") as? Bool) ?? true
@@ -180,8 +195,18 @@ final class AppSettings: ObservableObject {
             voiceEnabled = enabled
             voiceLayout = layout
         }
-        voiceSource = VoiceSource(rawValue: store?.string(forKey: "voiceSource") ?? "") ?? .microphone
+        let loadedVoiceSource = VoiceSource(rawValue: store?.string(forKey: "voiceSource") ?? "") ?? .microphone
+        // 鏡頭模式沒有影片音軌，啟動載入時直接鎖定為麥克風。
+        voiceSource = initialSourceKind == .camera ? .microphone : loadedVoiceSource
         standardV2OnPause = store?.object(forKey: "standardV2OnPause") as? Bool ?? true
+        let storedGen = ModelGeneration(rawValue: store?.string(forKey: "modelGeneration") ?? "") ?? .legacy
+        modelGeneration = storedGen == .cleanRoom && !LearnedModel.hasCleanRoomModels ? .legacy : storedGen
+        legacyModelNoticeSeen = store?.bool(forKey: "legacyModelNoticeSeen") ?? false
+        if let rawHotkey = store?.string(forKey: "transmitHotkey") {
+            transmitHotkey = rawHotkey.isEmpty ? nil : KeyShortcut.decode(rawHotkey)
+        } else {
+            transmitHotkey = KeyShortcut.defaultTransmit
+        }
         microphoneUID = store?.string(forKey: "microphoneUID") ?? ""
         speakerUID = store?.string(forKey: "speakerUID") ?? ""
     }

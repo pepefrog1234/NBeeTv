@@ -152,6 +152,19 @@ final class AppModel: ObservableObject {
     @Published private var reporterStatus = NBTV_REPORTER_OFF
     @Published private(set) var reporterPublicMessage = String(cString: nbtv_reporter_default_message())
     @Published private var reporterCAT: (target: CATTarget, hz: Int64)?
+    /// 由 CAT 偵測到的電台目前模式（NBTV_CAT_*）；切換 CAT 目標或停用 CAT 時歸零。
+    @Published var catRigMode: Int = 0
+    /// 偵測到電台為 LSB／LSB-D 時，於主畫面下方顯示提醒。
+    var lsbWarningText: String? {
+        guard settings.pttMode.usesCAT, CATTarget.isLSB(catRigMode) else { return nil }
+        return catRigMode == NBTV_CAT_PKTLSB
+            ? L("偵測到電台目前為 LSB-D 模式，NBeeTV 短波請切換為 USB／USB-D。")
+            : L("偵測到電台目前為 LSB 模式，NBeeTV 短波請切換為 USB／USB-D。")
+    }
+    /// 新舊模型過渡期：首次使用舊版模型時顯示的一次性取代預告（非阻塞橫幅）。
+    @Published var showLegacyModelNotice = false
+    /// 鏡頭模式固定鎖定語音來源為麥克風。
+    var voiceSourceLockedToMicrophone: Bool { settings.sourceKind == .camera }
     var reporterSettingsOpen = false
     var spotsOpen = false
     var reporterFrequencyFocused = false
@@ -160,6 +173,10 @@ final class AppModel: ObservableObject {
     private var reporterVoice = false
     private var reporterNeedsRead = false
     private var reporterReadAfter = 0.0
+    private var catModeRead: Progress?
+    private var catModeReadAfter = 0.0
+    private var catModeNeedsRead = false
+    private var catModeTarget: CATTarget?
 
     // 接收
     @Published var synced = false
@@ -352,7 +369,8 @@ final class AppModel: ObservableObject {
     private let txPreviewQueue = DispatchQueue(label: "nbtv.txpreview", qos: .userInitiated)
     private var txPreviewBusy = false
     private var txPreviewActiveNumber: Int? // 撤回預排的圖片時清掉，以免把舊預覽套到取代它的同號圖片
-    private var txPreviewWaiting: (values: [Float], modeID: Int, number: Int, session: Int)?
+    private var txPreviewWaiting: (values: [Float], modeID: Int, generation: ModelGeneration, number: Int, session: Int)?
+    private var txModelGeneration: ModelGeneration = .legacy
     private let pttQueue = DispatchQueue(label: "nbtv.ptt", qos: .userInitiated)
     private var pttDriver: PTTDriver?
     private var onAir: [OnAirFrame] = []
@@ -501,6 +519,7 @@ final class AppModel: ObservableObject {
             restartSource()
         }
         reopenLastVideo()
+        checkLegacyModelNotice()
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.uiTick() }
         RunLoop.main.add(timer, forMode: .common)
         uiTimer = timer
@@ -514,6 +533,7 @@ final class AppModel: ObservableObject {
         uiTimer?.invalidate()
         uiTimer = nil
         cancelReporterRead()
+        cancelCATModeRead()
         disconnectReporter()
         finishPTTTestBeforeExit()
         txSession += 1
@@ -1434,6 +1454,75 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 新舊模型過渡期：切換發射使用的模型世代（接收端已同時支援新舊兩代）。
+    func setModelGeneration(_ generation: ModelGeneration) {
+        guard txPhase == .idle else { return }
+        if generation == .cleanRoom, !LearnedModel.hasCleanRoomModels { return }
+        settings.modelGeneration = generation
+        if generation == .legacy {
+            checkLegacyModelNotice()
+        } else {
+            showLegacyModelNotice = false
+        }
+    }
+
+    /// 首次使用舊版模型時顯示一次性說明（非阻塞，不影響停發或關閉視窗）。
+    func checkLegacyModelNotice() {
+        guard live, LearnedModel.hasCleanRoomModels, settings.modelGeneration == .legacy,
+              !settings.legacyModelNoticeSeen else { return }
+        showLegacyModelNotice = true
+    }
+
+    func dismissLegacyModelNotice() {
+        settings.legacyModelNoticeSeen = true
+        showLegacyModelNotice = false
+    }
+
+    func switchToCleanRoomModels() {
+        settings.legacyModelNoticeSeen = true
+        showLegacyModelNotice = false
+        if txPhase == .idle, LearnedModel.hasCleanRoomModels {
+            settings.modelGeneration = .cleanRoom
+        }
+    }
+
+    /// 語音來源設定：鏡頭模式固定鎖定為麥克風。
+    func setVoiceSource(_ source: VoiceSource) {
+        settings.voiceSource = settings.sourceKind == .camera ? .microphone : source
+    }
+
+    /// 處理應用程式內的自訂快捷鍵（目前支援開始／停止發射）。
+    func handleHotkeyEvent(_ event: NSEvent) -> Bool {
+        guard live, !setupWizardOpen, let shortcut = settings.transmitHotkey, shortcut.matches(event) else { return false }
+        if NSApp.keyWindow?.firstResponder is NSTextView,
+           !KeyShortcut.isFunctionKey(event.keyCode),
+           shortcut.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            return false
+        }
+        triggerTransmitHotkey()
+        return true
+    }
+
+    func triggerTransmitHotkey() {
+        if txPhase != .idle {
+            toggleTransmit()
+            return
+        }
+        if settings.callsign.isEmpty {
+            notice = L("還沒設定呼號，請先到設定裡填寫")
+            return
+        }
+        if decodingRecording {
+            notice = L("正在解碼錄音檔，解完或按停止之後才能發射")
+            return
+        }
+        if live && !canTransmit {
+            notice = L("等來源有畫面後才能發射")
+            return
+        }
+        toggleTransmit()
+    }
+
     // MARK: - 發射來源
 
     func setSourceKind(_ kind: SourceKind) {
@@ -1444,7 +1533,7 @@ final class AppModel: ObservableObject {
         settings.sourceKind = kind
         // 鏡頭與圖片序列沒有影片音軌：語音來源還選著「影片音軌」的話換成麥克風，按下發射才會有語音。
         // 換回影片檔時不會自動換回影片音軌。定時發射暫時換成影片檔、送完換回來的那兩次不經過這裡，語音來源不受影響
-        if kind != .video, settings.voiceSource == .video { settings.voiceSource = .microphone }
+        if kind == .camera || (kind != .video && settings.voiceSource == .video) { settings.voiceSource = .microphone }
         restartSource()
     }
 
@@ -1861,6 +1950,7 @@ final class AppModel: ObservableObject {
 
     private func uiTick() {
         refreshReporter()
+        pollCATModeMonitor()
         checkSignalRecordings()
         applyQueuedUpdates()
         if let voiceStatusExpiry, DispatchTime.now() >= voiceStatusExpiry { clearVoiceState() }
@@ -2105,7 +2195,7 @@ final class AppModel: ObservableObject {
         // 這一次是不是和語音一起送，按下去的時候就定了：發射中改開關不影響這一次
         let duplex = voiceWithTransmit ? requestedTransmitVoiceLayout : nil
         if Voice.available, settings.voiceEnabled, !scheduledRun, let problem = movieVoiceProblem { notice = problem }
-        txVoiceSource = duplex?.voiceOnly == true ? .microphone : settings.voiceSource
+        txVoiceSource = (duplex?.voiceOnly == true || settings.sourceKind == .camera) ? .microphone : settings.voiceSource
         txVoiceLayout = duplex
         usesStandardPauseVoice = duplex == .hfSplitV2 && txVoiceSource == .microphone && !scheduledRun && settings.standardV2OnPause
         txVoiceActive = false
@@ -2115,10 +2205,13 @@ final class AppModel: ObservableObject {
             keyTransmitter(first: nil, session: session)
             return
         }
+        let generation = settings.modelGeneration
+        txModelGeneration = generation
+        if generation == .legacy { checkLegacyModelNotice() }
         guard let mode = pictureMode else { failTransmit(L("app 裡沒有這個模式的模型，不能發射")); return }
         let callsign = settings.callsign
         let groups = mode.transmitGroups(hqGroups: settings.hqGroups, voice: duplex, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
-        DebugTap.log("按下發射：模式 \(mode.id)、來源 \(settings.sourceKind.rawValue)\(duplex != nil ? "、和語音一起送" : "")")
+        DebugTap.log("按下發射：模式 \(mode.id)、模型世代 \(generation.rawValue)、來源 \(settings.sourceKind.rawValue)\(duplex != nil ? "、和語音一起送" : "")")
         let encodeFirst = { [weak self] in
             guard let self, session == self.txSession else { return }
             self.captureSourceFrame { [weak self] capture in
@@ -2139,6 +2232,7 @@ final class AppModel: ObservableObject {
                     // 上一次若有編好卻沒送出去的幀（取消、PTT 失敗），先取消它，再把重取樣濾波器清乾淨
                     self.transmitter.discardLast()
                     _ = self.transmitter.finish()
+                    self.transmitter.setModelGeneration(generation)
                     guard self.transmitter.setDuplex(duplex, modeID: mode.id), self.transmitter.setMode(mode.id),
                           !mode.progressive || self.transmitter.setPictureGroups(modeID: mode.id, groups: groups) else {
                         DispatchQueue.main.async { self.firstFrameReady(nil, session: session) }
@@ -2346,7 +2440,7 @@ final class AppModel: ObservableObject {
 
     /// 預覽另外解的那一張（ModeInfo.previewApart）：排進去解。
     private func scheduleTransmitPreview(values: [Float], modeID: Int, number: Int) {
-        txPreviewWaiting = (values, modeID, number, txSession)
+        txPreviewWaiting = (values, modeID, txModelGeneration, number, txSession)
         if !txPreviewBusy { decodeNextTransmitPreview() }
     }
 
@@ -2359,7 +2453,7 @@ final class AppModel: ObservableObject {
         txPreviewActiveNumber = job.number
         txPreviewQueue.async { [weak self] in
             let began = Date()
-            let image = LearnedModel.preview(values: job.values, modeID: job.modeID).flatMap { NBTV.image(fromRGB: $0) }
+            let image = LearnedModel.preview(values: job.values, modeID: job.modeID, generation: job.generation).flatMap { NBTV.image(fromRGB: $0) }
             let spent = Date().timeIntervalSince(began)
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -3056,6 +3150,11 @@ extension AppModel {
         reporterRead = nil
     }
 
+    private func cancelCATModeRead() {
+        catModeRead?.cancel()
+        catModeRead = nil
+    }
+
     private func acceptReporterFrequency(_ target: CATTarget, hz: Int64) {
         reporterTarget = target
         reporterVoice = voiceWithTransmit
@@ -3068,14 +3167,65 @@ extension AppModel {
         }
     }
 
+    private func acceptCATMode(_ target: CATTarget, mode: Int, ok: Bool) {
+        guard CATTarget(settings) == target else { return }
+        catModeTarget = target
+        catModeNeedsRead = false
+        catModeReadAfter = ProcessInfo.processInfo.systemUptime + (ok ? 3 : 10)
+        if ok {
+            if catRigMode != mode { catRigMode = mode }
+        } else if catRigMode != 0 {
+            catRigMode = 0
+        }
+    }
+
     /// Spots 只借用電台讀值比對同頻。公開通報仍須由使用者另行啟用。
     private var needsCATFrequency: Bool { settings.reporterEnabled || spotsOpen }
 
     func updateReporterCAT(_ target: CATTarget, reply: CATReply) {
-        guard needsCATFrequency, CATTarget(settings) == target else { return }
+        guard CATTarget(settings) == target else { return }
+        let ok = reply.state.map { Int($0.status) == NBTV_CAT_OK } ?? false
+        let mode = ok ? Int(reply.state?.mode ?? 0) : 0
+        cancelCATModeRead()
+        acceptCATMode(target, mode: mode, ok: ok)
+        guard needsCATFrequency else { return }
         cancelReporterRead()
-        let hz = reply.state.flatMap { Int($0.status) == NBTV_CAT_OK ? $0.hz : nil } ?? 0
+        let hz = ok ? (reply.state?.hz ?? 0) : 0
         acceptReporterFrequency(target, hz: hz)
+    }
+
+    /// 只要設定了 CAT，即在背景輕量查詢電台模式以偵測 LSB／LSB-D 提醒（與 Reporter 頻率查詢各自獨立）。
+    /// rigctld 持續溫和輪詢；直接連接的序列埠只在切換目標時讀一次，避免與 PTT 搶序列埠。
+    func pollCATModeMonitor(now: Double = ProcessInfo.processInfo.systemUptime, forceInTests: Bool = false) {
+        let target = live && settings.pttMode.usesCAT ? CATTarget(settings) : nil
+        if target != catModeTarget {
+            cancelCATModeRead()
+            catModeTarget = target
+            catRigMode = 0
+            catModeNeedsRead = target != nil
+            catModeReadAfter = now + 0.5
+        }
+        guard let target else { return }
+        if !forceInTests {
+            guard allowReporting,
+                  ProcessInfo.processInfo.environment["NBTV_NO_DEVICES"] == nil,
+                  settings.debugPTTDriver == nil,
+                  engine?.output.simulated != true else { return }
+        }
+        guard reporterRead == nil, catModeRead == nil, now >= catModeReadAfter,
+              catModeNeedsRead || target.network,
+              canControlCAT, !reporterSleeping, !reporterEditing, !decodingRecording else { return }
+        let token = Progress(totalUnitCount: 1)
+        catModeRead = token
+        pttQueue.async { [weak self] in
+            let status = target.readStatus(token)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.catModeRead === token else { return }
+                self.catModeRead = nil
+                guard target == CATTarget(self.settings) else { return }
+                self.acceptCATMode(target, mode: status.mode, ok: status.ok)
+            }
+        }
     }
 
     /// 初次讀取完成前不以舊的手動頻率上線。rigctld 持續跟隨旋鈕，直接連接的序列埠只在需要時開一次。
@@ -3106,7 +3256,7 @@ extension AppModel {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.reporterRead === token else { return }
                 self.reporterRead = nil
-                guard self.needsCATFrequency, target == CATTarget(self.settings),
+                guard target == CATTarget(self.settings), self.needsCATFrequency,
                       !self.reporterFrequencyFocused, !self.reporterEditing else { return }
                 self.acceptReporterFrequency(target, hz: hz)
             }

@@ -17,6 +17,9 @@ inline constexpr int kMinHqGroups = 4;    // 模式 10 使用原版權重時的�
 inline constexpr std::uint32_t kMode8SingleModelId = 0x45470107u;
 inline constexpr std::uint32_t kMode9SingleModelId = 0x0CF4BF95u;
 inline constexpr std::uint32_t kMode10SingleModelId = 0xE07E4DB5u;
+inline constexpr std::uint32_t kMode8CleanSingleModelId = 0xF44C82BEu;   // 261226-10，Clean-Room 模式 8 單組分頻權重
+inline constexpr std::uint32_t kMode9CleanSingleModelId = 0x3A955D0Bu;   // 261226-19，Clean-Room 模式 9 單組分頻權重
+inline constexpr std::uint32_t kMode10CleanSingleModelId = 0xA40A0F99u;  // 261226-11，Clean-Room 模式 10 單組分頻權重
 
 struct Mode {
     int id;                  // 空中的模式編號，由 S1 參考符號採用的序列表示
@@ -35,8 +38,17 @@ struct Mode {
     int clean_channels = 0;  // 各組前面幾個通道優先使用頻帶兩端的資料格
 
     int picture_guard_samples = 0;  // 每張圖最後一個空中幀之後的靜音，12 kHz 取樣
-    std::uint32_t single_group_model_id = 0;  // HQ 的單組專用權重，與原版分別登錄
-    int single_group_version = 0;             // 單組標頭的版本，避開該模式原有的組數編碼
+    std::uint32_t single_group_model_id = 0;      // HQ 的單組專用權重（舊版），與原版分別登錄
+    int single_group_version = 0;                 // 單組標頭的版本，避開該模式原有的組數編碼
+    std::uint32_t alt_single_group_model_id = 0;  // HQ 的單組專用權重（新版 Clean-Room）
+
+    constexpr bool is_single_group_model(std::uint32_t model_id) const {
+        return model_id != 0 && (model_id == single_group_model_id || model_id == alt_single_group_model_id);
+    }
+    constexpr bool is_single_group_tag(int model_tag) const {
+        return (single_group_model_id != 0 && model_tag == static_cast<int>(single_group_model_id & 0xffu)) ||
+               (alt_single_group_model_id != 0 && model_tag == static_cast<int>(alt_single_group_model_id & 0xffu));
+    }
 
     constexpr int picture_groups(int requested) const {
         if (id == 10) return requested;
@@ -93,11 +105,11 @@ struct Mode {
 // 編號只能是 0..15（S1 只有 16 條序列），11–15 用掉了，所以用前面空著的；這幾個編號草案裡原來的模式早就移除了。
 // 乘數取約 0.31·N、與 N 互質的數（模式 14 的 N = 935 = 5·11·17；模式 6 的 N = 5145 = 3·5·7³，模式 7 的 N = 7987 = 7²·163；
 // 模式 3 的 N = 1078 = 2·7²·11，模式 4 的 N = 1715 = 5·7³）。
-inline constexpr Mode kHqMode{10, 100, 1255, 85536, 32, 288, 216, true, 11, 2, 0, kMode10SingleModelId, 8};
+inline constexpr Mode kHqMode{10, 100, 1255, 85536, 32, 288, 216, true, 11, 2, 0, kMode10SingleModelId, 8, kMode10CleanSingleModelId};
 // 十秒短波：4 × 2.48 秒的空中幀，最後再送 80 ms 靜音。標頭與每組前 2 個通道放在頻帶兩端。
-inline constexpr Mode kHq10sMode{9, 91, 1147, 27216, 32, 288, 216, true, 4, 2, 960, kMode9SingleModelId, 1};
+inline constexpr Mode kHq10sMode{9, 91, 1147, 27216, 32, 288, 216, true, 4, 2, 960, kMode9SingleModelId, 1, kMode9CleanSingleModelId};
 // 五秒級短波高畫質：2 × 2.72 秒的空中幀（共 5.44 秒），192×144、每組 18 個通道；標頭與每組前 5 個通道放在頻帶兩端。
-inline constexpr Mode kHq5sMode{8, 100, 1255, 15552, 32, 192, 144, true, 2, 5, 0, kMode8SingleModelId, 1};
+inline constexpr Mode kHq5sMode{8, 100, 1255, 15552, 32, 192, 144, true, 2, 5, 0, kMode8SingleModelId, 1, kMode8CleanSingleModelId};
 inline constexpr std::array<Mode, 13> kModes{{
     // id  酬載符號  乘數  實數個數  模型寬度  畫面寬  畫面高
     {11, 100, 1255, 7776, 32, 96, 72},

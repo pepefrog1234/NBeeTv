@@ -34,6 +34,10 @@ enum CATTarget: Hashable {
         }
     }
 
+    static func isLSB(_ mode: Int) -> Bool {
+        mode == NBTV_CAT_LSB || mode == NBTV_CAT_PKTLSB
+    }
+
     static func kHz(_ hz: Int64) -> String {
         hz > 0 ? "\(hz / 1000)." + String(format: "%03d", Int(hz % 1000)) : ""
     }
@@ -53,6 +57,25 @@ enum CATTarget: Hashable {
             return (try? HamlibPTT.withCATPort(model: Int(model), port: port, baud: baud, cancellation: token) { tcp in
                 token.isCancelled ? 0 : nbtv_cat_read_frequency("127.0.0.1", String(tcp))
             }) ?? 0
+        }
+    }
+
+    /// 查詢電台頻率與模式（供主畫面 LSB 提醒輪詢），不寫入也不操作 PTT。
+    func readStatus(_ token: Progress) -> (hz: Int64, mode: Int, ok: Bool) {
+        guard !token.isCancelled else { return (0, 0, false) }
+        func query(_ host: String, _ port: String) -> (hz: Int64, mode: Int, ok: Bool) {
+            var hz: Int64 = 0
+            var mode: Int32 = 0
+            let status = nbtv_cat_read_status(host, port, &hz, &mode)
+            return (hz, Int(mode), Int(status) == NBTV_CAT_OK)
+        }
+        switch self {
+        case let .rigctld(host, port):
+            return query(host, port)
+        case let .serial(model, port, baud):
+            return (try? HamlibPTT.withCATPort(model: Int(model), port: port, baud: baud, cancellation: token) { tcp in
+                token.isCancelled ? (0, 0, false) : query("127.0.0.1", String(tcp))
+            }) ?? (0, 0, false)
         }
     }
 

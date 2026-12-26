@@ -64,6 +64,7 @@ Settings demo_settings(SourceKind source) {
     settings.tx_mode_id = modes::default_id();
     settings.source_kind = source;
     settings.camera_name = "USB Camera";
+    settings.legacy_model_notice_seen = true;
     // 開發用：NBTV_SNAPSHOT_CANVAS=<文字> 打開畫布、印這些字；NBTV_SNAPSHOT_SNR=1 打開「在收到的畫面上標示訊雜比」
     if (const char* text = std::getenv("NBTV_SNAPSHOT_CANVAS"); text != nullptr && *text != '\0') {
         settings.canvas_text = text;

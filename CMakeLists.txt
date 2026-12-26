@@ -60,15 +60,15 @@ if(NBTV_BUILD_TOOLS)
 endif()
 # 權重檔與說明：命令列工具與桌面 app 都要用，有建其中一樣就裝
 if(NBTV_BUILD_TOOLS OR NBTV_BUILD_DESKTOP_APP)
-  # 模式 8 的 B1、模式 14 的 L4／MG3A／MG7A 與全 19 份無版權 Clean-Room 歸檔權重（261226-1..19）尚未切換收發端；模式 10 的 W1 僅供實驗比較。
+  # 隨附 19 份舊版與 19 份無版權 Clean-Room 歸檔權重（261226-1..19），供新舊模型過渡期雙代自動接收與發射切換；
+  # 261224-20/30/36、261225-1/6 為實驗比較模型，不納入發行包。
   install(DIRECTORY models/ DESTINATION "${NBTV_INSTALL_MODELDIR}" FILES_MATCHING
           PATTERN "*.bin"
           PATTERN "261224-20.bin" EXCLUDE
           PATTERN "261224-30.bin" EXCLUDE
           PATTERN "261224-36.bin" EXCLUDE
           PATTERN "261225-1.bin" EXCLUDE
-          PATTERN "261225-6.bin" EXCLUDE
-          PATTERN "261226-*.bin" EXCLUDE)
+          PATTERN "261225-6.bin" EXCLUDE)
   set(readmes README.md README.zh-CN.md README.ja.md README.es.md README.en.md)
   install(FILES LICENSE DESTINATION "${NBTV_INSTALL_DOCDIR}")
   if(NBTV_INSTALL_FLAT)

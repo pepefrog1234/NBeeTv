@@ -106,6 +106,9 @@ std::string Settings::serialized() const {
     put("microphone", microphone);
     put("speaker", speaker);
     put("language", language);
+    put("transmitHotkey", transmit_hotkey ? transmit_hotkey->encode() : "none");
+    put("modelGeneration", to_string(model_generation));
+    put("legacyModelNoticeSeen", legacy_model_notice_seen ? "1" : "0");
     put("windowWidth", std::to_string(window_width));
     put("windowHeight", std::to_string(window_height));
     return out;
@@ -222,11 +225,22 @@ Settings Settings::load(const std::string& path) {
         if (voice_only(version)) s.voice_only_layout = version;
     }
     s.voice_source = text("voiceSource", "microphone") == "video" ? VoiceSource::video : VoiceSource::microphone;
+    if (s.source_kind == SourceKind::camera) s.voice_source = VoiceSource::microphone;
     s.standard_v2_on_pause = flag("standardV2OnPause", true);
     s.microphone = text("microphone", "");
     s.speaker = text("speaker", "");
     const std::string language = text("language", "");
     s.language = std::find(i18n::languages().begin(), i18n::languages().end(), language) != i18n::languages().end() ? language : "";
+    if (const auto found = values.find("transmitHotkey"); found != values.end()) {
+        const std::string& raw = found->second;
+        if (raw.empty() || raw == "none" || raw == "NONE" || raw == "off" || raw == "OFF") s.transmit_hotkey.reset();
+        else if (const auto parsed = KeyShortcut::decode(raw)) s.transmit_hotkey = *parsed;
+        else s.transmit_hotkey = KeyShortcut::default_transmit();
+    }
+    s.model_generation = model_generation_from(text("modelGeneration", "legacy"));
+    if (s.model_generation == ModelGeneration::clean_room && !Models::shared().has_clean_room_models())
+        s.model_generation = ModelGeneration::legacy;
+    s.legacy_model_notice_seen = flag("legacyModelNoticeSeen", false);
     // 視窗的大小：app 自己存的不會比視窗的下限小、也不會比螢幕大。不像話的（1×1、幾十億）不用，照預設的大小開
     s.window_width = whole("windowWidth", 0, 200, 32768);
     s.window_height = whole("windowHeight", 0, 150, 32768);

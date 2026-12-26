@@ -18,6 +18,7 @@
 namespace nbtvgui {
 
 std::function<void(const std::string&)> App::trace;
+std::function<bool(const std::string&)> App::open_external_url = [](const std::string& url) { return SDL_OpenURL(url.c_str()); };
 double App::output_stall_seconds = 3.0;
 double App::dead_air_seconds = 10.0;
 double App::schedule_margin_seconds = 5.0;
@@ -468,7 +469,9 @@ struct App::Engine {
 // ---------------------------------------------------------------- 啟動與結束
 
 App::App(Settings initial, bool live_) : settings(std::move(initial)), live(live_), clock(schedule::now) {
+    if (settings.source_kind == SourceKind::camera) settings.voice_source = VoiceSource::microphone;
     tx_mode_id = settings.tx_mode_id;
+    tx_model_generation_ = settings.model_generation;
     tx_worker_ = std::make_unique<Worker>();
     tx_preview_worker_ = std::make_unique<Worker>();
     ptt_worker_ = std::make_unique<Worker>();
@@ -493,6 +496,7 @@ App::App(Settings initial, bool live_) : settings(std::move(initial)), live(live
 App::~App() {
     cancel_ptt_test();
     cancel_reporter_read();
+    cancel_cat_mode_read();
     *alive_ = false;
     // 先讓各條執行緒把手上的工作做完再結束：它們的工作會用到下面還沒解構的成員
     if (recording_stop_) recording_stop_->store(true);   // 正在解錄音檔：讀檔的那一邊不再交（它用到 engine_）
@@ -525,12 +529,14 @@ void App::start(bool allow_reporting) {
         restart_source();
     }
     reopen_last_video();
+    check_legacy_model_notice();
     started_ = true;
 }
 
 void App::release_radio() {
     set_spots_open(false);
     cancel_reporter_read();
+    cancel_cat_mode_read();
     if (ptt_testing) cancel_ptt_test();
     ++tx_session_;
     video_.set_audio_sink({});
@@ -610,6 +616,15 @@ void App::check_signal_recordings() {
 void App::tick() {
     check_signal_recordings();
     if (last_cat_target_ && (tx_phase != TxPhase::idle || last_cat_target_ != cat_target())) last_cat_target_.reset();
+    if (!settings.uses_cat()) {
+        cancel_cat_mode_read();
+        cat_mode_target_.reset();
+        cat_rig_mode = 0;
+    } else if (cat_mode_target_ && cat_mode_target_ != cat_target()) {
+        cancel_cat_mode_read();
+        cat_mode_target_.reset();
+        cat_rig_mode = 0;
+    }
     const double now = uptime_seconds();
     // 到時間的延後工作（做的時候可能再排新的，所以先拿出來）
     if (!timers_.empty()) {
@@ -933,6 +948,141 @@ void App::tune_spot(std::uint64_t id, std::int64_t hz) {
     });
 }
 
+std::optional<std::string> App::qrz_url(const std::string& callsign) {
+    std::string trimmed = trim(callsign);
+    if (trimmed.empty()) return std::nullopt;
+    for (char& c : trimmed) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    }
+    if (trimmed.front() == '/' || trimmed.back() == '/' || trimmed.find("//") != std::string::npos) return std::nullopt;
+    for (const char c : trimmed) {
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '-';
+        if (!ok) return std::nullopt;
+    }
+    return "https://www.qrz.com/db/" + trimmed;
+}
+
+bool App::open_spot_qrz(const std::string& callsign) {
+    const auto url = qrz_url(callsign);
+    if (!url || !open_external_url) return false;
+    return open_external_url(*url);
+}
+
+std::optional<std::string> App::lsb_warning_text() const {
+    if (!settings.uses_cat() || !is_lsb_mode(cat_rig_mode)) return std::nullopt;
+    return cat_rig_mode == NBTV_CAT_PKTLSB
+               ? L("偵測到電台目前為 LSB-D 模式，NBeeTV 短波請切換為 USB／USB-D。")
+               : L("偵測到電台目前為 LSB 模式，NBeeTV 短波請切換為 USB／USB-D。");
+}
+
+void App::cancel_cat_mode_read() {
+    if (cat_mode_read_) *cat_mode_read_ = true;
+}
+
+void App::accept_cat_mode(const CatTarget& target, int mode, bool ok) {
+    if (target != cat_target()) return;
+    cat_mode_target_ = target;
+    cat_mode_needs_read_ = false;
+    cat_mode_next_read_ = uptime_seconds() + (ok ? 3.0 : 10.0);
+    cat_rig_mode = ok ? mode : 0;
+}
+
+void App::poll_cat_mode_monitor(bool force_in_tests) {
+    auto target = live && settings.uses_cat() ? cat_target() : std::nullopt;
+    const double now = uptime_seconds();
+    if (cat_mode_target_ != target) {
+        cancel_cat_mode_read();
+        cat_mode_target_ = target;
+        cat_rig_mode = 0;
+        cat_mode_needs_read_ = target.has_value();
+        cat_mode_next_read_ = now + 0.5;
+    }
+    if (!target) return;
+    if (!force_in_tests) {
+        if (!reporting_allowed_ || std::getenv("NBTV_NO_DEVICES") != nullptr || settings.debug_ptt_driver ||
+            !engine_ || engine_->output.simulated || engine_->speaker.simulated)
+            return;
+    }
+    if (reporter_read_ || cat_mode_read_ || now < cat_mode_next_read_ || !can_control_cat() ||
+        reporter_editing || reporter_suspended || decoding_recording())
+        return;
+    // 外部 rigctld 持續溫和輪詢模式以即時提醒 LSB；直連序列埠只在首次／切換目標時查一次，避免與 PTT 爭用序列埠。
+    if (!cat_mode_needs_read_ && target->model != 0) return;
+    if (!target->model && net::normalized_endpoint(target->host, target->port).first.empty()) {
+        accept_cat_mode(*target, 0, false);
+        return;
+    }
+    auto cancel = cat_mode_read_ = std::make_shared<std::atomic_bool>(false);
+    ptt_worker_->post([this, cancel, target = *target] {
+        int mode = 0;
+        bool ok = false;
+        if (!*cancel) {
+            if (target.model) {
+                const auto st = HamlibPTT::read_status(target.model, target.port, target.baud, *cancel);
+                mode = st.mode;
+                ok = st.ok;
+            } else {
+                std::int64_t hz = 0;
+                const int status = nbtv_cat_read_status(target.host.c_str(), target.port.c_str(), &hz, &mode);
+                ok = status == NBTV_CAT_OK;
+            }
+        }
+        post_main([this, cancel, target, mode, ok] {
+            if (cat_mode_read_ == cancel) cat_mode_read_.reset();
+            if (*cancel || target != cat_target()) return;
+            accept_cat_mode(target, mode, ok);
+        });
+    });
+}
+
+void App::set_model_generation(ModelGeneration generation) {
+    if (tx_phase != TxPhase::idle) return;
+    if (generation == ModelGeneration::clean_room && !Models::shared().has_clean_room_models()) return;
+    settings.model_generation = generation;
+    if (generation == ModelGeneration::legacy) {
+        check_legacy_model_notice();
+    } else {
+        show_legacy_model_notice = false;
+    }
+    settings.save();
+}
+
+void App::check_legacy_model_notice() {
+    if (!live || !Models::shared().has_clean_room_models() || settings.model_generation != ModelGeneration::legacy ||
+        settings.legacy_model_notice_seen)
+        return;
+    show_legacy_model_notice = true;
+}
+
+void App::dismiss_legacy_model_notice() {
+    settings.legacy_model_notice_seen = true;
+    show_legacy_model_notice = false;
+    settings.save();
+}
+
+void App::switch_to_clean_room_models() {
+    settings.legacy_model_notice_seen = true;
+    show_legacy_model_notice = false;
+    if (tx_phase == TxPhase::idle && Models::shared().has_clean_room_models()) {
+        settings.model_generation = ModelGeneration::clean_room;
+    }
+    settings.save();
+}
+
+void App::set_voice_source(VoiceSource source) {
+    settings.voice_source = voice_source_locked_to_microphone() ? VoiceSource::microphone : source;
+    settings.save();
+}
+
+bool App::handle_transmit_hotkey() {
+    if (ptt_testing || cat_busy || decoding_recording()) return false;
+    if (tx_phase != TxPhase::idle || (can_transmit() && !settings.callsign.empty())) {
+        toggle_transmit();
+        return true;
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------- 同時送語音
 
 bool App::voice_on() const { return voice::available() && settings.voice_enabled; }
@@ -990,7 +1140,7 @@ bool App::voice_with_transmit() const {
 }
 
 std::optional<std::string> App::video_voice_problem() const {
-    if (pure_voice_selected() || settings.voice_source != VoiceSource::video) return std::nullopt;
+    if (pure_voice_selected() || effective_voice_source() != VoiceSource::video) return std::nullopt;
     if (settings.source_kind != SourceKind::video || opening_video_ || !video_.is_open() || video_is_image)
         return L("影片音軌需要選擇影片檔作為發射來源");
     if (!video_.has_audio()) return L("這部影片沒有音軌，這次只送畫面");
@@ -1044,7 +1194,7 @@ bool App::show_speaker_warning() const {
 /// 這一次發射要和語音一起送：打開麥克風、開始編碼。麥克風開不了的話畫面照送，只是沒有語音。
 void App::start_voice_path(VoiceLayout layout) {
     if (!engine_) return;
-    if (!voice_only(layout) && settings.voice_source == VoiceSource::video) {
+    if (!voice_only(layout) && effective_voice_source() == VoiceSource::video) {
         if (const auto problem = video_voice_problem()) {
             notice = *problem;
             return;
@@ -1055,6 +1205,7 @@ void App::start_voice_path(VoiceLayout layout) {
             return;
         }
         tx_voice_active_ = voice_tx_on = true;
+        tx_video_voice_ = true;
         const int session = tx_session_;
         video_.set_audio_sink([this](std::vector<float> pcm) { engine_->voice_path.speak(std::move(pcm)); }, [this, session](const std::string& path, const std::string& reason) {
             post_main([this, session, path, reason] {
@@ -1220,6 +1371,7 @@ void App::add(const DecodedFrame& frame, double time, int recording, int rx_sess
     received.hq_received = frame.hq_received;
     received.hq_reception_id = frame.hq_id.reception_id;
     received.air_time_factor = frame.air_time_factor;
+    received.decoded_model_id = frame.decoded_model_id;
     received.time = time;
     received.recording = recording;
     received.rx_session = rx_session;
@@ -1357,9 +1509,22 @@ std::vector<App::ReceivedFrame> App::video_frames() const {
     return frames;
 }
 
+std::string App::frame_model_name(const ReceivedFrame& frame) {
+    if (frame.decoded_model_id != 0) {
+        const std::string name = Models::shared().name_by_id(frame.decoded_model_id);
+        if (!name.empty()) return name;
+        char hex[16];
+        std::snprintf(hex, sizeof hex, "%08X", static_cast<unsigned int>(frame.decoded_model_id));
+        return hex;
+    }
+    const ModeInfo* mode = modes::find(frame.mode_id);
+    return mode ? mode->model_name_for_groups(frame.hq_groups) : std::string();
+}
+
 std::string App::frame_stamp(const ReceivedFrame& frame, bool for_video) {
     std::string label = "SNR " + snr_text(frame.snr_db);
-    if (const ModeInfo* mode = modes::find(frame.mode_id)) label += " · " + mode->model_name_for_groups(frame.hq_groups);
+    const std::string model_name = frame_model_name(frame);
+    if (!model_name.empty()) label += " · " + model_name;
     if (!for_video) return label;
     if (frame.voice_snr_db) label += " · RADE V2 SNR " + snr_text(*frame.voice_snr_db);
     return schedule::date_text(frame.time) + " · " + label;
@@ -1612,12 +1777,19 @@ void App::export_sequence(const std::vector<ReceivedFrame>& frames, const std::s
 // ---------------------------------------------------------------- 發射來源
 
 void App::set_source_kind(SourceKind kind) {
-    if (settings.source_kind == kind) return;
+    if (settings.source_kind == kind) {
+        // 鏡頭模式固定鎖定為麥克風
+        if (kind == SourceKind::camera && settings.voice_source != VoiceSource::microphone) {
+            settings.voice_source = VoiceSource::microphone;
+            settings.save();
+        }
+        return;
+    }
     tx_resume_video_ = false;
     if (settings.source_kind == SourceKind::images) invalidate_image_lookahead(true);
     schedule_restore_source_.reset();   // 定時發射中使用者自己換了來源：結束後就不再換回去
     settings.source_kind = kind;
-    // 鏡頭與圖片序列沒有影片音軌：語音來源還選著「影片音軌」的話換成麥克風，按下發射才會有語音。
+    // 鏡頭模式固定鎖定為麥克風；圖片序列也沒有影片音軌，語音來源換成麥克風。
     // 換回影片檔時不會自動換回影片音軌。定時發射暫時換成影片檔、送完換回來的那兩次不經過這裡，語音來源不受影響
     if (kind != SourceKind::video && settings.voice_source == VoiceSource::video) settings.voice_source = VoiceSource::microphone;
     restart_source();
@@ -2251,6 +2423,7 @@ void App::put_back_image(const std::optional<std::string>& path) {
 /// 每 0.1 秒一次：把這段時間累積的結果一起反映到畫面上。
 void App::ui_tick() {
     schedule_tick();   // 定時發射：到時間了嗎
+    poll_cat_mode_monitor();
     // 系統預設的輸出裝置換了（設定沒有動）：喇叭那條路馬上重新看，不等五秒一次的檢查——
     // 換過去的要是送去電台的那個輸出裝置，收到的語音就不可以再播
     if (started_ && speaker_route() != speaker_route_) refresh_devices();
@@ -2413,6 +2586,7 @@ void App::run_cat(int64_t hz, int mode, std::function<void()> completion) {
         last_cat_target_.reset();  // 重新讀取期間不顯示上一次開啟面板的讀值。
     }
     cancel_reporter_read();
+    cancel_cat_mode_read();
     cat_busy = true;
     // 與 PTT 共用序列佇列，避免兩個 rigctld 同時開啟電台的序列埠。
     ptt_worker_->post([this, target, expected, receiver, hz, mode, writing, completion = std::move(completion)] {
@@ -2446,6 +2620,8 @@ void App::run_cat(int64_t hz, int mode, std::function<void()> completion) {
             }
             if (writing) notice = reply.message;
             if (needs_dial_frequency()) reporter_read_done(target, reply.state.status == NBTV_CAT_OK ? reply.state.hz : 0);
+            if (reply.state.status == NBTV_CAT_OK) accept_cat_mode(target, reply.state.mode, true);
+            else if (!writing) accept_cat_mode(target, 0, false);
             last_cat_target_ = target;
             cat_reading_ = std::move(reply);
             if (completion) completion();
@@ -2459,6 +2635,7 @@ void App::test_ptt() {
     const bool external_daemon = settings.ptt_mode == PTTMode::rigctld;
     const std::shared_future<void> cancel = ptt_test_cancel_.emplace().get_future().share();
     cancel_reporter_read();
+    cancel_cat_mode_read();
     ptt_testing = true;
     ptt_test_status = L("正在測試 CAT PTT…");
     ptt_worker_->post([this, driver, cancel, external_daemon] {
@@ -2576,6 +2753,7 @@ void App::start_transmit(bool from_start) {
     show_mode_menu = false;
     const int session = ++tx_session_;
     if (reporter_target_ && reporter_target_->model) cancel_reporter_read();
+    if (cat_mode_target_ && cat_mode_target_->model) cancel_cat_mode_read();
     tx_phase = TxPhase::starting;
     tx_mode_id = settings.tx_mode_id;
     tx_elapsed = 0;
@@ -2602,20 +2780,24 @@ void App::start_transmit(bool from_start) {
     }
     tx_voice_layout_ = duplex;
     tx_voice_active_ = false;
+    tx_video_voice_ = false;
     tx_voice_finished_ = false;
     if (duplex && voice_only(*duplex)) {
         tx_preparing_ = false;
         key_transmitter(std::nullopt, session);
         return;
     }
+    const ModelGeneration generation = settings.model_generation;
+    tx_model_generation_ = generation;
+    if (generation == ModelGeneration::legacy) check_legacy_model_notice();
     if (!mode) { fail_transmit(L("app 裡沒有這個模式的模型，不能發射")); return; }
     const std::string callsign = settings.callsign;
     const int mode_id = mode->id;
     const int hq_groups = settings.picture_groups(mode_id, duplex == VoiceLayout::hf_split_v2);
-    note("按下發射：模式 " + std::to_string(mode_id) + (duplex ? "、和語音一起送" : ""));
-    const std::function<void()> encode_first = [this, session, callsign, hq_groups, mode_id, duplex] {
+    note("按下發射：模式 " + std::to_string(mode_id) + "、模型世代 " + to_string(generation) + (duplex ? "、和語音一起送" : ""));
+    const std::function<void()> encode_first = [this, session, callsign, hq_groups, mode_id, duplex, generation] {
         if (session != tx_session_) return;
-        capture_source_frame([this, session, callsign, hq_groups, mode_id, duplex](SourceCapture capture) {
+        capture_source_frame([this, session, callsign, hq_groups, mode_id, duplex, generation](SourceCapture capture) {
             if (session != tx_session_) return;
             if (!capture.rgb) {
                 fail_transmit(L("沒有來源畫面可以發射"));
@@ -2629,11 +2811,12 @@ void App::start_transmit(bool from_start) {
             const Picture picture = apply_canvas(*capture.rgb);   // 畫布的字在這裡印上去；tx_last_rgb_ 留的是沒有印字的
             const ModeInfo* sending = modes::find(mode_id);
             const bool apart = sending != nullptr && sending->preview_apart();
-            tx_worker_->post([this, session, callsign, hq_groups, mode_id, picture, apart, duplex, tag = tx_contact_tag] {
+            tx_worker_->post([this, session, callsign, hq_groups, mode_id, picture, apart, duplex, generation, tag = tx_contact_tag] {
                 // 上一次若有編好卻沒送出去的幀（取消、PTT 失敗），先取消它，再把重取樣濾波器清乾淨
                 CoreTransmitter& transmitter = engine_->transmitter;
                 transmitter.discard_last();
                 transmitter.finish();
+                transmitter.set_model_generation(generation);
                 transmitter.set_mode(mode_id);
                 transmitter.set_duplex(duplex);
                 if (mode_id >= 8 && mode_id <= 10) transmitter.set_picture_groups(mode_id, hq_groups);
@@ -2731,8 +2914,8 @@ void App::first_frame_ready(std::optional<EncodedFrame> frame, int session) {
 }
 
 void App::key_transmitter(std::optional<EncodedFrame> frame, int session) {
-    if (reporter_read_) {
-        // 查頻回覆與下一個工作按順序回到主佇列。若等待中已取消，就連短按一次也不要。
+    if (reporter_read_ || cat_mode_read_) {
+        // 查頻／查模式回覆與下一個工作按順序回到主佇列。若等待中已取消，就連短按一次也不要。
         ptt_worker_->post([this, frame = std::move(frame), session]() mutable {
             post_main([this, frame = std::move(frame), session]() mutable {
                 if (session == tx_session_ && tx_phase == TxPhase::starting) key_transmitter(std::move(frame), session);
@@ -2847,7 +3030,7 @@ bool App::enqueue(const EncodedFrame& frame) {
 
 /// 預覽另外解的那一張（ModeInfo::preview_apart）：排進去解。
 void App::schedule_transmit_preview(std::vector<float> values, int mode_id, int number) {
-    tx_preview_waiting_ = PendingPreview{std::move(values), mode_id, number, tx_session_};
+    tx_preview_waiting_ = PendingPreview{std::move(values), mode_id, tx_model_generation_, number, tx_session_};
     if (!tx_preview_busy_) decode_next_transmit_preview();
 }
 
@@ -2861,7 +3044,7 @@ void App::decode_next_transmit_preview() {
     tx_preview_active_number_ = job.number;
     tx_preview_worker_->post([this, job = std::move(job)] {
         const double began = uptime_seconds();
-        PicturePtr picture = preview_from_values(job.values, job.mode_id);
+        PicturePtr picture = preview_from_values(job.values, job.mode_id, job.generation);
         const double spent = uptime_seconds() - began;
         post_main([this, picture, spent, number = job.number, session = job.session] {
             tx_preview_busy_ = false;
@@ -2892,7 +3075,7 @@ void App::tx_tick() {
     if (pulled != tx_pulled_frames_) {
         // 影片暫停（含播到結尾等待本張圖片送完）時，用輸出裝置的取樣時鐘補靜音。
         // 接收端可持續同步，重新播放與最後的結束標記都接得上。
-        if (tx_voice_active_ && !tx_voice_finished_ && tx_voice_layout_ && !voice_only(*tx_voice_layout_) && settings.voice_source == VoiceSource::video && !video_.is_playing() && tx_pulled_frames_ >= 0) {
+        if (tx_voice_active_ && !tx_voice_finished_ && tx_voice_layout_ && !voice_only(*tx_voice_layout_) && tx_video_voice_ && !video_.is_playing() && tx_pulled_frames_ >= 0) {
             const auto quiet = std::min<std::int64_t>(pulled - tx_pulled_frames_, kSampleRate);
             if (quiet > 0) engine_->voice_path.speak(std::vector<float>(static_cast<std::size_t>(quiet), 0.0f));
         }
@@ -3335,6 +3518,7 @@ void App::end_transmit(const std::optional<std::string>& failure) {
     tx_voice_layout_.reset();
     tx_voice_active_ = false;
     tx_mic_ = false;
+    tx_video_voice_ = false;
     picture_pause_ = PicturePause::off;
     tx_standard_on_pause_ = false;
     tx_voice_switch_end_ = 0;

@@ -47,6 +47,18 @@ std::string contact_tag_text(nbtv_contact_tag tag) {
     return "QSY " + frequency + " kHz";
 }
 
+const char* to_string(ModelGeneration generation) {
+    return generation == ModelGeneration::clean_room ? "clean-room" : "legacy";
+}
+
+ModelGeneration model_generation_from(const std::string& text) {
+    return text == "clean-room" ? ModelGeneration::clean_room : ModelGeneration::legacy;
+}
+
+std::string title(ModelGeneration generation) {
+    return generation == ModelGeneration::clean_room ? L("新版模型") : L("舊版模型");
+}
+
 namespace {
 
 /// 權重檔的路徑 → 模型的名稱（檔名去掉副檔名），例如「261123-1」
@@ -57,34 +69,61 @@ std::string model_name_of(const std::string& path) {
     return name;
 }
 
+const char* single_group_model_name(int mode_id, ModelGeneration generation) {
+    if (generation == ModelGeneration::clean_room)
+        return mode_id == 8 ? "261226-10" : mode_id == 9 ? "261226-19" : mode_id == 10 ? "261226-11" : nullptr;
+    return mode_id == 8 ? "261202-1" : mode_id == 9 ? "261202-2" : mode_id == 10 ? "261202-3" : nullptr;
+}
+
 }  // namespace
 
 // 哪個模式用哪一份權重檔，照命令列工具的那一份對照（tools/model_file.hpp）：核心模式表裡的每個模式各問一次，
-// 同一份只載入一次（模式 5 和 15 共用一份）。所以載入的順序就是模式表的順序：模式 11、12、13、14、15 的
-// （第三、四份是加寬的大型網路，第五份起的畫面是 192×144），接著是模式 6、7 的。和 macOS 版 CoreBridge.swift 載入的相同。
-// 「合併最近幾幀」用的權重每個畫面模型各配一份（配哪一個記在檔案裡，由核心對應）；192×144 的大畫面沒有。
+// 同一份只載入一次（模式 5 和 15 共用一份）。新舊兩代模型與合併權重一併載入，和 macOS 版 CoreBridge.swift 相同。
 Models::Models() {
-    std::vector<std::string> model_paths, merge_paths;
+    std::vector<std::string> legacy_model_paths, legacy_merge_paths;
+    std::vector<std::string> clean_model_paths, clean_merge_paths;
     const auto add = [](std::vector<std::string>& list, const std::string& path) {
         if (!path.empty() && std::find(list.begin(), list.end(), path) == list.end()) list.push_back(path);
     };
     nbtv_mode_info info{};
     for (int index = 0; index < nbtv_mode_count(); ++index) {
         if (nbtv_mode_at(index, &info) != 0) continue;
-        add(model_paths, nbtv::tools::default_model_path(info.id));
-        add(merge_paths, nbtv::tools::default_merge_path(info.id));
+        add(legacy_model_paths, nbtv::tools::default_model_path(info.id));
+        add(legacy_merge_paths, nbtv::tools::default_merge_path(info.id));
+        add(clean_model_paths, nbtv::tools::clean_model_path(info.id));
+        add(clean_merge_paths, nbtv::tools::clean_merge_path(info.id));
     }
-    for (int id : {8, 9, 10}) add(model_paths, nbtv::tools::default_model_path(id, 1));
-    for (const std::string& path : model_paths) {
-        std::vector<std::uint8_t> bytes;
-        if (!nbtv::tools::read_file(path, bytes)) continue;
-        if (nbtv_model* handle = nbtv_model_load(bytes.data(), bytes.size())) models_.push_back({model_name_of(path), handle});
+    for (int id : {8, 9, 10}) {
+        add(legacy_model_paths, nbtv::tools::default_model_path(id, 1));
+        add(clean_model_paths, nbtv::tools::clean_model_path(id, 1));
     }
-    for (const std::string& path : merge_paths) {
-        std::vector<std::uint8_t> bytes;
-        if (!nbtv::tools::read_file(path, bytes)) continue;
-        if (nbtv_merge* handle = nbtv_merge_load(bytes.data(), bytes.size())) merges_.push_back({model_name_of(path), handle});
-    }
+    const auto load_models = [](const std::vector<std::string>& paths, std::vector<LoadedModel>& out) {
+        for (const std::string& path : paths) {
+            std::vector<std::uint8_t> bytes;
+            if (!nbtv::tools::read_file(path, bytes)) continue;
+            if (nbtv_model* handle = nbtv_model_load(bytes.data(), bytes.size())) out.push_back({model_name_of(path), handle});
+        }
+    };
+    const auto load_merges = [](const std::vector<std::string>& paths, std::vector<LoadedMerge>& out) {
+        for (const std::string& path : paths) {
+            std::vector<std::uint8_t> bytes;
+            if (!nbtv::tools::read_file(path, bytes)) continue;
+            if (nbtv_merge* handle = nbtv_merge_load(bytes.data(), bytes.size())) out.push_back({model_name_of(path), handle});
+        }
+    };
+    load_models(legacy_model_paths, legacy_models_);
+    load_models(clean_model_paths, clean_models_);
+    // 全部模型清單先放新版、再放舊版：接收機依序註冊後，兩代都可自動解碼，無標頭／無證據時退回舊版預設。
+    all_models_.reserve(clean_models_.size() + legacy_models_.size());
+    all_models_.insert(all_models_.end(), clean_models_.begin(), clean_models_.end());
+    all_models_.insert(all_models_.end(), legacy_models_.begin(), legacy_models_.end());
+    for (const LoadedModel& model : all_models_) names_by_id_[nbtv_model_id(model.handle)] = model.name;
+
+    load_merges(legacy_merge_paths, legacy_merges_);
+    load_merges(clean_merge_paths, clean_merges_);
+    all_merges_.reserve(clean_merges_.size() + legacy_merges_.size());
+    all_merges_.insert(all_merges_.end(), clean_merges_.begin(), clean_merges_.end());
+    all_merges_.insert(all_merges_.end(), legacy_merges_.begin(), legacy_merges_.end());
 }
 
 const Models& Models::shared() {
@@ -92,21 +131,27 @@ const Models& Models::shared() {
     return models;
 }
 
-const LoadedModel* Models::find(int mode_id, int groups) const {
-    for (const LoadedModel& model : models_) {
+const LoadedModel* Models::find(int mode_id, int groups, ModelGeneration generation) const {
+    const std::vector<LoadedModel>& pool = models_for(generation);
+    const char* single_name = single_group_model_name(mode_id, generation);
+    for (const LoadedModel& model : pool) {
         if (!nbtv_model_supports_mode(model.handle, mode_id)) continue;
-        if (mode_id >= 8 && mode_id <= 10) {
-            const auto id = nbtv_model_id(model.handle);
-            const bool single = id == NBTV_MODE8_SINGLE_MODEL_ID || id == NBTV_MODE9_SINGLE_MODEL_ID || id == NBTV_MODE10_SINGLE_MODEL_ID;
-            if (single != (groups == 1)) continue;
+        if (single_name != nullptr) {
+            const bool is_single = model.name == single_name;
+            if (is_single != (groups == 1)) continue;
         }
         return &model;
     }
     return nullptr;
 }
 
+std::string Models::name_by_id(std::uint32_t model_id) const {
+    const auto found = names_by_id_.find(model_id);
+    return found == names_by_id_.end() ? std::string() : found->second;
+}
+
 bool Models::merge_covers(std::uint32_t model_id) const {
-    for (const LoadedMerge& merge : merges_) {
+    for (const LoadedMerge& merge : all_merges_) {
         if (nbtv_merge_model_id(merge.handle) == model_id) return true;
     }
     return false;
@@ -136,10 +181,13 @@ bool ModeInfo::preview_apart() const {
 
 std::string ModeInfo::label() const { return name() + " · " + detail(); }
 
-std::string ModeInfo::model_name_for_groups(int groups) const {
-    if (!progressive() || groups != 1) return model_name;
-    const LoadedModel* model = Models::shared().find(id, groups);
-    return model ? model->name : std::string();
+std::string ModeInfo::model_name_for_groups(int groups, ModelGeneration generation) const {
+    if (progressive() && groups == 1) {
+        const LoadedModel* model = Models::shared().find(id, 1, generation);
+        return model ? model->name : std::string();
+    }
+    if (const LoadedModel* model = Models::shared().find(id, 0, generation)) return model->name;
+    return model_name;
 }
 
 std::string ModeInfo::seconds_text(int groups, double slow) const {
@@ -150,8 +198,8 @@ std::string ModeInfo::seconds_text(int groups, double slow) const {
 
 std::string ModeInfo::content_text() const { return large_picture() ? picture.text() : large_model ? L("大型網路") : L("類神經網路"); }
 
-std::string ModeInfo::summary(int groups, double slow) const {
-    if (progressive() && groups == 1) return LF("每張 %@ · %@ · 模型 %@", {seconds_text(groups, slow), picture.text(), model_name_for_groups(groups)});
+std::string ModeInfo::summary(int groups, double slow, ModelGeneration generation) const {
+    if (progressive() && groups == 1) return LF("每張 %@ · %@ · 模型 %@", {seconds_text(groups, slow), picture.text(), model_name_for_groups(groups, generation)});
     const std::string text = id == 9 ? LF("每張固定 %@ · %@，分四組逐步接收", {seconds_text(groups, slow), picture.text()})
                              : progressive() ? LF("每張 %@ · %@，每收到一組就更新畫面", {seconds_text(groups, slow), picture.text()})
                              : large_picture() && pilot_free() ? LF("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text(groups, slow), picture.text()})
@@ -159,7 +207,7 @@ std::string ModeInfo::summary(int groups, double slow) const {
                              : large_picture()               ? LF("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", {seconds_text(groups, slow), picture.text()})
                              : large_model                   ? LF("每張 %@ · 大型的類神經網路編碼，實驗中", {seconds_text(groups, slow)})
                                                              : LF("每張 %@ · 類神經網路編碼，實驗中", {seconds_text(groups, slow)});
-    const auto used_model = model_name_for_groups(groups);
+    const auto used_model = model_name_for_groups(groups, generation);
     return used_model.empty() ? text : text + LF(" · 模型 %@", {used_model});
 }
 
@@ -251,8 +299,8 @@ std::string model_folder() {
 }  // namespace modes
 
 CoreReceiver::CoreReceiver(int sample_rate) : handle_(nbtv_rx_create(sample_rate)), frame_(std::make_unique<nbtv_rx_frame>()) {
-    for (const LoadedModel& model : Models::shared().models()) nbtv_rx_set_model(handle_, model.handle);
-    for (const LoadedMerge& merge : Models::shared().merges()) nbtv_rx_set_merge(handle_, merge.handle);
+    for (const LoadedModel& model : Models::shared().all_models()) nbtv_rx_set_model(handle_, model.handle);
+    for (const LoadedMerge& merge : Models::shared().all_merges()) nbtv_rx_set_merge(handle_, merge.handle);
 }
 
 CoreReceiver::~CoreReceiver() { nbtv_rx_destroy(handle_); }
@@ -297,6 +345,7 @@ std::optional<DecodedFrame> CoreReceiver::poll_frame() {
     frame.offset_hz = frame_->freq_offset_hz;
     frame.picture_start_sample = frame_->picture_start_sample;
     frame.frame_start_sample = frame_->start_sample;
+    frame.decoded_model_id = frame_->decoded_model_id;
     if (frame.decoded) {
         auto picture = std::make_shared<Picture>(size);
         std::memcpy(picture->rgb.data(), frame_->rgb, picture->rgb.size());
@@ -305,14 +354,26 @@ std::optional<DecodedFrame> CoreReceiver::poll_frame() {
     return frame;
 }
 
-CoreTransmitter::CoreTransmitter(int sample_rate) : handle_(nbtv_tx_create(sample_rate)) {
-    for (const LoadedModel& model : Models::shared().models()) nbtv_tx_set_model(handle_, model.handle);
+CoreTransmitter::CoreTransmitter(int sample_rate, ModelGeneration generation)
+    : handle_(nbtv_tx_create(sample_rate)), active_generation_(generation) {
+    const auto& preferred = Models::shared().models_for(generation);
+    const auto& pool = preferred.empty() ? Models::shared().models() : preferred;
+    for (const LoadedModel& model : pool) nbtv_tx_set_model(handle_, model.handle);
     // 一開始是核心預設的模式（模式表的第一個）
     nbtv_mode_info info{};
     if (nbtv_mode_by_id(nbtv_tx_mode(handle_), &info) == 0) picture_size_ = PictureSize{info.image_width, info.image_height};
 }
 
 CoreTransmitter::~CoreTransmitter() { nbtv_tx_destroy(handle_); }
+
+void CoreTransmitter::set_model_generation(ModelGeneration generation) {
+    if (generation == active_generation_) return;
+    const auto& pool = Models::shared().models_for(generation);
+    if (pool.empty()) return;
+    nbtv_tx_set_model(handle_, nullptr);
+    for (const LoadedModel& model : pool) nbtv_tx_set_model(handle_, model.handle);
+    active_generation_ = generation;
+}
 
 bool CoreTransmitter::set_mode(int id) {
     nbtv_mode_info info{};
@@ -359,10 +420,10 @@ std::optional<EncodedFrame> CoreTransmitter::encode(const Picture& picture, bool
     return frame;
 }
 
-PicturePtr preview_from_values(const std::vector<float>& values, int mode_id) {
+PicturePtr preview_from_values(const std::vector<float>& values, int mode_id, ModelGeneration generation) {
     const ModeInfo* mode = modes::find(mode_id);
     if (mode == nullptr || static_cast<int>(values.size()) != mode->learned_values) return nullptr;
-    const LoadedModel* model = Models::shared().find(mode_id);
+    const LoadedModel* model = Models::shared().find(mode_id, 0, generation);
     if (model == nullptr) return nullptr;
     auto picture = std::make_shared<Picture>(mode->picture);
     if (nbtv_model_decode(model->handle, values.data(), static_cast<int>(values.size()), picture->rgb.data()) != 0) return nullptr;

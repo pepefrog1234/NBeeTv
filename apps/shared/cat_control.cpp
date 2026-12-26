@@ -100,10 +100,33 @@ struct Radio {
         return hz > 0 ? hz : 0;
     }
 
-    std::string mode(nbtv_cat_state& state, Clock::time_point deadline) {
-        const auto response = request("+m", "get_mode:", deadline);
-        const auto name = field(response, "Mode:");
-        const auto width = number(field(response, "Passband:"));
+    std::string mode(nbtv_cat_state& state, Clock::time_point deadline,
+                     Clock::time_point extendedDeadline = Clock::time_point::max()) {
+        const auto extLimit = extendedDeadline < deadline ? extendedDeadline : deadline;
+        auto response = request("+m", "get_mode:", extLimit);
+        std::string_view name;
+        int64_t width = -1;
+        if (!response.empty()) {
+            name = field(response, "Mode:");
+            width = number(field(response, "Passband:"));
+        } else {
+            response = request("m", "", deadline);
+            if (!response.empty()) {
+                const auto nl = response.find('\n');
+                auto first = std::string_view(response).substr(0, nl);
+                if (first.ends_with('\r')) first.remove_suffix(1);
+                name = trim(first);
+                if (nl != response.npos) {
+                    auto rest = std::string_view(response).substr(nl + 1);
+                    const auto nl2 = rest.find('\n');
+                    auto second = rest.substr(0, nl2);
+                    if (second.ends_with('\r')) second.remove_suffix(1);
+                    width = number(trim(second));
+                } else {
+                    width = 0;
+                }
+            }
+        }
         if (name.empty() || name.size() > 16 || name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != name.npos ||
             width < 0) return {};
         state.width = static_cast<int>(width);
@@ -211,6 +234,27 @@ int64_t nbtv_cat_read_frequency(const char* host, const char* port) {
         return Radio{host, port}.frequency(now + 1s, now + 600ms);
     } catch (...) {
         return 0;
+    }
+}
+
+int nbtv_cat_read_status(const char* host, const char* port, int64_t* hz_out, int* mode_out) {
+    if (hz_out) *hz_out = 0;
+    if (mode_out) *mode_out = 0;
+    if (!host || !port) return NBTV_CAT_UNAVAILABLE;
+    try {
+        const auto [name, service] = net::normalized_endpoint(host, port);
+        if (name.empty()) return NBTV_CAT_UNAVAILABLE;
+        Radio radio{name, service};
+        const auto now = Clock::now();
+        const int64_t hz = radio.frequency(now + 1s, now + 600ms);
+        nbtv_cat_state state{};
+        const auto mode_now = Clock::now();
+        const auto currentMode = radio.mode(state, mode_now + 1s, mode_now + 600ms);
+        if (hz_out) *hz_out = hz;
+        if (mode_out) *mode_out = state.mode;
+        return (hz > 0 || !currentMode.empty()) ? NBTV_CAT_OK : NBTV_CAT_UNAVAILABLE;
+    } catch (...) {
+        return NBTV_CAT_UNAVAILABLE;
     }
 }
 

@@ -36,6 +36,9 @@ public:
     void set_scale(float scale);
     /// 畫整個視窗。width、height 是 ImGui 的顯示大小。
     void draw(float width, float height);
+    /// 處理快捷鍵錄製與發射快捷鍵；回傳 true 表示事件已消耗。
+    bool handle_key_event(const SDL_KeyboardEvent& event);
+    bool recording_hotkey() const { return recording_hotkey_; }
     void open_setup_wizard() { setup_wizard_.open(app_.settings); }
     void set_setup_test_models(const std::vector<hamlib::Model>& models) { setup_wizard_.setTestModels(models); }
     void set_setup_test_network_port(const std::string& port) { setup_wizard_.setTestNetworkPort(port); }
@@ -128,7 +131,9 @@ private:
     void draw_save_video_menu();
     void draw_settings();
     void draw_update_offer(float width, float height);
-    void draw_ptt_warning(const Rect& rect);
+    float draw_ptt_warning(const Rect& rect);
+    float draw_legacy_model_notice(const Rect& rect);
+    void draw_lsb_warning(const Rect& rect, const std::string& message);
     /// 解錄音檔的進度與結果：疊在瀑布圖上（不擋住正在進來的畫面，也不擋住右側欄）
     void draw_recording_banner(const Rect& spectrum);
     float draw_models_missing(const Rect& rect);
@@ -188,6 +193,9 @@ private:
     std::vector<App::ReceivedFrame> pending_video_frames_;
     bool pending_video_selection_ = false;
     std::string canvas_buffer_;
+    bool recording_hotkey_ = false;
+    bool hotkey_rejected_ = false;
+    bool modal_open_ = false;
     bool hamlib_checked_ = false;
     bool hamlib_installed_ = false;
     std::vector<std::pair<std::string, std::vector<hamlib::Model>>> rig_models_;

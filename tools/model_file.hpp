@@ -74,6 +74,39 @@ inline std::string default_merge_path(int mode_id) {
     return name != nullptr ? model_file_path(name) : std::string();
 }
 
+// 新版無版權（Clean-Room）權重檔名稱（261226-1..19，與舊版全模式 model_tag 互斥，可同時註冊於接收端）。
+inline const char* clean_model_name(int mode_id, int groups = 0) {
+    if (groups == 1) {
+        if (mode_id == 8) return "261226-10";
+        if (mode_id == 9) return "261226-19";
+        if (mode_id == 10) return "261226-11";
+    }
+    return mode_id == 8    ? "261226-3"
+           : mode_id == 9  ? "261226-18"
+           : mode_id == 10 ? "261226-4"
+           : mode_id == 11 ? "261226-16"
+           : mode_id == 12 ? "261226-12"
+           : mode_id == 13 ? "261226-14"
+           : mode_id == 14 ? "261226-1"
+           : mode_id == 15 ? "261226-7"
+           : mode_id == 5  ? "261226-7"
+           : mode_id == 6  ? "261226-8"
+           : mode_id == 7  ? "261226-9"
+           : mode_id == 3  ? "261226-6"
+           : mode_id == 4  ? "261226-5"
+                           : nullptr;
+}
+
+inline std::string clean_model_path(int mode_id, int groups = 0) {
+    const char* name = clean_model_name(mode_id, groups);
+    return name != nullptr ? model_file_path(name) : std::string();
+}
+
+inline std::string clean_merge_path(int mode_id) {
+    const char* name = mode_id == 11 ? "261226-17" : mode_id == 12 ? "261226-13" : mode_id == 13 ? "261226-15" : mode_id == 14 ? "261226-2" : nullptr;
+    return name != nullptr ? model_file_path(name) : std::string();
+}
+
 inline bool read_file(const std::string& path, std::vector<std::uint8_t>& bytes) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (f == nullptr) return false;

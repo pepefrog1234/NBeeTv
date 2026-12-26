@@ -39,6 +39,8 @@ public:
     void click(float x, float y);
     /// 按一下代號是 id 的元件的正中間；這一圈沒有畫出那個元件時回傳 false。
     bool click(const std::string& id);
+    void right_click(float x, float y);
+    bool right_click(const std::string& id);
     void type_text(const std::string& text);
     void press_escape();
 

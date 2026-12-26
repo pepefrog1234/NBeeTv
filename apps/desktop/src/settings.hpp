@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "canvas.hpp"
+#include "hotkeys.hpp"
 #include "ptt.hpp"
 #include "sources.hpp"
 #include "voice.hpp"
@@ -102,6 +103,12 @@ struct Settings {
     std::string speaker;
     /// 介面的語言；空字串表示跟著系統
     std::string language;
+    /// 可自訂開始／停止發射快捷鍵（std::nullopt 表示使用者明確清除）。
+    std::optional<KeyShortcut> transmit_hotkey = KeyShortcut::default_transmit();
+    /// 發射使用的模型世代（新舊模型過渡期預設為舊版模型）。
+    ModelGeneration model_generation = ModelGeneration::legacy;
+    /// 是否已看過舊版模型過渡期一次性說明。
+    bool legacy_model_notice_seen = false;
     /// 上次的視窗大小（0：用預設的）
     int window_width = 0;
     int window_height = 0;

@@ -66,10 +66,11 @@ bool edge_header_matches(std::span<const cf> soft, const Mode& mode, const Frame
         if (tag != expected.model_tag && score(alt) >= limit) return false;
     }
     // HQ 的鄰幀也可能是獨立的單組圖，版本、模型和序號會同時改變。
-    if (mode.single_group_model_id) {
+    for (std::uint32_t single_id : {mode.single_group_model_id, mode.alt_single_group_model_id}) {
+        if (!single_id) continue;
         alt = expected;
         alt.version = mode.single_group_version;
-        alt.model_tag = static_cast<int>(mode.single_group_model_id & 0xffu);
+        alt.model_tag = static_cast<int>(single_id & 0xffu);
         for (int picture = 0; picture < 16; ++picture) {
             alt.sequence = picture << 4;
             if (score(alt) >= limit) return false;
@@ -222,20 +223,64 @@ void LearnedModels::set(std::shared_ptr<const LearnedCodec> model) {
     if (model == nullptr) {
         by_mode_.fill(nullptr);
         single_by_mode_.fill(nullptr);
+        for (auto& list : all_by_mode_) list.clear();
+        for (auto& list : all_single_by_mode_) list.clear();
         return;
     }
     for (const Mode& mode : kModes) {
         if (!learned_model_fits(mode, *model)) continue;
-        const bool single = mode.single_group_model_id && model->model_id() == mode.single_group_model_id;
+        const bool single = mode.is_single_group_model(model->model_id());
         auto& slots = single ? single_by_mode_ : by_mode_;
         slots[mode.id] = model;
+        auto& list = (single ? all_single_by_mode_ : all_by_mode_)[mode.id];
+        bool replaced = false;
+        for (auto& existing : list) {
+            if (existing->model_id() == model->model_id()) {
+                existing = model;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) list.push_back(model);
     }
 }
 
 const LearnedCodec* LearnedModels::find(const Mode& mode, int picture_groups) const {
     if (mode.id < 0 || mode.id >= kModeIdCount) return nullptr;
-    if (mode.single_group_model_id && picture_groups == 1) return single_by_mode_[mode.id].get();
+    if ((mode.single_group_model_id || mode.alt_single_group_model_id) && picture_groups == 1)
+        return single_by_mode_[mode.id].get();
     return by_mode_[mode.id].get();
+}
+
+const std::vector<std::shared_ptr<const LearnedCodec>>& LearnedModels::candidates(const Mode& mode, int picture_groups) const {
+    static const std::vector<std::shared_ptr<const LearnedCodec>> kEmpty;
+    if (mode.id < 0 || mode.id >= kModeIdCount) return kEmpty;
+    const bool single = (mode.single_group_model_id || mode.alt_single_group_model_id) && picture_groups == 1;
+    return (single ? all_single_by_mode_ : all_by_mode_)[mode.id];
+}
+
+const LearnedCodec* LearnedModels::find_for_frame(const Mode& mode, const LearnedUnpacked& frame, int picture_groups,
+                                                  int fallback_tag, std::uint32_t preferred_model_id) const {
+    if (mode.id < 0 || mode.id >= kModeIdCount) return nullptr;
+    const bool single = (mode.single_group_model_id || mode.alt_single_group_model_id) && picture_groups == 1;
+    const auto& list = (single ? all_single_by_mode_ : all_by_mode_)[mode.id];
+    if (frame.header_ok) {
+        for (auto it = list.rbegin(); it != list.rend(); ++it) {
+            if (learned_model_matches(frame, **it)) return it->get();
+        }
+        return nullptr;
+    }
+    if (preferred_model_id != 0) {
+        for (auto it = list.rbegin(); it != list.rend(); ++it) {
+            if ((*it)->model_id() == preferred_model_id) return it->get();
+        }
+    }
+    if (fallback_tag >= 0) {
+        for (auto it = list.rbegin(); it != list.rend(); ++it) {
+            if (static_cast<int>((*it)->model_id() & 0xFFu) == fallback_tag) return it->get();
+        }
+    }
+    return find(mode, picture_groups);
 }
 
 std::vector<cf> learned_encode(const Mode& mode, const LearnedCodec& codec, const FrameHeader& header,
@@ -290,7 +335,11 @@ LearnedUnpacked learned_unpack(const Mode& mode, std::span<const cf> cells, std:
             out.header_ok = header_decode(header_cells, header_var, out.header, header_list ? &mode : nullptr);
     }
     if (out.header_ok && out.header.callsign_valid) out.tag = read_contact_tag(mode, out.header, header_cells, header_var);
-    if (!out.header_ok && mode.groups > 1) out.header_soft = soft_header(header_cells, header_var);
+    if (!out.header_ok) {
+        header_soft_llr(header_cells, header_var, out.header_llr);
+        out.has_header_llr = true;
+        if (mode.groups > 1) out.header_soft = soft_header(header_cells, header_var);
+    }
     const std::size_t n = static_cast<std::size_t>(mode.group_values());
     out.values.resize(n);
     out.noise_var.resize(n);
@@ -427,6 +476,25 @@ float HqPicture::decoder_input(const Mode& mode, float min_snr_db, std::vector<f
             weight[offset + i] = std::min(1.0f, (1 + ref) / (1 + data.noise[i]));
             values[offset + i] = data.values[i] * weight[offset + i];
         }
+    }
+    return -10.0f * std::log10(ref);
+}
+
+float hq_single_decoder_input(const Mode& mode, const LearnedUnpacked& frame, float min_snr_db,
+                              std::vector<float>& values, std::vector<float>& weight) {
+    values.assign(static_cast<std::size_t>(mode.learned_values), 0);
+    weight.assign(values.size(), 0);
+    if (mode.groups <= 1 || static_cast<int>(frame.values.size()) != mode.group_values() ||
+        frame.values.size() != frame.noise_var.size() || frame.noise_var.empty()) {
+        return min_snr_db;
+    }
+    std::vector<float> sorted(frame.noise_var.begin(), frame.noise_var.end());
+    auto q = sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 10);
+    std::nth_element(sorted.begin(), q, sorted.end());
+    const float ref = std::clamp(*q, std::pow(10.0f, -kLearnedMaxSnrDb / 10), std::pow(10.0f, -min_snr_db / 10));
+    for (std::size_t i = 0; i < frame.values.size(); ++i) {
+        weight[i] = std::min(1.0f, (1 + ref) / (1 + frame.noise_var[i]));
+        values[i] = frame.values[i] * weight[i];
     }
     return -10.0f * std::log10(ref);
 }

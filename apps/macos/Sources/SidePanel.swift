@@ -452,7 +452,8 @@ struct SidePanel: View {
             .accessibilityLabel(L("選擇發射模式：%@", label))
             .popover(isPresented: Binding(get: { model.showModeMenu }, set: { model.showModeMenu = $0 }), arrowEdge: .leading) {
                 ModeMenuView(selectedID: model.settings.txModeID, standalone: false, hqGroups: model.settings.hqGroups,
-                             voiceLayout: model.requestedTransmitVoiceLayout, hfSplitSingleModes: model.settings.hfSplitSingleModes) { id in
+                             voiceLayout: model.requestedTransmitVoiceLayout, hfSplitSingleModes: model.settings.hfSplitSingleModes,
+                             modelGeneration: model.settings.modelGeneration) { id in
                     model.settings.txModeID = id
                     model.showModeMenu = false
                 }
@@ -473,7 +474,8 @@ struct SidePanel: View {
                 Text(L("發射中不能更換模式；來源可以隨時切換，下一張生效"))
             } else if let mode = panelMode {
                 Text(mode.summary(groups: model.settings.hqGroups, voice: model.displayedTransmitVoiceLayout,
-                                  singleGroup: model.settings.hfSplitSingleModes.contains(mode.id)))
+                                  singleGroup: model.settings.hfSplitSingleModes.contains(mode.id),
+                                  generation: model.settings.modelGeneration))
             }
             Text(L("接收範圍：自動偵測全部模式"))
         }
@@ -543,15 +545,24 @@ struct SidePanel: View {
                 HStack(spacing: 8) {
                     Text(L("語音來源")).font(Theme.ui(12))
                     Spacer(minLength: 0)
-                    Button {
-                        showPopupMenu(VoiceSource.allCases.map { source in
-                            PopupItem(title: source.title, selected: source == settings.voiceSource) { settings.voiceSource = source }
-                        })
-                    } label: { PopupButtonLabel(title: settings.voiceSource.title).fixedSize() }
-                    .buttonStyle(.plain)
-                    .disabled(!idle)
-                    .accessibilityLabel(L("語音來源"))
-                    .accessibilityValue(settings.voiceSource.title)
+                    if model.voiceSourceLockedToMicrophone {
+                        PopupButtonLabel(title: VoiceSource.microphone.title, locked: true)
+                            .fixedSize()
+                            .opacity(0.75)
+                            .accessibilityLabel(L("語音來源"))
+                            .accessibilityValue(VoiceSource.microphone.title)
+                            .help(L("鏡頭模式固定使用麥克風"))
+                    } else {
+                        Button {
+                            showPopupMenu(VoiceSource.allCases.map { source in
+                                PopupItem(title: source.title, selected: source == settings.voiceSource) { model.setVoiceSource(source) }
+                            })
+                        } label: { PopupButtonLabel(title: settings.voiceSource.title).fixedSize() }
+                        .buttonStyle(.plain)
+                        .disabled(!idle)
+                        .accessibilityLabel(L("語音來源"))
+                        .accessibilityValue(settings.voiceSource.title)
+                    }
                 }
             }
             if settings.voiceEnabled || model.voiceRxSynced { voiceStatus }
@@ -634,6 +645,7 @@ struct SidePanel: View {
             .buttonStyle(.plain)
             .disabled(!ready && model.live)
             .opacity(ready || !model.live ? 1 : 0.45)
+            .help(transmitHotkeyHelp(L("開始發射")))
         } else {
             Button {
                 model.toggleTransmit()
@@ -647,8 +659,14 @@ struct SidePanel: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(transmitHotkeyHelp(L("停止發射")))
             // 「結束發射中」也按得下去：再按一次就是立刻停止（見 AppModel.abortTransmit）
         }
+    }
+
+    private func transmitHotkeyHelp(_ action: String) -> String {
+        guard let hotkey = model.settings.transmitHotkey else { return action }
+        return "\(action) (\(hotkey.displayText))"
     }
 
     private var buttonNote: String {

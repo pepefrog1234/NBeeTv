@@ -175,8 +175,13 @@ target_compile_definitions(nbtv_rade_speech PRIVATE "$<TARGET_PROPERTY:opus,COMP
 
 add_library(nbtvrade STATIC ${NBTV_RADE_SOURCES} src/rade_modem.c $<TARGET_OBJECTS:nbtv_rade_speech>)
 set_target_properties(nbtvrade nbtv_rade_speech PROPERTIES C_STANDARD 11)
-# Opus 的私有標頭僅供靜態 RADE 函式庫使用。
-target_include_directories(nbtvrade PRIVATE "${NBTV_RADE_SRC}" "${NBTV_OPUS_SRC}/dnn" "${NBTV_OPUS_SRC}/celt" "${NBTV_OPUS_SRC}/include" "${NBTV_OPUS_SRC}" src)
+# Opus 的私有標頭、產生的 config.h 與 CPU／SIMD 定義僅供靜態 RADE 函式庫使用。
+target_include_directories(nbtvrade PRIVATE
+  "${NBTV_RADE_SRC}"
+  "${CMAKE_CURRENT_BINARY_DIR}/opus"
+  "${NBTV_OPUS_SRC}/dnn" "${NBTV_OPUS_SRC}/celt" "${NBTV_OPUS_SRC}/include" "${NBTV_OPUS_SRC}"
+  src)
+target_compile_definitions(nbtvrade PRIVATE "$<TARGET_PROPERTY:opus,COMPILE_DEFINITIONS>")
 foreach(target nbtvrade nbtv_rade_speech)
   if(MSVC)
     target_compile_definitions(${target} PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)

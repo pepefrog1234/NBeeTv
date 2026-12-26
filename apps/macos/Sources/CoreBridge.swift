@@ -69,54 +69,102 @@ enum NBTV {
     }
 }
 
+/// 影像模型世代（新舊模型過渡期）：
+/// 過渡期預設發射沿用舊版權重以相容現有軟體，同時接收端會自動辨識並解碼新舊兩套模型；
+/// 使用者隨時可切換為新版無版權模型，舊版模型未來將被取代移除。
+enum ModelGeneration: String, CaseIterable {
+    case legacy
+    case cleanRoom = "clean-room"
+
+    var title: String {
+        switch self {
+        case .legacy: return L("舊版模型")
+        case .cleanRoom: return L("新版模型")
+        }
+    }
+}
+
 /// 各個模式用的模型（畫面的編解碼是類神經網路）：每個模式各一份權重，放在 app 的 Resources 裡，第一次用到時載入
 /// （小的約 0.1 秒，加寬的約 0.35 秒），之後所有的發射機、接收機共用；核心載入之後不會再改動它們，所以可以同時在不同的佇列上使用。
 enum LearnedModel {
-    /// Resources 裡的權重檔（不含副檔名）。檔名就是模型的名稱：「訓練完成的年月日-當天第幾個完成的」。
-    /// 哪一份給哪個模式用由核心依模式與權重判斷。
-    /// 依序是模式 11、12、13、14、15 用的；第三、四份是加寬的大型網路（各 46 MB），第五份起的三份畫面是 192×144。
-    /// 模式 5 和 15 共用第五份（同一個模型，只是模式 5 的幀沒有導頻）；接著兩份是模式 6、7 用的（23、36 個通道）。
-    /// 模式 8–10 另有短波分頻單組用的權重。
+    /// 舊版權重檔（不含副檔名），過渡期預設發射與向下相容接收使用。
     static let singleGroupNames = [8: "261202-1", 9: "261202-2", 10: "261202-3"]
     static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261201-3", "261201-2", "261201-1"] + singleGroupNames.values.sorted()
 
-    /// 載入成功的模型與它的名稱。找不到或損壞的那一份不在裡面：對應的模式不會列在選單裡，收到那種幀也不會有畫面。
-    static let loaded: [(name: String, handle: OpaquePointer)] = resourceNames.compactMap { name in
-        guard let url = Bundle.main.url(forResource: name, withExtension: "bin"),
-              let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-              let handle = data.withUnsafeBytes({ nbtv_model_load($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }) else { return nil }
-        return (name, handle)
+    /// 新版無版權（Clean-Room）權重檔（261226-1..19，與舊版全模式 model_tag 互斥，可同時註冊給接收端）。
+    static let cleanSingleGroupNames = [8: "261226-10", 9: "261226-19", 10: "261226-11"]
+    static let cleanResourceNames = ["261226-16", "261226-12", "261226-14", "261226-1", "261226-7", "261226-8", "261226-9", "261226-6", "261226-5", "261226-4", "261226-18", "261226-3"] + cleanSingleGroupNames.values.sorted()
+
+    private static func loadResources(_ names: [String]) -> [(name: String, handle: OpaquePointer)] {
+        names.compactMap { name in
+            guard let url = Bundle.main.url(forResource: name, withExtension: "bin"),
+                  let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                  let handle = data.withUnsafeBytes({ nbtv_model_load($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }) else { return nil }
+            return (name, handle)
+        }
     }
-    static let handles: [OpaquePointer] = loaded.map(\.handle)
 
-    static let namesByID = Dictionary(uniqueKeysWithValues: loaded.map { (nbtv_model_id($0.handle), $0.name) })
+    static let legacyLoaded: [(name: String, handle: OpaquePointer)] = loadResources(resourceNames)
+    static let cleanLoaded: [(name: String, handle: OpaquePointer)] = loadResources(cleanResourceNames)
+    /// 全部載入成功的模型（先載入新版、再載入舊版，讓接收端兩代皆可依標頭自動解碼，無標頭時退回舊版預設）。
+    static let allLoaded: [(name: String, handle: OpaquePointer)] = cleanLoaded + legacyLoaded
+    /// 向下相容別名：舊版載入清單。
+    static let loaded: [(name: String, handle: OpaquePointer)] = legacyLoaded
+    static let handles: [OpaquePointer] = legacyLoaded.map(\.handle)
+    static let allHandles: [OpaquePointer] = allLoaded.map(\.handle)
 
-    static func find(modeID: Int, singleGroup: Bool = false) -> (name: String, handle: OpaquePointer)? {
+    static func loaded(for generation: ModelGeneration) -> [(name: String, handle: OpaquePointer)] {
+        switch generation {
+        case .legacy: return legacyLoaded
+        case .cleanRoom: return cleanLoaded
+        }
+    }
+
+    static func handles(for generation: ModelGeneration) -> [OpaquePointer] {
+        loaded(for: generation).map(\.handle)
+    }
+
+    static func singleGroupName(modeID: Int, generation: ModelGeneration = .legacy) -> String? {
+        switch generation {
+        case .legacy: return singleGroupNames[modeID]
+        case .cleanRoom: return cleanSingleGroupNames[modeID]
+        }
+    }
+
+    static let hasCleanRoomModels: Bool = !cleanLoaded.isEmpty
+    static let legacyModelIDs: Set<UInt32> = Set(legacyLoaded.map { nbtv_model_id($0.handle) })
+    static let cleanModelIDs: Set<UInt32> = Set(cleanLoaded.map { nbtv_model_id($0.handle) })
+    static let namesByID = Dictionary(uniqueKeysWithValues: allLoaded.map { (nbtv_model_id($0.handle), $0.name) })
+
+    static func find(modeID: Int, singleGroup: Bool = false, generation: ModelGeneration = .legacy) -> (name: String, handle: OpaquePointer)? {
+        let pool = loaded(for: generation)
+        let singleName = singleGroupName(modeID: modeID, generation: generation)
         if singleGroup {
-            let name = singleGroupNames[modeID]
-            return loaded.first { $0.name == name && nbtv_model_supports_mode($0.handle, Int32(modeID)) != 0 }
+            return pool.first { $0.name == singleName && nbtv_model_supports_mode($0.handle, Int32(modeID)) != 0 }
         }
-        return loaded.first {
-            $0.name != singleGroupNames[modeID] && nbtv_model_supports_mode($0.handle, Int32(modeID)) != 0
+        return pool.first {
+            $0.name != singleName && nbtv_model_supports_mode($0.handle, Int32(modeID)) != 0
         }
     }
-    /// 載入成功的各個模型的識別碼（順序同 loaded）
+    /// 載入成功的舊版各模型識別碼（順序同 legacyLoaded）
     static let ids: [UInt32] = handles.map { nbtv_model_id($0) }
+    /// 全部載入成功的模型識別碼（含新舊兩代）
+    static let allIDs: [UInt32] = allHandles.map { nbtv_model_id($0) }
     /// 那個模型的識別碼；沒有的話是 nil
-    static func id(modeID: Int) -> UInt32? {
-        find(modeID: modeID).map { nbtv_model_id($0.handle) }
+    static func id(modeID: Int, generation: ModelGeneration = .legacy) -> UInt32? {
+        find(modeID: modeID, generation: generation).map { nbtv_model_id($0.handle) }
     }
     /// 那個模型的權重檔識別碼；收發兩邊要相同才解得出畫面
-    static func idText(modeID: Int) -> String? {
-        id(modeID: modeID).map { String(format: "%08X", $0) }
+    static func idText(modeID: Int, generation: ModelGeneration = .legacy) -> String? {
+        id(modeID: modeID, generation: generation).map { String(format: "%08X", $0) }
     }
 
     /// 沒有雜訊時對方看到的畫面：把一張畫面的通道值（EncodedFrame.values）用那個模式的模型解回來。
     /// 和發射機編碼時順便給的預覽是同一個結果；分開來是為了放到別的佇列上做（見 ModeInfo.previewApart）。
     /// 模型載入之後不會被改動，所以可以和發射、接收同時進行。個數對不上、沒有那個模式的模型回傳 nil。
-    static func preview(values: [Float], modeID: Int) -> Data? {
+    static func preview(values: [Float], modeID: Int, generation: ModelGeneration = .legacy) -> Data? {
         guard let mode = Modes.find(modeID), values.count == mode.learnedValues,
-              let model = find(modeID: modeID) else { return nil }
+              let model = find(modeID: modeID, generation: generation) else { return nil }
         var rgb = [UInt8](repeating: 0, count: mode.pictureSize.rgbBytes)
         guard nbtv_model_decode(model.handle, values, Int32(values.count), &rgb) == 0 else { return nil }
         return Data(rgb)
@@ -127,22 +175,31 @@ enum LearnedModel {
 /// 訊號弱時畫面比較清楚也比較穩定。每個畫面模型各配一份，放在 app 的 Resources 裡；和模型一樣第一次用到時載入，
 /// 之後所有的接收機共用。少了哪一份，用那個模型的模式就照原來的方式解（模式 15 的大畫面沒有這種權重）。
 enum MergeWeights {
-    /// Resources 裡的權重檔（不含副檔名）。檔名是它自己的名稱（訓練完成的年月日-當天第幾個完成的）；
-    /// 配的是哪一個畫面模型記在檔案裡，由核心對應。
+    /// 舊版合併權重（模式 11、12、13、14）。
     static let resourceNames = ["261124-10", "261124-8", "261124-9", "261124-7"]
+    /// 新版無版權（Clean-Room）合併權重（模式 11g、12g、13g、14g）。
+    static let cleanResourceNames = ["261226-17", "261226-13", "261226-15", "261226-2"]
 
-    static let loaded: [(name: String, handle: OpaquePointer)] = resourceNames.compactMap { name in
-        guard let url = Bundle.main.url(forResource: name, withExtension: "bin"),
-              let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-              let handle = data.withUnsafeBytes({ nbtv_merge_load($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }) else { return nil }
-        return (name, handle)
+    private static func loadResources(_ names: [String]) -> [(name: String, handle: OpaquePointer)] {
+        names.compactMap { name in
+            guard let url = Bundle.main.url(forResource: name, withExtension: "bin"),
+                  let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                  let handle = data.withUnsafeBytes({ nbtv_merge_load($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }) else { return nil }
+            return (name, handle)
+        }
     }
-    static let handles: [OpaquePointer] = loaded.map(\.handle)
 
-    /// 各份權重配的畫面模型的識別碼（順序同 loaded）
+    static let loaded: [(name: String, handle: OpaquePointer)] = loadResources(resourceNames)
+    static let cleanLoaded: [(name: String, handle: OpaquePointer)] = loadResources(cleanResourceNames)
+    static let allLoaded: [(name: String, handle: OpaquePointer)] = cleanLoaded + loaded
+    static let handles: [OpaquePointer] = loaded.map(\.handle)
+    static let allHandles: [OpaquePointer] = allLoaded.map(\.handle)
+
+    /// 各份權重配的畫面模型的識別碼（舊版順序同 loaded）
     static let modelIDs: [UInt32] = handles.map { nbtv_merge_model_id($0) }
+    static let allModelIDs: [UInt32] = allHandles.map { nbtv_merge_model_id($0) }
     /// 這個畫面模型（以識別碼表示）有沒有配合併用的權重
-    static func covers(modelID: UInt32) -> Bool { modelIDs.contains(modelID) }
+    static func covers(modelID: UInt32) -> Bool { allModelIDs.contains(modelID) }
 }
 
 enum ReceiveFamily {
@@ -226,19 +283,20 @@ struct ModeInfo: Identifiable, Hashable {
     /// 「類神經網路」或「大型網路」；大畫面的模式是畫面的大小「192×144」
     var contentText: String { largePicture ? pictureSize.text : largeModel ? L("大型網路") : L("類神經網路") }
 
-    func transmitModelName(voice: VoiceLayout?, singleGroup: Bool) -> String {
-        guard voice == .hfSplitV2 else { return modelName }
-        if singleGroup, let name = LearnedModel.singleGroupNames[id] { return name }
-        return modelName
+    func transmitModelName(voice: VoiceLayout?, singleGroup: Bool, generation: ModelGeneration = .legacy) -> String {
+        let baseName = LearnedModel.find(modeID: id, generation: generation)?.name ?? modelName
+        guard voice == .hfSplitV2 else { return baseName }
+        if singleGroup, let name = LearnedModel.singleGroupName(modeID: id, generation: generation) { return name }
+        return baseName
     }
 
     /// 右側欄模式鈕下面的說明
     var summary: String { summary(groups: 11) }
-    func summary(groups: Int, voice: VoiceLayout? = nil, singleGroup: Bool = false) -> String {
+    func summary(groups: Int, voice: VoiceLayout? = nil, singleGroup: Bool = false, generation: ModelGeneration = .legacy) -> String {
         let duration = secondsText(groups: groups, voice: voice, singleGroup: singleGroup)
+        let activeModel = transmitModelName(voice: voice, singleGroup: singleGroup, generation: generation)
         if voice == .hfSplitV2, progressive, singleGroup {
-            let name = transmitModelName(voice: voice, singleGroup: singleGroup)
-            return L("每張 %@ · %@ · 模型 %@", duration, pictureSize.text, name)
+            return L("每張 %@ · %@ · 模型 %@", duration, pictureSize.text, activeModel)
         }
         let text = id == 9 ? L("每張固定 %@ · %@，分四組逐步接收", duration, pictureSize.text)
             : progressive ? L("每張 %@ · %@，每收到一組就更新畫面", duration, pictureSize.text)
@@ -246,7 +304,7 @@ struct ModeInfo: Identifiable, Hashable {
             : pilotFree ? L("每張 %@ · 幀裡沒有導頻，只給 FM 用，實驗中", duration)
             : largePicture ? L("每張 %@ · %@ 的大畫面，給 FM 用，實驗中", duration, pictureSize.text)
             : largeModel ? L("每張 %@ · 大型的類神經網路編碼，實驗中", duration) : L("每張 %@ · 類神經網路編碼，實驗中", duration)
-        return modelName.isEmpty ? text : text + L(" · 模型 %@", modelName)
+        return activeModel.isEmpty ? text : text + L(" · 模型 %@", activeModel)
     }
 
     /// 依每幀的酬載符號數取的名字：愈長的幀放得下愈多的值，畫面愈細，但每張也愈久。
@@ -375,8 +433,8 @@ final class CoreReceiver {
         guard let h = nbtv_rx_create(Int32(sampleRate)), let f = nbtv_shim_frame_alloc() else { fatalError("無法建立接收機") }
         handle = h
         frame = f
-        for model in LearnedModel.handles { nbtv_rx_set_model(handle, model) }
-        for merge in MergeWeights.handles { nbtv_rx_set_merge(handle, merge) }
+        for model in LearnedModel.allHandles { nbtv_rx_set_model(handle, model) }
+        for merge in MergeWeights.allHandles { nbtv_rx_set_merge(handle, merge) }
     }
 
     deinit {
@@ -452,16 +510,28 @@ struct EncodedFrame {
 
 final class CoreTransmitter {
     private let handle: OpaquePointer
+    private var activeGeneration: ModelGeneration = .legacy
     /// 目前這個模式的畫面大小：encode 只收這個大小的畫面
     private(set) var pictureSize = PictureSize.standard
 
-    init(sampleRate: Int = NBTV.sampleRate) {
+    init(sampleRate: Int = NBTV.sampleRate, generation: ModelGeneration = .legacy) {
         guard let h = nbtv_tx_create(Int32(sampleRate)) else { fatalError("無法建立發射機") }
         handle = h
-        for model in LearnedModel.handles { nbtv_tx_set_model(handle, model) }
+        activeGeneration = generation
+        let models = LearnedModel.handles(for: generation)
+        for model in (models.isEmpty ? LearnedModel.handles : models) { nbtv_tx_set_model(handle, model) }
     }
 
     deinit { nbtv_tx_destroy(handle) }
+
+    func setModelGeneration(_ generation: ModelGeneration) {
+        guard generation != activeGeneration else { return }
+        let models = LearnedModel.handles(for: generation)
+        guard !models.isEmpty else { return }
+        nbtv_tx_set_model(handle, nil)
+        for model in models { nbtv_tx_set_model(handle, model) }
+        activeGeneration = generation
+    }
 
     @discardableResult
     func setMode(_ id: Int) -> Bool {

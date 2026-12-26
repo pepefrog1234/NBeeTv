@@ -10,6 +10,7 @@ struct ModeMenuView: View {
     var hqGroups = 11
     var voiceLayout: VoiceLayout?
     var hfSplitSingleModes: Set<Int> = []
+    var modelGeneration: ModelGeneration = .legacy
     let onSelect: (Int) -> Void
 
     var body: some View {
@@ -117,7 +118,7 @@ struct ModeMenuView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(mode.menuDetail)
                     if showModel {
-                        Text(mode.transmitModelName(voice: voiceLayout, singleGroup: hfSplitSingleModes.contains(mode.id))).font(Theme.mono(11))
+                        Text(mode.transmitModelName(voice: voiceLayout, singleGroup: hfSplitSingleModes.contains(mode.id), generation: modelGeneration)).font(Theme.mono(11))
                     }
                 }
                 .foregroundColor(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading)

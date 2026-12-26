@@ -1,7 +1,7 @@
 # voice/CMakeLists.txt 和 fetch_sources.cmake 共用的來源與 SHA-256。
 # 更新 rade_c 時對照它的 cmake/BuildOpus.cmake，並重跑 voice/tests。
-set(NBTV_RADE_COMMIT 28d4483acf7e4926a198b55d4efe1727d1b8dec5)  # speech API 2.5
-set(NBTV_RADE_SHA256 b6149599799c6cafd3f10a3600a86179554ffc5fc86145b315f0ec2b1a98c8c6)
+set(NBTV_RADE_COMMIT 9d7a950dd6139d3a054a57a98aa19fae52471f6c)  # v2.0.0 (speech API 2.5)
+set(NBTV_RADE_SHA256 faf0bf84564ac3f125807abaa72c00926ace0157522fd377dceeeef7335a1326)
 set(NBTV_RADE_URL "https://github.com/freedv/rade_c/archive/${NBTV_RADE_COMMIT}.zip")
 set(NBTV_RADE_FILE "rade_c-${NBTV_RADE_COMMIT}.zip")
 

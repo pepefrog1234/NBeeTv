@@ -474,7 +474,9 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
         bool got = SDL_WaitEventTimeout(&event, timeout);
         bool drop_complete = false;
         while (got) {
-            ImGui_ImplSDL3_ProcessEvent(&event);
+            bool consumed = false;
+            if (event.type == SDL_EVENT_KEY_DOWN) consumed = loop.ui->handle_key_event(event.key);
+            if (!consumed) ImGui_ImplSDL3_ProcessEvent(&event);
             if (event.type == SDL_EVENT_QUIT) loop.running = false;
             if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND) app.reporter_suspended = true;
             if (event.type == SDL_EVENT_DID_ENTER_FOREGROUND) app.reporter_suspended = false;

@@ -157,8 +157,16 @@ public:
 
     // 登錄相容模式的權重。HQ 單組與 11–14 微調各有獨立位置。reset() 保留權重，空指標清除全部。
     void set_model(std::shared_ptr<const LearnedCodec> model) {
-        if (!model || (model->hq_mode() && model->hq_mode()->id == hq_.mode_id())) hq_ = {};
-        if (!model) earlier_.clear();
+        if (!model || (model->hq_mode() && model->hq_mode()->id == hq_.mode_id())) {
+            hq_ = {};
+            hq_single_mode_ = -1;
+            hq_single_last_start_ = -1;
+        }
+        if (!model) {
+            earlier_.clear();
+            model_ev_ = {};
+            tentative_ = {};
+        }
         models_.set(std::move(model));
     }
 
@@ -236,7 +244,12 @@ private:
     void realign_head(SymbolGrid& grid, int count, int step, double cfo) const;
     void release_held();
     void drop_mend();
-    void decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame, std::int64_t timing_step = 0);
+    void flush_tentative(bool confirmed, const LearnedUnpacked* lookahead = nullptr);
+    void decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame, std::int64_t timing_step = 0,
+                        const LearnedUnpacked* lookahead = nullptr);
+    const LearnedCodec* select_model(const Mode& mode, const LearnedUnpacked& l, int groups, int anchor_tag,
+                                     std::uint32_t recent_id, std::int64_t start_sample,
+                                     const LearnedUnpacked* lookahead = nullptr);
     // 沒有散佈導頻的幀（給 FM 語音通道用）走的路，對應上面靠導頻的那幾個：
     double cyclic_coherence(std::int64_t t0, int first_row, int last_row) const;
     bool cyclic_signal(std::int64_t symbol_start, double& power) const;
@@ -275,7 +288,22 @@ private:
         std::vector<std::uint8_t> rgb;  // 模式 14 位移補償前的解碼結果，略過解圖時留空
     };
     std::deque<Earlier> earlier_;
+    // 多代模型共存且低訊雜比標頭 CRC 失敗時，累計連續幀的咬尾迴旋碼 model_tag 對數概似證據。
+    struct ModelEvidence {
+        int mode_id = -1;
+        bool single_group = false;
+        std::int64_t last_sample = 0;
+        std::uint32_t confirmed_id = 0;
+        struct Entry {
+            std::uint32_t id = 0;
+            double score = 0.0;
+        };
+        std::vector<Entry> scores;
+    };
+    ModelEvidence model_ev_;
     HqPicture hq_;
+    int hq_single_mode_ = -1;
+    std::int64_t hq_single_last_start_ = -1;
     AnalyticFilter analytic_;
     ChannelEstimator chanest_;
     std::vector<float> clean_;   // push 進來的取樣整理後暫放的地方（非有限值換成 0）
@@ -358,6 +386,16 @@ private:
         LearnedUnpacked unpacked;
     };
     Mend mend_;
+    // 深衰落後剛重新捕獲、標頭未解出且前導分數尚未達兩倍門檻（tentative）的首幀：
+    // 若本身整幀導頻清楚且 S1 吻合，先暫留一幀時間；一旦下一幀準時接上並證實訊號持續，即回溯補解畫面，否則原樣以未解出回報。
+    struct TentativeFrame {
+        bool valid = false;
+        const Mode* mode = nullptr;
+        double cfo = 0.0;
+        RxFrame frame;
+        LearnedUnpacked unpacked;
+    };
+    TentativeFrame tentative_;
     // 兩邊的取樣時脈差多少：照節拍接下來的幀，定時每一幀修正了幾個取樣（除以幀長；最近幾幀的加權和與權重）。
     // 下一幀的起點本來就會因此偏幾個取樣，mend_frame 算斷開的長度時要扣掉。
     double trend_sum_ = 0.0, trend_weight_ = 0.0;
