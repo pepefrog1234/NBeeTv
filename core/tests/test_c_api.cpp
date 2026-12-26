@@ -2057,6 +2057,161 @@ void test_dual_generation_rx() {
         CHECK(headerless_dec >= 2);
     }
 
+    // 單組 HQ 首幀未鎖定軟標頭解圖與多組第 0 組邊界保護：
+    // (1) 全新重設的接收機（同時載入雙代多組與單組權重）直接收到全程 -3.2 dB 的模式 8s 發射，即使第 0 幀標頭 CRC 失敗，
+    //     亦應透過 16 位元單組／多組軟標頭概似比直接鎖定並解出首張 261226-21 單組畫面；
+    // (2) 反之若收到的是多組模式 8（261226-3），第 0 組因 -3.2 dB 衰落無標頭、第 1 組 +10 dB 有標頭，
+    //     第 0 組絕不可誤判為單組出圖，且仍應經 before_anchor_ 與第 1 組正常合併為 2/2 組高畫質圖。
+    {
+        nbtv_mode_info mi{};
+        CHECK_EQ(nbtv_mode_by_id(8, &mi), 0);
+        const auto single_rgb = test_images::load("rocket", mi.image_width, mi.image_height);
+        nbtv_tx* tx = nbtv_tx_create(rate);
+        nbtv_tx_set_callsign(tx, "BX4ACP");
+        nbtv_tx_set_model(tx, m8s_new);
+        CHECK_EQ(nbtv_tx_set_mode(tx, 8), 0);
+        CHECK_EQ(nbtv_tx_set_picture_groups(tx, 8, 1), 0);
+        const int single_cap = nbtv_tx_frame_samples(tx);
+        std::vector<float> single_stream;
+        for (int i = 0; i < 3; ++i) {
+            std::vector<float> fi(static_cast<std::size_t>(single_cap));
+            CHECK_EQ(nbtv_tx_encode_image(tx, single_rgb.data(), fi.data(), single_cap, nullptr, nullptr), single_cap);
+            single_stream.insert(single_stream.end(), fi.begin(), fi.end());
+        }
+        {
+            std::vector<float> tail(static_cast<std::size_t>(nbtv_tx_tail_samples(tx)));
+            const int nt = nbtv_tx_finish(tx, tail.data(), static_cast<int>(tail.size()));
+            if (nt > 0) single_stream.insert(single_stream.end(), tail.begin(), tail.begin() + nt);
+        }
+        nbtv_tx_destroy(tx);
+
+        double p_single = 0.0;
+        for (float v : single_stream) p_single += static_cast<double>(v) * v;
+        p_single /= static_cast<double>(single_stream.size());
+        const double sigma_single = std::sqrt(p_single / std::pow(10.0, -3.2 / 10.0) * (rate / 2.0) / 3000.0);
+        std::uint64_t rng_s = 0x20261227071110ull;
+        const auto gauss_s = [&rng_s] {
+            auto uniform = [&rng_s] {
+                rng_s ^= rng_s << 13;
+                rng_s ^= rng_s >> 7;
+                rng_s ^= rng_s << 17;
+                return (static_cast<double>(rng_s >> 11) + 0.5) / 9007199254740992.0;
+            };
+            return std::sqrt(-2.0 * std::log(uniform())) * std::cos(2.0 * kPi * uniform());
+        };
+        std::vector<float> single_audio(static_cast<std::size_t>(rate / 4), 0.0f);
+        single_audio.insert(single_audio.end(), single_stream.begin(), single_stream.end());
+        single_audio.insert(single_audio.end(), static_cast<std::size_t>(rate / 2), 0.0f);
+        for (float& v : single_audio) v += static_cast<float>(sigma_single * gauss_s());
+
+        nbtv_rx_reset(rx);
+        int unanchored_dec = 0;
+        bool saw_first = false, first_headerless = false;
+        auto drain_single = [&] {
+            nbtv_rx_frame f{};
+            nbtv_hq_picture_id hq_id{};
+            while (nbtv_rx_poll_frame_with_hq_id(rx, &f, &hq_id)) {
+                if (!f.decoded) continue;
+                if (!saw_first) {
+                    saw_first = true;
+                    first_headerless = (f.header_ok == 0);
+                }
+                ++unanchored_dec;
+                CHECK_EQ(f.mode_id, 8);
+                CHECK_EQ(f.hq_groups, 1);
+                CHECK_EQ(f.hq_received, 1);
+                CHECK_EQ(f.decoded_model_id, nbtv_model_id(m8s_new));
+                if (!f.header_ok) CHECK_EQ(hq_id.reception_id, 0u);
+            }
+        };
+        for (std::size_t i = 0; i < single_audio.size(); i += 960) {
+            nbtv_rx_push(rx, single_audio.data() + i, static_cast<int>(std::min<std::size_t>(960, single_audio.size() - i)));
+            drain_single();
+        }
+        nbtv_rx_finish(rx);
+        drain_single();
+        std::printf("  單組 HQ 首幀未鎖定軟標頭解圖（模式 8s，261226-21，-3.2 dB）：解出 %d/3 張（首幀無標頭=%d）\n",
+                    unanchored_dec, first_headerless ? 1 : 0);
+        CHECK_EQ(unanchored_dec, 3);
+        CHECK(first_headerless);
+
+        // 對照：多組模式 8（261226-3）第 0 組標頭呼號段受損致 CRC 失敗、第 1 組標頭完好，不可誤出單組圖，且應經 before_anchor_ 合併為 2/2 組。
+        const auto multi_rgb = test_images::load("coffee", mi.image_width, mi.image_height);
+        nbtv_tx* mtx = nbtv_tx_create(rate);
+        nbtv_tx_set_callsign(mtx, "BX4ACP");
+        nbtv_tx_set_model(mtx, m8_new);
+        CHECK_EQ(nbtv_tx_set_mode(mtx, 8), 0);
+        CHECK_EQ(nbtv_tx_set_picture_groups(mtx, 8, 2), 0);
+        const int multi_cap = nbtv_tx_frame_samples(mtx);
+        std::vector<float> multi_dummy(static_cast<std::size_t>(multi_cap));
+        std::vector<float> multi_vals(static_cast<std::size_t>(mi.learned_values));
+        CHECK_EQ(nbtv_tx_encode_image(mtx, multi_rgb.data(), multi_dummy.data(), multi_cap, nullptr, nullptr), multi_cap);
+        CHECK_EQ(nbtv_tx_last_values(mtx, multi_vals.data(), mi.learned_values), mi.learned_values);
+        nbtv_tx_destroy(mtx);
+
+        const auto& mode8 = nbtv::kHq5sMode;
+        const int gv = mode8.group_values();
+        std::vector<float> multi_audio(4800, 0.0f);
+        for (int group = 0; group < 2; ++group) {
+            nbtv::FrameHeader h;
+            h.format = nbtv::kHqFrameFormat;
+            h.sequence = 0x10 + group;
+            h.callsign = "BX4ACP";
+            h.model_tag = static_cast<int>(nbtv_model_id(m8_new) & 0xFFu);
+            auto cells = nbtv::learned_pack_group(mode8, h, std::span<const float>(multi_vals.data() + group * gv, static_cast<std::size_t>(gv)));
+            if (group == 0) {
+                const auto& order = nbtv::learned_cell_order(mode8);
+                for (int i = 25; i < 35; ++i) {
+                    cells[order[i]] *= -1.0f;
+                    cells[order[i + nbtv::kHeaderCells / 2]] *= -1.0f;
+                }
+            }
+            const auto samples = nbtv::ofdm_modulate(mode8, cells, nbtv::kDefaultPaprDb);
+            multi_audio.insert(multi_audio.end(), samples.begin(), samples.end());
+        }
+        multi_audio.resize(multi_audio.size() + 12000, 0.0f);
+
+        nbtv_rx* mrx = nbtv_rx_create(12000);
+        nbtv_rx_set_model(mrx, m8_new);
+        nbtv_rx_set_model(mrx, m8_old);
+        nbtv_rx_set_model(mrx, m8s_new);
+        nbtv_rx_set_model(mrx, m8s_old);
+        int multi_dec = 0, false_single = 0, final_received = 0, headerless_g0 = 0;
+        double merged_psnr = 0.0;
+        auto drain_multi = [&] {
+            nbtv_rx_frame f{};
+            nbtv_hq_picture_id hq_id{};
+            while (nbtv_rx_poll_frame_with_hq_id(mrx, &f, &hq_id)) {
+                if (!f.decoded) {
+                    if (f.mode_id == 8 && !f.header_ok) ++headerless_g0;
+                    continue;
+                }
+                ++multi_dec;
+                if (f.hq_groups == 1) ++false_single;
+                CHECK_EQ(f.mode_id, 8);
+                CHECK_EQ(f.hq_groups, 2);
+                CHECK_EQ(f.decoded_model_id, nbtv_model_id(m8_new));
+                CHECK(hq_id.reception_id != 0u);
+                final_received = f.hq_received;
+                merged_psnr = test_images::psnr(std::vector<std::uint8_t>(f.rgb, f.rgb + multi_rgb.size()), multi_rgb);
+            }
+        };
+        for (std::size_t i = 0; i < multi_audio.size(); i += 480) {
+            nbtv_rx_push(mrx, multi_audio.data() + i, static_cast<int>(std::min<std::size_t>(480, multi_audio.size() - i)));
+            drain_multi();
+        }
+        nbtv_rx_finish(mrx);
+        drain_multi();
+        nbtv_rx_destroy(mrx);
+        std::printf("  多組 HQ 第 0 組無標頭邊界對照（模式 8，261226-3）：無標頭首組 %d、解出 %d 次、誤判單組 %d 次、合併組數 %d/2、PSNR %.1f dB\n",
+                    headerless_g0, multi_dec, false_single, final_received, merged_psnr);
+        CHECK_EQ(headerless_g0, 1);
+        CHECK_EQ(false_single, 0);
+        CHECK_EQ(multi_dec, 1);
+        CHECK_EQ(final_received, 2);
+        CHECK(merged_psnr >= 24.0);
+    }
+
     // 深衰落重捕獲首幀回溯補解：兩段各 2 幀的模式 14（-4.0 dB）中間隔 3 秒純雜訊深衰落，後接 5 秒純雜訊。
     // 每段重捕獲的首幀雖無有效標頭且前導分數處於 tentative 區間，經下一幀準時確認節拍與導頻連續後應回溯補解，且純雜訊段不可誤出圖。
     {

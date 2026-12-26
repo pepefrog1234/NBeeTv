@@ -459,6 +459,20 @@ int HqPicture::received() const {
     return static_cast<int>(std::count_if(groups_.begin(), groups_.end(), [](const Group& g) { return !g.values.empty(); }));
 }
 
+bool HqPicture::expects_more(const Mode& mode, std::int64_t start) const {
+    if (mode_id_ != mode.id || anchor_.format != kHqFrameFormat) return false;
+    const int count = group_count(mode);
+    if (count <= 1) return false;
+    const int previous = anchor_.sequence & 15;
+    const auto delta = start - start_;
+    if (delta <= 0) return false;
+    const int period = mode.frame_samples();
+    const auto slots = (delta + period / 2) / period;
+    return slots >= 1 && slots <= mode.groups &&
+           std::abs(delta - slots * period) <= kSymbolSamples &&
+           previous + slots < count;
+}
+
 float HqPicture::decoder_input(const Mode& mode, float min_snr_db, std::vector<float>& values, std::vector<float>& weight) const {
     values.assign(static_cast<std::size_t>(mode.learned_values), 0);
     weight.assign(values.size(), 0);

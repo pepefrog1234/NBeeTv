@@ -2161,81 +2161,206 @@ const LearnedCodec* Receiver::select_model(const Mode& mode, const LearnedUnpack
     return list[best_idx].get();
 }
 
+namespace {
+
+double max_hq_multi_header_score(std::span<const float> llr, const Mode& mode, const LearnedModels& models) {
+    double best = -std::numeric_limits<double>::infinity();
+    std::array<bool, 256> seen{};
+    auto consider = [&](int tag) {
+        const int t = tag & 0xFF;
+        if (seen[static_cast<std::size_t>(t)]) return;
+        seen[static_cast<std::size_t>(t)] = true;
+        best = std::max(best, header_multi_tag_score(llr, mode, t));
+    };
+    for (const auto& m : models.candidates(mode, mode.groups)) {
+        consider(static_cast<int>(m->model_id() & 0xFFu));
+    }
+    if (mode.id == kHq5sMode.id) {
+        for (int tag : {0x16, 0x19}) consider(tag);
+    } else if (mode.id == kHq10sMode.id) {
+        for (int tag : {0x19, 0xE2, 0xEC}) consider(tag);
+    } else if (mode.id == kHqMode.id) {
+        for (int tag : {0x7F, 0x82, 0x31}) consider(tag);
+    }
+    return best;
+}
+
+}  // namespace
+
 // 把一幀收到的值解成畫面（whole：確定這是一整幀）。兩種幀共用。
 void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool whole, RxFrame& frame, std::int64_t timing_step,
                               const LearnedUnpacked* lookahead) {
     frame.tag = l.tag;
-    // 沒有這個模式用的模型，或標頭說對方用的是另一份權重：解出來只會是雜訊，不交出畫面，只回報收到了一幀
-    const int groups = l.header_ok ? hq_group_count(mode, l.header) :
-                       (hq_.mode_id() == mode.id ? hq_.group_count(mode) : 0);
-    const int anchor_tag = (mode.groups > 1 && hq_.mode_id() == mode.id && hq_.received() > 0) ? hq_.anchor().model_tag : -1;
-    const std::uint32_t recent_id = (mode.groups == 1 && !earlier_.empty() && earlier_.front().mode_id == mode.id)
-                                        ? earlier_.front().model_id
-                                        : 0;
-    const LearnedCodec* model = whole ? select_model(mode, l, groups, anchor_tag, recent_id, frame.start_sample, lookahead)
-                                      : models_.find_for_frame(mode, l, groups, anchor_tag, recent_id);
-    const bool valid_group = mode.groups == 1 || !l.header_ok || groups > 0;
-    const bool usable = valid_group && model != nullptr && learned_model_matches(l, *model);
-    frame.model_missing = whole && !usable;
     if (mode.groups > 1) {
         earlier_.clear();
-        frame.hq_groups = l.header_ok ? groups : 0;
+        if (l.header_ok) {
+            const int groups = hq_group_count(mode, l.header);
+            frame.hq_groups = groups;
+            frame.model_missing = false;
+            if (!whole) return;
+            const int anchor_tag = (hq_.mode_id() == mode.id && hq_.received() > 0) ? hq_.anchor().model_tag : -1;
+            const LearnedCodec* model = select_model(mode, l, groups, anchor_tag, 0, frame.start_sample, lookahead);
+            const bool usable = groups > 0 && model != nullptr && learned_model_matches(l, *model);
+            frame.model_missing = !usable;
+            if (!usable) {
+                hq_ = {};
+                hq_single_mode_ = -1;
+                hq_single_last_start_ = -1;
+                return;
+            }
+            if (!hq_.receive(mode, l, frame.start_sample, tuning_.hq_recover_edges, timing_step)) return;
+            if (hq_.group_count(mode) == 1) {
+                hq_single_mode_ = mode.id;
+                hq_single_last_start_ = frame.start_sample + timing_step;
+            } else {
+                hq_single_mode_ = -1;
+                hq_single_last_start_ = -1;
+            }
+            frame.hq_groups = hq_.group_count(mode);
+            frame.hq_received = hq_.received();
+            frame.hq_reception_id = hq_.reception_id();
+            frame.hq_picture_start_sample = hq_.picture_start_sample();
+            frame.hq_picture_number = hq_.anchor().sequence >> 4;
+            frame.hq_callsign = hq_.anchor().callsign;
+            frame.tag = hq_.tag();
+            frame.skipped = tuning_.skip_pictures;
+            if (frame.skipped) return;
+            std::vector<float> values, weight;
+            const float snr = hq_.decoder_input(mode, model->min_snr_db(), values, weight);
+            frame.rgb.resize(static_cast<std::size_t>(model->rgb_bytes()));
+            frame.decoded = model->decode(values, weight, snr, frame.rgb);
+            if (frame.decoded) frame.decoded_model_id = model->model_id();
+            return;
+        }
+
+        frame.hq_groups = 0;
+        frame.model_missing = false;
         if (!whole) return;
+
+        auto decode_single_headerless = [&](const LearnedCodec& single_model, const char* reason, double margin) {
+            hq_single_mode_ = mode.id;
+            hq_single_last_start_ = frame.start_sample + timing_step;
+            frame.model_missing = false;
+            frame.hq_groups = 1;
+            frame.hq_received = 1;
+            frame.skipped = tuning_.skip_pictures;
+            if (frame.skipped) return;
+            std::vector<float> values, weight;
+            const float snr = hq_single_decoder_input(mode, l, single_model.min_snr_db(), values, weight);
+            frame.rgb.resize(static_cast<std::size_t>(single_model.rgb_bytes()));
+            frame.decoded = single_model.decode(values, weight, snr, frame.rgb);
+            if (frame.decoded) frame.decoded_model_id = single_model.model_id();
+            if (trace_) {
+                if (std::isfinite(margin)) {
+                    std::fprintf(stderr, "[rx]   %s：模型 %08X、分差 %+.1f、訊雜比 %.1f dB\n",
+                                 reason, single_model.model_id(), margin, snr);
+                } else {
+                    std::fprintf(stderr, "[rx]   %s：模型 %08X、訊雜比 %.1f dB\n",
+                                 reason, single_model.model_id(), snr);
+                }
+            }
+        };
+
+        // 已鎖定為單組 HQ（模式 8s、9s、10s）時，每個空中幀本身就是一張獨立畫面：
+        // 若後續幀因衰落未過標頭 CRC，只要仍在連續時間窗內且軟標頭未轉為多組格式，即獨立解出單組圖（不賦予舊圖的 reception_id 與圖號）。
+        if (hq_single_mode_ == mode.id && hq_single_last_start_ >= 0) {
+            const std::int64_t single_period = mode.picture_samples(1);
+            const std::int64_t gap = frame.start_sample - hq_single_last_start_;
+            if (gap >= static_cast<std::int64_t>(mode.frame_samples()) / 2 && gap <= 12 * single_period) {
+                const LearnedCodec* single_model = select_model(mode, l, 1, -1, 0, frame.start_sample, lookahead);
+                if (!single_model) {
+                    frame.model_missing = true;
+                    hq_ = {};
+                    hq_single_mode_ = -1;
+                    hq_single_last_start_ = -1;
+                    return;
+                }
+                bool switched_to_multi = false;
+                if (l.has_header_llr) {
+                    const double single_sc = header_tag_score(l.header_llr, mode, static_cast<int>(single_model->model_id() & 0xFFu), true);
+                    const double best_multi = max_hq_multi_header_score(l.header_llr, mode, models_);
+                    if (std::isfinite(best_multi) && (!std::isfinite(single_sc) || best_multi > single_sc + 4.0)) {
+                        switched_to_multi = true;
+                    }
+                }
+                if (!switched_to_multi) {
+                    decode_single_headerless(*single_model, "單組 HQ 已鎖定無標頭解圖", std::numeric_limits<double>::quiet_NaN());
+                    return;
+                }
+                hq_ = {};
+                hq_single_mode_ = -1;
+                hq_single_last_start_ = -1;
+            } else {
+                if (hq_.mode_id() == mode.id && hq_.group_count(mode) == 1) hq_ = {};
+                hq_single_mode_ = -1;
+                hq_single_last_start_ = -1;
+            }
+        }
+
+        // 首幀尚未收到 CRC 有效標頭鎖定單組模式（或上一段鎖定已逾時），且目前並未處於多組圖片的待收時槽內：
+        // 以完全對稱的 16 位元咬尾迴旋碼最大概似分數比較單組與多組標頭（或由緊接在後已確認節拍的有效單組標頭回溯確認），
+        // 顯著偏向單組時先保留 before_anchor_ 備援，再立即鎖定並解出首張單組圖。
+        if (hq_single_mode_ != mode.id && !hq_.expects_more(mode, frame.start_sample)) {
+            const auto& single_list = models_.candidates(mode, 1);
+            if (!single_list.empty()) {
+                constexpr double kUnanchoredSingleMargin = 9.0;
+                double best_reg_single = -std::numeric_limits<double>::infinity();
+                double best_any_single = -std::numeric_limits<double>::infinity();
+                double best_multi = -std::numeric_limits<double>::infinity();
+                if (l.has_header_llr) {
+                    std::array<bool, 256> seen_single{};
+                    for (const auto& m : single_list) {
+                        const int t = static_cast<int>(m->model_id() & 0xFFu);
+                        seen_single[static_cast<std::size_t>(t)] = true;
+                        const double sc = header_tag_score(l.header_llr, mode, t, true);
+                        best_reg_single = std::max(best_reg_single, sc);
+                        best_any_single = std::max(best_any_single, sc);
+                    }
+                    for (std::uint32_t known_id : {mode.single_group_model_id, mode.alt_single_group_model_id, mode.prev_single_group_model_id}) {
+                        if (!known_id) continue;
+                        const int t = static_cast<int>(known_id & 0xFFu);
+                        if (seen_single[static_cast<std::size_t>(t)]) continue;
+                        seen_single[static_cast<std::size_t>(t)] = true;
+                        best_any_single = std::max(best_any_single, header_tag_score(l.header_llr, mode, t, true));
+                    }
+                    best_multi = max_hq_multi_header_score(l.header_llr, mode, models_);
+                }
+                const double soft_margin = (std::isfinite(best_reg_single) && std::isfinite(best_multi))
+                                               ? (best_reg_single - best_multi)
+                                               : std::numeric_limits<double>::quiet_NaN();
+                const bool by_soft_header = std::isfinite(soft_margin) && soft_margin >= kUnanchoredSingleMargin &&
+                                            best_reg_single + 4.0 >= best_any_single;
+                const bool by_lookahead = !by_soft_header && lookahead != nullptr && lookahead->header_ok &&
+                                          hq_group_count(mode, lookahead->header) == 1 &&
+                                          models_.find_for_frame(mode, *lookahead, 1) != nullptr &&
+                                          (!std::isfinite(soft_margin) || soft_margin >= 0.0);
+                if (by_soft_header || by_lookahead) {
+                    (void)hq_.receive(mode, l, frame.start_sample, tuning_.hq_recover_edges, timing_step);
+                    if (const LearnedCodec* single_model = select_model(mode, l, 1, -1, 0, frame.start_sample, lookahead)) {
+                        decode_single_headerless(*single_model,
+                                                 by_lookahead ? "單組 HQ 下一幀標頭回溯無標頭解圖" : "單組 HQ 首幀軟標頭鎖定無標頭解圖",
+                                                 soft_margin);
+                        return;
+                    }
+                }
+            }
+        }
+
+        const int raw_groups = (hq_.mode_id() == mode.id) ? hq_.group_count(mode) : 0;
+        const int multi_groups = (raw_groups > 1) ? raw_groups : 0;
+        const int anchor_tag = (hq_.mode_id() == mode.id && multi_groups > 1 && hq_.received() > 0) ? hq_.anchor().model_tag : -1;
+        const LearnedCodec* model = select_model(mode, l, multi_groups, anchor_tag, 0, frame.start_sample, lookahead);
+        const bool usable = model != nullptr && learned_model_matches(l, *model);
+        frame.model_missing = !usable;
         if (!usable) {
             hq_ = {};
             hq_single_mode_ = -1;
             hq_single_last_start_ = -1;
             return;
         }
-        // 已由先前 CRC 有效標頭鎖定為單組 HQ（模式 8s、9s、10s）時，每個空中幀本身就是一張獨立畫面：
-        // 若後續幀因衰落未過標頭 CRC，只要仍在連續時間窗內且軟標頭未轉為多組格式，即獨立解出單組圖（不賦予舊圖的 reception_id 與圖號）。
-        if (!l.header_ok && groups == 1 && hq_single_mode_ == mode.id && hq_single_last_start_ >= 0) {
-            const std::int64_t single_period = mode.picture_samples(1);
-            const std::int64_t gap = frame.start_sample - hq_single_last_start_;
-            bool allow_single = gap >= static_cast<std::int64_t>(mode.frame_samples()) / 2 && gap <= 12 * single_period;
-            bool switched_to_multi = false;
-            if (allow_single && l.has_header_llr) {
-                const auto& multi_list = models_.candidates(mode, mode.groups);
-                if (!multi_list.empty()) {
-                    const double single_sc = header_tag_score(l.header_llr, mode, static_cast<int>(model->model_id() & 0xFFu), true);
-                    double best_multi = -std::numeric_limits<double>::infinity();
-                    for (const auto& m : multi_list) {
-                        best_multi = std::max(best_multi, header_multi_tag_score(l.header_llr, mode, static_cast<int>(m->model_id() & 0xFFu)));
-                    }
-                    if (std::isfinite(best_multi) && (!std::isfinite(single_sc) || best_multi > single_sc + 4.0)) {
-                        allow_single = false;
-                        switched_to_multi = true;
-                    }
-                }
-            }
-            if (allow_single) {
-                hq_single_last_start_ = frame.start_sample + timing_step;
-                frame.hq_groups = 1;
-                frame.hq_received = 1;
-                frame.skipped = tuning_.skip_pictures;
-                if (frame.skipped) return;
-                std::vector<float> values, weight;
-                const float snr = hq_single_decoder_input(mode, l, model->min_snr_db(), values, weight);
-                frame.rgb.resize(static_cast<std::size_t>(model->rgb_bytes()));
-                frame.decoded = model->decode(values, weight, snr, frame.rgb);
-                if (frame.decoded) frame.decoded_model_id = model->model_id();
-                if (trace_) std::fprintf(stderr, "[rx]   單組 HQ 已鎖定無標頭解圖：模型 %08X、訊雜比 %.1f dB\n", model->model_id(), snr);
-                return;
-            }
-            if (switched_to_multi) {
-                hq_ = {};
-                hq_single_mode_ = -1;
-                hq_single_last_start_ = -1;
-            }
-        }
         if (!hq_.receive(mode, l, frame.start_sample, tuning_.hq_recover_edges, timing_step)) return;
-        if (hq_.group_count(mode) == 1) {
-            hq_single_mode_ = mode.id;
-            hq_single_last_start_ = frame.start_sample + timing_step;
-        } else {
-            hq_single_mode_ = -1;
-            hq_single_last_start_ = -1;
-        }
+        hq_single_mode_ = -1;
+        hq_single_last_start_ = -1;
         frame.hq_groups = hq_.group_count(mode);
         frame.hq_received = hq_.received();
         frame.hq_reception_id = hq_.reception_id();
@@ -2252,6 +2377,14 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
         if (frame.decoded) frame.decoded_model_id = model->model_id();
         return;
     }
+    // 沒有這個模式用的模型，或標頭說對方用的是另一份權重：解出來只會是雜訊，不交出畫面，只回報收到了一幀
+    const std::uint32_t recent_id = (!earlier_.empty() && earlier_.front().mode_id == mode.id)
+                                        ? earlier_.front().model_id
+                                        : 0;
+    const LearnedCodec* model = whole ? select_model(mode, l, 0, -1, recent_id, frame.start_sample, lookahead)
+                                      : models_.find_for_frame(mode, l, 0, -1, recent_id);
+    const bool usable = model != nullptr && learned_model_matches(l, *model);
+    frame.model_missing = whole && !usable;
     if (whole && hq_single_mode_ != -1) {
         hq_ = {};
         hq_single_mode_ = -1;

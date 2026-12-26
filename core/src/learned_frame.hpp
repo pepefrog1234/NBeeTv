@@ -120,6 +120,7 @@ public:
                  std::int64_t timing_step = 0);
     int received() const;
     int group_count(const Mode& mode) const { return hq_group_count(mode, anchor_); }
+    bool expects_more(const Mode& mode, std::int64_t start) const;
     const FrameHeader& anchor() const { return anchor_; }
     nbtv_contact_tag tag() const { return tag_; }
     std::uint64_t reception_id() const { return reception_id_; }
