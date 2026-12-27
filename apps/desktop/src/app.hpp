@@ -60,7 +60,7 @@ struct RxUpdate {
     struct Spot {
         std::string call;
         double snr_db;
-        bool standard_v2;
+        int mode = NBTV_REPORTER_MODE_NBEETV;
         bool operator==(const Spot&) const = default;
     };
     std::vector<Spot> voice_spots(VoiceLayout layout, double now) const;
@@ -200,6 +200,8 @@ public:
     bool reporter_settings_open = false;
     bool reporter_suspended = false;
     int reporter_status() const;
+    int reporter_mode() const;
+    const char* reporter_mode_label() const;
     std::string reporter_frequency() const;
     void set_reporter_frequency(std::string khz);
     bool reporter_uses_cat() const;

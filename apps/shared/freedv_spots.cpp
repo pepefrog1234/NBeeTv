@@ -164,8 +164,14 @@ struct Directory {
             if (s.hz != hz) s.received.reset();
             s.hz = hz;
         } else if (kind == "tx_report") {
-            // Only the station's own TX Mode qualifies it, even while listening.
-            s.nbeetv = same_ascii(text(field("mode")), "NBeeTV") && yyjson_is_bool(field("transmitting"));
+            // A station's FreeDV mode carried in NBeeTV is reported via containing_mode
+            // (e.g. mode "RADEV2" + containing_mode "NBeeTV"); a subsequent tx_report
+            // without containing_mode clears it.
+            const auto mode = text(field("mode"));
+            const bool valid_mode = mode.find_first_not_of(" \t\n\r") != std::string_view::npos;
+            const bool carried_in_nbeetv = same_ascii(text(field("containing_mode")), "NBeeTV") ||
+                                           same_ascii(mode, "NBeeTV");
+            s.nbeetv = valid_mode && carried_in_nbeetv && yyjson_is_bool(field("transmitting"));
             s.tx = yyjson_get_bool(field("transmitting"));
             if (s.tx || !s.nbeetv) s.received.reset();
         } else {

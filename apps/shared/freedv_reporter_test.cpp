@@ -66,13 +66,17 @@ std::unique_ptr<Socket> connect(const char* url) {
 }
 
 int main() {
+    CHECK(std::string(nbtv_reporter_mode_label(NBTV_REPORTER_MODE_NBEETV)) == "RADEV2 (NBeeTV)");
+    CHECK(std::string(nbtv_reporter_mode_label(NBTV_REPORTER_MODE_RADEV2)) == "RADEV2");
+    CHECK(std::string(nbtv_reporter_mode_label(NBTV_REPORTER_MODE_RADEV1)) == "RADEV1");
+
     auto* r = nbtv_reporter_create();
-    auto update = [&](bool tx, int hz = 7140125) {
-        return nbtv_reporter_update(r, 1, "n0call", "fn31ab", hz, tx);
+    auto update = [&](bool tx, int hz = 7140125, int mode = NBTV_REPORTER_MODE_NBEETV) {
+        return nbtv_reporter_update(r, 1, "n0call", "fn31ab", hz, mode, tx);
     };
-    auto wait_status = [&](int state, bool tx) {
-        for (int i = 0; i < 200 && update(tx) != state; ++i) std::this_thread::sleep_for(10ms);
-        CHECK(update(tx) == state);
+    auto wait_status = [&](int state, bool tx, int mode = NBTV_REPORTER_MODE_NBEETV) {
+        for (int i = 0; i < 200 && update(tx, 7140125, mode) != state; ++i) std::this_thread::sleep_for(10ms);
+        CHECK(update(tx, 7140125, mode) == state);
     };
     CHECK(nbtv_reporter_validate("BX4ACP/P", "PL05", 7140000) == 0);
     CHECK(nbtv_reporter_validate("XX\"\n", "FN31", 7140000) == NBTV_REPORTER_CALLSIGN);
@@ -90,7 +94,7 @@ int main() {
     }
     nbtv_reporter_set_message(r, "offline");
     nbtv_reporter_set_message(r, "");
-    CHECK(nbtv_reporter_update(r, 0, "", "", 0, 1) == NBTV_REPORTER_OFF);
+    CHECK(nbtv_reporter_update(r, 0, "", "", 0, 0, 1) == NBTV_REPORTER_OFF);
     CHECK(update(false, 0) == NBTV_REPORTER_FREQUENCY);
     nbtv_reporter_rx_radev2(r, 8);
     no_extra(0, 0);
@@ -106,8 +110,12 @@ int main() {
     no_extra(1, 1); // Acknowledgement alone is not authorization.
     receive("42[\"connection_successful\",{}]");
     const std::string freq = "42[\"freq_change\",{\"freq\":7140125}]";
-    const std::string off = "42[\"tx_report\",{\"mode\":\"NBeeTV\",\"transmitting\":false}]";
-    const std::string on = "42[\"tx_report\",{\"mode\":\"NBeeTV\",\"transmitting\":true}]";
+    const std::string off = R"(42["tx_report",{"mode":"RADEV2","transmitting":false,"containing_mode":"NBeeTV"}])";
+    const std::string on = R"(42["tx_report",{"mode":"RADEV2","transmitting":true,"containing_mode":"NBeeTV"}])";
+    const std::string v2_off = R"(42["tx_report",{"mode":"RADEV2","transmitting":false}])";
+    const std::string v2_on = R"(42["tx_report",{"mode":"RADEV2","transmitting":true}])";
+    const std::string v1_off = R"(42["tx_report",{"mode":"RADEV1","transmitting":false}])";
+    const std::string v1_on = R"(42["tx_report",{"mode":"RADEV1","transmitting":true}])";
     CHECK(packet(1) == freq && packet(2) == off);
     wait_status(NBTV_REPORTER_ONLINE, false);
     receive("2");
@@ -116,7 +124,7 @@ int main() {
     nbtv_reporter_rx(r, "not a call", 23);
     nbtv_reporter_rx(r, "W1AW", std::numeric_limits<double>::quiet_NaN());
     nbtv_reporter_rx(r, "w1aw", -2.8);
-    CHECK(packet(4) == "42[\"rx_report\",{\"callsign\":\"W1AW\",\"mode\":\"NBeeTV\",\"snr\":-3}]");
+    CHECK(packet(4) == R"(42["rx_report",{"callsign":"W1AW","mode":"RADEV2","snr":-3,"containing_mode":"NBeeTV"}])");
     nbtv_reporter_rx(r, "W1AW", 20);
     for (int i = 0; i < 20; ++i) update(true);
     nbtv_reporter_rx(r, "K2ABC", 12);
@@ -125,7 +133,7 @@ int main() {
     update(false, 14236000);
     CHECK(packet(6) == "42[\"freq_change\",{\"freq\":14236000}]" && packet(7) == off);
     nbtv_reporter_rx(r, "", 4.4);
-    CHECK(packet(8) == "42[\"rx_report\",{\"callsign\":\"\",\"mode\":\"NBeeTV\",\"snr\":4}]");
+    CHECK(packet(8) == R"(42["rx_report",{"callsign":"","mode":"RADEV2","snr":4,"containing_mode":"NBeeTV"}])");
     update(true);
     CHECK(packet(9) == freq && packet(10) == on);
     constexpr auto text = "CQ 台灣 📻 \"V2\" \\ 73";
@@ -144,7 +152,7 @@ int main() {
     nbtv_reporter_set_message(r, "");
     CHECK(packet(16) == R"(42["message_update",{"message":""}])");
     nbtv_reporter_set_message(r, "");
-    nbtv_reporter_update(r, 0, "", "", 0, 0);
+    nbtv_reporter_update(r, 0, "", "", 0, 0, 0);
     CHECK(packet(17) == off && packet(18) == "41");
     nbtv_reporter_set_message(r, "queued");
     no_extra(19, 2);
@@ -181,18 +189,41 @@ int main() {
     nbtv_reporter_rx(r, "W1AW", 6.5);
     nbtv_reporter_rx(r, "", -4);
     no_extra(26, 4);
-    CHECK(packet(26) == R"(42["rx_report",{"callsign":"W1AW","mode":"NBeeTV","snr":7}])");
+    CHECK(packet(26) == R"(42["rx_report",{"callsign":"W1AW","mode":"RADEV2","snr":7,"containing_mode":"NBeeTV"}])");
     nbtv_reporter_rx_radev2(r, 0);
     no_extra(27, 4);
     CHECK(packet(27) == R"(42["rx_report",{"callsign":"","mode":"RADEV2","snr":0}])");
+
+    // Switching to Pure Voice V2 omits containing_mode (clears "(NBeeTV)" on FreeDV Reporter);
+    // switching to Pure Voice V1 reports RADEV1 without containing_mode; switching back restores NBeeTV.
+    update(false, 7140125, NBTV_REPORTER_MODE_RADEV2);
+    CHECK(packet(28) == v2_off);
+    update(true, 7140125, NBTV_REPORTER_MODE_RADEV2);
+    CHECK(packet(29) == v2_on);
+    update(false, 7140125, NBTV_REPORTER_MODE_RADEV1);
+    CHECK(packet(30) == v1_off);
+    nbtv_reporter_rx_radev1(r, 6.2);
+    CHECK(packet(31) == R"(42["rx_report",{"callsign":"","mode":"RADEV1","snr":6}])");
+    update(true, 7140125, NBTV_REPORTER_MODE_RADEV1);
+    CHECK(packet(32) == v1_on);
+    // Reconnect during Pure Voice V1 replays RADEV1 without containing_mode.
+    receive("1");
+    receive("0{}");
+    CHECK(packet(33) == auth);
+    receive("40{}");
+    receive("42[\"connection_successful\",{}]");
+    CHECK(packet(34) == freq && packet(35) == v1_on);
+    // Switching back to image+voice restores RADEV2 + containing_mode="NBeeTV".
+    update(false, 7140125, NBTV_REPORTER_MODE_NBEETV);
+    CHECK(packet(36) == off);
     nbtv_reporter_rx_radev2(r, 1);
-    update(true);
-    CHECK(packet(28) == on);
+    update(true, 7140125, NBTV_REPORTER_MODE_NBEETV);
+    CHECK(packet(37) == on);
     nbtv_reporter_rx_radev2(r, 2);
-    update(false);
-    CHECK(packet(29) == off);
+    update(false, 7140125, NBTV_REPORTER_MODE_NBEETV);
+    CHECK(packet(38) == off);
     std::this_thread::sleep_for(1s);
-    no_extra(30, 4);
+    no_extra(39, 5);
     nbtv_reporter_destroy(r);
-    std::puts("FreeDV Reporter: opt-in, auth, frequency, TX edges, RX, version default, message, ping, reconnect, stop, refusal passed");
+    std::puts("FreeDV Reporter: opt-in, auth, frequency, containing_mode, pure V1/V2, TX edges, RX, version default, message, ping, reconnect, stop, refusal passed");
 }

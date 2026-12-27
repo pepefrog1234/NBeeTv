@@ -74,7 +74,7 @@ std::string stamped_rx(std::chrono::milliseconds age) {
     std::snprintf(stamp, sizeof(stamp), "%04d-%02u-%02uT%02d:%02d:%02d.%06d+00:00",
                   int(ymd.year()), unsigned(ymd.month()), unsigned(ymd.day()), int(time.hours().count()),
                   int(time.minutes().count()), int(time.seconds().count()), int(time.subseconds().count()));
-    return std::string(R"(42["bulk_update",[["rx_report",{"sid":"a","receiver_callsign":"K1ABC","callsign":"","mode":"NBeeTV","snr":-5,"last_update":")") +
+    return std::string(R"(42["bulk_update",[["rx_report",{"sid":"a","receiver_callsign":"K1ABC","callsign":"","mode":"RADEV2","containing_mode":"NBeeTV","snr":-5,"last_update":")") +
            stamp + R"("}]]])";
 }
 } // namespace
@@ -110,13 +110,13 @@ int main() {
     const auto initial = R"(42["bulk_update",[
         ["new_connection",{"sid":"a","callsign":"K1ABC","grid_square":"FN31"}],
         ["freq_change",{"sid":"a","freq":7140125}],
-        ["tx_report",{"sid":"a","mode":"NBeeTV","transmitting":false}],
+        ["tx_report",{"sid":"a","mode":"RADEV2","containing_mode":"NBeeTV","transmitting":false}],
         ["message_update",{"sid":"a","message":"CQ \u53f0\u7063 \"V2\" \ud83d\udcfb"}],
         ["new_connection",{"sid":"b","callsign":"W1AW","version":"NBeeTV"}],
         ["tx_report",{"sid":"b","mode":"RADEV2","transmitting":true}],
-        ["rx_report",{"sid":"b","mode":"NBeeTV","receiver_callsign":"W1AW"}],
+        ["rx_report",{"sid":"b","mode":"RADEV2","containing_mode":"NBeeTV","receiver_callsign":"W1AW"}],
         ["new_connection",{"sid":"c","callsign":"W1AW"}],
-        ["tx_report",{"sid":"c","mode":"NBeeTV-other","transmitting":true}]
+        ["tx_report",{"sid":"c","mode":"RADEV2","containing_mode":"NBeeTV-other","transmitting":true}]
     ]])";
     deliver(initial);
     snapshot(1);
@@ -130,11 +130,11 @@ int main() {
         CHECK(rows[0].id == id && rows[0].receiving == receiving && rows[0].related == related);
         if (!receiving) CHECK(!rows[0].has_snr);
     };
-    const char* rx = R"(42["rx_report",{"sid":"a","mode":"NBeeTV","snr":2,"callsign":"N0CALL"}])";
+    const char* rx = R"(42["rx_report",{"sid":"a","mode":"RADEV2","containing_mode":"NBeeTV","snr":2,"callsign":"N0CALL"}])";
     const char* clear = R"(42["rx_report",{"sid":"a","mode":"","snr":0,"callsign":""}])";
     nbtv_spots_set_local(viewer, 1, 7140125, "N0CALL");
     deliver(stamped_rx(6s)); // stale even though just delivered
-    deliver(R"(42["rx_report",{"sid":"a","mode":"NBeeTV","last_update":"invalid"}])");
+    deliver(R"(42["rx_report",{"sid":"a","mode":"RADEV2","containing_mode":"NBeeTV","last_update":"invalid"}])");
     deliver(R"(42["rx_report",{"sid":"a","mode":"  "}])");
     rx_status(false, false);
     deliver(stamped_rx(2s)); // received before this TX, delivered after it
@@ -144,23 +144,23 @@ int main() {
     nbtv_spots_set_local(viewer, 1, 7140125, "n0call"); // ordinary UI refresh
     rx_status(true, true);
     CHECK(rows[0].has_snr && rows[0].snr_db == -5);
-    deliver(R"(42["rx_report",{"sid":"a","mode":"NBeeTV","snr":7.5}])");
+    deliver(R"(42["rx_report",{"sid":"a","mode":"RADEV2","containing_mode":"NBeeTV","snr":7.5}])");
     deliver(stamped_rx(3s)); // out-of-order old batch must not replace the match
     rx_status(true, true);
     CHECK(rows[0].has_snr && rows[0].snr_db == 7.5);
-    // Standard V2 is an RX mode. The receiver still advertises NBeeTV as its TX mode.
+    // Standard V2 has no containing_mode; the NBeeTV station is still listening in RADEV2 (NBeeTV).
     deliver(R"(42["rx_report",{"sid":"a","mode":"RADEV2","callsign":"","snr":-4}])");
     rx_status(true, true);
     CHECK(rows[0].has_snr && rows[0].snr_db == -4);
     for (const char* value : {"null", "false", "\"8\"", "128", "-129"}) {
-        deliver(std::string(R"(42["rx_report",{"sid":"a","mode":"NBeeTV","snr":)") + value + "}]");
+        deliver(std::string(R"(42["rx_report",{"sid":"a","mode":"RADEV2","containing_mode":"NBeeTV","snr":)") + value + "}]");
         rx_status(true, true);
         CHECK(!rows[0].has_snr);
     }
     deliver(rx);
     rx_status(true, true);
     CHECK(rows[0].has_snr && rows[0].snr_db == 2);
-    deliver(R"(42["rx_report",{"sid":"a","mode":"NBeeTV"}])");
+    deliver(R"(42["rx_report",{"sid":"a","mode":"RADEV2","containing_mode":"NBeeTV"}])");
     rx_status(true, true);
     CHECK(!rows[0].has_snr);
     nbtv_spots_set_local(viewer, 0, 7140125, "N0CALL");
@@ -184,11 +184,11 @@ int main() {
     rx_status(true, false); // own station
     nbtv_spots_set_local(viewer, 1, 7140125, "N0CALL");
     deliver(rx);
-    deliver(R"(42["tx_report",{"sid":"a","mode":"NBeeTV","transmitting":true}])");
+    deliver(R"(42["tx_report",{"sid":"a","mode":"RADEV2","containing_mode":"NBeeTV","transmitting":true}])");
     deliver(rx);
     rx_status(false, false);
     CHECK(rows[0].transmitting);
-    deliver(R"(42["tx_report",{"sid":"a","mode":"NBeeTV","transmitting":false}])");
+    deliver(R"(42["tx_report",{"sid":"a","mode":"RADEV2","containing_mode":"NBeeTV","transmitting":false}])");
     rx_status(false, false);
     deliver(rx);
     rx_status(true, true);
@@ -202,25 +202,28 @@ int main() {
     CHECK(!nbtv_spots_current(viewer, id, 7140125));
     CHECK(std::string_view(rows[0].message) == "CQ 台灣 \"V2\" 📻");
     rx_status(false, false);
-    deliver(R"(42["tx_report",{"sid":"a","mode":"NBeeTV","transmitting":true}])");
+    deliver(R"(42["tx_report",{"sid":"a","mode":"RADEV2","containing_mode":"NBeeTV","transmitting":true}])");
     snapshot(1);
     CHECK(rows[0].id == id && rows[0].transmitting && !*rows[0].message && rows[0].hz == 14236000);
     deliver(R"(42["bulk_update",[["freq_change",{"sid":"d","freq":50123000}],
-        ["tx_report",{"sid":"d","mode":"nbeetv","transmitting":false}],
+        ["tx_report",{"sid":"d","mode":"RADEV2","containing_mode":"nbeetv","transmitting":false}],
         ["new_connection",{"sid":"d","callsign":"K1ABC"}]]])");
     snapshot(2);
     CHECK(rows[0].id != rows[1].id && rows[1].hz == 50123000);
     // Two connections with the same callsign have independent RX state.
     deliver(R"(42["bulk_update",[["freq_change",{"sid":"d","freq":7140125}],
-        ["rx_report",{"sid":"d","mode":"NBeeTV","snr":0,"callsign":""}]]])");
+        ["rx_report",{"sid":"d","mode":"RADEV2","containing_mode":"NBeeTV","snr":0,"callsign":""}]]])");
     snapshot(2);
     CHECK(rows[0].transmitting && !rows[0].receiving && !rows[0].related && rows[1].receiving && rows[1].related);
     CHECK(!rows[0].has_snr && rows[1].has_snr && rows[1].snr_db == 0);
     deliver(R"(42["remove_connection",{"sid":"d"}])");
-    deliver(R"(42["tx_report",{"sid":"a","mode":"RADEV1","transmitting":true}])");
+    // Omitting containing_mode (switching to pure RADEV2 or RADEV1) clears NBeeTV qualification.
+    deliver(R"(42["tx_report",{"sid":"a","mode":"RADEV2","transmitting":false}])");
     snapshot(0);
     CHECK(!nbtv_spots_current(viewer, id, 14236000));
-    deliver(R"(42["tx_report",{"sid":"a","mode":"NBeeTV","transmitting":false}])");
+    deliver(R"(42["tx_report",{"sid":"a","mode":"RADEV1","transmitting":true}])");
+    snapshot(0);
+    deliver(R"(42["tx_report",{"sid":"a","mode":"RADEV2","containing_mode":"NBeeTV","transmitting":false}])");
     for (const auto* bad : {"-1", "0", "null", "1.5", "true", "1000000000001", "\"7140000\\nT 1\""}) {
         deliver(std::string(R"(42["freq_change",{"sid":"a","freq":)") + bad + "}]");
         snapshot(1);

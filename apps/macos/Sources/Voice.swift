@@ -58,6 +58,14 @@ enum VoiceLayout: String, CaseIterable {
     }
     /// 分頻版面使用 RADE V2，純語音使用所選版本。
     var codec: Int32 { nbtv_duplex_voice_codec(code) }
+    /// FreeDV Reporter 的通報模式：影像＋語音回報 RADEV2 + containing_mode="NBeeTV"，純語音 V2／V1 分別回報 RADEV2／RADEV1。
+    var reporterMode: Int32 {
+        switch self {
+        case .voiceOnlyV1: return Int32(NBTV_REPORTER_MODE_RADEV1)
+        case .voiceOnlyV2: return Int32(NBTV_REPORTER_MODE_RADEV2)
+        case .standard, .narrow, .hfSplitV2: return Int32(NBTV_REPORTER_MODE_NBEETV)
+        }
+    }
     /// 一幀在空中的時間是原來的幾倍
     var slowFactor: Double { nbtv_duplex_slow_factor(code) }
     /// 畫面佔到多高的頻率（Hz）
@@ -152,10 +160,11 @@ final class VoiceSender {
     }
 }
 
-/// 標準 V2 沒有可驗證的圖片呼號。
+/// 標準 V2 與純語音 V1 沒有可驗證的圖片呼號，也不帶 containing_mode。
 enum VoiceReport: Equatable {
     case nbeeTV(String, Double)
     case radeV2(Double)
+    case radeV1(Double)
 }
 
 /// 語音和影像分開估計頻偏。未鎖定時只有方向，不能拿嘗試中的校正量當測量值。

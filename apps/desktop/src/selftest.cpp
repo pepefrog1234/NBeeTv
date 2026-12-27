@@ -5786,13 +5786,16 @@ void test_freedv_reporter(Check& c) {
     c.expect(App(prefs, false).reporter_message() == window_title(), "下次啟動才回填目前版本");
     prefs.voice_enabled = true;
     prefs.voice_layout = VoiceLayout::hf_split_v2;
-    c.expect(app.reporter_activity(true) == State::receiving && app.reporter_status() == NBTV_REPORTER_OFF, "短波分頻可回報，模擬電台不連線");
+    c.expect(app.reporter_activity(true) == State::receiving && app.reporter_status() == NBTV_REPORTER_OFF &&
+             std::string(app.reporter_mode_label()) == "RADEV2 (NBeeTV)", "短波分頻可回報 RADEV2 (NBeeTV)，模擬電台不連線");
     prefs.voice_layout = VoiceLayout::standard;
     c.expect(app.reporter_activity(true) == State::off, "語音版面不相容不能通報");
     for (auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2}) {
         app.select_pure_voice(true);
         app.set_pure_voice_layout(layout);
-        c.expect(app.reporter_activity(true) == State::receiving, "純語音 V1／V2 可回報");
+        const char* expected_label = layout == VoiceLayout::voice_only_v2 ? "RADEV2" : "RADEV1";
+        c.expect(app.reporter_activity(true) == State::receiving &&
+                 std::string(app.reporter_mode_label()) == expected_label, "純語音 V1／V2 可依實際模式回報");
     }
     app.ptt_testing = true;
     c.expect(app.reporter_activity(true) == State::off, "測試 PTT 不通報");
@@ -5839,19 +5842,20 @@ void test_freedv_reporter(Check& c) {
     c.expect(update.voice_spots(image, 10.1).empty(), "純影像不沿用當下語音的同步資訊");
     frame.voice_snr_db = 7.5;
     frame.air_time_factor = 1.8;
-    c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, false}}, "分頻採用同一張圖片內的語音 SNR");
-    c.expect(update.voice_spots(v1, 10.1) == Spots{{"", 4.5, false}} && update.voice_spots(v2, 10.1) == Spots{{"", 4.5, true}},
-             "純語音 V1 保持既有通報，V2 回報 RADEV2，兩者都不借用圖片呼號");
+    c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, NBTV_REPORTER_MODE_NBEETV}}, "分頻採用同一張圖片內的語音 SNR");
+    c.expect(update.voice_spots(v1, 10.1) == Spots{{"", 4.5, NBTV_REPORTER_MODE_RADEV1}} &&
+             update.voice_spots(v2, 10.1) == Spots{{"", 4.5, NBTV_REPORTER_MODE_RADEV2}},
+             "純語音 V1 回報 RADEV1、V2 回報 RADEV2（皆不帶 containing_mode），兩者都不借用圖片呼號");
     update.v2_report = VoiceReceiver::V2Report{false, -5.0};
-    c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, false}}, "有分頻畫面時優先回報畫面的呼號及語音 SNR");
+    c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, NBTV_REPORTER_MODE_NBEETV}}, "有分頻畫面時優先回報畫面的呼號及語音 SNR");
     frame.header_ok = false;
-    c.expect(update.voice_spots(image, 10.1) == Spots{{"", -5.0, false}}, "無有效呼號時仍回報已確認的分頻語音");
+    c.expect(update.voice_spots(image, 10.1) == Spots{{"", -5.0, NBTV_REPORTER_MODE_NBEETV}}, "無有效呼號時仍回報已確認的分頻語音");
     update.v2_report.reset();
     update.voice_synced = false;
     c.expect(update.voice_spots(v2, 10.1).empty() && update.voice_spots(image, 10.1).empty(), "未確認語音也沒有有效畫面時不回報");
     frame.header_ok = true;
     update.v2_report = VoiceReceiver::V2Report{true, 0.0};
-    c.expect(update.voice_spots(image, 10.1) == Spots{{"", 0.0, true}}, "標準 V2 獨立於喇叭播放狀態，也不沿用前一幀呼號");
+    c.expect(update.voice_spots(image, 10.1) == Spots{{"", 0.0, NBTV_REPORTER_MODE_RADEV2}}, "標準 V2 獨立於喇叭播放狀態，也不沿用前一幀呼號");
     update.voice_synced = true;
     c.expect(update.voice_spots(v2, 12.0).empty() && update.voice_spots(image, 12.0).empty(), "排隊過久的收訊不當成即時回報");
     update.recording = true;
@@ -5878,7 +5882,8 @@ void test_freedv_reporter(Check& c) {
             const auto spots = live.voice_spots(image, 0.1);
             if (spots.empty()) continue;
             ++reports;
-            c.expect(spots.size() == 1 && spots.front().standard_v2 == (layout == v2) && spots.front().call.empty() &&
+            const int expected_mode = layout == v2 ? NBTV_REPORTER_MODE_RADEV2 : NBTV_REPORTER_MODE_NBEETV;
+            c.expect(spots.size() == 1 && spots.front().mode == expected_mode && spots.front().call.empty() &&
                      std::isfinite(spots.front().snr_db), "無圖片的 V2 應依頻帶回報語音 SNR，不推測呼號");
         }
         c.expect(reports > 0 && emitted == (layout != v2), "影像模式應能辨識兩種 V2，且不改變喇叭選路");
@@ -6273,8 +6278,9 @@ void test_voice_only(Check& c, const std::string& work) {
             live.has_status = true;
             live.voice_synced = status.synced;
             live.voice_snr_db = status.snr_db;
+            const int expected_mode = layout == VoiceLayout::voice_only_v2 ? NBTV_REPORTER_MODE_RADEV2 : NBTV_REPORTER_MODE_RADEV1;
             for (const auto& spot : live.voice_spots(layout, 0.1)) {
-                c.expect(spot.call.empty() && spot.standard_v2 == (layout == VoiceLayout::voice_only_v2) &&
+                c.expect(spot.call.empty() && spot.mode == expected_mode &&
                          spot.snr_db == status.snr_db, label + " 只回報對應的模式與語音 SNR");
                 reportable = true;
             }

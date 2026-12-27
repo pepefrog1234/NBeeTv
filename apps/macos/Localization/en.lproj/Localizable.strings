@@ -697,7 +697,7 @@
 "請輸入通報頻率" = "Enter the frequency to report";
 "等待語音啟用" = "Waiting for voice to be enabled";
 "正在連線到 FreeDV Reporter…" = "Connecting to FreeDV Reporter…";
-"已連線，TX Mode 為 NBeeTV" = "Connected · TX Mode is NBeeTV";
+"已連線，TX Mode 為 %@" = "Connected · TX Mode is %@";
 "連線失敗，稍後重試" = "Connection failed. Retrying shortly.";
 "伺服器拒絕通報，請檢查呼號與網格" = "Server rejected the report. Check your callsign and grid locator.";
 

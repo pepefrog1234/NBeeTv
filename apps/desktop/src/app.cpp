@@ -550,7 +550,7 @@ void App::release_radio() {
     // 等 PTT 那條執行緒把排著的都做完：上面這個放開、測試 PTT 的放開、剛按停止時排進去的放開
     ptt_worker_->sync([] {});
     reporting_allowed_ = false;
-    if (reporter_) nbtv_reporter_update(reporter_.get(), 0, "", "", 0, 0);
+    if (reporter_) nbtv_reporter_update(reporter_.get(), 0, "", "", 0, 0, 0);
 }
 
 void App::shutdown() {
@@ -735,20 +735,22 @@ void App::start_receiving() {
 std::vector<RxUpdate::Spot> RxUpdate::voice_spots(VoiceLayout layout, double now) const {
     if (recording || !has_status || now - received_at >= 2.0) return {};
     if (voice_only(layout)) {
-        if (voice_synced.value_or(false) && std::isfinite(voice_snr_db))
-            return {{"", voice_snr_db, layout == VoiceLayout::voice_only_v2}};
+        if (voice_synced.value_or(false) && std::isfinite(voice_snr_db)) {
+            const int mode = layout == VoiceLayout::voice_only_v2 ? NBTV_REPORTER_MODE_RADEV2 : NBTV_REPORTER_MODE_RADEV1;
+            return {{"", voice_snr_db, mode}};
+        }
         return {};
     }
     // 即使喇叭仍在分頻，標準 V2 也可獨立通報。不可借用同批較早解出的畫面呼號。
-    if (v2_report && v2_report->standard) return {{"", v2_report->snr_db, true}};
+    if (v2_report && v2_report->standard) return {{"", v2_report->snr_db, NBTV_REPORTER_MODE_RADEV2}};
     // 分頻只採用同一張圖涵蓋期間同步的語音訊雜比。不能把純圖或前一次通聯的呼號當成新收訊。
     std::vector<Spot> spots;
     for (const auto& frame : frames) {
         if (frame.header_ok && frame.decoded && !frame.callsign.empty() && frame.air_time_factor > 1 &&
             frame.voice_snr_db && std::isfinite(*frame.voice_snr_db))
-            spots.push_back({frame.callsign, *frame.voice_snr_db, false});
+            spots.push_back({frame.callsign, *frame.voice_snr_db, NBTV_REPORTER_MODE_NBEETV});
     }
-    if (spots.empty() && v2_report) spots.push_back({"", v2_report->snr_db, false});
+    if (spots.empty() && v2_report) spots.push_back({"", v2_report->snr_db, NBTV_REPORTER_MODE_NBEETV});
     return spots;
 }
 
@@ -866,6 +868,21 @@ App::ReporterActivity App::reporter_activity(bool receiving) const {
     return receiving && voice_with_transmit() ? ReporterActivity::receiving : ReporterActivity::off;
 }
 
+int App::reporter_mode() const {
+    const std::optional<VoiceLayout> active =
+        (tx_phase == TxPhase::idle)
+            ? (pure_voice_selected() ? std::optional<VoiceLayout>(settings.voice_only_layout)
+                                     : std::optional<VoiceLayout>(settings.voice_layout))
+            : tx_voice_layout_;
+    if (active == VoiceLayout::voice_only_v1) return NBTV_REPORTER_MODE_RADEV1;
+    if (active == VoiceLayout::voice_only_v2) return NBTV_REPORTER_MODE_RADEV2;
+    return NBTV_REPORTER_MODE_NBEETV;
+}
+
+const char* App::reporter_mode_label() const {
+    return nbtv_reporter_mode_label(reporter_mode());
+}
+
 int App::reporter_status() const {
     if (!settings.reporter_enabled) return NBTV_REPORTER_OFF;
     const int validation = nbtv_reporter_validate(settings.callsign.c_str(), settings.reporter_grid.c_str(), reporter_hz());
@@ -879,14 +896,14 @@ void App::update_reporter() {
     if (!reporting_allowed_) return;
     const auto activity = reporter_activity(engine_->is_receiving());
     if (activity == ReporterActivity::off || !enabled || reporter_needs_read_) {
-        if (reporter_ && reporter_status_ != NBTV_REPORTER_OFF) nbtv_reporter_update(reporter_.get(), 0, "", "", 0, 0);
+        if (reporter_ && reporter_status_ != NBTV_REPORTER_OFF) nbtv_reporter_update(reporter_.get(), 0, "", "", 0, 0, 0);
         reporter_status_ = NBTV_REPORTER_OFF;
         return;
     }
     if (!reporter_) reporter_.reset(nbtv_reporter_create());
     if (reporter_) nbtv_reporter_set_message(reporter_.get(), reporter_message_.c_str());
     reporter_status_ = reporter_ ? nbtv_reporter_update(reporter_.get(), 1, settings.callsign.c_str(), settings.reporter_grid.c_str(),
-                                                        reporter_hz(), activity == ReporterActivity::transmitting) : NBTV_REPORTER_RETRY;
+                                                        reporter_hz(), reporter_mode(), activity == ReporterActivity::transmitting) : NBTV_REPORTER_RETRY;
 }
 
 void App::set_spots_open(bool open) {
@@ -1325,7 +1342,8 @@ void App::apply(const RxUpdate& update) {
                 update_reporter();
                 if (reporter_status_ == NBTV_REPORTER_ONLINE) {
                     for (const auto& spot : spots) {
-                        if (spot.standard_v2) nbtv_reporter_rx_radev2(reporter_.get(), spot.snr_db);
+                        if (spot.mode == NBTV_REPORTER_MODE_RADEV2) nbtv_reporter_rx_radev2(reporter_.get(), spot.snr_db);
+                        else if (spot.mode == NBTV_REPORTER_MODE_RADEV1) nbtv_reporter_rx_radev1(reporter_.get(), spot.snr_db);
                         else nbtv_reporter_rx(reporter_.get(), spot.call.c_str(), spot.snr_db);
                     }
                 }

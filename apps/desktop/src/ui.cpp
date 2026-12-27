@@ -2792,7 +2792,7 @@ void UI::draw_settings() {
                 case NBTV_REPORTER_GRID: message = L("請輸入有效的網格"); break;
                 case NBTV_REPORTER_FREQUENCY: message = L("請輸入通報頻率"); break;
                 case NBTV_REPORTER_CONNECTING: message = L("正在連線到 FreeDV Reporter…"); break;
-                case NBTV_REPORTER_ONLINE: message = L("已連線，TX Mode 為 NBeeTV"); break;
+                case NBTV_REPORTER_ONLINE: message = LF("已連線，TX Mode 為 %@", {app_.reporter_mode_label()}); break;
                 case NBTV_REPORTER_RETRY: message = L("連線失敗，稍後重試"); break;
                 case NBTV_REPORTER_REFUSED: message = L("伺服器拒絕通報，請檢查呼號與網格"); break;
                 default: message = L("等待語音啟用"); break;

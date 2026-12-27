@@ -946,6 +946,7 @@ final class AppModel: ObservableObject {
                 switch spot {
                 case let .nbeeTV(callsign, snr): nbtv_reporter_rx(reporter, callsign, snr)
                 case let .radeV2(snr): nbtv_reporter_rx_radev2(reporter, snr)
+                case let .radeV1(snr): nbtv_reporter_rx_radev1(reporter, snr)
                 }
             }
         }
@@ -3264,6 +3265,14 @@ extension AppModel {
         return !reporterNeedsRead
     }
 
+    var reporterMode: Int32 {
+        (displayedTransmitVoiceLayout ?? requestedTransmitVoiceLayout)?.reporterMode ?? Int32(NBTV_REPORTER_MODE_NBEETV)
+    }
+
+    var reporterModeLabel: String {
+        String(cString: nbtv_reporter_mode_label(reporterMode))
+    }
+
     var reporterMessage: String {
         let invalid = Int(nbtv_reporter_validate(settings.callsign, settings.reporterGrid, nbtv_cat_parse_khz(reporterFrequency)))
         switch invalid == NBTV_REPORTER_OFF ? reporterStatus : invalid {
@@ -3271,7 +3280,7 @@ extension AppModel {
         case NBTV_REPORTER_GRID: return L("請輸入有效的網格")
         case NBTV_REPORTER_FREQUENCY: return L("請輸入通報頻率")
         case NBTV_REPORTER_CONNECTING: return L("正在連線到 FreeDV Reporter…")
-        case NBTV_REPORTER_ONLINE: return L("已連線，TX Mode 為 NBeeTV")
+        case NBTV_REPORTER_ONLINE: return L("已連線，TX Mode 為 %@", reporterModeLabel)
         case NBTV_REPORTER_RETRY: return L("連線失敗，稍後重試")
         case NBTV_REPORTER_REFUSED: return L("伺服器拒絕通報，請檢查呼號與網格")
         default: return L("等待語音啟用")
@@ -3296,7 +3305,7 @@ extension AppModel {
         guard !update.recording, DispatchTime.now() < update.inputTime + .seconds(2) else { return [] }
         if let pure {
             guard update.voiceSynced == true, update.voiceSnrDb.isFinite else { return [] }
-            return [pure == .voiceOnlyV2 ? .radeV2(update.voiceSnrDb) : .nbeeTV("", update.voiceSnrDb)]
+            return [pure == .voiceOnlyV2 ? .radeV2(update.voiceSnrDb) : .radeV1(update.voiceSnrDb)]
         }
         if case let .radeV2(snr)? = update.monitoredV2, snr.isFinite { return [.radeV2(snr)] }
         let frames: [VoiceReport] = update.frames.compactMap { frame in
@@ -3310,7 +3319,7 @@ extension AppModel {
 
     private func disconnectReporter() {
         guard let reporter, reporterStatus != NBTV_REPORTER_OFF else { return }
-        _ = nbtv_reporter_update(reporter, 0, "", "", 0, 0)
+        _ = nbtv_reporter_update(reporter, 0, "", "", 0, 0, 0)
         reporterStatus = NBTV_REPORTER_OFF
     }
 
@@ -3325,10 +3334,11 @@ extension AppModel {
         let activity = reporterActivity(receiving: engine.isReceiving)
         guard activity != .off else { disconnectReporter(); return }
         if reporter == nil { reporter = nbtv_reporter_create() }
+        let mode = reporterMode
         let status = reporter.map {
             nbtv_reporter_set_message($0, reporterPublicMessage)
             return Int(nbtv_reporter_update($0, 1, settings.callsign, settings.reporterGrid, nbtv_cat_parse_khz(reporterFrequency),
-                                            activity == .transmitting ? 1 : 0))
+                                            mode, activity == .transmitting ? 1 : 0))
         } ?? NBTV_REPORTER_RETRY
         if status != reporterStatus { reporterStatus = status }
     }

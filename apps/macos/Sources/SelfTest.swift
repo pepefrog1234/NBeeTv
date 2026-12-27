@@ -6760,25 +6760,27 @@ enum SelfTest {
         ok = ok && loaded.reporterEnabled && loaded.reporterGrid == "FN31" && loaded.reporterKHz == "7140.125"
         for layout in [VoiceLayout.voiceOnlyV1, .voiceOnlyV2] {
             settings.voiceOnlyLayout = layout
+            let expectedLabel = layout == .voiceOnlyV2 ? "RADEV2" : "RADEV1"
             ok = ok && model.reporterActivity(receiving: true) == .receiving && model.reporterActivity(receiving: false) == .off
+                && model.reporterModeLabel == expectedLabel
         }
         settings.voiceOnly = false
         settings.txModeID = 10
         ok = ok && model.reporterActivity(receiving: true) == .off
         model.setPictureVoiceEnabled(true)
-        ok = ok && model.reporterActivity(receiving: true) == .receiving
+        ok = ok && model.reporterActivity(receiving: true) == .receiving && model.reporterModeLabel == "RADEV2 (NBeeTV)"
         model.reporterEditing = true
         ok = ok && model.reporterActivity(receiving: true) == .off
         model.reporterEditing = false
         settings.voiceLayout = .standard   // FM 與短波模式 10 不相容
         ok = ok && model.reporterActivity(receiving: true) == .off
         settings.txModeID = 3
-        ok = ok && model.reporterActivity(receiving: true) == .receiving
+        ok = ok && model.reporterActivity(receiving: true) == .receiving && model.reporterModeLabel == "RADEV2 (NBeeTV)"
         model.txPhase = .transmitting
         ok = ok && model.reporterActivity(receiving: false) == .off
 
         var rx = RxUpdate(voiceSynced: true, voiceSnrDb: 5.25)
-        ok = ok && AppModel.reporterSpots(rx, pure: .voiceOnlyV1) == [.nbeeTV("", 5.25)]
+        ok = ok && AppModel.reporterSpots(rx, pure: .voiceOnlyV1) == [.radeV1(5.25)]
         ok = ok && AppModel.reporterSpots(rx, pure: .voiceOnlyV2) == [.radeV2(5.25)]
         rx.voiceSynced = false
         ok = ok && AppModel.reporterSpots(rx, pure: .voiceOnlyV2).isEmpty

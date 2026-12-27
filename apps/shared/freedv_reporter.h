@@ -17,16 +17,24 @@ enum {
     NBTV_REPORTER_REFUSED = 7
 };
 
+enum {
+    NBTV_REPORTER_MODE_NBEETV = 0, // mode="RADEV2", containing_mode="NBeeTV" -> "RADEV2 (NBeeTV)"
+    NBTV_REPORTER_MODE_RADEV2 = 1, // mode="RADEV2" (no containing_mode)
+    NBTV_REPORTER_MODE_RADEV1 = 2  // mode="RADEV1" (no containing_mode)
+};
+
 // No connection until explicitly activated with a valid station and dial frequency.
 // update() returns immediately. Only the background worker touches the network.
 nbtv_reporter* nbtv_reporter_create(void);
 void nbtv_reporter_destroy(nbtv_reporter* reporter);
 int nbtv_reporter_validate(const char* callsign, const char* grid, int64_t hz);
+const char* nbtv_reporter_mode_label(int mode);
 int nbtv_reporter_update(nbtv_reporter* reporter, int active, const char* callsign, const char* grid,
-                         int64_t hz, int transmitting);
+                         int64_t hz, int mode, int transmitting);
 void nbtv_reporter_rx(nbtv_reporter* reporter, const char* callsign, double snr_db);
-// Standard RADE V2 has no picture header. RX mode only, TX Mode stays NBeeTV.
+// Pure FreeDV RADE V2 / V1 have no containing_mode and no picture header callsign.
 void nbtv_reporter_rx_radev2(nbtv_reporter* reporter, double snr_db);
+void nbtv_reporter_rx_radev1(nbtv_reporter* reporter, double snr_db);
 
 // Public station status, separate from chat and RX spots. Only committed text
 // should be passed here. UTF-8, single line, counted in Unicode scalar values.
