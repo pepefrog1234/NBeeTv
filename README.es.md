@@ -226,7 +226,7 @@ Hay dos generaciones de modelos de imagen y algunos pesos experimentales:
 - **Experimentales (`models/261224-*`, `models/261225-*`)**: también bajo la GPL versión 3 y entrenados con fotografías CC0, sin usar los pesos antiguos. Se conservan como referencia para pruebas y no se incluyen en los paquetes.
 - **Antiguos (`models/261202-*` y anteriores)**: entrenados con fotografías de COCO, cuya licencia depende de cada autor. Se siguen incluyendo durante la transición y se retirarán después.
 
-Al usar los modelos nuevos hay que conservar este aviso:
+Al distribuir los modelos nuevos hay que conservar este aviso:
 
 > NBeeTV image models © 2026 Lee (BX4ACP), https://github.com/pepefrog1234/NBeeTv, GPL-3.0
 

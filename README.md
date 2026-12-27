@@ -226,7 +226,7 @@ NBeeTV 的程式碼和新版影像模型都採 [GNU GPL 第 3 版](LICENSE)。�
 - **實驗版（`models/261224-*`、`models/261225-*`）**：和新版一樣採 GPL 第 3 版，也用 CC0 照片訓練，沒有使用舊版權重。留作測試對照，不在下載包裡。
 - **舊版（`models/261202-*` 及更早的檔案）**：用 COCO 的照片訓練，照片的授權依各作者而定。過渡期內仍隨附，之後會移除。
 
-使用新版模型時，請保留這行標示：
+散布新版模型時，請保留這行標示：
 
 > NBeeTV image models © 2026 Lee (BX4ACP), https://github.com/pepefrog1234/NBeeTv, GPL-3.0
 
