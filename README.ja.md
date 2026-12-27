@@ -216,7 +216,18 @@ GUI アプリを自分でビルドするには、macOS では `-DNBTV_BUILD_MACO
 
 ## ライセンス
 
-NBeeTV のコードのライセンスは [GNU GPL 第 3 版](LICENSE) です。画像モデルは COCO の写真で学習しており、各写真のライセンスは撮影者によって異なります。
+Copyright (C) 2026 Lee (BX4ACP) and NBeeTV contributors
+
+NBeeTV のコードと新しい画像モデルのライセンスは [GNU GPL 第 3 版](LICENSE) です。配布するときは著作権表示を残し、ライセンス文を添付してください。改変した場合は、変更内容と日付を明記し、同じライセンスでソースコードを提供する必要があります。
+
+画像モデルには新旧 2 世代があります。
+
+- **新モデル（`models/261226-*`）**：GPL 第 3 版です。CC0 の写真、オープンライセンスのフォント、プログラムで生成した図形で学習しており、旧モデルの重みは使っていません。
+- **旧モデル（`models/261202-*` 以前）**：COCO の写真で学習しており、各写真のライセンスは撮影者によって異なります。移行期間中は同梱しますが、その後削除します。
+
+新モデルを使うときは、次の表示を残してください。
+
+> NBeeTV image models © 2026 Lee (BX4ACP), https://github.com/pepefrog1234/NBeeTv, GPL-3.0
 
 パッケージには次のサードパーティーのプログラムも含まれており、ライセンス文はすべてパッケージに同梱しています。macOS 版は `NBTV.app/Contents/Resources`、Windows・Linux 版とコマンドラインツールは `THIRD-PARTY-LICENSES.txt`、FFmpeg は `FFMPEG-LICENSE.txt` にあります。
 

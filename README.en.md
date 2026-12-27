@@ -215,9 +215,19 @@ Voice-enabled Windows and Linux builds automatically download and statically lin
 - [BX4ACP reception cards](https://nbeetv.yakumo.tw): upload a radio recording to apply for a digitally signed reception card ([host a reception card site yourself](apps/web/README.md)).
 
 ## License
+
 Copyright (C) 2026 Lee (BX4ACP) and NBeeTV contributors
 
-NBeeTV’s code is licensed under the [GNU GPL version 3](LICENSE). The image models were trained on COCO photographs, whose licenses vary by photographer.
+NBeeTV’s code and its new image models are licensed under the [GNU GPL version 3](LICENSE). If you distribute them, keep the copyright notices and include the license text. If you modify them, state what you changed and when, and provide the source under the same license.
+
+The image models come in two generations:
+
+- **New (`models/261226-*`)**: licensed under GPL version 3. Trained on CC0 photographs, openly licensed fonts and program-generated graphics, without using the old weights.
+- **Old (`models/261202-*` and earlier)**: trained on COCO photographs, whose licenses vary by photographer. They are still included during the transition and will be removed later.
+
+When you use the new models, keep this notice:
+
+> NBeeTV image models © 2026 Lee (BX4ACP), https://github.com/pepefrog1234/NBeeTv, GPL-3.0
 
 The packages also contain the third-party software below, and every package includes the license texts: in `NBTV.app/Contents/Resources` for the macOS app, in `THIRD-PARTY-LICENSES.txt` for the Windows and Linux app and the command-line tools, and in `FFMPEG-LICENSE.txt` for FFmpeg.
 

@@ -216,7 +216,18 @@ Al compilar con voz para Windows o Linux se descarga y enlaza estáticamente lib
 
 ## Licencia
 
-El código de NBeeTV se distribuye bajo la [GNU GPL versión 3](LICENSE). Los modelos de imagen se entrenaron con fotografías de COCO, cuya licencia depende de cada autor.
+Copyright (C) 2026 Lee (BX4ACP) and NBeeTV contributors
+
+El código de NBeeTV y los nuevos modelos de imagen se distribuyen bajo la [GNU GPL versión 3](LICENSE). Al distribuirlos hay que conservar los avisos de copyright e incluir el texto de la licencia. Si se modifican, hay que indicar qué se ha cambiado y cuándo, y ofrecer el código fuente bajo la misma licencia.
+
+Hay dos generaciones de modelos de imagen:
+
+- **Nuevos (`models/261226-*`)**: bajo la GPL versión 3. Entrenados con fotografías CC0, tipografías de licencia abierta y gráficos generados por programa, sin usar los pesos antiguos.
+- **Antiguos (`models/261202-*` y anteriores)**: entrenados con fotografías de COCO, cuya licencia depende de cada autor. Se siguen incluyendo durante la transición y se retirarán después.
+
+Al usar los modelos nuevos hay que conservar este aviso:
+
+> NBeeTV image models © 2026 Lee (BX4ACP), https://github.com/pepefrog1234/NBeeTv, GPL-3.0
 
 Los paquetes contienen además los programas de terceros que se indican a continuación, y todos incluyen sus licencias: en la app para macOS, en `NBTV.app/Contents/Resources`; en la app para Windows y Linux y en las herramientas de línea de comandos, en `THIRD-PARTY-LICENSES.txt`; la de FFmpeg, en `FFMPEG-LICENSE.txt`.
 

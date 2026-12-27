@@ -218,7 +218,16 @@ ctest --test-dir build -C Release --output-on-failure
 
 Copyright (C) 2026 Lee (BX4ACP) and NBeeTV contributors
 
-NBeeTV 的程式碼採 [GNU GPL 第 3 版](LICENSE)。影像模型用 COCO 的照片訓練，照片的授權依各作者而定。
+NBeeTV 的程式碼和新版影像模型都採 [GNU GPL 第 3 版](LICENSE)。散布時要保留著作權標示並附上授權條文；修改過的要註明改了什麼、何時改的，並以同一授權提供原始碼。
+
+影像模型分兩代：
+
+- **新版（`models/261226-*`）**：採 GPL 第 3 版。用 CC0 照片、開放授權字型和程式產生的圖形訓練，沒有使用舊版權重。
+- **舊版（`models/261202-*` 及更早的檔案）**：用 COCO 的照片訓練，照片的授權依各作者而定。過渡期內仍隨附，之後會移除。
+
+使用新版模型時，請保留這行標示：
+
+> NBeeTV image models © 2026 Lee (BX4ACP), https://github.com/pepefrog1234/NBeeTv, GPL-3.0
 
 下載包裡還有下面這些別人的程式，條文都隨下載包附上：macOS App 在 `NBTV.app/Contents/Resources`，Windows、Linux 與命令列工具在 `THIRD-PARTY-LICENSES.txt`，FFmpeg 在 `FFMPEG-LICENSE.txt`。
 
