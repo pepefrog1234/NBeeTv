@@ -219,7 +219,7 @@ ctest --test-dir build -C Release --output-on-failure
 NBeeTV 的程式碼採 [GNU GPL 第 3 版](LICENSE)。影像模型用 COCO 的照片訓練，照片的授權依各作者而定。
 
 下載包裡還有下面這些別人的程式，條文都隨下載包附上：macOS App 在 `NBTV.app/Contents/Resources`，Windows、Linux 與命令列工具在 `THIRD-PARTY-LICENSES.txt`，FFmpeg 在 `FFMPEG-LICENSE.txt`。
-
+Copyright (C) 2026 Lee (BX4ACP) and NBeeTV contributors
 | 程式 | 用在哪裡 | 授權 |
 | --- | --- | --- |
 | [rade_c](https://github.com/freedv/rade_c)：FreeDV 的 RADE 語音編解碼器的 C 實作與權重，© Peter B Marks、David Rowe、Mooneer Salem、Amazon | 語音（所有下載包） | BSD 兩條款 |
