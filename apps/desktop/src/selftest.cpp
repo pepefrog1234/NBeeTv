@@ -5850,6 +5850,18 @@ void test_freedv_reporter(Check& c) {
     c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, NBTV_REPORTER_MODE_NBEETV}}, "有分頻畫面時優先回報畫面的呼號及語音 SNR");
     frame.header_ok = false;
     c.expect(update.voice_spots(image, 10.1) == Spots{{"", -5.0, NBTV_REPORTER_MODE_NBEETV}}, "無有效呼號時仍回報已確認的分頻語音");
+    frame.hq_id.reception_id = 9;
+    std::snprintf(frame.hq_id.callsign, sizeof frame.hq_id.callsign, "%s", "BX4ACP");
+    c.expect(update.voice_spots(image, 10.1) == Spots{{"BX4ACP", 7.5, NBTV_REPORTER_MODE_NBEETV}}, "HQ 跨組／軟標頭恢復呼號時照常回報發射方呼號");
+    frame.hq_id = {};
+    frame.decoded = false;
+    frame.model_missing = true;
+    frame.header_ok = true;
+    c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, NBTV_REPORTER_MODE_NBEETV}}, "模型缺檔但標頭 CRC 通過時仍照常回報呼號");
+    frame.header_ok = false;
+    c.expect(update.voice_spots(image, 10.1) == Spots{{"", -5.0, NBTV_REPORTER_MODE_NBEETV}}, "模型缺檔且標頭未過時不回報假呼號");
+    frame.decoded = true;
+    frame.model_missing = false;
     update.v2_report.reset();
     update.voice_synced = false;
     c.expect(update.voice_spots(v2, 10.1).empty() && update.voice_spots(image, 10.1).empty(), "未確認語音也沒有有效畫面時不回報");

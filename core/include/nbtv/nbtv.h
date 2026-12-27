@@ -29,7 +29,7 @@ extern "C" {
 
 #define NBTV_VERSION_MAJOR 0
 #define NBTV_VERSION_MINOR 8
-#define NBTV_VERSION_PATCH 4
+#define NBTV_VERSION_PATCH 5
 
 /* 標準的畫面大小（像素）：模式 11–14 的畫面。 */
 #define NBTV_IMAGE_WIDTH 96

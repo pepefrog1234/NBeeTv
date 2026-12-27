@@ -6,7 +6,7 @@
 
 NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的音訊收發彩色畫面，也能同時講話。短波 SSB 上最快每 0.67 秒一張畫面，VHF／UHF FM 上約每秒一張 192×144；想要清楚的照片，也能用 10 秒漸進收齊一張 288×216。macOS、Windows、Linux 都有圖形介面。
 
-[下載最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.4 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.4)
+[下載最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.5 更新內容](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.5)
 
 ![NBeeTV 的 macOS 接收畫面：收到的圖片、訊號資訊、最近收到與音訊瀑布圖](docs/images/app-receiving.zh-Hant.png)
 
@@ -120,7 +120,7 @@ NBeeTV 是給業餘無線電用的窄頻電視（NBTV）軟體：透過電台的
 1. 在「設定 → 電台」填入有效的業餘電台呼號，勾選「啟用 FreeDV Reporter」，輸入 4 或 6 碼的 Maidenhead 網格。
 2. App 會自動帶入 CAT 讀回的頻率，不必開啟 CAT 面板，也不會自動調頻。使用 VOX、RTS／DTR 或 CAT 讀不到頻率時，App 會使用手動儲存的 **kHz** 值（例如 `7140`）。
 3. 開啟「影像疊加語音」（分頻語音與圖片同時發送）時，App 會將模式通報為 `RADEV2`、承載模式（`containing_mode`）通報為 `NBeeTV`，在網站與 FreeDV Reporter 顯示為 **RADEV2 (NBeeTV)**。切換至「純語音 V2」或「純語音 V1」時，則分別通報標準的 **RADEV2** 或 **RADEV1**（不附帶 `containing_mode`）。暫停影像時，語音仍在發射，通報也維持發射狀態。
-4. 每次啟動時，公開訊息預設為 `NBeeTV` 加上目前版本號，例如 `NBeeTV 0.8.4`。如要在網站的 **Message** 欄顯示自訂訊息，請在主畫面頻譜上方的「FreeDV 公開訊息」輸入文字，按 Enter 或「更新」才會套用。按「清除」或清空文字後按 Enter 即可移除訊息。
+4. 每次啟動時，公開訊息預設為 `NBeeTV` 加上目前版本號，例如 `NBeeTV 0.8.5`。如要在網站的 **Message** 欄顯示自訂訊息，請在主畫面頻譜上方的「FreeDV 公開訊息」輸入文字，按 Enter 或「更新」才會套用。按「清除」或清空文字後按 Enter 即可移除訊息。
 
 NBeeTV 限制訊息為單行，最多 80 個 Unicode 碼位。離線時也能先套用。開啟語音並連線後，App 會送出最後套用的訊息，斷線重連時也會重送。訊息只保留到結束程式，不會寫入設定。
 
@@ -187,7 +187,7 @@ NBeeTV 與 [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/release
 在解壓縮後的命令列工具資料夾執行（以下是 macOS／Linux 的終端機）。這幾行會下載專案的 96×72 測試圖，用模式 14 送三張，加上可重現的短波多徑衰落，再把解出的 PPM 圖片存進 `received/`。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.4/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.5/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

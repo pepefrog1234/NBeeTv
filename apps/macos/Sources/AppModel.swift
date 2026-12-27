@@ -2158,6 +2158,10 @@ final class AppModel: ObservableObject {
     func startTransmit(fromStart: Bool = false) {
         let pictureMode = Modes.find(settings.txModeID)
         guard live, !setupWizardOpen, !pttTesting, !catBusy, txPhase == .idle, pictureMode != nil || (pureVoiceSelected && !scheduledRun) else { return }
+        if allowReporting {
+            reporterEditing = false
+            reporterFrequencyFocused = false
+        }
         guard !settings.callsign.isEmpty else {
             notice = L("還沒設定呼號，不能發射")
             return
@@ -3309,9 +3313,11 @@ extension AppModel {
         }
         if case let .radeV2(snr)? = update.monitoredV2, snr.isFinite { return [.radeV2(snr)] }
         let frames: [VoiceReport] = update.frames.compactMap { frame in
-            guard frame.decoded, frame.headerOK, !frame.callsign.isEmpty, frame.airtimeFactor > 1,
+            let hqCall = frame.decoded ? (frame.hqIdentity?.callsign ?? "") : ""
+            let callsign = !hqCall.isEmpty ? hqCall : (frame.headerOK ? frame.callsign : "")
+            guard !callsign.isEmpty, frame.airtimeFactor > 1,
                   let snr = frame.radeV2SnrDb, snr.isFinite else { return nil }
-            return .nbeeTV(frame.callsign, snr)
+            return .nbeeTV(callsign, snr)
         }
         if frames.isEmpty, case let .nbeeTV(_, snr)? = update.monitoredV2, snr.isFinite { return [.nbeeTV("", snr)] }
         return frames

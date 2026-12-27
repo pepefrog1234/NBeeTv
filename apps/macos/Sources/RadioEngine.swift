@@ -423,14 +423,18 @@ final class RadioEngine {
 
     private func record(_ received: DecodedFrame, withSpeech: Bool) {
         var frame = received
-        if frame.decoded, let mode = Modes.find(frame.modeID) {
+        if let mode = Modes.find(frame.modeID), frame.decoded || (frame.headerOK && !frame.callsign.isEmpty) {
             let start = Double(frame.pictureStartSample) / Double(NBTV_DUPLEX_PICTURE_RATE) * frame.airtimeFactor
-            frame.airStart = inputEpoch.addingTimeInterval(start)
-            frame.rxSession = inputSession
-            if withSpeech, let speechArchive {
-                let duration = mode.pictureSeconds(groups: frame.hqGroups) * frame.airtimeFactor
-                frame.receivedSpeech = speechArchive.window(startSeconds: start,
-                    seconds: duration + AppModel.sequenceGapSeconds)
+            if frame.decoded {
+                frame.airStart = inputEpoch.addingTimeInterval(start)
+                frame.rxSession = inputSession
+            }
+            if withSpeech {
+                if frame.decoded, let speechArchive {
+                    let duration = mode.pictureSeconds(groups: frame.hqGroups) * frame.airtimeFactor
+                    frame.receivedSpeech = speechArchive.window(startSeconds: start,
+                        seconds: duration + AppModel.sequenceGapSeconds)
+                }
                 // For HQ, the start belongs to the entire picture but the end belongs
                 // to this particular group, even if a later group hasn't arrived yet.
                 let scale = Double(NBTV.sampleRate) * frame.airtimeFactor / Double(NBTV_DUPLEX_PICTURE_RATE)

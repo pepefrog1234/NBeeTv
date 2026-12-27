@@ -198,10 +198,10 @@ struct App::Engine {
                     path.last_offset = frame->offset_hz;
                 }
             }
-            if (path.factor != 1 && frame->decoded && mode) {
+            if (path.factor != 1 && mode && (frame->decoded || (frame->header_ok && !frame->callsign.empty()))) {
                 const auto first = std::llround(static_cast<double>(frame->picture_start_sample) * scale);
                 frame->voice_snr_db = voice_snr.average(first, end);
-                if (speech_track) {
+                if (frame->decoded && speech_track) {
                     const double duration = mode->picture_seconds(frame->hq_groups) * path.factor;
                     const double begin = static_cast<double>(frame->picture_start_sample) * path.factor / NBTV_DUPLEX_PICTURE_RATE;
                     frame->speech = std::make_shared<SpeechWindow>(speech_track->window(begin, duration + App::kSequenceGapSeconds));
@@ -746,9 +746,11 @@ std::vector<RxUpdate::Spot> RxUpdate::voice_spots(VoiceLayout layout, double now
     // 分頻只採用同一張圖涵蓋期間同步的語音訊雜比。不能把純圖或前一次通聯的呼號當成新收訊。
     std::vector<Spot> spots;
     for (const auto& frame : frames) {
-        if (frame.header_ok && frame.decoded && !frame.callsign.empty() && frame.air_time_factor > 1 &&
+        const std::string hq_call = (frame.decoded && frame.hq_id.reception_id != 0) ? frame.hq_id.callsign : std::string();
+        const std::string call = !hq_call.empty() ? hq_call : (frame.header_ok ? frame.callsign : std::string());
+        if (!call.empty() && frame.air_time_factor > 1 &&
             frame.voice_snr_db && std::isfinite(*frame.voice_snr_db))
-            spots.push_back({frame.callsign, *frame.voice_snr_db, NBTV_REPORTER_MODE_NBEETV});
+            spots.push_back({call, *frame.voice_snr_db, NBTV_REPORTER_MODE_NBEETV});
     }
     if (spots.empty() && v2_report) spots.push_back({"", v2_report->snr_db, NBTV_REPORTER_MODE_NBEETV});
     return spots;

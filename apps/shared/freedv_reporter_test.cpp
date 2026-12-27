@@ -216,14 +216,17 @@ int main() {
     // Switching back to image+voice restores RADEV2 + containing_mode="NBeeTV".
     update(false, 7140125, NBTV_REPORTER_MODE_NBEETV);
     CHECK(packet(36) == off);
+    // Start a 1 s RX rate-limit window so the next queued RX spot is held until cancelled by TX.
+    nbtv_reporter_rx_radev2(r, 0);
+    CHECK(packet(37) == R"(42["rx_report",{"callsign":"","mode":"RADEV2","snr":0}])");
     nbtv_reporter_rx_radev2(r, 1);
     update(true, 7140125, NBTV_REPORTER_MODE_NBEETV);
-    CHECK(packet(37) == on);
+    CHECK(packet(38) == on);
     nbtv_reporter_rx_radev2(r, 2);
     update(false, 7140125, NBTV_REPORTER_MODE_NBEETV);
-    CHECK(packet(38) == off);
+    CHECK(packet(39) == off);
     std::this_thread::sleep_for(1s);
-    no_extra(39, 5);
+    no_extra(40, 5);
     nbtv_reporter_destroy(r);
     std::puts("FreeDV Reporter: opt-in, auth, frequency, containing_mode, pure V1/V2, TX edges, RX, version default, message, ping, reconnect, stop, refusal passed");
 }

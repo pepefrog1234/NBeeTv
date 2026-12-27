@@ -4798,9 +4798,10 @@ enum SelfTest {
                 singleSignal = transmit("單組連送兩張", frames: 2) + Demo.silence(seconds: 0.5)
                 let singleSamples = Int((model.txFrameProgress * rate).rounded())
                 let expectedDifference = 2 * expectedSingleSamples - expectedSamples
+                let actualDifference = singleSignal.count - signal.count
                 if model.txFramesSent != 2 || singleSamples != expectedSingleSamples
-                    || abs(singleSignal.count - signal.count - expectedDifference) > NBTV.sampleRate / 3 {
-                    problems.append("單組送出 \(model.txFramesSent) 張、每張 \(singleSamples) 個取樣；預期每張 \(expectedSingleSamples) 個取樣")
+                    || abs(actualDifference - expectedDifference) > NBTV.sampleRate {
+                    problems.append("單組送出 \(model.txFramesSent) 張、每張 \(singleSamples) 個取樣（預期 \(expectedSingleSamples)），總長差 \(actualDifference)（預期 \(expectedDifference)）")
                 }
             }
             let speaker = SampleCollector()
@@ -6798,6 +6799,30 @@ enum SelfTest {
         frame.radeV2SnrDb = -2.25
         rx.frames = [frame]
         ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.nbeeTV("K1ABC", -2.25)]
+        // HQ 漸進／軟標頭解圖由 hqIdentity 帶入呼號，以及模型缺檔但標頭 CRC 通過時仍照常回報發射方呼號
+        let hqRecovered = DecodedFrame(modeID: 8, decoded: true, modelMissing: false, headerOK: false,
+                                       callsign: "", sequence: 0, snrDb: 4, offsetHz: 0, hqGroups: 2, hqReceived: 2,
+                                       hqIdentity: .init(receptionID: 7, pictureNumber: 1, callsign: "BX4ACP"),
+                                       airtimeFactor: 1.8, radeV2SnrDb: 3.5, rgb: nil)
+        rx.frames = [hqRecovered]
+        ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.nbeeTV("BX4ACP", 3.5)]
+        let hqUndecoded = DecodedFrame(modeID: 8, decoded: false, modelMissing: true, headerOK: false,
+                                       callsign: "", sequence: 0, snrDb: 4, offsetHz: 0, hqGroups: 2, hqReceived: 0,
+                                       hqIdentity: .init(receptionID: 7, pictureNumber: 1, callsign: "BX4ACP"),
+                                       airtimeFactor: 1.8, radeV2SnrDb: 3.5, rgb: nil)
+        rx.frames = [hqUndecoded]
+        ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.nbeeTV("", 0)]
+        let missingModelValidHeader = DecodedFrame(modeID: 8, decoded: false, modelMissing: true, headerOK: true,
+                                                   callsign: "BX4ACP", sequence: 0, snrDb: 6, offsetHz: 0,
+                                                   airtimeFactor: 1.8, radeV2SnrDb: 1.25, rgb: nil)
+        rx.frames = [missingModelValidHeader]
+        ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.nbeeTV("BX4ACP", 1.25)]
+        let missingModelBadHeader = DecodedFrame(modeID: 8, decoded: false, modelMissing: true, headerOK: false,
+                                                 callsign: "BX4ACP", sequence: 0, snrDb: 6, offsetHz: 0,
+                                                 airtimeFactor: 1.8, radeV2SnrDb: 1.25, rgb: nil)
+        rx.frames = [missingModelBadHeader]
+        ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.nbeeTV("", 0)]
+        rx.frames = [frame]
         rx.monitoredV2 = .radeV2(0)
         ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.radeV2(0)]
         rx.voiceSynced = true

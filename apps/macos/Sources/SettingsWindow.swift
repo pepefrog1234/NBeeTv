@@ -1,10 +1,12 @@
 // 設定視窗：呼號、音訊裝置、PTT 控制、顯示的選項。改了立刻生效並存進 UserDefaults。
 // （輸出音量在主視窗的發射鈕上面：要一邊發射一邊看著電台調。）
+import AppKit
 import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var showSetup = false
+    @State private var editResumeWork: DispatchWorkItem?
     private enum ReporterField { case callsign, grid, frequency, host, port }
     @FocusState private var reporterField: ReporterField?
     var placeholderControls = false
@@ -44,11 +46,21 @@ struct SettingsView: View {
             model.reporterSettingsOpen = true
         }
         .onChange(of: reporterField) { _, focus in
+            editResumeWork?.cancel()
+            editResumeWork = nil
             model.reporterFrequencyFocused = focus == .frequency
-            if focus == .host || focus == .port { model.reporterEditing = true }
-            if focus == nil { model.reporterEditing = false }
+            model.reporterEditing = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if let window = note.object as? NSWindow, window.title == AppIdentity.settingsTitle {
+                endReporterEditing()
+            } else if NSApp.keyWindow?.title != AppIdentity.settingsTitle {
+                endReporterEditing()
+            }
         }
         .onDisappear {
+            editResumeWork?.cancel()
+            editResumeWork = nil
             model.reporterSettingsOpen = false
             model.reporterFrequencyFocused = false
             model.reporterEditing = false
@@ -121,22 +133,44 @@ struct SettingsView: View {
             .accessibilityLabel(label)
     }
 
+    private func markReporterFieldEdited() {
+        editResumeWork?.cancel()
+        model.reporterEditing = true
+        let work = DispatchWorkItem {
+            editResumeWork = nil
+            model.reporterEditing = false
+        }
+        editResumeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
+    private func endReporterEditing() {
+        editResumeWork?.cancel()
+        editResumeWork = nil
+        reporterField = nil
+        model.reporterFrequencyFocused = false
+        model.reporterEditing = false
+    }
+
     // MARK: 電台
 
     @ViewBuilder private var station: some View {
         let settings = model.settings
         row(L("我的呼號"), L("寫進每張畫面的標頭，最多 9 個字元"), first: true) {
             field(Binding(get: { settings.callsign }, set: {
-                model.reporterEditing = true
-                settings.callsign = NBTV.normalizeCallsign($0)
+                let next = NBTV.normalizeCallsign($0)
+                guard next != settings.callsign else { return }
+                markReporterFieldEdited()
+                settings.callsign = next
             }),
                   width: 150, font: Theme.mono(13, .semibold), tracking: 0.52, label: L("我的呼號"))
                 .focused($reporterField, equals: .callsign)
-                .onSubmit { reporterField = nil }
+                .onSubmit { endReporterEditing() }
         }
         if Voice.available { reporterSettings }
         row(L("設定精靈")) {
             Button(L("開始設定")) {
+                endReporterEditing()
                 model.setupWizardOpen = true
                 showSetup = true
             }
@@ -149,8 +183,7 @@ struct SettingsView: View {
         let settings = model.settings
         VStack(alignment: .leading, spacing: 6) {
             CheckBox(isOn: Binding(get: { settings.reporterEnabled }, set: {
-                reporterField = nil
-                model.reporterEditing = false
+                endReporterEditing()
                 settings.reporterEnabled = $0
             }), title: L("啟用 FreeDV Reporter"))
             Text(L("開啟語音時，在 qso.freedv.org 公開呼號、網格、頻率、收發狀態、收訊報告與自訂訊息。"))
@@ -163,8 +196,10 @@ struct SettingsView: View {
         if settings.reporterEnabled {
             row(L("網格（4 或 6 碼）")) {
                 field(Binding(get: { settings.reporterGrid }, set: {
-                    model.reporterEditing = true
-                    settings.reporterGrid = $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    let next = $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    guard next != settings.reporterGrid else { return }
+                    markReporterFieldEdited()
+                    settings.reporterGrid = next
                 }), width: 150, font: Theme.mono(13), label: L("網格（4 或 6 碼）"))
                     .focused($reporterField, equals: .grid)
                     .onSubmit { reporterField = .frequency }
@@ -173,11 +208,13 @@ struct SettingsView: View {
                 HStack(spacing: 8) {
                     if model.reporterUsingCAT { Text("CAT").font(Theme.ui(12, .semibold)).foregroundColor(Theme.rx) }
                     field(Binding(get: { model.reporterFrequency }, set: {
-                        model.reporterEditing = true
-                        model.reporterFrequency = $0
+                        let next = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard next != model.reporterFrequency else { return }
+                        markReporterFieldEdited()
+                        model.reporterFrequency = next
                     }), width: 150, font: Theme.mono(13), label: L("通報頻率（kHz）"))
                         .focused($reporterField, equals: .frequency)
-                        .onSubmit { reporterField = nil }
+                        .onSubmit { endReporterEditing() }
                 }
             }
             Text(model.reporterMessage).font(Theme.ui(12)).foregroundColor(Theme.secondary)
@@ -193,7 +230,10 @@ struct SettingsView: View {
         let settings = model.settings
         row(L("發射模型版本"), L("接收端已同時支援新舊兩版模型"), first: true) {
             SegmentedControl(options: ModelGeneration.allCases.map { ($0, $0.title) },
-                             selection: Binding(get: { settings.modelGeneration }, set: { model.setModelGeneration($0) }),
+                             selection: Binding(get: { settings.modelGeneration }, set: {
+                                 endReporterEditing()
+                                 model.setModelGeneration($0)
+                             }),
                              horizontalPadding: 12, fillWidth: false)
                 .disabled(model.txPhase != .idle)
                 .accessibilityLabel(L("發射模型版本"))
@@ -347,15 +387,25 @@ struct SettingsView: View {
         }
         row(L("rigctld 位址"), L("TCP 連線，本機或遠端都可以")) {
             HStack(spacing: 6) {
-                field(Binding(get: { settings.rigHost }, set: { settings.rigHost = $0.trimmingCharacters(in: .whitespaces) }),
+                field(Binding(get: { settings.rigHost }, set: {
+                    let next = $0.trimmingCharacters(in: .whitespaces)
+                    guard next != settings.rigHost else { return }
+                    markReporterFieldEdited()
+                    settings.rigHost = next
+                }),
                       width: 150, font: Theme.mono(12), label: L("rigctld 位址"))
                     .focused($reporterField, equals: .host)
-                    .onSubmit { reporterField = nil }
+                    .onSubmit { endReporterEditing() }
                 Text(verbatim: ":").foregroundColor(Theme.secondary).accessibilityHidden(true)
-                field(Binding(get: { settings.rigPort }, set: { settings.rigPort = $0.filter(\.isNumber) }),
+                field(Binding(get: { settings.rigPort }, set: {
+                    let next = $0.filter(\.isNumber)
+                    guard next != settings.rigPort else { return }
+                    markReporterFieldEdited()
+                    settings.rigPort = next
+                }),
                       width: 64, font: Theme.mono(12), label: L("rigctld 連接埠"))
                     .focused($reporterField, equals: .port)
-                    .onSubmit { reporterField = nil }
+                    .onSubmit { endReporterEditing() }
             }
         }
         if settings.pttMode.usesCAT {
