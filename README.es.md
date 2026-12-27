@@ -220,9 +220,10 @@ Copyright (C) 2026 Lee (BX4ACP) and NBeeTV contributors
 
 El código de NBeeTV y los nuevos modelos de imagen se distribuyen bajo la [GNU GPL versión 3](LICENSE). Al distribuirlos hay que conservar los avisos de copyright e incluir el texto de la licencia. Si se modifican, hay que indicar qué se ha cambiado y cuándo, y ofrecer el código fuente bajo la misma licencia.
 
-Hay dos generaciones de modelos de imagen:
+Hay dos generaciones de modelos de imagen y algunos pesos experimentales:
 
 - **Nuevos (`models/261226-*`)**: bajo la GPL versión 3. Entrenados con fotografías CC0, tipografías de licencia abierta y gráficos generados por programa, sin usar los pesos antiguos.
+- **Experimentales (`models/261224-*`, `models/261225-*`)**: también bajo la GPL versión 3 y entrenados con fotografías CC0, sin usar los pesos antiguos. Se conservan como referencia para pruebas y no se incluyen en los paquetes.
 - **Antiguos (`models/261202-*` y anteriores)**: entrenados con fotografías de COCO, cuya licencia depende de cada autor. Se siguen incluyendo durante la transición y se retirarán después.
 
 Al usar los modelos nuevos hay que conservar este aviso:

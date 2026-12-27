@@ -220,9 +220,10 @@ Copyright (C) 2026 Lee (BX4ACP) and NBeeTV contributors
 
 NBeeTV’s code and its new image models are licensed under the [GNU GPL version 3](LICENSE). If you distribute them, keep the copyright notices and include the license text. If you modify them, state what you changed and when, and provide the source under the same license.
 
-The image models come in two generations:
+The image models come in two generations, plus a few experimental weights:
 
 - **New (`models/261226-*`)**: licensed under GPL version 3. Trained on CC0 photographs, openly licensed fonts and program-generated graphics, without using the old weights.
+- **Experimental (`models/261224-*`, `models/261225-*`)**: also licensed under GPL version 3 and trained on CC0 photographs, without using the old weights. They are kept as test references and are not in the packages.
 - **Old (`models/261202-*` and earlier)**: trained on COCO photographs, whose licenses vary by photographer. They are still included during the transition and will be removed later.
 
 When you use the new models, keep this notice:
