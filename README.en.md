@@ -4,187 +4,181 @@
 
 [繁體中文](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · **English**
 
-NBeeTV is narrowband television (NBTV) software for amateur radio. It sends and receives color pictures through your transceiver’s audio, and you can talk at the same time. On HF SSB a picture can arrive as often as every 0.67 seconds, and on VHF/UHF FM a 192×144 picture arrives about once a second. When you want a clear photo, it can build up a 288×216 picture over 10 seconds. The graphical app runs on macOS, Windows and Linux.
+NBeeTV is narrowband television (NBTV) software for amateur radio. It sends and receives color pictures through your transceiver’s audio, and lets you talk at the same time. On HF SSB it delivers a 96×72 picture as fast as every 0.67 seconds, and on VHF/UHF FM a 192×144 picture arrives about once a second; when you want a crisp photo, it builds up a 288×216 picture progressively in 10 seconds. macOS, Windows and Linux all share the same graphical layout alongside command-line tools.
 
 [Download the latest release](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.8.5](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.5)
 
-![NBeeTV receiving on macOS: the received picture, signal details, recent pictures and the audio waterfall](docs/images/app-receiving.en.png)
+![NBeeTV 0.8.5 receiving: received picture, contact tag, signal details, recent pictures and audio waterfall](docs/images/app-receiving.en.png)
 
 ## Highlights
 
-- **A weak signal blurs the picture instead of losing it.** A neural network encodes each picture directly as values on OFDM carriers. There is no quantization and no error-correcting code that throws the whole picture away when decoding fails. The lower the SNR, the less detail, but you can usually still tell what the picture shows. When the scene is still, the receiver merges the last few frames, which gives a clearer picture on weak signals.
-- **Proven on real radios.** Eight HF recordings on 7 and 14 MHz, received by public web SDRs (KiwiSDR) and 13 minutes long in total, yielded 734 pictures. Two hours of FM recordings between a pair of radios, with the receiving station on the move, yielded more than 1,200.
-- **Fast or detailed, your choice.** On HF a 96×72 picture can arrive every 0.67 seconds, which suits cameras and video. Modes 8, 9 and 10 send a 192×144 or 288×216 photo in groups: the first group gives a preview, each later group adds detail, and the receiver rebuilds the picture from whatever groups arrive.
-- **Voice and pictures together.** With **Add voice** on, FreeDV’s RADE V2 digital voice and the pictures share one voice channel, each in its own part of the band. The dialogue from a video file can be the voice source. For voice-only calls, choose RADE V1 or V2.
-- **Decode recordings directly (v0.6.0).** Drag an audio file recorded on your radio’s SD card or by a web SDR into the window and decoding starts. The app detects the picture mode and handles sample-rate conversion.
-- **Everything you need on the air is in the app.** A camera, a video file or an image sequence can be the transmit source. **Canvas** puts your callsign on the picture and **Scheduled TX** sets transmission times. PTT works with the radio’s VOX, serial RTS/DTR, CAT commands sent through Hamlib, or a `rigctld` that is already running. With CAT or `rigctld`, a watchdog process releases PTT for you if the app quits unexpectedly.
-- **Three platforms, five languages.** The macOS app is Apple-notarized. Windows (x64, Arm64) and Linux (x86_64, arm64) get a desktop app with the same layout, plus the command-line tools. The interface is available in 繁體中文, 简体中文, 日本語, Español and English. The app tells you about new versions and, with your approval, downloads the update and verifies its SHA-256 checksum.
-- **Fully open.** The code is GPL-3.0, and the image model weights and training code are in the repository.
+- **A weak signal blurs the picture instead of losing it.** A neural network encodes each picture directly as values on OFDM carriers—no quantization and no all-or-nothing error-correcting code that discards the whole picture. Lower SNR simply reduces detail while keeping the subject recognizable; when the scene is still, the receiver merges recent frames for extra clarity.
+- **Proven on real radios.** Eight HF recordings on 7 and 14 MHz received via public KiwiSDRs (13 minutes total) recovered 734 pictures; two hours of mobile FM recordings yielded more than 1,200.
+- **Fast or detailed, your choice.** HF sends 96×72 frames every 0.67 s for cameras and video, while modes 8, 9 and 10 transmit 192×144 or 288×216 photos progressively in groups—showing a preview on the first group and refining detail with every group that arrives.
+- **New GPL-3.0 image models with a smooth transition.** Packages bundle both the new clean-room image models and legacy compatibility models. The receiver automatically detects and decodes both generations, and you can switch transmit models anytime in **Settings → Image Models**.
+- **Voice and pictures together, or voice-only calls.** Checking **Add voice** pairs FreeDV RADE V2 digital speech with pictures in a split voice channel, including pausing pictures to keep talking; voice-only calls support RADE V1 and V2.
+- **Record signals and decode recordings directly.** Record RX or TX signals to 48 kHz WAV, or drag audio files from a radio SD card or web SDR straight into the window—mode, voice and sample rate are handled automatically.
+- **Built for real on-air operation.** Includes a guided Setup Wizard, CAT tuning with automatic LSB/LSB-D warning, customizable transmit hotkey, Canvas text overlay, contact tags (CQ/QSY/73), Scheduled TX, FreeDV Reporter and NBeeTV Spots (double-click to tune, right-click a callsign for QRZ.com), plus a PTT watchdog for CAT and `rigctld`.
+- **Three platforms, five languages, fully open.** Apple-notarized macOS app and matching desktop apps plus CLI tools for Windows (x64, Arm64) and Linux (x86_64, arm64). Five UI languages, SHA-256-verified updates, and GPL-3.0 code and new image models.
 
 ## Download and install
 
-On the [releases page](https://github.com/pepefrog1234/NBeeTv/releases/latest), choose the file for your operating system and processor: `arm64` for Apple silicon and Windows on Arm, `x86_64` for Intel or AMD computers. The packages include the image models and the RADE voice codec.
+On the [releases page](https://github.com/pepefrog1234/NBeeTv/releases/latest), pick the archive matching your OS and CPU: `arm64` for Apple silicon and Windows on Arm, `x86_64` for Intel or AMD. Every package includes the complete image models and the RADE voice codec.
 
 | Platform | File name ends in | Getting started |
 | --- | --- | --- |
 | macOS 14 or later | `-macos-arm64-app.zip` or `-macos-x86_64-app.zip` | Unzip and drag the Apple-notarized `NBTV.app` to Applications. |
-| Windows 10/11 x64, Windows 11 Arm64 | `-windows-x86_64.zip` or `-windows-arm64.zip` | Extract the whole ZIP first, then open the extracted `nbtv-gui.exe` (don’t run it from inside the ZIP). Keep the `models/` folder next to it. The command-line tools and FFmpeg are included. |
-| Linux x86_64/arm64 | `-linux-x86_64.tar.gz` or `-linux-arm64.tar.gz` | Extract and run `./nbtv-gui`. Keep the `models/` folder next to it. The GUI needs glibc 2.35 or later. Install FFmpeg to transmit from video files, save videos, or decode recordings other than WAV. |
-| macOS 11 or later, command line only | `-macos-arm64.tar.gz` or `-macos-x86_64.tar.gz` | Extract and run the tools in Terminal. |
+| Windows 10/11 x64, Windows 11 Arm64 | `-windows-x86_64.zip` or `-windows-arm64.zip` | Extract the entire ZIP first, then run `nbtv-gui.exe` (do not launch it from inside the ZIP). Keep the `models/` folder next to it. Includes CLI tools and FFmpeg. |
+| Linux x86_64/arm64 | `-linux-x86_64.tar.gz` or `-linux-arm64.tar.gz` | Extract and run `./nbtv-gui`, keeping `models/` next to it. The GUI requires glibc 2.35 or later; install FFmpeg for video sources, MP4 export or non-WAV recordings. |
+| macOS 11 or later (CLI only) | `-macos-arm64.tar.gz` or `-macos-x86_64.tar.gz` | Extract and run the tools in Terminal. |
 
-- Starting with v0.4.0, the app tells you when a new version is out. With your approval, it downloads the update, verifies its SHA-256 checksum and waits until the station is idle before restarting. With an older version, download the new one manually once.
-- If the mode menu in the Windows or Linux app won’t open and reads **No modes available**, the app can’t find the `models/` folder next to it. Extract the whole archive and start the app from the extracted folder.
+- The app checks for updates and, with your approval, downloads the release, verifies its SHA-256 checksum and restarts only when the station is idle.
+- If the mode menu on Windows or Linux won’t open and reads **No modes available**, the app cannot find `models/` next to the executable: extract the full archive and launch it from the extracted folder.
 
-## Your first reception and transmission
+## Quick start
 
-On the first launch of a new installation, the **Setup wizard** guides you through connecting your radio, choosing its audio input and output, and setting the operating mode for your radio model. You can also open the wizard from **Settings**.
+On first launch, the **Setup wizard** walks you through connecting your transceiver (USB/serial as well as network radios such as Icom native LAN and `rigctld`), selecting audio devices and confirming the radio mode. You can reopen it anytime from **Settings**.
 
-1. **Connect the radio audio.** Enter your callsign in **Settings**. Under **Audio**, the input device takes the audio from the radio and the output device feeds audio to the radio. On macOS, allow microphone access the first time you receive. For SSB, [transmit and receive on USB on every band](docs/HF-SSB.md), including 160, 80 and 40 metres. For data mode, use USB-D or DATA-U. Open the filter to cover 352–2648 Hz, and turn off speech compression and noise reduction. Set the transmit audio level so that the radio’s ALC doesn’t act. In **Settings → Audio**, you can choose the radio input, radio output, voice microphone and voice speaker independently. Select **System default** for any device that should follow the computer’s settings.
-2. **Receive first.** Select the audio input from the radio and click **Image** on the right. The app automatically recognizes HF and FM pictures, including transmissions with RADE V2 voice. Pictures appear in the main view and under **Recent**.
-3. **Set up PTT.** If you use the radio’s VOX, choose **None (VOX)**. You can also use serial RTS/DTR, send CAT commands through Hamlib, or connect to a `rigctld` that is already running. Clicking **Test CAT PTT** makes the radio transmit briefly.
-4. **Send a picture.** On the right, choose a camera, a video file or an image sequence, check the preview and click **Start transmitting**. With an image sequence, the next picture is prepared in advance, so the signal doesn’t break when the picture changes. **Canvas** adds text to the picture (long text wraps), and **Scheduled TX** sets when transmissions go out.
+1. **Connect radio audio.** Enter your callsign under **Settings → Station**, then assign the four audio devices independently under **Settings → Audio**: radio input, radio output, voice microphone and voice speaker (choose **System default** only where you want to follow OS settings). On macOS, grant microphone access on first receive. On HF SSB, [always transmit and receive on USB across every band](docs/HF-SSB.md), including 160, 80 and 40 metres; for data modes select **USB-D** or **DATA-U**. Keep the filter open across 352–2648 Hz, disable speech compression and noise reduction, and adjust TX level so ALC stays inactive.
+2. **Receive first.** Pick the radio audio input and click **Image** on the right. The app automatically recognizes HF, FM, picture-only and RADE V2 split-voice signals, displaying received pictures in the main view and **Recent**.
+3. **Configure PTT.** Choose **None (VOX)** for radio VOX, or use serial RTS/DTR, Hamlib CAT commands or an existing `rigctld` server. **Test CAT PTT** keys the radio for half a second to verify control; with CAT or `rigctld`, a watchdog process releases PTT if the app exits unexpectedly.
+4. **Transmit pictures.** Select Camera, Video file or Images on the right, inspect the preview and click **Start transmitting** (or press your transmit hotkey). Image sequences preload the next image without breaking sync; **Canvas** overlays wrapping text and **Scheduled TX** automates timed broadcasts.
 
-**Tune the radio with CAT.** With VOX or RTS/DTR, the CAT button is hidden. Tune the radio manually. To show the button, select serial CAT or `rigctld` under **PTT control**. Turn off **Scheduled TX** and open **CAT** while receiving. The panel reads the radio once when it opens. Click **Read radio** to refresh. Reading sends no PTT command. Enter a frequency in kHz (e.g. `7128.005`) and press Enter or Return, or click **Set frequency**. Clicking USB-D (DATA-U) or FM-D switches modes immediately if supported. Standard USB and FM are read-only. The app reads back each change to verify it.
+### Keyboard shortcuts, contact tags and export
 
-**FLEX-6600 with [SmartSDR for Mac](https://documents.roskosch.de/smartsdr-mac/)** — Enable the Hamlib (rigctld) server and select the slice under VFO A. On the same Mac, use `127.0.0.1` and the port shown by the server (e.g. `4532`). Under **Programs may**, choose **Read and tune** for tuning or **Read, tune and transmit** if you also use this connection for PTT. Check the slice shown when you open **CAT**. If you change slices in SmartSDR, click **Read radio** to refresh.
+- **Customizable transmit hotkey.** By default, **`⌘⇧T`** (macOS) or **`Ctrl+Shift+T`** (Windows/Linux) starts and stops transmission. In **Settings → Keyboard Shortcuts**, click the recorder button to bind another modifier combo or function key (`F1–F12`), or use **Clear** and **Reset**. Bare typing keys and reserved system shortcuts are rejected, and the hotkey is ignored while typing in text fields or when dialogs are open.
+- **Contact tags (CQ/QSY/73).** Select a tag before or during transmission (**1 = CQ, 2 = QSY, 3 = 73**; 0 = none). For QSY, enter the target frequency in kHz (down to 0.001 kHz, e.g. `7128.005`) using the USB dial frequency without adding or subtracting any audio offset. Starting with the next encoded frame, every picture and HQ group repeats the tag until clicked again to clear or transmission stops.
+- **Save PNG, export MP4 and clear.** Save the displayed picture as PNG, or click **Select** under **Recent** to export multiple frames in order as an MP4 (including an AAC audio track when voice synced). Top-left SNR and decoded model badges can be toggled separately for the main view and video exports (video labels also stamp the local receive date `YYYY-MM-DD` and voice SNR). To empty the list, click **Clear… → Clear All** (saved files and pictures received while confirming are kept).
 
-When an external `rigctld` controls PTT, NBeeTV keeps the same connection open from key-down to key-up. If an older server closes the connection after replying, NBeeTV can open a new connection to release PTT when you stop transmitting. It never automatically keys the radio again after a disconnect. The CAT PTT test in Settings lasts half a second.
+### CAT control and LSB warning
 
-Choose a contact tag before or during transmission. The codes are **1 = CQ, 2 = QSY and 3 = 73**. Code 0 means no tag. For QSY, enter the destination frequency in kHz (e.g. `7128.005`). For SSB announcements and QSY, use the USB dial frequency without adding or subtracting an audio offset. Starting with the next picture encoded, the tag repeats in every picture and HQ group until you press the active tag again to clear it, select another tag or stop transmitting. The receiver shows the tag beside the callsign.
+- **CAT tuning and mode switching.** Selecting serial CAT or `rigctld` (with Scheduled TX off) shows the **CAT** button in the top bar (hidden for VOX or RTS/DTR). Opening **CAT** while receiving reads the radio once without keying PTT; click **Read radio** to refresh. Enter a frequency in kHz (e.g. `7128.005`) and press Enter/Return or **Set frequency** to tune; on supported radios, clicking **USB-D (DATA-U)** or **FM-D** switches immediately and reads back to confirm (plain USB/FM are read-only).
+- **Automatic LSB/LSB-D warning.** While CAT is enabled, the app monitors the radio mode in the background. If it detects **LSB** or **LSB-D**, a warning bar appears along the bottom of the main window reminding you to switch to USB/USB-D for HF NBeeTV.
+- **FLEX-6600 with [SmartSDR for Mac](https://documents.roskosch.de/smartsdr-mac/).** Enable the Hamlib (`rigctld`) server, choose the target slice under VFO A, and point NBeeTV on the same Mac to `127.0.0.1` and the server’s port (e.g. `4532`). Set **Programs may** to **Read and tune** for tuning, or **Read, tune and transmit** if also using it for PTT. Click **Read radio** after switching slices in SmartSDR.
+- **External `rigctld` PTT safety.** NBeeTV holds one connection from key-down to key-up; if an older server closes the socket after replying, it opens a fresh connection to release PTT on stop and never re-keys automatically after a disconnect.
 
-You can save a received picture as a PNG, or click **Select** under **Recent**, tick several pictures and save them as an MP4 in the order they were received. The main view and the video have separate settings for marking each picture’s SNR and receive model name in the top-left corner. When enabled, the video label also shows the local date each picture was received (YYYY-MM-DD).
+## Picture modes and model transition
 
-To clear **Recent**, click **Clear…** and confirm with **Clear All**. Saved files and pictures received while the dialog is open are kept.
-
-## Transmit and receive modes
-
-In **Image**, **Transmit mode** selects the outgoing picture mode. Reception automatically covers HF modes 8–14 and FM modes 3–7 and 15. The table shows picture sizes and times for pictures sent without voice.
+In **Image**, **Transmit mode** selects the outgoing mode while reception automatically scans all HF modes (8–14) and FM modes (3–7, 15). Picture dimensions and timings without voice:
 
 | Channel | Mode | Picture | Time per picture | Notes |
 | --- | --- | --- | --- | --- |
-| HF | 14 | 96×72 | 0.67 s | The fastest; suits a camera or an image sequence. |
-| HF | 12 | 96×72 | 1.04 s | About one picture per second, with more detail than mode 14. |
-| HF | 11, 13 | 96×72 | 2.72 s | Same time on air; mode 13 has a larger network and takes more computing to decode. |
-| HF | **8** | **192×144** | **5.44 s** | Sent in two groups (2.72 s each); the first group gives a preview. |
-| HF | **9** | **288×216** | **10.00 s** | Sent in four groups; the first group gives a preview. |
-| HF | **10** | **288×216** | **10.88–29.92 s** | Choose 4–11 groups per picture (2.72 s each); later groups add detail to the same picture. |
-| FM | 3 | 96×72 | 0.67 s | Small pictures, fast. |
-| FM | 4 | 192×144 | 1.01 s | About one large picture per second; needs more computing power. |
-| FM | 5, 6, 7 | 192×144 | 2.29, 2.88, 4.43 s | Three speeds; the slower, the more detail. |
-| FM | 15 | 192×144 | 2.72 s | The version with pilots, with an IC-705 reception record (see below). |
+| HF | 14 | 96×72 | 0.67 s | Fastest; suits cameras and image sequences. |
+| HF | 12 | 96×72 | 1.04 s | Roughly one picture per second with more detail than mode 14. |
+| HF | 11, 13 | 96×72 | 2.72 s | Same air time; mode 13 uses a larger network with higher CPU decode cost. |
+| HF | **8** | **192×144** | **5.44 s** | Sent in two groups (2.72 s each); preview arrives on the first group. |
+| HF | **9** | **288×216** | **10.00 s** | Sent in four groups; preview arrives on the first group. |
+| HF | **10** | **288×216** | **10.88–29.92 s** | Choose 4–11 groups per picture (2.72 s each); later groups add detail. |
+| FM | 3 | 96×72 | 0.67 s | Fast small pictures. |
+| FM | 4 | 192×144 | 1.01 s | About one large picture per second; higher compute load. |
+| FM | 5, 6, 7 | 192×144 | 2.29, 2.88, 4.43 s | Three speeds; slower yields finer detail. |
+| FM | 15 | 192×144 | 2.72 s | Pilot-bearing large picture with an IC-705 on-air record (below). |
 
-Both stations need the same image models (every package includes them). In modes 8, 9 and 10, a picture is still rebuilt from the groups that arrive when some are missed; the more groups received, the clearer the picture.
+In modes 8, 9 and 10, missed groups still allow reconstruction from whichever groups arrive, getting sharper with every additional group.
 
-## Voice and pictures together
+### Model transition period
 
-At the transmitting station, click **Image**, check **Add voice** and choose a layout. Uncheck **Add voice** to send pictures alone. When the transmit source is a video file, you can change **Voice source** from **Microphone** to **Video soundtrack** to send the video’s dialogue with it. When you switch the transmit source to a camera or an image sequence, **Voice source** goes back to **Microphone** automatically.
+NBeeTV is transitioning from its legacy image models to the new clean-room (GPL-3.0) models:
 
-| Channel | Layout | How the band is split | Time per picture |
+- **Fully automatic dual-generation receive.** Every package ships all 38 weights (19 legacy + 19 new `261226-*`). The receiver automatically identifies and decodes both generations—including very weak signals and single-group HQ recovery—and displays the actual decoded model name.
+- **Switch transmit models anytime.** During the transition, transmission defaults to legacy models for compatibility with older versions and shows a one-time, non-blocking notice banner. Click **Switch to New Models** on the banner or switch anytime under **Settings → Image Models** to **New models** (the receiving station needs **v0.8.5** or later to decode new-model transmissions). Legacy models will be removed in a future release.
+
+## Voice and voice-only calls
+
+### Voice and pictures together
+
+Click **Image**, check **Add voice** and choose a split layout; uncheck it to transmit pictures only.
+
+| Channel | Layout | Band allocation | Time per picture |
 | --- | --- | --- | --- |
-| HF modes 8–14 | **HF Split V2** | Voice 360–1220 Hz, pictures 1335–2611 Hz | Modes 11–14: 4.896, 1.872, 4.896 and 1.200 s; modes 8, 9 and 10: one group (4.896, 4.608 and 4.896 s) or the original multiple groups |
-| FM | **Standard** or **Narrow** | Voice and pictures each have their own band | 1.5 times (Standard) or 1.8 times (Narrow) the times in the table above |
+| HF modes 8–14 | **HF Split V2** | Voice 360–1220 Hz, pictures 1335–2611 Hz | Modes 11–14: 4.896, 1.872, 4.896, 1.200 s; modes 8, 9, 10: single group (4.896, 4.608, 4.896 s) or multi-group |
+| FM | **Standard** or **Narrow** | Dedicated voice and picture bands | 1.5× (Standard) or 1.8× (Narrow) the picture-only times above |
 
-- These split layouts use FreeDV’s RADE V2 for voice. The receiver rebuilds 16 kHz speech, which suits dialogue. [FreeDV lists RADE V2 as a stable waveform](https://github.com/freedv/rade_c/blob/28d4483acf7e4926a198b55d4efe1727d1b8dec5/README.md#rade-v2-status). Both stations still need compatible split layouts.
-- On macOS, Windows and Linux, you can export received pictures as an MP4. The app adds an AAC audio track when it has decoded speech within the selected picture intervals.
-- v0.6.0 removed the HF **Overlay V1** and **Overlay V2** layouts, which performed poorly in on-air tests. Existing settings switch to **HF Split V2** automatically. If the other station still transmits an overlay from an older version, you receive its pictures but not its voice.
+- **Voice source rules.** With a **Video file** source, **Voice source** switches between **Microphone** and **Video soundtrack** to transmit the video’s dialogue. In **Camera** mode, voice source is locked to **Microphone**; switching to **Images** (image sequence) also returns to **Microphone** automatically.
+- **RADE V2 waveform and audio MP4 export.** Split layouts use FreeDV RADE V2 (16 kHz speech reconstruction), listed as a stable waveform in the [upstream rade_c v2.0.0 documentation](https://github.com/freedv/rade_c/blob/9d7a950dd6139d3a054a57a98aa19fae52471f6c/README.md#rade-v2-status). MP4 exports across all three platforms automatically include an AAC audio track whenever speech synced during the selected pictures.
 
 ### Pause pictures and keep talking
 
-During a manual transmission with **HF Split V2** and **Microphone**, click **Pause image**. The app finishes the current picture first. In HQ modes 8–10, it finishes only the current group (up to about 4.9 seconds). Skipping the remaining groups reduces detail. Click **Resume image** to send the next picture or **Stop transmitting** to end the transmission. This feature is unavailable with FM, video soundtracks or scheduled transmissions.
+During manual **HF Split V2** transmission with **Microphone**, click **Pause image** to finish the current picture (or current group in HQ modes 8–10, up to ~4.9 s) and pause picture sending; click **Resume image** to continue or **Stop transmitting** to end. Unavailable with FM, video soundtracks or Scheduled TX.
 
-By default, once the picture has finished, speech moves from the split band at 790 Hz to standard RADE V2 (nominal centre 1500 Hz). It returns to the split band before pictures resume. NBeeTV keeps PTT engaged. With VOX, the radio determines whether transmission continues. **Expect a short break in speech at each change.** Wait for the other station to regain sync before speaking. Both stations should use USB and leave the dial frequency unchanged.
+By default, pausing pictures shifts speech from the 790 Hz split band to standard RADE V2 (1500 Hz nominal center) and returns before resuming pictures, keeping PTT active and dial frequency unchanged. **Expect a brief speech gap at each transition**—wait for the other station to resync before speaking.
 
-- **NBeeTV v0.8.1 or later** — Stay on **Image**. Once split speech has been received, live reception and recording playback follow the changes automatically. If you start listening during the voice-only segment, select **Voice only V2**.
-- **Other software** — Select standard RADE V2 (**RADEV2** in Horizon) to hear speech during the pause. For V1-only stations, use **Voice only V1** in a separate transmission.
-- **Earlier split receivers or uninterrupted split speech** — Before transmitting, turn off **Switch to standard RADE V2 when pausing pictures** in **Settings → Audio**. Speech will stay in the original split band throughout.
+- **NBeeTV receivers (v0.8.1+)** stay on **Image** and follow the switches automatically in live RX and recordings; if tuning in mid-pause, choose **Voice only V2**.
+- **Other software** can copy the paused voice using standard RADE V2 (**RADEV2** in Horizon); for V1-only stations, use **Voice only V1**.
+- **For uninterrupted split speech or older split receivers**, turn off **Switch to standard RADE V2 when pausing pictures** in **Settings → Audio** before transmitting.
 
-## Voice-only calls
+### Voice-only calls (RADE V1/V2)
 
-Use the **Image** and **Voice only** buttons above the transmit button. Switching leaves PTT off. The buttons are locked during transmission.
+Use the **Image** and **Voice only** quick-toggle buttons above Transmit (switching never keys PTT and is locked during TX):
 
-1. Click ▾ next to **Voice only** and choose the same version at both stations. V2 is the default. The app remembers your choice after a restart. In **Image** mode, choosing V1 or V2 sets up the button and keeps picture reception active.
-2. Click **Voice only V1** or **Voice only V2**. Video playback pauses. The app now decodes only speech from live signals and recordings, keeping pictures in **Recent**. For recordings, choose the version used to make them.
-3. Click **Start transmitting** to speak into the microphone and **Stop transmitting** when you finish. Scheduled transmissions still send only the video’s pictures and leave the microphone off.
-4. Click **Image** to receive pictures again. The app restores the transmit source, HQ group count, voice settings and voice source. The video stays paused at the same position.
+1. Click ▾ next to **Voice only** to pick V1 or V2 (defaults to V2 and persists across restarts); match both ends.
+2. Click **Voice only V1** or **Voice only V2** to pause video and decode speech only (live and recordings) while preserving pictures in **Recent**.
+3. Click **Start transmitting** to talk and **Stop transmitting** when done (Scheduled TX still sends pictures only and keeps the mic off).
+4. Click **Image** to resume picture mode with your source, HQ group count and voice settings intact.
 
 ### If you cannot hear V2 speech
 
-- Select **Voice only V2** for a station sending standard RADE V2 on its own. Select **Image** for split voice and pictures. On HF, use USB at both ends.
-- The receiver displays the voice frequency offset. If it detects a high or low signal frequency, it tries to correct the received voice and shows when correction is active. This can take about two seconds. The radio frequency, CAT settings and picture decoder stay unchanged.
-- If voice is in sync but you hear nothing, click the speaker warning or open **Settings → Audio**. Choose different physical devices for the speaker and the output to the radio. NBeeTV mutes playback when both use the same device to keep received audio out of the transmitter.
+- Use **Voice only V2** for standalone standard RADE V2 and **Image** for split voice + pictures; use USB at both ends on HF.
+- The receiver displays voice frequency offset and automatically attempts frequency correction over ~2 seconds when offset is detected (without touching radio frequency, CAT or picture decoding).
+- If voice shows synced with no audio, click the speaker warning or open **Settings → Audio** and assign **different** physical devices for the speaker and radio output (NBeeTV auto-mutes if both point to the same device so received audio cannot loop into the transmitter).
 
-## FreeDV Reporter
+## FreeDV Reporter and NBeeTV Spots
 
-**Reporting is off by default.** If you enable it, [qso.freedv.org](https://qso.freedv.org/) publicly lists your callsign, grid locator, frequency, transmit/receive status, reception reports and any message you choose to publish while you use voice. The app also sends your operating system name and NBeeTV version.
+### FreeDV Reporter
 
-1. In **Settings → Station**, enter a valid amateur callsign, enable FreeDV Reporter and enter your 4- or 6-character Maidenhead locator.
-2. The app automatically fills in the frequency read via CAT, even with the CAT panel closed. It never retunes the radio automatically. With VOX, RTS/DTR or an unavailable CAT reading, it uses the manual frequency you saved in **kHz** (e.g. `7140`).
-3. With **Add voice** enabled (split-band voice and pictures together), the app reports `RADEV2` with `containing_mode` set to `NBeeTV`, which appears as **RADEV2 (NBeeTV)** on the site and in FreeDV Reporter. Selecting **Voice only V2** or **Voice only V1** reports standard **RADEV2** or **RADEV1** respectively (without `containing_mode`). Pausing pictures keeps the station marked as transmitting while you talk.
-4. Each time you open the app, the public message defaults to `NBeeTV` followed by the current version, for example `NBeeTV 0.8.5`. To set the **Message** shown on the site, type in **FreeDV public message** above the spectrum in the main window. Changes take effect only when you press Enter or click **Update**. To remove the message, click **Clear** or empty the field and press Enter.
+**Off by default.** When enabled with voice active, [qso.freedv.org](https://qso.freedv.org/) lists your callsign, grid locator, frequency, TX/RX status, reception reports, public message, OS name and NBeeTV version.
 
-NBeeTV limits messages to a single line of up to 80 Unicode code points. You can set a message offline. With voice enabled, the app sends the last confirmed message when it connects and resends it on reconnection. The app keeps the message only until you quit and never saves it in Settings.
-
-With rigctld, the app checks the frequency about every 2 seconds while idle if voice is enabled or Settings is open. With a direct Hamlib serial connection, it reads once when you enable reporting, switch radios or enable voice.
-
-When the app receives standard RADE V2 live, it reports the voice SNR under `RADEV2` and leaves the other callsign blank. **Image** mode also detects standard V2, including when a station pauses pictures and switches to standard voice. To listen to a standalone standard V2 transmission, select **Voice only V2**.
-
-For split-band voice, the app reports SNR under `RADEV2` with `containing_mode: "NBeeTV"` (shown as `RADEV2 (NBeeTV)`). It includes the other callsign only if it verifies the picture header and synchronizes to voice during that picture. Voice only V1 reports under `RADEV1` with a blank callsign. The app sends no reception reports while transmitting or decoding recordings.
+1. In **Settings → Station**, enter a valid callsign, enable FreeDV Reporter and fill in your 4- or 6-character Maidenhead grid locator.
+2. Frequency is populated automatically via CAT (even with the CAT panel closed, without ever retuning the radio), falling back to the saved manual **kHz** value (e.g. `7140`) for VOX/RTS/DTR or unavailable CAT. With `rigctld`, idle polling runs every ~2 seconds while voice is enabled or Settings is open; direct Hamlib serial reads when enabling reporting, switching radios or enabling voice.
+3. With **Add voice** enabled, NBeeTV reports `RADEV2` with `containing_mode: "NBeeTV"` (shown as **RADEV2 (NBeeTV)**); voice-only reports standard **RADEV2** or **RADEV1** without `containing_mode`. Pausing pictures keeps TX status active.
+4. The startup default message is `NBeeTV <version>` (e.g. `NBeeTV 0.8.5`). Edit it in **FreeDV public message** above the spectrum (single line, up to 80 Unicode code points), press Enter or **Update** to apply, or **Clear** to remove; it lasts only until the app quits.
+5. Live split-band reception reports voice SNR under `RADEV2 (NBeeTV)` (attaching the remote callsign only when the picture header verifies and voice syncs during that picture); standard RADE V2 and V1 report SNR under `RADEV2`/`RADEV1` with a blank callsign. No reports are sent while transmitting or decoding recordings.
 
 ### NBeeTV Spots
 
-Click **Spots** in the top bar of the main window to see online stations carried in **NBeeTV** (for example, **RADEV2 (NBeeTV)**). The list shows each station’s callsign, grid locator, frequency (kHz), status, voice SNR and public message. The window reads live data anonymously from qso.freedv.org only while open. You can keep public reporting off.
+Click **Spots** in the top bar to list online stations carried in **NBeeTV** (e.g. **RADEV2 (NBeeTV)**) with callsign, grid, frequency (kHz), status, voice SNR and public message. Live data is fetched anonymously only while the window is open—public reporting can remain off.
 
-**TX** means the station is transmitting. **RX** means it reported reception in the last 5 seconds. A **grey dot** means no recent report. While you transmit, a **green dot** replaces RX for stations on your exact dial frequency that reported reception during this transmission within the last 5 seconds. NBeeTV uses the CAT frequency when available and the saved manual reporting frequency otherwise. A green dot indicates a match in time and frequency only. It cannot confirm which signal the station heard.
-
-**Voice SNR (dB)** shows the signal-to-noise ratio measured by the receiving station. Both RX and green-dot rows can show zero or negative values. A dash (—) appears while the station is transmitting, when the report lacks an SNR or when it expires after 5 seconds.
-
-If your radio supports CAT tuning, **double-click anywhere in a station’s row** to tune to its frequency. NBeeTV only requests a frequency change. It never sends a mode change or keys PTT from this window. Tuning is disabled during transmission. With VOX or a manually tuned radio, the list is read-only.
+- **Status and SNR.** **TX** = transmitting; **RX** = reception reported within 5 s; **grey dot** = no recent report. While you transmit, a **green dot** highlights stations on your frequency reporting reception within 5 s (indicates time/frequency coincidence only). **Voice SNR (dB)** includes 0 and negative values and shows `—` during TX, missing data or after 5 s.
+- **Double-click to tune.** With CAT tuning supported, **double-click a station’s row** to tune to its frequency (never changes mode or keys PTT; disabled while transmitting).
+- **Right-click for QRZ.com.** **Right-click a callsign** to open that station’s `qrz.com` page directly in your browser (without interfering with double-click tuning).
 
 ## Working with Horizon FREEDV
 
-**Set both radios to the same dial frequency and use upper sideband (USB) for transmit and receive.** This applies on every SSB band, including 160, 80 and 40 metres. For data mode, select **USB-D** or **DATA-U**.
+**Set both radios to the same USB dial frequency for TX and RX** on every SSB band (including 160, 80 and 40 m; select **USB-D** or **DATA-U** for data). If Horizon controls both frequency and mode over CAT, it may switch to DATA-L on those bands—choose **Enable frequency changes only** under **Rig Control → Frequency/Mode Control** ([Horizon manual, page 8](https://github.com/hb9tih/Horizon-FREEDV/releases/download/v3.0/Horizon-FREEDV-3.0-User-Manual-EN.pdf#page=8)) and keep the radio on USB manually.
 
-When Horizon controls both frequency and mode via CAT, it may switch the radio to DATA-L on those three bands. To keep control of the sideband, select **Enable frequency changes only** under **Rig Control → Frequency/Mode Control** ([Horizon manual, page 8](https://github.com/hb9tih/Horizon-FREEDV/releases/download/v3.0/Horizon-FREEDV-3.0-User-Manual-EN.pdf#page=8)). Set the radio to USB manually and check the display after each band change.
-
-Stop transmitting in NBeeTV before changing settings. In Horizon, stop the modem, choose the matching mode from the **MODEM** menu, then restart the modem.
+Stop transmitting before changing settings and match modes in Horizon’s **MODEM** menu:
 
 | Contact | NBeeTV | Horizon FREEDV |
 | --- | --- | --- |
-| Voice only | Click **Voice only V2** for both transmit and receive | **RADEV2** |
-| Voice and pictures | Click **Image** for both transmit and receive. To transmit, choose a mode from 8 to 14, check **Add voice** and select **HF Split V2**. On receive, NBeeTV detects the picture mode and group count automatically | **Voice + image (NBeeTV)** |
+| Voice only | **Voice only V2** for TX and RX | **RADEV2** |
+| Voice and pictures | **Image** for TX and RX; transmit with modes 8–14, **Add voice** + **HF Split V2**; RX auto-detects mode and groups | **Voice + image (NBeeTV)** |
 
-Horizon 3.0 can receive modes 8–14, including mode 10. Its picture transmit presets are **Fast** (mode 12), **High quality** (mode 8, one group) and **Max detail** (mode 9, four groups).
+Horizon 3.0 receives modes 8–14 (including mode 10) and transmits **Fast** (mode 12), **High quality** (mode 8, 1 group) and **Max detail** (mode 9, 4 groups). Both setups passed two-way offline codec interoperability tests with [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/releases/tag/v3.0); live over-the-air testing between the two apps has not yet been performed.
 
-NBeeTV and the [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/releases/tag/v3.0) codec libraries passed two-way offline tests for both configurations. We haven’t tested the two applications together over the air.
+## Signal recording and decoding recordings
 
-## Decode recordings
-
-To record the radio signal, open **Signal recording** above the spectrum, choose **Record RX signal to WAV…** or **Record TX signal to WAV…**, and select a file location. Both produce a 48 kHz, 16-bit mono PCM WAV file. Drag it back into the main window to decode it. To capture the full transmission, select the WAV destination before transmitting. The app finishes the file when transmission ends.
-
-You can decode recorded signals in the app: drag an audio file recorded on your radio’s SD card or by a web SDR into the main window, or click **Decode Recording…** above the spectrum. You can choose several files at once. On macOS you can also choose a whole folder; in the Windows and Linux app, drag the folder into the window.
-
-- Select **Image** to search all HF and FM modes. Sample rates such as 8 kHz and 12 kHz need no conversion, and decoding is much faster than the recording itself.
-- Decoded pictures go into **Recent** at the time they were recorded. The time comes from the file name when it includes the start time (for example `20261127_113349.wav` from an IC-705 or `…_2026-11-25T12_48_26Z_…` from KiwiSDR); otherwise it is counted back from the file’s modification time.
-- The app automatically decodes RADE V2 speech in split signals. After decoding, **Save Voice…** exports the recovered speech as a separate WAV file.
-- Formats: on macOS, any audio file the system can read (WAV, AIFF, M4A, MP3, FLAC…). The Windows and Linux app reads WAV itself and hands other formats to FFmpeg. The FFmpeg bundled with the Windows package can’t read FLAC, MP3 or AIFF, so convert those to WAV first.
+- **Signal recording.** Under **Signal recording** above the spectrum, choose **Record RX signal to WAV…** or **Record TX signal to WAV…** to capture 48 kHz, 16-bit mono PCM WAV files (pick the destination before transmitting to record a full TX). Drag saved WAV files straight back into the window to decode.
+- **Decode recordings.** Drag radio SD card or web SDR audio files into the main window, or click **Decode Recording…** to pick multiple files (on macOS you can also choose a folder; on Windows/Linux drag the folder in).
+- **Image** mode scans all HF/FM modes and both model generations without needing sample-rate conversion (8 kHz, 12 kHz, etc.). Decoded frames enter **Recent** stamped from the filename (`20261127_113349.wav` on IC-705, `…_2026-11-25T12_48_26Z_…` on KiwiSDR) or file modification time; split-band RADE V2 speech decodes automatically and can be exported via **Save Voice…**.
+- **Formats.** macOS reads any system-supported audio format (WAV, AIFF, M4A, MP3, FLAC…). Windows and Linux decode WAV natively and delegate other formats to FFmpeg (the compact FFmpeg bundled on Windows does not decode FLAC, MP3 or AIFF—convert to WAV first or swap in a full FFmpeg build).
 
 ## How well it receives
 
-![Picture quality in three modes at four SNRs after the same photo passes through a simulated HF channel](docs/images/reception.png)
+![Picture quality of the new GPL-3.0 models across three modes and four SNRs over a simulated HF multipath fading channel](docs/images/reception.png)
 
-The left column is the source photo. The four columns to its right show simulated two-path fading at 20, 10, 5 and 0 dB SNR, and the rows show modes 14, 12 and 11 from top to bottom. Each cell shows the median-quality picture among those received. As the signal weakens, detail gradually blurs; only when it gets weaker still does the receiver lose sync and miss pictures.
+The left column shows the original photo; the four columns to its right show median-quality frames from the new GPL-3.0 models (mode 14 `261226-25`, mode 12 `261226-23`, mode 11 `261226-16`) over a simulated two-path fading channel at 20, 10, 5 and 0 dB SNR (without frame merging). As SNR drops, detail softens gracefully before sync is lost at very low levels.
 
 On-air reception records (methods and details in the [technical notes](docs/TECHNICAL.md)):
 
 | Channel | Recording | Result |
 | --- | --- | --- |
-| HF 7 and 14 MHz (SSB) | 2026-11-22 to 27, received by three public KiwiSDRs, eight segments totaling 13 minutes, modes 12, 13 and 14 | 734 pictures recovered, including 31 from a segment with a median SNR of −3.3 dB |
-| FM (a pair of radios, receiving station on the move) | 2026-11-27, four trips totaling two hours, modes 5 and 6 | More than 1,200 pictures |
-| FM 430.300 MHz (IC-705 recording) | 2026-11-28 to 29, 35 min 30 s, mode 15 | 285 pictures decoded, 262 with valid headers; median PSNR of 34.3 dB against the source video while the signal was strong |
+| HF 7 and 14 MHz (SSB) | 2026-11-22 to 27, three public KiwiSDRs, 8 segments (13 min), modes 12, 13 and 14 | 734 pictures recovered (including 31 in a segment with −3.3 dB median SNR) |
+| FM (two radios, mobile RX) | 2026-11-27, 4 trips (2 hours), modes 5 and 6 | More than 1,200 pictures |
+| FM 430.300 MHz (IC-705) | 2026-11-28 to 29, 35 min 30 s, mode 15 | 285 pictures decoded, 262 valid headers (34.3 dB median PSNR against source while strong) |
 
-## Try it on the command line, without a radio
+## Try it on the command line
 
-Run these commands in the extracted command-line tools folder (shown here for a macOS or Linux terminal). They download the project’s 96×72 test picture, send it three times in mode 14, add reproducible HF multipath fading, and save the decoded PPM pictures to `received/`.
+Run these commands inside the extracted CLI tools folder (macOS/Linux example) to download the 96×72 test picture, transmit 3 frames in mode 14, add reproducible HF multipath fading and save decoded PPM frames into `received/`:
 
 ```sh
 curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.5/core/tests/data/coffee.ppm -o coffee.ppm
@@ -194,11 +188,11 @@ mkdir -p received
 ./nbtv-rx --out-dir received rx.wav
 ```
 
-You should receive three pictures, each with the callsign N0CALL. `nbtv-rx` also decodes your own radio recordings (12 or 48 kHz WAV; convert 8 kHz files first with `ffmpeg -i radio-8k.wav -ar 12000 -ac 1 -c:a pcm_s16le radio-12k.wav`). Other tools: `nbtv-sim` measures reception rate and picture quality in batches, `nbtv-learned` tests the image models on their own, and `nbtv-voice` and `nbtv-duplex` test voice and voice plus pictures using files.
+You should receive three frames with callsign `N0CALL`. Pass `--model models/261226-25.bin` to `nbtv-tx` and `nbtv-rx` to test the new GPL-3.0 models. `nbtv-rx` also decodes 12 or 48 kHz radio WAVs directly (convert 8 kHz files first with `ffmpeg -i radio-8k.wav -ar 12000 -ac 1 -c:a pcm_s16le radio-12k.wav`). Other tools: `nbtv-sim`, `nbtv-learned`, `nbtv-voice` and `nbtv-duplex`.
 
 ## Development and documentation
 
-The core is written in C++20 and needs CMake 3.20 or later. From the root of the source tree, these commands build the command-line tools and run the tests:
+The core is written in C++20 and requires CMake 3.20 or later. From the source tree root, build the CLI tools and run tests:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -206,13 +200,13 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-To build the graphical app yourself, add `-DNBTV_BUILD_MACOS_APP=ON` on macOS (it needs Ninja; see the macOS app guide below) or `-DNBTV_BUILD_DESKTOP_APP=ON` on Windows and Linux. Add `-DNBTV_VOICE=ON` as well to include voice.
+To build the GUI apps, add `-DNBTV_BUILD_MACOS_APP=ON` on macOS (requires `-G Ninja`; see the macOS guide below) or `-DNBTV_BUILD_DESKTOP_APP=ON` on Windows and Linux; add `-DNBTV_VOICE=ON` to enable voice and FreeDV Reporter/Spots.
 
-Voice-enabled Windows and Linux builds automatically download and statically link libcurl 8.24.0. Linux needs the static OpenSSL libraries at build time and the system CA certificates at runtime (`libssl-dev` and `ca-certificates` on Debian and Ubuntu). The macOS app uses Foundation.
+Voice-enabled Windows and Linux builds automatically download and statically link libcurl 8.24.0 and yyjson 0.12.0. Linux needs static OpenSSL libraries at build time and system CA certificates at runtime (`libssl-dev` and `ca-certificates` on Debian/Ubuntu). The macOS app uses Foundation and yyjson 0.12.0.
 
 - [macOS app: operation and build](apps/macos/README.md) · [Windows and Linux app: operation and build](apps/desktop/README.md)
-- [Technical notes: OFDM, channel simulation and on-air data](docs/TECHNICAL.md) · [Image models, training and weights](tools/learned/README.md)
-- [BX4ACP reception cards](https://nbeetv.yakumo.tw): upload a radio recording to apply for a digitally signed reception card ([host a reception card site yourself](apps/web/README.md)).
+- [HF SSB interoperability](docs/HF-SSB.md) · [Technical notes: OFDM, channel simulation and on-air data](docs/TECHNICAL.md) · [Image models, training and weights](tools/learned/README.md)
+- [BX4ACP reception cards](https://nbeetv.yakumo.tw): upload a radio recording to request a digitally signed reception card ([host a reception card site yourself](apps/web/README.md)).
 
 ## License
 
@@ -230,13 +224,15 @@ When you distribute the new models, keep this notice:
 
 > NBeeTV image models © 2026 Lee (BX4ACP), https://github.com/pepefrog1234/NBeeTv, GPL-3.0
 
-The packages also contain the third-party software below, and every package includes the license texts: in `NBTV.app/Contents/Resources` for the macOS app, in `THIRD-PARTY-LICENSES.txt` for the Windows and Linux app and the command-line tools, and in `FFMPEG-LICENSE.txt` for FFmpeg.
+The packages also contain the third-party software below, with full license texts included (`NBTV.app/Contents/Resources` on macOS, `THIRD-PARTY-LICENSES.txt` on Windows/Linux and CLI tools, and `FFMPEG-LICENSE.txt` for FFmpeg):
 
 | Software | Where it is used | License |
 | --- | --- | --- |
-| [rade_c](https://github.com/freedv/rade_c): the C implementation and weights of FreeDV’s RADE voice codec, © Peter B Marks, David Rowe, Mooneer Salem, Amazon | Voice (every package) | BSD 2-Clause |
-| [Opus](https://github.com/xiph/opus): speech features (LPCNet) and synthesis (FARGAN), © Xiph.Org and others | Voice (every package) | BSD 3-Clause |
+| [rade_c](https://github.com/freedv/rade_c) (v2.0.0): C implementation and weights of FreeDV’s RADE voice codec, © Peter B Marks, David Rowe, Mooneer Salem, Amazon | Voice (every package) | BSD 2-Clause |
+| [Opus](https://github.com/xiph/opus) (1.6.1): speech features (LPCNet) and synthesis (FARGAN), © Xiph.Org and others | Voice (every package) | BSD 3-Clause |
+| [yyjson](https://github.com/ibireme/yyjson) (0.12.0): FreeDV Reporter/Spots JSON parser | macOS, Windows and Linux apps | MIT |
+| [libcurl](https://curl.se) (8.24.0) and [OpenSSL](https://openssl-library.org/) (Linux static TLS) | FreeDV Reporter/Spots on Windows and Linux | curl license, Apache-2.0 |
 | [Dear ImGui](https://github.com/ocornut/imgui) (© Omar Cornut), [SDL 3](https://libsdl.org) (© Sam Lantinga), [stb](https://github.com/nothings/stb) (© Sean Barrett) | Windows and Linux app | MIT, zlib, and public domain or MIT, respectively |
-| [FFmpeg](https://ffmpeg.org), with x264, dav1d and zlib | The `ffmpeg.exe` bundled in the Windows packages: a separate program, not linked into NBeeTV | GPL version 2 or later; the complete source code is `windows-ffmpeg-source.tar` on each [release page](https://github.com/pepefrog1234/NBeeTv/releases) |
+| [FFmpeg](https://ffmpeg.org), with x264, dav1d and zlib | Bundled `ffmpeg.exe` on Windows (separate executable, not linked into NBeeTV) | GPL version 2 or later; complete source in `windows-ffmpeg-source.tar` on each [release page](https://github.com/pepefrog1234/NBeeTv/releases) |
 
-See [voice/LICENSES](voice/LICENSES/README.md) for the rade_c and Opus versions, licenses and changes applied at build time.
+See [voice/LICENSES](voice/LICENSES/README.md) for rade_c and Opus versions, licenses and build-time patches.
