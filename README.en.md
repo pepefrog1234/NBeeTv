@@ -215,6 +215,7 @@ Voice-enabled Windows and Linux builds automatically download and statically lin
 - [BX4ACP reception cards](https://nbeetv.yakumo.tw): upload a radio recording to apply for a digitally signed reception card ([host a reception card site yourself](apps/web/README.md)).
 
 ## License
+Copyright (C) 2026 Lee (BX4ACP) and NBeeTV contributors
 
 NBeeTV’s code is licensed under the [GNU GPL version 3](LICENSE). The image models were trained on COCO photographs, whose licenses vary by photographer.
 
