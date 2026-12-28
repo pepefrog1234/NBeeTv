@@ -485,7 +485,7 @@ void loopback(int rate, int mode_id, const char* weights, const char* image_name
     nbtv_tx* tx = nbtv_tx_create(rate);
     CHECK(tx != nullptr);
     CHECK_EQ(nbtv_tx_mode(tx), 11);  // 預設是模式表的第一個
-    for (int gone : {0, 1, 2, 16}) CHECK_EQ(nbtv_tx_set_mode(tx, gone), -1);  // 沒有定義，或已經移除的編號
+    for (int gone : {0, 1, 16}) CHECK_EQ(nbtv_tx_set_mode(tx, gone), -1);  // 沒有定義，或已經移除的編號
     CHECK_EQ(nbtv_tx_mode(tx), 11);
     CHECK_EQ(nbtv_tx_set_mode(tx, mode_id), 0);
     CHECK_EQ(nbtv_tx_mode(tx), mode_id);

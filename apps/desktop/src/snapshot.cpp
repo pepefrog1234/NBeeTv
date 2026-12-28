@@ -199,6 +199,53 @@ std::unique_ptr<App> make_transmitting_app(const std::deque<App::ReceivedFrame>&
     auto app = std::make_unique<App>(settings, false);
     set_demo_devices(*app);
     app->history = history;
+    if (app->pure_voice_selected() && voice::available()) {
+        const auto layout = app->settings.voice_only_layout;
+        constexpr double kPi = 3.14159265358979323846;
+        const std::size_t count = static_cast<std::size_t>(6.0 * kSampleRate);
+        std::vector<float> speech(count, 0.0f);
+        struct Syllable { double start, end, peak, f0; };
+        const std::array<Syllable, 10> syllables{{
+            {0.15, 0.55, 0.58, 165}, {0.62, 1.08, 0.78, 195}, {1.18, 1.52, 0.48, 150},
+            {1.90, 2.35, 0.84, 210}, {2.42, 2.95, 0.72, 180}, {3.10, 3.60, 0.64, 170},
+            {4.05, 4.48, 0.82, 205}, {4.54, 4.92, 0.62, 175}, {5.05, 5.45, 0.88, 220},
+            {5.52, 5.88, 0.52, 160},
+        }};
+        for (std::size_t i = 0; i < count; ++i) {
+            const double t = static_cast<double>(i) / kSampleRate;
+            double env = 0.0, f0 = 175.0;
+            for (const auto& s : syllables) {
+                if (t >= s.start && t <= s.end) {
+                    const double u = (t - s.start) / (s.end - s.start);
+                    env = s.peak * std::sin(kPi * u) * (0.72 + 0.28 * std::sin(2.0 * kPi * 6.5 * u));
+                    f0 = s.f0;
+                    break;
+                }
+            }
+            const double wave = 0.55 * std::sin(2.0 * kPi * f0 * t)
+                + 0.30 * std::sin(2.0 * kPi * 2.0 * f0 * t + 0.4)
+                + 0.15 * std::sin(2.0 * kPi * 3.0 * f0 * t + 1.1);
+            speech[i] = static_cast<float>(env * wave);
+        }
+        std::vector<float> radio;
+        if (auto sender = VoiceSender::create(layout, app->settings.tx_mode_id, VoiceSource::microphone)) {
+            constexpr std::size_t step = kSampleRate / 10;
+            double db = -120.0;
+            for (std::size_t pos = 0; pos < speech.size(); pos += step) {
+                append(radio, sender->process(speech.data() + pos, static_cast<int>(std::min(step, speech.size() - pos)), db));
+            }
+            append(radio, sender->finish());
+        }
+        const float gain = app->settings.output_gain();
+        for (float& sample : radio) sample *= gain;
+        const auto rows = demo::monitor_rows(radio);
+        for (const auto& row : rows) app->waterfall.append(row, WaterfallStore::Reference::transmit);
+        const std::size_t tail_count = std::min(speech.size(), static_cast<std::size_t>(1.65 * kSampleRate));
+        std::vector<float> tail(speech.end() - static_cast<std::ptrdiff_t>(tail_count), speech.end());
+        app->demo_set_pure_voice_transmit(layout, tail, 23.4, -16.0);
+        say("純語音發射（" + voice::layout_title(layout) + "）：瀑布圖 " + std::to_string(rows.size()) + " 列、調變波形 " + std::to_string(app->tx_waveform.size()) + " 格");
+        return app;
+    }
     if (mode == nullptr) return app;
     // 測試圖是 96×72；畫面比較大的模式每個像素重複放大
     const std::optional<Picture> coffee = demo::test_image("coffee", mode->picture), rocket = demo::test_image("rocket", mode->picture), cat = demo::test_image("cat", mode->picture);

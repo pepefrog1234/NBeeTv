@@ -367,7 +367,10 @@ struct StatusPill: View {
             HStack(spacing: 8) {
                 Circle().fill(Theme.txInk).frame(width: 8, height: 8)
                 Text(model.txPhase == .starting ? L("準備發射") : L("發射中")).font(Theme.ui(13, .bold))
-                if model.isOnAir { Text(AppModel.clock(model.txElapsed)).font(Theme.mono(13, .semibold)) }
+                if model.isOnAir {
+                    Text(txModeLabel).font(Theme.ui(13, .medium))
+                    Text(AppModel.clock(model.txElapsed)).font(Theme.mono(13, .semibold))
+                }
             }
             .foregroundColor(Theme.txInk)
             .padding(.horizontal, 14)
@@ -387,9 +390,20 @@ struct StatusPill: View {
         }
     }
 
+    private var txModeLabel: String {
+        switch model.activeTransmitMode {
+        case .picture: return L("影像")
+        case .voiceV1: return VoiceLayout.voiceOnlyV1.title
+        case .voiceV2: return model.txVoiceLayout == .hfSplitV2 ? VoiceLayout.hfSplitV2.title : VoiceLayout.voiceOnlyV2.title
+        }
+    }
+
     private var detail: String {
         if model.decodingRecording, let decode = model.recordingDecode { return "\(Int((decode.progress * 100).rounded(.down)))%" }
-        if model.pureVoiceSelected, model.voiceRxSynced { return model.settings.voiceOnlyLayout.title }
+        if model.pureVoiceSelected {
+            let layout = model.settings.voiceOnlyLayout.title
+            return model.voiceRxSynced ? "\(layout) · \(L("收到語音"))" : layout
+        }
         guard model.synced else { return L("等待訊號") }
         return model.syncCallsign.isEmpty ? L("已同步") : L("已同步 %@", model.syncCallsign)
     }

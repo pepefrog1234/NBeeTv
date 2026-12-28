@@ -1962,17 +1962,51 @@ const LearnedMerge* Receiver::find_merge(std::uint32_t model_id) const {
     return nullptr;
 }
 
+namespace {
+
+// 結構 4 的前 624 個實數為跨相位不變的粗尺度錨點（4@6×8 + 2@9×12_y + 2@9×12_c），後 1,296 個實數則於 4 個正交子空間輪轉；
+// 因此切鏡／大幅平移偵測僅比較前 624 個實數的除噪餘弦相似度與卡方殘差，避免把靜止畫面的正交子空間輪轉誤判為切鏡。
+bool possible_subspace_coarse_cut(std::span<const float> cur_v, std::span<const float> cur_nv,
+                                  std::span<const float> prev_v, std::span<const float> prev_nv) {
+    constexpr std::size_t kCoarse = 624;
+    if (cur_v.size() < kCoarse || prev_v.size() < kCoarse ||
+        cur_nv.size() < kCoarse || prev_nv.size() < kCoarse) return false;
+    double dot = 0.0, ea = 0.0, eb = 0.0, weight = 0.0, chi2 = 0.0;
+    for (std::size_t i = 0; i < kCoarse; ++i) {
+        const double a = cur_v[i], b = prev_v[i];
+        const double va = cur_nv[i], vb = prev_nv[i];
+        if (!(va > 0.0 && vb > 0.0)) return false;
+        const double w = 1.0 / ((1.0 + va) * (1.0 + vb));
+        dot += w * a * b;
+        ea += w * std::max(0.0, a * a - 0.5 * va);
+        eb += w * std::max(0.0, b * b - 0.5 * vb);
+        weight += w;
+        chi2 += 2.0 * (a - b) * (a - b) / (va + vb);
+    }
+    if (weight <= 0.0) return false;
+    const double denom = std::sqrt(ea * eb);
+    if (denom <= 0.015 * weight) return chi2 > 1.8 * static_cast<double>(kCoarse);
+    const double cos_sim = dot / denom;
+    return cos_sim < 0.55 && (cos_sim < 0.35 || chi2 > 1.6 * static_cast<double>(kCoarse));
+}
+
+}  // namespace
+
 void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge* merge, const Mode& mode,
                                    const LearnedUnpacked& input, RxFrame& frame) {
-    const bool compensate = merge && mode.id == 14 && tuning_.motion_compensation;
+    const bool subspace_prog = tuning_.learned_merge && model.has_progressive_subspace();
+    const bool has_history = (merge != nullptr) || subspace_prog;
+    const bool compensate = has_history && (mode.id == 14 || mode.id == 2) && tuning_.motion_compensation;
     const bool local = compensate && tuning_.local_motion;
-    const int slots = merge ? merge->frames() - 1 : 0;
+    const int slots = subspace_prog ? 3 : (merge ? merge->frames() - 1 : 0);
     std::vector<LearnedMerge::Earlier> earlier(static_cast<std::size_t>(slots));
+    std::vector<LearnedCodec::SubspaceFrame> subspace_earlier(static_cast<std::size_t>(slots));
     std::array<motion::Picture, motion::kPrevious> pictures{};
     int used = 0;
     bool cut = false;
+    int anchored_phase = input.header_ok ? (frame.sequence & 3) : -1;
     const double frame_samples = static_cast<double>(mode.frame_samples());
-    if (!merge) earlier_.clear();
+    if (!has_history) earlier_.clear();
     std::size_t keep = earlier_.size();
     for (std::size_t i = 0; i < earlier_.size(); ++i) {
         const Earlier& e = earlier_[i];
@@ -1982,7 +2016,7 @@ void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge
         if (e.mode_id != mode.id || e.model_id != model.model_id() || e.values.size() != input.values.size() ||
             back < 1 || back > slots || std::fabs(apart - static_cast<double>(back)) > 0.2 ||
             (e.header_ok && input.header_ok && (e.callsign != frame.callsign || ((e.sequence + back) & 0xFF) != frame.sequence))) {
-            if (compensate) {
+            if (compensate || subspace_prog) {
                 // 下一幀可能沒有標頭，不能讓它重新取用已知不相容的歷史。
                 keep = i;
                 break;
@@ -1992,17 +2026,43 @@ void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge
         const auto index = static_cast<std::size_t>(back - 1);
         if (!earlier[index].values.empty()) continue;
         earlier[index] = {e.values, e.noise_var};
+        subspace_earlier[index] = {e.values, e.noise_var, e.phase};
+        if (anchored_phase < 0 && e.header_ok) anchored_phase = static_cast<int>((e.sequence + back) & 3);
         if (compensate) {
-            if (used == 0) cut = motion::possible_cut({input.values, input.noise_var}, earlier[index]);
+            if (used == 0) {
+                cut = subspace_prog
+                          ? possible_subspace_coarse_cut(input.values, input.noise_var, earlier[index].values, earlier[index].noise_var)
+                          : motion::possible_cut({input.values, input.noise_var}, earlier[index]);
+            }
             if (index < pictures.size()) pictures[index] = e.rgb;
         }
         ++used;
     }
 
+    const int cur_phase = model.has_progressive_subspace()
+                              ? (anchored_phase >= 0 ? anchored_phase : model.detect_phase(input.values, input.noise_var))
+                              : -1;
+
     std::vector<std::uint8_t> before_motion;
     bool aligned = false;
     if (frame.skipped) {
         if (trace_) std::fprintf(stderr, "[rx]   設定成先不解畫面，這一幀略過\n");
+    } else if (model.has_progressive_subspace()) {
+        if (cut || !subspace_prog) used = 0;
+        frame.rgb.resize(static_cast<std::size_t>(model.rgb_bytes()));
+        float told = 0.0f;
+        const LearnedCodec::SubspaceFrame cur_sf{input.values, input.noise_var, cur_phase};
+        const std::span<const LearnedCodec::SubspaceFrame> hist_sf =
+            (used > 0) ? std::span<const LearnedCodec::SubspaceFrame>(subspace_earlier) : std::span<const LearnedCodec::SubspaceFrame>{};
+        model.decode_progressive(cur_sf, hist_sf, frame.rgb, &told);
+        frame.decoded_model_id = model.model_id();
+        if (compensate) {
+            before_motion = std::move(frame.rgb);
+            aligned = motion::compensate(before_motion, pictures, frame.rgb, local);
+            if (!aligned) frame.rgb = before_motion;
+        }
+        if (trace_) std::fprintf(stderr, "[rx]   告訴解碼器的訊雜比 %.1f dB（四相位子空間相位 %d，融合了前面 %d 幀）%s\n",
+                                 told, cur_phase, used, aligned ? "，位移補償" : cut ? "，切鏡" : "");
     } else {
         LearnedUnpacked merged;
         if (cut) used = 0;  // 快速平移也可能使通道值變得不相似，解出單幀後再確認
@@ -2027,7 +2087,7 @@ void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge
                                  aligned ? "，位移補償" : cut ? "，切鏡" : stabilized ? "，穩定背景" : "");
     }
 
-    if (!merge) return;
+    if (!has_history) return;
     if (cut && !aligned) keep = 0;
     while (earlier_.size() > keep) earlier_.pop_back();
     // 即使略過解圖也保留原始通道值，讓靜止畫面的合併能接續。
@@ -2037,6 +2097,7 @@ void Receiver::decode_with_history(const LearnedCodec& model, const LearnedMerge
     e.start = frame.start_sample;
     e.header_ok = input.header_ok;
     e.sequence = frame.sequence;
+    e.phase = cur_phase;
     e.callsign = frame.callsign;
     e.values = input.values;
     e.noise_var = input.noise_var;
@@ -2391,7 +2452,7 @@ void Receiver::decode_picture(const Mode& mode, const LearnedUnpacked& l, bool w
         hq_single_last_start_ = -1;
     }
     if (!whole || !usable) {
-        if (frame.model_missing && mode.id == 14 && tuning_.motion_compensation) earlier_.clear();
+        if (frame.model_missing && (mode.id == 14 || mode.id == 2) && tuning_.motion_compensation) earlier_.clear();
         return;
     }
     frame.skipped = tuning_.skip_pictures;

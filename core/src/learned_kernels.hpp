@@ -1,15 +1,16 @@
-// 類神經網路推論裡最花時間的兩個迴圈：卷積的內積與 GELU。各有幾種寫法，啟動後第一次用到時依 CPU 選一種：
+// 類神經網路推論裡最花時間的核心迴圈：一般卷積、預排 FP16 外積 GEMM（1×1 卷積與線性層）、HWC 逐通道 Depthwise 卷積與 GELU。
+// 各有幾種寫法，啟動後第一次用到時依 CPU 選一種：
 //   generic  一般的 C++，靠編譯器自動向量化（arm64 上是 NEON；x86-64 上只有 SSE2）；
-//   neon4x4  AArch64 的 NEON 卷積，一次算四個相鄰像素的四個輸出通道；
-//   avx2     x86-64 上用 AVX2 與 FMA 的內建函式寫的（2013 年以後的 Intel、2015 年以後的 AMD 處理器大多有），
-//            一次算 8 個數；CPU 或作業系統不支援時不用它。
-// 卷積的浮點結果會隨累加順序、乘加是否融合而有捨入誤差。
+//   neon4x4  AArch64 的 NEON 核心（含硬體 FP16→FP32 轉換與雙精度有理式向量 GELU）；
+//   avx2     x86-64 上用 AVX2、FMA 與 F16C 的內建函式寫的（2013 年以後的 Intel、2015 年以後的 AMD 處理器大多有）；
+//            CPU 或作業系統不支援時不用它。
 //
-// 這個標頭刻意只有純資料的結構與函式的宣告：learned_kernels_avx2.cpp 整個檔案是照 AVX2 編譯的，
+// 這個標頭刻意只有純資料的結構與函式的宣告：learned_kernels_avx2.cpp 整個檔案在 MSVC 上照 /arch:AVX2 編譯，
 // 裡面不能有會和別的檔案共用的行內函式（連結器可能留下照 AVX2 編的那一份，在沒有 AVX2 的電腦上一執行就當掉）。
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 namespace nbtv::nn {
 
@@ -17,6 +18,9 @@ inline constexpr int kConvSlack = 15;
 // 核心的一列不是 16 的倍數時，每一列剩下的那幾個值補零湊成 16 個再算。核心的列數不超過這個數才這樣做（模型裡是 1、3、5），
 // 更多列的一個輸出通道一個輸出通道算，結果一樣。
 inline constexpr int kConvTailRows = 8;
+
+// 預排 FP16 外積 GEMM 的輸出通道分塊寬度（16 個輸出通道一組，剛好對齊四組 NEON float32x4 或兩組 AVX2 __m256）。
+inline constexpr int kGemmBlockN = 16;
 
 // 卷積的一塊：算輸出的第 [oy_begin, oy_end) 列裡、第 [oc_begin, oc_end) 個通道。
 // 特徵圖都是 [列][行][通道]，通道在最內層；權重是 [輸出通道][核心的列][核心的行][輸入通道]。
@@ -38,6 +42,42 @@ struct ConvTile {
     int oy_begin, oy_end;
 };
 
+// 預排 FP16 外積 GEMM 的一塊（給 1×1 卷積與線性投影用）：
+//   src 是 [總像素數][cin]；
+//   packed_w 是 [cout_padded / 16][cin][16]（uint16_t IEEE 754 半精度，超過 cout 的補零）；
+//   dst 是 [總像素數][cout]。
+//   算第 [m_begin, m_end) 個像素裡的第 [oc_begin, oc_end) 個輸出通道（oc_begin 是 16 的倍數）。
+//   res_scale != nullptr 時融合殘差：dst[m, c] = dst[m, c] + res_scale[c] * (dot + bias[c])；否則直接覆寫 dot + bias[c]。
+struct GemmFp16Tile {
+    const float* src;
+    const std::uint16_t* packed_w;
+    const float* bias;
+    const float* res_scale;  // 可為 nullptr
+    float* dst;
+    int cin;
+    int cout;
+    int m_begin, m_end;
+    int oc_begin, oc_end;
+};
+
+// HWC 逐通道 Depthwise 卷積的一段列 [y_begin, y_end)：
+//   src、dst 都是 [h][w][c]（c 在最內層，且呼叫端保證 c > 0）；
+//   packed_w 是 [k][k][c_padded]（uint16_t IEEE 754 半精度，c_padded 為 16 的倍數）；
+//   bias 是 [c]。不另外配置補零緩衝區，邊界直接在迴圈裡跳過界外核心列／行。
+struct DwConvFp16Rows {
+    const float* src;
+    const std::uint16_t* packed_w;
+    const float* bias;
+    float* dst;
+    int h;
+    int w;
+    int c;
+    int c_padded;
+    int k;
+    int pad;
+    int y_begin, y_end;
+};
+
 // GELU 裡誤差函數的有理式近似：erf(z) ≈ z·P(z²)/Q(z²)，|z| ≤ kErfLimit。係數由低次到高次。
 inline constexpr double kErfLimit = 4.0;
 inline constexpr double kInvSqrt2 = 0.70710678118654752440;
@@ -55,6 +95,8 @@ struct Kernels {
     void (*conv_tile)(const ConvTile& tile);
     // 就地把 count 個值換成 GELU。同一個值不管排在哪裡、count 是多少，算出來都一樣。
     void (*gelu)(float* values, std::size_t count);
+    void (*gemm_fp16)(const GemmFp16Tile& tile);
+    void (*dwconv_fp16)(const DwConvFp16Rows& rows);
 };
 
 // 第一次呼叫時選擇目前平台支援的核心。NBTV_KERNEL=generic 可強制使用一般寫法做對照。

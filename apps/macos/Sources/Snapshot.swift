@@ -101,7 +101,10 @@ enum SnapshotRunner {
         }
 
         // 2. 發射中
-        let transmitting = makeTransmittingModel(coffee: coffee, rocket: rocket, cat: cat, history: receiving.history)
+        let pureVoiceTx = environment["NBTV_SNAPSHOT_VOICE"].flatMap(VoiceLayout.init(rawValue:)).flatMap { $0.voiceOnly ? $0 : nil }
+        let transmitting = (pureVoiceTx != nil && Voice.available)
+            ? makePureVoiceTransmittingModel(layout: pureVoiceTx!, history: receiving.history)
+            : makeTransmittingModel(coffee: coffee, rocket: rocket, cat: cat, history: receiving.history)
         render(MainWindowView(placeholderControls: true).environmentObject(transmitting), width: 1280, height: 840,
                to: directory.appendingPathComponent("2-transmitting.png"))
 
@@ -299,6 +302,54 @@ enum SnapshotRunner {
             model.sourcePreview = NBTV.image(fromRGB: model.applyCanvas(to: scaled))
             model.sourceSize = CGSize(width: source.width, height: source.height)
         }
+        return model
+    }
+
+    /// 純語音發射示範：用自然的音節包絡波形驅動 RADE 編碼器，同時產生真實射頻頻譜與麥克風調變波形。
+    private static func makePureVoiceTransmittingModel(layout: VoiceLayout, history: [AppModel.ReceivedFrame]) -> AppModel {
+        let model = AppModel(settings: demoSettings(source: .camera), live: false)
+        model.refreshDevices()
+        model.history = history
+        let totalSeconds = 6.0
+        let count = Int(totalSeconds * Double(NBTV.sampleRate))
+        var speech = [Float](repeating: 0, count: count)
+        // 模擬數段自然停頓與音節起伏的人聲（基頻＋泛音＋慢速音節包絡）
+        let syllables: [(start: Double, end: Double, peak: Double, f0: Double)] = [
+            (0.15, 0.55, 0.58, 165), (0.62, 1.08, 0.78, 195), (1.18, 1.52, 0.48, 150),
+            (1.90, 2.35, 0.84, 210), (2.42, 2.95, 0.72, 180), (3.10, 3.60, 0.64, 170),
+            (4.05, 4.48, 0.82, 205), (4.54, 4.92, 0.62, 175), (5.05, 5.45, 0.88, 220),
+            (5.52, 5.88, 0.52, 160),
+        ]
+        for i in 0..<count {
+            let t = Double(i) / Double(NBTV.sampleRate)
+            var env = 0.0
+            var f0 = 175.0
+            for s in syllables where t >= s.start && t <= s.end {
+                let u = (t - s.start) / (s.end - s.start)
+                let shape = sin(Double.pi * u) * (0.72 + 0.28 * sin(2 * Double.pi * 6.5 * u))
+                env = s.peak * shape
+                f0 = s.f0
+                break
+            }
+            let wave = 0.55 * sin(2 * Double.pi * f0 * t)
+                + 0.30 * sin(2 * Double.pi * 2.0 * f0 * t + 0.4)
+                + 0.15 * sin(2 * Double.pi * 3.0 * f0 * t + 1.1)
+            speech[i] = Float(env * wave)
+        }
+        var radio: [Float] = []
+        if let sender = VoiceSender(layout: layout, modeID: model.settings.txModeID) {
+            let step = NBTV.sampleRate / 10
+            for start in stride(from: 0, to: speech.count, by: step) {
+                radio += sender.process(Array(speech[start..<min(start + step, speech.count)]), source: .microphone)
+            }
+            radio += sender.finish()
+        }
+        let gain = Float(pow(10.0, model.settings.outputLevelDb / 20.0))
+        let rows = Demo.monitorRows(radio.map { $0 * gain })
+        model.appendSpectrum(rows, reference: .transmit)
+        let tail = Array(speech.suffix(Int(1.65 * Double(NBTV.sampleRate))))
+        model.debugSetPureVoiceTransmit(layout: layout, speech: tail, elapsed: 23.4, levelDb: -16)
+        print("[snapshot] 純語音發射（\(layout.title)）：瀑布圖 \(rows.count) 列、調變波形 \(model.txWaveform.count) 格")
         return model
     }
 

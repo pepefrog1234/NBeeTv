@@ -14,7 +14,7 @@ std::vector<float> Transmitter::learned_frame(const Mode& mode, std::span<const 
     header.sequence = sequence_;
     header.callsign = callsign_;
     std::vector<float> latent(static_cast<std::size_t>(mode.learned_values));
-    if (!model->encode(rgb, latent)) {
+    if (!model->encode(rgb, latent, sequence_ & 3)) {
         if (values != nullptr) values->clear();
         return {};
     }

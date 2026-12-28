@@ -78,6 +78,44 @@ void test_switch() {
     CHECK_EQ(nbtv_pause_tx_available(tx), 0);
     nbtv_pause_tx_destroy(tx);
 }
+
+void test_multimode() {
+    std::vector<float> mic(rate);
+    for (int i = 0; i < static_cast<int>(mic.size()); ++i)
+        mic[i] = 0.24f * std::sin(0.047f * i) + 0.07f * std::sin(0.127f * i);
+    auto* tx = nbtv_pause_tx_create();
+    CHECK(tx);
+    if (!tx) return;
+    CHECK_EQ(nbtv_pause_tx_mode(tx), NBTV_PAUSE_MODE_SPLIT_V2);
+    // 尚未送資料前切到 V1，不應產生多餘 EOO
+    CHECK(nbtv_pause_tx_set_mode(tx, NBTV_PAUSE_MODE_PURE_V1));
+    CHECK_EQ(nbtv_pause_tx_available(tx), 0);
+    nbtv_pause_tx_push(tx, mic.data(), rate);
+    CHECK(nbtv_pause_tx_available(tx) > 0);
+    // V1 → V2 → OFF → FM Standard → Split V2
+    const int modes[] = {NBTV_PAUSE_MODE_STANDARD_V2, NBTV_PAUSE_MODE_OFF, NBTV_PAUSE_MODE_FM_STANDARD_V2, NBTV_PAUSE_MODE_SPLIT_V2};
+    for (int next : modes) {
+        std::vector<float> drain(static_cast<std::size_t>(nbtv_pause_tx_available(tx)));
+        nbtv_pause_tx_read(tx, drain.data(), static_cast<int>(drain.size()));
+        CHECK(nbtv_pause_tx_set_mode(tx, next));
+        CHECK_EQ(nbtv_pause_tx_mode(tx), next);
+        if (next == NBTV_PAUSE_MODE_OFF) {
+            // 結束標準 V2 時應有 EOO 尾端；進 OFF 後 push 不產生新音訊
+            CHECK(nbtv_pause_tx_available(tx) > 0);
+            std::vector<float> eoo(static_cast<std::size_t>(nbtv_pause_tx_available(tx)));
+            nbtv_pause_tx_read(tx, eoo.data(), static_cast<int>(eoo.size()));
+            nbtv_pause_tx_push(tx, mic.data(), rate);
+            CHECK_EQ(nbtv_pause_tx_available(tx), 0);
+        } else {
+            nbtv_pause_tx_push(tx, mic.data(), rate);
+            CHECK(nbtv_pause_tx_available(tx) > 0);
+        }
+    }
+    CHECK(!nbtv_pause_tx_set_mode(tx, 99));
+    nbtv_pause_tx_finish(tx);
+    CHECK(!nbtv_pause_tx_set_mode(tx, NBTV_PAUSE_MODE_PURE_V1));
+    nbtv_pause_tx_destroy(tx);
+}
 } // namespace
 
 int main() {
@@ -85,10 +123,15 @@ int main() {
     nbtv_pause_tx_finish(nullptr);
     nbtv_pause_tx_push(nullptr, nullptr, 0);
     CHECK(!nbtv_pause_tx_switch(nullptr, 1));
+    CHECK(!nbtv_pause_tx_set_mode(nullptr, NBTV_PAUSE_MODE_PURE_V1));
+    CHECK_EQ(nbtv_pause_tx_mode(nullptr), NBTV_PAUSE_MODE_OFF);
     CHECK_EQ(nbtv_pause_tx_available(nullptr), 0);
     float sample = 1;
     CHECK_EQ(nbtv_pause_tx_read(nullptr, &sample, 1), 0);
-    if (nbtv_voice_available()) test_switch();
+    if (nbtv_voice_available()) {
+        test_switch();
+        test_multimode();
+    }
     else CHECK(nbtv_pause_tx_create() == nullptr);
     return check::finish("pause");
 }

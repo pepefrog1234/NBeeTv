@@ -97,6 +97,39 @@ const int kEmbeddedImageCount = 3;
 }  // namespace nbtvgui::demo
 ")
 
+# ---- 視窗與工作列圖示（256、64、32 三種大小，啟動時交給 SDL_SetWindowIcon；Linux 與 Windows 共用）
+set(NBTV_APP_ICON_CPP "${CMAKE_CURRENT_BINARY_DIR}/app_icon.cpp")
+set(NBTV_APP_ICON_ARRAYS "")
+set(NBTV_APP_ICON_TABLE "")
+foreach(icon_entry "256:nbtv.png" "64:nbtv-64.png" "32:nbtv-32.png")
+  string(REPLACE ":" ";" icon_pair "${icon_entry}")
+  list(GET icon_pair 0 icon_size)
+  list(GET icon_pair 1 icon_file)
+  set(icon_path "${CMAKE_CURRENT_SOURCE_DIR}/icons/${icon_file}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${icon_path}")
+  file(READ "${icon_path}" hex HEX)
+  string(LENGTH "${hex}" hex_length)
+  math(EXPR bytes "${hex_length} / 2")
+  string(REGEX REPLACE "(................................................................)" "\\1\n" hex "${hex}")
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," hex "${hex}")
+  string(APPEND NBTV_APP_ICON_ARRAYS "static const unsigned char k_icon_${icon_size}[] = {\n${hex}\n};\n")
+  string(APPEND NBTV_APP_ICON_TABLE "    {k_icon_${icon_size}, ${bytes}},\n")
+endforeach()
+file(CONFIGURE OUTPUT "${NBTV_APP_ICON_CPP}" @ONLY CONTENT
+"// 由 apps/desktop/CMakeLists.txt 從 icons/*.png 產生，不要手改。
+namespace nbtvgui::app_icon {
+struct EmbeddedPng {
+    const unsigned char* data;
+    unsigned long size;
+};
+extern const EmbeddedPng kIcons[];
+extern const int kIconCount;
+${NBTV_APP_ICON_ARRAYS}const EmbeddedPng kIcons[] = {
+${NBTV_APP_ICON_TABLE}};
+const int kIconCount = 3;
+}  // namespace nbtvgui::app_icon
+")
+
 # ---- 翻譯表：建置時把 .strings 變成 C++，並檢查程式裡的每一句在每個語言都有翻譯（少了就建不過）。
 # 大部分的句子直接沿用 macOS 版的（apps/macos/Localization）；桌面版自己多出來或說法不同的在 Localization/。
 set(NBTV_DESKTOP_SOURCES
@@ -185,7 +218,7 @@ add_custom_command(
   VERBATIM)
 
 # ---- app
-add_executable(nbtv-gui WIN32 ${NBTV_DESKTOP_SOURCES} ${NBTV_DESKTOP_HEADERS} "${NBTV_DESKTOP_STRINGS_CPP}" "${NBTV_DEMO_IMAGES_CPP}")
+add_executable(nbtv-gui WIN32 ${NBTV_DESKTOP_SOURCES} ${NBTV_DESKTOP_HEADERS} "${NBTV_DESKTOP_STRINGS_CPP}" "${NBTV_DEMO_IMAGES_CPP}" "${NBTV_APP_ICON_CPP}")
 target_include_directories(nbtv-gui PRIVATE src "${NBTV_STB_DIR}" "${PROJECT_SOURCE_DIR}/tools")
 target_compile_features(nbtv-gui PRIVATE cxx_std_20)
 # 權重檔：執行檔旁邊沒有的時候從這裡找（tools/model_file.hpp，和命令列工具同一套規則）
@@ -195,6 +228,7 @@ target_link_libraries(nbtv-gui PRIVATE nbtv_reporter nbtv_cat_control nbtv_signa
 find_package(Threads REQUIRED)
 target_link_libraries(nbtv-gui PRIVATE Threads::Threads)
 if(WIN32)
+  target_sources(nbtv-gui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/icons/nbtv.rc")
   target_link_libraries(nbtv-gui PRIVATE ws2_32 setupapi uuid)
   # <windows.h> 的 min／max 巨集會和 std::min、std::max 打架；少引入一些用不到的東西
   target_compile_definitions(nbtv-gui PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -239,6 +273,17 @@ file(CONFIGURE OUTPUT "${NBTV_THIRD_PARTY_NOTICES}" @ONLY CONTENT "${NBTV_THIRD_
 
 install(TARGETS nbtv-gui RUNTIME DESTINATION "${NBTV_INSTALL_BINDIR}")
 install(FILES "${NBTV_THIRD_PARTY_NOTICES}" DESTINATION "${NBTV_INSTALL_DOCDIR}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(NBTV_INSTALL_FLAT)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/icons/nbtv.png" DESTINATION "${NBTV_INSTALL_DOCDIR}")
+  else()
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/icons/nbtv.png"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps"
+            RENAME "tw.yakumo.nbeetv.png")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/icons/tw.yakumo.nbeetv.desktop"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+  endif()
+endif()
 
 # ---- 下載包附上 ffmpeg（另外的程式，不連進執行檔）：指向放著 ffmpeg 執行檔與 FFMPEG-LICENSE.txt 的目錄，安裝時放在 nbtv-gui 旁邊。
 # nbtv-gui 先找自己旁邊的 ffmpeg，使用者就不必另外安裝。Windows 的下載包用的是 CI 從原始碼建置的那一個（見 ffmpeg/build-windows.sh）。

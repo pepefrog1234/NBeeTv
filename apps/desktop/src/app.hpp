@@ -127,6 +127,7 @@ public:
     int tx_frame_number = 0;
     double tx_frame_progress = 0;
     PicturePtr tx_preview;
+    std::vector<TxWaveformBin> tx_waveform;
 
     // ---- 發射來源
     PicturePtr source_preview;
@@ -180,15 +181,29 @@ public:
     bool voice_with_transmit() const;
     bool pure_voice_selected() const;
     bool can_switch_voice() const;
+    enum class TransmitMode { picture, voice_v1, voice_v2 };
     enum class PicturePause { off, pending, entering_standard, paused, resuming };
     PicturePause picture_pause() const { return picture_pause_; }
     bool switching_pause_voice() const { return picture_pause_ == PicturePause::entering_standard || picture_pause_ == PicturePause::resuming; }
     bool standard_pause_voice() const { return tx_standard_on_pause_; }
     bool can_pause_picture() const;
     void toggle_picture_pause();
+    bool can_hot_switch() const;
+    bool can_hot_switch_to_picture() const;
+    bool can_edit_picture_overlay() const;
+    bool is_reconfiguring_picture_overlay() const;
+    TransmitMode active_transmit_mode() const;
+    std::optional<VoiceLayout> tx_voice_layout() const { return tx_voice_layout_; }
+    bool tx_has_picture_session() const { return tx_has_picture_session_; }
+    void select_transmit_mode(TransmitMode mode);
+    void hot_switch_transmit(TransmitMode target, bool sync_settings);
+    void set_picture_voice_enabled(bool enabled);
+    void set_picture_voice_layout(VoiceLayout layout);
+    void hot_switch_picture_overlay();
     VoiceLayout compatible_picture_voice_layout() const;
     void select_pure_voice(bool enabled);
     void set_pure_voice_layout(VoiceLayout layout);
+    void select_pure_voice_layout(VoiceLayout layout);
     void update_voice_reception();
     std::optional<std::string> video_voice_problem() const;
     void choose_mode(int mode_id);
@@ -454,6 +469,8 @@ public:
     bool demo_grab_video_frame();
     /// 把「下一張要送的」那一張圖片直接讀進來當預覽（同樣是給示範圖用的）。讀到了回傳 true。
     bool demo_load_image();
+    /// 示範圖用：直接設成純語音發射狀態與調變波形。
+    void demo_set_pure_voice_transmit(VoiceLayout layout, const std::vector<float>& speech, double elapsed, double level_db);
     /// 測試用：把一張畫面直接當成來源目前的那一格（不經過鏡頭或檔案）。
     void debug_set_source_frame(SourceFramePtr frame);
 
@@ -528,7 +545,7 @@ private:
     void start_speaker();
     std::optional<AudioDevice> selected_speaker() const;
     std::string speaker_route() const;
-    void start_voice_path(VoiceLayout layout);
+    void start_voice_path(VoiceLayout layout, bool force_mic = false);
     void stop_video_voice(const std::string& problem);
     void clear_sync_state();
     void clear_voice_state();
@@ -684,7 +701,18 @@ private:
     int tx_capture_generation_ = 0;
     PicturePause picture_pause_ = PicturePause::off;
     bool tx_standard_on_pause_ = false;    // 以這次發射開始時的設定為準
+    bool tx_has_picture_session_ = false;
+    std::optional<VoiceLayout> tx_picture_voice_layout_;
+    VoiceSource tx_picture_voice_source_ = VoiceSource::microphone;
+    bool tx_has_hot_switched_ = false;
+    std::optional<TransmitMode> hot_switch_target_;
+    bool hot_switch_transmitter_ready_ = true;
+    int tx_camera_warmup_attempts_ = 0;
     std::int64_t tx_voice_switch_end_ = 0;
+    void enter_voice_target(TransmitMode target);
+    void enter_picture_from_voice();
+    void reconfigure_picture_overlay();
+    void finish_enter_picture();
     void switch_pause_voice(bool standard);
     void resume_pictures();
     bool tx_group_cut_ = false;   // HQ 只送前幾組，不附上原圖最後一組的濾波器尾巴
@@ -710,7 +738,8 @@ private:
     double tx_stopping_at_ = 0;
     double tx_prepare_seconds_ = 0;        // 最近準備一張（取畫面＋編碼）花了多久
     std::optional<VoiceLayout> tx_voice_layout_;   // 這一次發射是和語音一起送的話，用的是哪一種版面
-    bool tx_voice_active_ = false;         // 語音那一條路真的開起來了（麥克風開不了的話畫面照送，只是沒有語音）
+    bool tx_voice_active_ = false;
+    std::uint64_t tx_waveform_version_ = 0;         // 語音那一條路真的開起來了（麥克風開不了的話畫面照送，只是沒有語音）
     bool tx_mic_ = false;                  // 這次實際開的是麥克風；切換畫面來源可能改到下一次的設定
     bool tx_video_voice_ = false;          // 這次實際送的是影片音軌
     bool tx_voice_finished_ = false;       // 這一次發射的語音已經收尾了

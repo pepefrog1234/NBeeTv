@@ -1,3 +1,7 @@
+# 建置時從 models/261228-3.bin.part0 + part1 自動還原的單一權重檔（原檔超過 GitHub 100 MiB 上限）
+/models/261228-3.bin
+/models/261228-3.bin.tmp
+
 # 建置輸出
 /build/
 /build-*/

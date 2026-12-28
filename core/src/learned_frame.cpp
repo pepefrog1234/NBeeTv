@@ -287,7 +287,7 @@ std::vector<cf> learned_encode(const Mode& mode, const LearnedCodec& codec, cons
                                std::span<const std::uint8_t> rgb, std::vector<float>* values) {
     if (mode.groups != 1 || !learned_model_fits(mode, codec)) return {};
     std::vector<float> v(static_cast<std::size_t>(mode.learned_values));
-    if (!codec.encode(rgb, v)) return {};
+    if (!codec.encode(rgb, v, header.sequence & 3)) return {};
 
     FrameHeader h = header;
     h.format = kLearnedFrameFormat;
@@ -530,15 +530,11 @@ float learned_picture(const LearnedCodec& codec, const LearnedUnpacked& frame, c
         ref /= static_cast<double>(n);
     }
     // 參考值不低於解碼器認得的最高訊雜比對應的雜訊（和訓練時的 reference_noise 相同）
-    ref = std::max(ref, std::pow(10.0, -static_cast<double>(kLearnedMaxSnrDb) / 10.0));
+    ref = std::max(ref, std::pow(10.0, -static_cast<double>(codec.max_snr_db()) / 10.0));
     // 解碼器認得的最低訊雜比對應的雜訊變異數。比它還吵的時候參考值停在這裡，下面的壓小會接手。
     if (options.floor) ref = std::min(ref, std::pow(10.0, -static_cast<double>(codec.min_snr_db()) / 10.0));
 
     if (options.attenuate) {
-        // 每個實數的訊號變異數是 1/2、雜訊變異數是 σ²/2，最小均方誤差的權重是 1/(1+σ²)。
-        // 雜訊等於參考值的格點解碼器自己會處理，所以只把更差的格點壓到相對於參考值的權重；
-        // 比參考值好的格點不動（放大它會讓訊號的幅度不對）。
-        // 壓了多少也交給解碼器（結構 2 的模型會用）：它知道哪些值不可信，就不會把被壓成接近 0 的值當真。
         for (std::size_t i = 0; i < n; ++i) {
             const double s = frame.noise_var[i];
             if (s > ref) {
@@ -549,7 +545,7 @@ float learned_picture(const LearnedCodec& codec, const LearnedUnpacked& frame, c
     }
 
     const float snr_db = static_cast<float>(-10.0 * std::log10(ref));
-    codec.decode(v, weight, snr_db, rgb);
+    codec.decode(v, weight, snr_db, rgb, frame.noise_var);
     return snr_db;
 }
 

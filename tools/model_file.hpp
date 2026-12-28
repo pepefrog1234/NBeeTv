@@ -50,7 +50,8 @@ inline std::string default_model_path(int mode_id, int groups = 0) {
         if (mode_id == 9) return model_file_path("261202-2");
         if (mode_id == 10) return model_file_path("261202-3");
     }
-    const char* name = mode_id == 8    ? "261201-1"
+    const char* name = mode_id == 2    ? "261228-3"
+                       : mode_id == 8  ? "261201-1"
                        : mode_id == 9  ? "261201-2"
                        : mode_id == 10 ? "261201-3"
                        : mode_id == 11 ? "261123-1"
@@ -81,7 +82,8 @@ inline const char* clean_model_name(int mode_id, int groups = 0) {
         if (mode_id == 9) return "261226-22";
         if (mode_id == 10) return "261226-20";
     }
-    return mode_id == 8    ? "261226-3"
+    return mode_id == 2    ? "261228-3"
+           : mode_id == 8  ? "261226-3"
            : mode_id == 9  ? "261226-18"
            : mode_id == 10 ? "261226-4"
            : mode_id == 11 ? "261226-16"

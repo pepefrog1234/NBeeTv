@@ -82,8 +82,11 @@ struct Mode {
 
     // 一張畫面的位元組數（8 位元 RGB）
     constexpr int image_rgb_bytes() const { return image_width * image_height * 3; }
-    // 模型的潛在通道數：潛在張量的格子是畫面縮小 8 倍，實數個數 = 通道數 × 格子的列數 × 行數
-    constexpr int latent_channels() const { return learned_values / ((image_height / 8) * (image_width / 8)); }
+    // 模型的潛在通道數：單尺度模型為 實數個數 ÷ 畫面縮小 8 倍的格子數；多尺度金字塔模型（如模式 2）標頭直接記總實數個數
+    constexpr int latent_channels() const {
+        const int grid8 = (image_height / 8) * (image_width / 8);
+        return (learned_values % grid8 == 0) ? (learned_values / grid8) : learned_values;
+    }
     constexpr int group_channels() const { return latent_channels() / groups; }
     constexpr int group_values() const { return learned_values / groups; }
 
@@ -116,7 +119,7 @@ inline constexpr Mode kHqMode{10, 100, 1255, 85536, 32, 288, 216, true, 11, 2, 0
 inline constexpr Mode kHq10sMode{9, 91, 1147, 27216, 32, 288, 216, true, 4, 2, 960, kMode9SingleModelId, 1, kMode9CleanSingleModelId, kMode9PrevCleanSingleModelId};
 // 五秒級短波高畫質：2 × 2.72 秒的空中幀（共 5.44 秒），192×144、每組 18 個通道；標頭與每組前 5 個通道放在頻帶兩端。
 inline constexpr Mode kHq5sMode{8, 100, 1255, 15552, 32, 192, 144, true, 2, 5, 0, kMode8SingleModelId, 1, kMode8CleanSingleModelId, kMode8PrevCleanSingleModelId};
-inline constexpr std::array<Mode, 13> kModes{{
+inline constexpr std::array<Mode, 14> kModes{{
     // id  酬載符號  乘數  實數個數  模型寬度  畫面寬  畫面高
     {11, 100, 1255, 7776, 32, 96, 72},
     {12, 37, 464, 2592, 32, 96, 72},
@@ -131,6 +134,7 @@ inline constexpr std::array<Mode, 13> kModes{{
     kHqMode,  // 短波高畫質：每幀 8 個通道，共 11 幀
     kHq10sMode,
     kHq5sMode,
+    {2, 28, 353, 1920, 48, 192, 144},
 }};
 
 constexpr const Mode* find_mode(int id) {
@@ -168,7 +172,11 @@ constexpr bool mode_table_is_consistent() {
         // 畫面的寬與高是 8 的倍數、不超過核心處理的最大畫面，而且實數個數剛好是整數個潛在通道
         if (m.image_width <= 0 || m.image_height <= 0 || m.image_width % 8 != 0 || m.image_height % 8 != 0) return false;
         if (m.image_width > kMaxImageWidth || m.image_height > kMaxImageHeight) return false;
-        if (m.learned_values % ((m.image_height / 8) * (m.image_width / 8)) != 0) return false;
+        const int grid8 = (m.image_height / 8) * (m.image_width / 8);
+        const bool single_scale = (m.learned_values % grid8 == 0);
+        const bool pyramid_scale = (m.groups == 1 && m.clean_channels == 0 && m.image_width % 24 == 0 && m.image_height % 24 == 0 &&
+                                    m.learned_values % ((m.image_height / 24) * (m.image_width / 24)) == 0);
+        if (!single_scale && !pyramid_scale) return false;
         if (m.latent_channels() % m.groups != 0 || m.clean_channels < 0 || m.clean_channels > m.group_channels()) return false;
     }
     return true;

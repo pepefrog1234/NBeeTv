@@ -50,13 +50,51 @@
 #include "selftest.hpp"
 #include "snapshot.hpp"
 #include "startup.hpp"
+#include "stb_image.h"
 #include "tasks.hpp"
 #include "ui.hpp"
 #include "update.hpp"
 
+namespace nbtvgui::app_icon {
+struct EmbeddedPng {
+    const unsigned char* data;
+    unsigned long size;
+};
+extern const EmbeddedPng kIcons[];
+extern const int kIconCount;
+}  // namespace nbtvgui::app_icon
+
 namespace {
 
 using namespace nbtvgui;
+
+/// 把內嵌的多解析度 PNG（256、64、32）解成 RGBA 表面交給視窗（Linux 工作列／視窗標題與 Windows 執行期共用）。
+void apply_window_icon(SDL_Window* window) {
+    if (window == nullptr || app_icon::kIconCount <= 0) return;
+    std::vector<unsigned char*> buffers;
+    std::vector<SDL_Surface*> surfaces;
+    for (int i = 0; i < app_icon::kIconCount; ++i) {
+        int w = 0, h = 0, channels = 0;
+        unsigned char* pixels = stbi_load_from_memory(app_icon::kIcons[i].data, static_cast<int>(app_icon::kIcons[i].size), &w, &h, &channels, 4);
+        if (pixels == nullptr || w <= 0 || h <= 0) {
+            if (pixels != nullptr) stbi_image_free(pixels);
+            continue;
+        }
+        SDL_Surface* surface = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, pixels, w * 4);
+        if (surface == nullptr) {
+            stbi_image_free(pixels);
+            continue;
+        }
+        buffers.push_back(pixels);
+        surfaces.push_back(surface);
+    }
+    if (!surfaces.empty()) {
+        for (std::size_t i = 1; i < surfaces.size(); ++i) SDL_AddSurfaceAlternateImage(surfaces[0], surfaces[i]);
+        SDL_SetWindowIcon(window, surfaces[0]);
+    }
+    for (std::size_t i = surfaces.size(); i-- > 0;) SDL_DestroySurface(surfaces[i]);
+    for (unsigned char* pixels : buffers) stbi_image_free(pixels);
+}
 
 struct Options {
     enum class Mode { window, selftest, snapshot, version, help };
@@ -399,6 +437,7 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
     }
     loop.window = SDL_CreateWindow(window_title().c_str(), width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
     if (loop.window == nullptr) return fatal(std::string("SDL_CreateWindow: ") + SDL_GetError());
+    apply_window_icon(loop.window);
     loop.renderer = SDL_CreateRenderer(loop.window, nullptr);
     if (loop.renderer == nullptr) loop.renderer = SDL_CreateRenderer(loop.window, SDL_SOFTWARE_RENDERER);
     if (loop.renderer == nullptr) return fatal(std::string("SDL_CreateRenderer: ") + SDL_GetError());

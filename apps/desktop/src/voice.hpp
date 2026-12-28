@@ -10,8 +10,10 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -51,6 +53,12 @@ double slowest_factor(const ModeInfo& mode);
 /// 語音的佇列中途空掉之後，輸出要等到停的長度是這麼多個取樣（48 kHz）的整數倍才接回去，對方的接收端才不必重新同步
 /// （見 AudioOutput::voice_gap_step）。RADE V2 是一個數據幀（1920 個，40 毫秒）；沒有編解碼器時是 0。
 int gap_samples(VoiceLayout layout);
+/// 對應 nbtv_pause_tx_set_mode 的語音模式代號。
+int pause_mode(VoiceLayout layout);
+/// 語音在空中的名目頻率範圍（Hz）。
+double voice_low_hz(VoiceLayout layout);
+double voice_high_hz(VoiceLayout layout);
+std::string voice_band_text(VoiceLayout layout);
 /// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段）
 inline constexpr double kStartSeconds = 0.12;
 /// 和語音一起送時，結尾留這麼久的靜音：語音的「結束」標記要在放開 PTT 之前送完。
@@ -142,6 +150,32 @@ private:
     std::int64_t input_ = 0;
 };
 
+/// 語音發射調變波形的一格（每格 320 個 48 kHz 取樣 ≈ 6.67 ms，240 格 ≈ 1.6 秒）。
+struct TxWaveformBin {
+    float low = 0;
+    float high = 0;
+    float rms = 0;
+};
+
+class TxWaveformBuffer {
+public:
+    static constexpr std::size_t kBins = 240;
+    static constexpr int kSamplesPerBin = 320;
+
+    void reset();
+    void push(const float* samples, std::size_t count);
+    std::uint64_t version() const { return version_; }
+    const std::deque<TxWaveformBin>& bins() const { return bins_; }
+
+private:
+    std::deque<TxWaveformBin> bins_;
+    std::uint64_t version_ = 0;
+    float cur_low_ = 0;
+    float cur_high_ = 0;
+    double cur_energy_ = 0;
+    int cur_count_ = 0;
+};
+
 /// 發射時語音走的那一條路：麥克風 → 編碼 → 排進輸出的語音佇列。編碼在自己的執行緒上做。
 class VoiceTransmitPath {
 public:
@@ -150,13 +184,20 @@ public:
 
     /// 最近一次送入的電平（dBFS）：影片為編碼輸入峰值，麥克風為來源均方根，靜音時為 −120。
     double level_db() const { return level_.load(); }
+    std::uint64_t waveform_version() const;
+    std::vector<TxWaveformBin> waveform_snapshot(std::uint64_t& version) const;
 
     /// 開始。microphone 是空的時不開任何裝置（測試用：語音由 speak 給）。開不了時回傳 false，這條路不會啟動。
     /// output 要活到 stop 之後。
     bool start(VoiceLayout layout, int mode_id, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone, AudioOutput* output,
-               std::string* error, bool switch_on_pause = false);
+               std::string* error, bool switch_on_pause = true);
+    bool is_hot_switch_active() const;
+    /// 麥克風繼續開著。在語音工作佇列上熱切換至指定模式（NBTV_PAUSE_MODE_*），回傳舊模式最後一個取樣的結束位置。
+    std::optional<std::int64_t> switch_mode(int mode);
     /// 麥克風繼續開著。在語音工作佇列上換頻帶，回傳舊頻帶最後一個取樣的結束位置。
     std::optional<std::int64_t> switch_band(bool standard);
+    /// 發射中從影片音軌熱切到麥克風時，先送完影片音軌的結束標記並回傳佇列結束位置。
+    std::optional<std::int64_t> finish_movie_for_hot_switch();
     /// 測試用：當成麥克風收到了這一段語音（48 kHz）。
     void speak(std::vector<float> samples);
     /// 這一次發射快結束了：不再收麥克風，把剩下的語音與「結束」的標記排進去。
@@ -166,10 +207,13 @@ public:
 
 private:
     void feed(const std::vector<float>& samples);
+    void reset_metrics();
     std::vector<float> take_pause_audio();
 
     AudioInput microphone_;
     std::atomic<double> level_{-120.0};
+    mutable std::mutex waveform_mutex_;
+    TxWaveformBuffer waveform_;
     // 以下只在 worker_ 上讀寫
     std::unique_ptr<VoiceSender> sender_;
     std::unique_ptr<nbtv_pause_tx, decltype(&nbtv_pause_tx_destroy)> pause_tx_{nullptr, nbtv_pause_tx_destroy};

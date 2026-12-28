@@ -304,7 +304,7 @@ void test_loader(const ModelCase& model, const std::vector<std::uint8_t>& file) 
     }
     {
         std::vector<std::uint8_t> bad = file;  // 這一版不認得的結構編號
-        bad[12] = 3;
+        bad[12] = 5;
         fix_crc(bad);
         CHECK(LearnedCodec::load(bad) == nullptr);
     }
@@ -1141,6 +1141,250 @@ void test_hq_codec(const Mode& mode, const char* model_name, std::uint32_t crc, 
     }
 }
 
+void test_fast_hq_mode2(bool kernels_only) {
+    const std::string model_path = std::string(NBTV_MODEL_DIR) + "/261228-1.bin";
+    std::vector<std::uint8_t> file = read_file(model_path);
+    if (file.empty()) {
+        std::printf("  找不到權重檔 %s，略過模式 2 的測試\n", model_path.c_str());
+        return;
+    }
+    std::printf("  模式 2（261228-1，結構 3）\n");
+    std::string error;
+    const std::shared_ptr<const LearnedCodec> codec = LearnedCodec::load(file, &error);
+    CHECK(codec != nullptr);
+    CHECK(error.empty());
+    if (codec == nullptr) return;
+
+    const Mode& mode = *find_mode(2);
+    CHECK_EQ(codec->model_id(), 0x5E5D60B8u);
+    CHECK_EQ(codec->architecture(), 3);
+    CHECK_EQ(codec->image_width(), 192);
+    CHECK_EQ(codec->image_height(), 144);
+    CHECK_EQ(codec->value_count(), 1920);
+    CHECK_EQ(codec->latent_channels(), 1920);
+    CHECK_EQ(codec->base_width(), 48);
+    CHECK(codec->widths() == (std::array<int, 4>{48, 96, 192, 384}));
+    CHECK_NEAR(codec->min_snr_db(), -6.0, 1e-6);
+    CHECK_NEAR(codec->max_snr_db(), 32.0, 1e-6);
+    CHECK(!codec->is_hq());
+    CHECK(learned_model_fits(mode, *codec));
+    CHECK(codec->encode_work() > 1.0e10 && codec->decode_work() * 2.0 <= nn::kMaxForwardWork);
+
+    // 1. 與 PyTorch 參考輸出逐值／逐像素對照（含 10 dB 與 5 dB 隨機可靠度）
+    test_against_pytorch(*codec, read_file(std::string(NBTV_TEST_DATA_DIR) + "/261228-1_ref.bin"));
+    if (kernels_only) return;
+
+    // 2. 1 條與 8 條執行緒的編碼、解碼結果必須逐位元完全相同
+    const auto cat = test_images::load("cat", 192, 144);
+    std::vector<float> z8(1920), z1(1920);
+    std::vector<std::uint8_t> rgb8(codec->rgb_bytes()), rgb1(codec->rgb_bytes());
+    set_parallel_threads(8);
+    CHECK(codec->encode(cat, z8));
+    CHECK(codec->decode(z8, 15.0f, rgb8));
+    set_parallel_threads(1);
+    CHECK(codec->encode(cat, z1));
+    CHECK(codec->decode(z1, 15.0f, rgb1));
+    set_parallel_threads(0);
+    CHECK(std::memcmp(z8.data(), z1.data(), z8.size() * sizeof(float)) == 0);
+    CHECK(rgb8 == rgb1);
+
+    // 3. 純黑白灰階圖經過編解碼後須保持零假色（R/G/B 通道差 P99 <= 2 階）
+    std::vector<std::uint8_t> bw(cat.size());
+    for (std::size_t p = 0; p < cat.size(); p += 3) {
+        const int lum = (77 * cat[p] + 150 * cat[p + 1] + 29 * cat[p + 2] + 128) >> 8;
+        bw[p] = bw[p + 1] = bw[p + 2] = static_cast<std::uint8_t>(lum);
+    }
+    std::vector<float> z_bw(1920);
+    std::vector<std::uint8_t> bw_out(bw.size());
+    CHECK(codec->encode(bw, z_bw));
+    CHECK(codec->decode(z_bw, 20.0f, bw_out));
+    int colored_gt3 = 0, colored_ge8 = 0;
+    for (std::size_t p = 0; p < bw_out.size(); p += 3) {
+        const int hi = std::max({bw_out[p], bw_out[p + 1], bw_out[p + 2]});
+        const int lo = std::min({bw_out[p], bw_out[p + 1], bw_out[p + 2]});
+        if (hi - lo > 3) ++colored_gt3;
+        if (hi - lo >= 8) ++colored_ge8;
+    }
+    CHECK_EQ(colored_ge8, 0);
+    CHECK(colored_gt3 <= 32);
+
+    // 4. 完整 OFDM 空中收發鏈（標頭、打散、AWGN 10 dB 與 CCIR Poor 15 dB）
+    FrameHeader hdr;
+    hdr.sequence = 42;
+    hdr.callsign = "BX4ACP";
+    std::vector<float> packed_vals;
+    const auto cells = learned_encode(mode, *codec, hdr, cat, &packed_vals);
+    CHECK_EQ(static_cast<int>(cells.size()), mode.data_cells());
+    const std::vector<float> quiet(cells.size(), 1e-4f);
+    const LearnedUnpacked u = learned_unpack(mode, cells, quiet);
+    CHECK(u.header_ok && u.header.callsign == "BX4ACP" && u.header.sequence == 42);
+    CHECK_EQ(u.header.model_tag, static_cast<int>(codec->model_id() & 0xFFu));
+    CHECK(u.values == packed_vals);
+
+    std::vector<std::uint8_t> rx_a(cat.size()), rx_b(cat.size());
+    CHECK_NEAR(learned_picture(*codec, u, LearnedRxOptions{}, rx_a), 32.0, 0.01);
+    CHECK(codec->decode(packed_vals, 40.0f, rx_b));
+    CHECK(rx_a == rx_b);
+
+    Transmitter tx;
+    tx.set_model(codec);
+    tx.set_callsign("BX4ACP");
+    tx.set_sequence(7);
+    const auto wave = tx.learned_frame(mode, cat);
+    CHECK_EQ(static_cast<int>(wave.size()), mode.frame_samples());
+
+    sim::ChannelParams noisy;
+    noisy.snr_db = 10.0;
+    noisy.seed = 20261228;
+    const auto got_frames = learned_link(mode, codec, codec, cat, 2, noisy);
+    CHECK_EQ(got_frames.size(), 2u);
+    if (!got_frames.empty()) {
+        CHECK(got_frames[0].decoded && got_frames[0].header_ok && got_frames[0].mode_id == 2);
+        CHECK_EQ(got_frames[0].decoded_model_id, codec->model_id());
+        const double link_psnr = test_images::psnr(got_frames[0].rgb, cat);
+        std::printf("  模式 2 完整收發鏈（10 dB 白雜訊）：%.2f dB\n", link_psnr);
+        CHECK(link_psnr > 19.5);
+    }
+}
+
+void test_fast_hq_subspace_mode2(bool kernels_only) {
+    const std::string model_path = std::string(NBTV_MODEL_DIR) + "/261228-3.bin";
+    std::vector<std::uint8_t> file = read_file(model_path);
+    if (file.empty()) {
+        std::printf("  找不到權重檔 %s，略過模式 2（結構 4 四相位漸進）的測試\n", model_path.c_str());
+        return;
+    }
+    std::printf("  模式 2（261228-3，結構 4 四相位正交子空間漸進）\n");
+    std::string error;
+    const std::shared_ptr<const LearnedCodec> codec = LearnedCodec::load(file, &error);
+    CHECK(codec != nullptr);
+    CHECK(error.empty());
+    if (codec == nullptr) return;
+
+    const Mode& mode = *find_mode(2);
+    CHECK_EQ(codec->model_id(), 0xDCDCC9DDu);
+    CHECK_EQ(codec->architecture(), 4);
+    CHECK(codec->has_progressive_subspace());
+    CHECK_EQ(codec->image_width(), 192);
+    CHECK_EQ(codec->image_height(), 144);
+    CHECK_EQ(codec->value_count(), 1920);
+    CHECK_EQ(codec->latent_channels(), 1920);
+    CHECK_EQ(codec->base_width(), 48);
+    CHECK(codec->widths() == (std::array<int, 4>{48, 96, 192, 384}));
+    CHECK_NEAR(codec->min_snr_db(), -6.0, 1e-6);
+    CHECK_NEAR(codec->max_snr_db(), 32.0, 1e-6);
+    CHECK(!codec->is_hq());
+    CHECK(learned_model_fits(mode, *codec));
+    CHECK(codec->encode_work() > 1.0e10 && codec->decode_work() * 2.0 <= nn::kMaxForwardWork);
+
+    const auto cat = test_images::load("cat", 192, 144);
+    const auto rocket = test_images::load("rocket", 192, 144);
+
+    // 1. 四個相位的粗尺度前 624 維須逐位元相同、各相位整幀功率嚴格等於 0.5，且盲測微導頻可 100% 辨識相位 0..3
+    std::array<std::vector<float>, 4> z_phases;
+    const std::vector<float> quiet_var(1920, 1e-3f);
+    double ref_fine_pow = 0.0;
+    for (int p = 0; p < 4; ++p) {
+        z_phases[p].resize(1920);
+        CHECK(codec->encode(cat, z_phases[p], p));
+        CHECK_EQ(codec->detect_phase(z_phases[p], quiet_var), p);
+        double p_coarse = 0.0, p_fine = 0.0;
+        for (int i = 0; i < 624; ++i) p_coarse += static_cast<double>(z_phases[p][i]) * z_phases[p][i];
+        for (int i = 624; i < 1920; ++i) p_fine += static_cast<double>(z_phases[p][i]) * z_phases[p][i];
+        CHECK_NEAR((p_coarse + p_fine) / 1920.0, 0.5, 1e-5);
+        CHECK(p_coarse / 624.0 > 0.05 && p_fine / 1296.0 > 0.05);
+        if (p == 0) {
+            ref_fine_pow = p_fine / 1296.0;
+        } else {
+            CHECK_NEAR(p_fine / 1296.0, ref_fine_pow, 1e-5);
+            CHECK(std::memcmp(z_phases[0].data(), z_phases[p].data(), 624 * sizeof(float)) == 0);
+        }
+    }
+
+    // 2. 1 條與 8 條執行緒的四相位漸進解碼必須逐位元完全相同
+    const LearnedCodec::SubspaceFrame cur_in{z_phases[3], quiet_var, 3};
+    const std::array<LearnedCodec::SubspaceFrame, 3> earlier_in{{
+        {z_phases[2], quiet_var, 2},
+        {z_phases[1], quiet_var, 1},
+        {z_phases[0], quiet_var, 0},
+    }};
+    std::vector<std::uint8_t> rgb8(codec->rgb_bytes()), rgb1(codec->rgb_bytes());
+    set_parallel_threads(8);
+    CHECK(codec->decode_progressive(cur_in, earlier_in, rgb8));
+    set_parallel_threads(1);
+    CHECK(codec->decode_progressive(cur_in, earlier_in, rgb1));
+    set_parallel_threads(0);
+    CHECK(rgb8 == rgb1);
+    if (kernels_only) return;
+
+    // 3. 純黑白灰階圖經過四相位融合後仍保持零假色
+    std::vector<std::uint8_t> bw(cat.size());
+    for (std::size_t p = 0; p < cat.size(); p += 3) {
+        const int lum = (77 * cat[p] + 150 * cat[p + 1] + 29 * cat[p + 2] + 128) >> 8;
+        bw[p] = bw[p + 1] = bw[p + 2] = static_cast<std::uint8_t>(lum);
+    }
+    std::array<std::vector<float>, 4> z_bw;
+    for (int p = 0; p < 4; ++p) {
+        z_bw[p].resize(1920);
+        CHECK(codec->encode(bw, z_bw[p], p));
+    }
+    const LearnedCodec::SubspaceFrame bw_cur{z_bw[3], quiet_var, 3};
+    const std::array<LearnedCodec::SubspaceFrame, 3> bw_earlier{{
+        {z_bw[2], quiet_var, 2},
+        {z_bw[1], quiet_var, 1},
+        {z_bw[0], quiet_var, 0},
+    }};
+    std::vector<std::uint8_t> bw_out(bw.size());
+    CHECK(codec->decode_progressive(bw_cur, bw_earlier, bw_out));
+    int colored_ge8 = 0;
+    for (std::size_t p = 0; p < bw_out.size(); p += 3) {
+        const int hi = std::max({bw_out[p], bw_out[p + 1], bw_out[p + 2]});
+        const int lo = std::min({bw_out[p], bw_out[p + 1], bw_out[p + 2]});
+        if (hi - lo >= 8) ++colored_ge8;
+    }
+    CHECK_EQ(colored_ge8, 0);
+
+    // 4. 完整 OFDM 接收機（learned_merge=true，免外部 LearnedMerge）：連收 4 幀漸進增益 + 第 5 幀切鏡零殘影
+    Transmitter tx;
+    tx.set_model(codec);
+    tx.set_callsign("BX4ACP");
+    std::vector<float> signal;
+    for (int i = 0; i < 4; ++i) {
+        const auto f = tx.learned_frame(mode, cat);
+        signal.insert(signal.end(), f.begin(), f.end());
+    }
+    {
+        const auto f_cut = tx.learned_frame(mode, rocket);
+        signal.insert(signal.end(), f_cut.begin(), f_cut.end());
+    }
+    std::vector<float> audio(3000, 0.0f);
+    audio.insert(audio.end(), signal.begin(), signal.end());
+    audio.insert(audio.end(), 6000, 0.0f);
+
+    sim::ChannelParams ch_params;
+    ch_params.snr_db = 8.0;
+    ch_params.seed = 20261228;
+    sim::Channel channel(ch_params, link_util::mean_power(signal));
+    std::vector<float> received;
+    channel.process(audio, received);
+
+    Receiver rx;
+    rx.set_model(codec);
+    rx.tuning().learned_merge = true;
+    const auto rx_frames = link_util::run_receiver(rx, received);
+    CHECK_EQ(rx_frames.size(), 5u);
+    if (rx_frames.size() == 5u) {
+        const double p1 = test_images::psnr(rx_frames[0].rgb, cat);
+        const double p2 = test_images::psnr(rx_frames[1].rgb, cat);
+        const double p4 = test_images::psnr(rx_frames[3].rgb, cat);
+        const double p_cut = test_images::psnr(rx_frames[4].rgb, rocket);
+        std::printf("  模式 2 四相位漸進收發鏈（8 dB 白雜訊）：K=1 %.2f → K=2 %.2f → K=4 %.2f dB（%+0.2f dB），第 5 幀切鏡 %.2f dB\n",
+                    p1, p2, p4, p4 - p1, p_cut);
+        CHECK(p2 > p1 && p4 > p2 && p4 > p1 + 0.40);
+        CHECK(p_cut > 20.5);
+    }
+}
+
 }  // namespace
 
 // 「test_learned kernels」只做和卷積核心有關的那幾項：每個模型載入、和 PyTorch 的結果對照（每一層都用到）。
@@ -1153,6 +1397,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     test_work_limit();
+    test_fast_hq_mode2(kernels_only);
+    test_fast_hq_subspace_mode2(kernels_only);
     test_hq_codec(kHqMode, "261201-3", 0x7E69D57Fu, 3);
     test_hq_codec(kHq10sMode, "261201-2", 0xB5481D19u, 1);
     test_hq_codec(kHq5sMode, "261201-1", 0xBC85E816u, 1);

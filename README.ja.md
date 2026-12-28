@@ -6,9 +6,9 @@
 
 NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウェアです。無線機の音声入出力でカラー画像を送受信し、同時に話すこともできます。短波 SSB では最短 0.67 秒ごとに 96×72 を 1 枚、VHF・UHF FM では約 1 秒ごとに 192×144 を 1 枚送れます。鮮明な写真が欲しいときは、288×216 の画像を 10 秒かけて段階的に受け取ることもできます。macOS、Windows、Linux のいずれでも同じレイアウトの GUI アプリとコマンドラインツールを提供しています。
 
-[最新版をダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.5 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.5)
+[最新版をダウンロード](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.6 の変更点](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.6)
 
-![NBeeTV 0.8.5 の受信画面：受信した画像、交信タグ、信号情報、最近の受信、音声ウォーターフォール](docs/images/app-receiving.ja.png)
+![NBeeTV 0.8.6 の受信画面：受信した画像、交信タグ、信号情報、最近の受信、音声ウォーターフォール](docs/images/app-receiving.ja.png)
 
 ## 特長
 
@@ -131,7 +131,7 @@ NBeeTV はアマチュア無線向けの狭帯域テレビ（NBTV）ソフトウ
 1. 「設定 → 自局」で有効なコールサインを入力し、FreeDV Reporter を有効にして 4 文字または 6 文字の Maidenhead グリッドロケーターを入力します。
 2. CAT からの読み取り周波数を自動反映します（CAT パネルを閉じていても動作し、自動選局はしません）。VOX・RTS／DTR または CAT 取得不可時は手動保存の **kHz** 値（例 `7140`）を使います。`rigctld` 接続時は音声有効または設定表示中の待機時に約 2 秒おきに取得し、Hamlib シリアル直結時は有効化・無線機切替・音声オン時に取得します。
 3. 「音声を追加」有効時は `RADEV2` と `containing_mode: "NBeeTV"`（表示：**RADEV2 (NBeeTV)**）として通知し、音声のみ時は標準の **RADEV2**／**RADEV1**（`containing_mode` なし）を通知します。画像一時停止中も送信状態は維持されます。
-4. 起動時の既定メッセージは `NBeeTV <現バージョン>`（例 `NBeeTV 0.8.5`）です。メイン画面のスペクトル上部「FreeDV 公開メッセージ」に 1 行（最大 80 Unicode コードポイント）を入力し Enter または「更新」で反映、「クリア」で削除できます（アプリ終了時に破棄され設定には保存しません）。
+4. 起動時の既定メッセージは `NBeeTV <現バージョン>`（例 `NBeeTV 0.8.6`）です。メイン画面のスペクトル上部「FreeDV 公開メッセージ」に 1 行（最大 80 Unicode コードポイント）を入力し Enter または「更新」で反映、「クリア」で削除できます（アプリ終了時に破棄され設定には保存しません）。
 5. 分割音声のライブ受信時は `RADEV2 (NBeeTV)` として SNR を報告します（画像ヘッダーのコールサイン検証と音声同期が成立したときのみ相手局コールサインを付与）。標準 RADE V2・音声のみ V1 はそれぞれ `RADEV2`／`RADEV1` で相手局空欄のまま報告します。送信中や録音デコード中は報告しません。
 
 ### NBeeTV Spots
@@ -181,7 +181,7 @@ Horizon 3.0 はモード 8～14（モード 10 を含む）を受信でき、送
 無線機なしでも試せます。展開したコマンドラインツールのフォルダーで以下を実行（macOS・Linux 例）すると、96×72 テスト画像を取得し、モード 14 で 3 枚送信・再現可能な短波マルチパスフェージングを付加して `received/` に PPM 画像を保存します。
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.5/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.6/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

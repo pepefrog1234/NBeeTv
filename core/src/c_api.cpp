@@ -236,11 +236,15 @@ int nbtv_model_image_width(const nbtv_model* model) { return model != nullptr ? 
 
 int nbtv_model_image_height(const nbtv_model* model) { return model != nullptr ? model->codec->image_height() : 0; }
 
+int nbtv_model_has_progressive_merge(const nbtv_model* model) {
+    return (model != nullptr && model->codec->has_progressive_subspace()) ? 1 : 0;
+}
+
 int nbtv_model_decode(const nbtv_model* model, const float* values, int count, uint8_t* rgb) {
     if (model == nullptr || values == nullptr || rgb == nullptr || count != model->codec->value_count()) return -1;
     const std::span<const float> in(values, static_cast<std::size_t>(count));
     const std::span<std::uint8_t> out(rgb, static_cast<std::size_t>(model->codec->rgb_bytes()));
-    return model->codec->decode(in, nbtv::kLearnedMaxSnrDb, out) ? 0 : -1;
+    return model->codec->decode(in, model->codec->max_snr_db(), out) ? 0 : -1;
 }
 
 int nbtv_model_decode_prefix(const nbtv_model* model, const float* values, int count, int groups, uint8_t* rgb) {

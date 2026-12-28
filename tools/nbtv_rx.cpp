@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
             "  --model 檔名     權重檔，取代同模式與同組數配置的預設權重\n"
             "                   （沒有給的話每個模式都用 models/ 裡的，找不到就不解那個模式的畫面）\n"
             "  --merge          解每一幀之前把前面幾幀收到的值合進來：畫面沒變的地方比較清楚，訊號弱時差別最大。\n"
-            "                   用的是 models/ 裡各個模型配的權重；沒有配的模式照原來的方式解\n"
+            "                   用的是 models/ 裡各個模型配的權重（或模型內建漸進融合）；也可搭配 --merge-file 檔名 額外指定\n"
             "  --hf-split-v2   讀取 nbtv-duplex demux --layout narrow 分出的畫面 WAV，搜尋短波 8–14（模式 8–10 依標頭選單組或原版）\n"
             "  --band-shift Hz  這段錄音在別處被整段往下移過這麼多 Hz（以 12 kHz 取樣為準；語音與畫面共用 FM 語音通道時\n"
             "                   由 nbtv-duplex 分出來的畫面訊號，它會印出該給多少）。短波分頻預設選用窄版面位移，其他預設為 0\n"
@@ -119,25 +119,42 @@ int main(int argc, char** argv) {
         else if (required || !bytes.empty()) std::fprintf(stderr, "%s：%s\n", path.c_str(), error.c_str());
         return loaded || !required;
     };
-    for (const Mode& m : kModes) load_model(default_model_path(m.id), false);
-    for (int id : {8, 9, 10}) load_model(default_model_path(id, 1), false);
+    for (const Mode& m : kModes) {
+        load_model(default_model_path(m.id), false);
+        const std::string clean = clean_model_path(m.id);
+        if (!clean.empty() && clean != default_model_path(m.id)) load_model(clean, false);
+    }
+    for (int id : {8, 9, 10}) {
+        load_model(default_model_path(id, 1), false);
+        load_model(clean_model_path(id, 1), false);
+    }
     if (args.has("model") && !load_model(args.str("model", ""), true)) return 1;
-    if (args.has("merge")) {
-        // 合併最近幾幀用的權重，每個模式的模型各配一份；接收機依權重裡記的模型識別碼對應
+    if (args.has("merge") || args.has("merge-file")) {
+        // 合併最近幾幀用的權重，每個模式的舊版與新版模型各配一份；接收機依權重裡記的模型識別碼自動對應
         int merges = 0;
-        for (const Mode& m : kModes) {
-            const std::string path = default_merge_path(m.id);
+        auto load_merge = [&](const std::string& path, bool required) {
             std::vector<std::uint8_t> bytes;
-            if (path.empty() || !read_file(path, bytes)) continue;
+            if (path.empty() || !read_file(path, bytes)) {
+                if (required) std::fprintf(stderr, "%s：讀不到檔案\n", path.c_str());
+                return !required;
+            }
             std::string error;
             std::shared_ptr<const LearnedMerge> merge = LearnedMerge::load(bytes, &error);
             if (merge == nullptr) {
                 std::fprintf(stderr, "%s：%s\n", path.c_str(), error.c_str());
-                continue;
+                return !required;
             }
             rx.set_merge(std::move(merge));
             ++merges;
+            return true;
+        };
+        for (const Mode& m : kModes) {
+            const std::string legacy_merge = default_merge_path(m.id);
+            const std::string clean_merge = clean_merge_path(m.id);
+            load_merge(legacy_merge, false);
+            if (clean_merge != legacy_merge) load_merge(clean_merge, false);
         }
+        if (args.has("merge-file") && !load_merge(args.str("merge-file", ""), true)) return 1;
         if (merges == 0) {
             std::fprintf(stderr, "找不到合併最近幾幀用的權重檔（models/ 底下）\n");
             return 1;

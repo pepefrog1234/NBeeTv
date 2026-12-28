@@ -48,6 +48,7 @@ bool g_quiet_carriers = true;
 bool g_follow = true;
 std::shared_ptr<const LearnedCodec> g_model;  // 載入後不再改變，各執行緒共用
 std::shared_ptr<const LearnedMerge> g_merge;  // 不是空的：接收機把最近幾幀合起來解
+bool g_use_merge = false;
 bool g_learned_median = true, g_learned_attenuate = true, g_learned_floor = true;
 
 Totals run_round(const Mode& mode, sim::ChannelParams params, int burst, const std::vector<std::uint8_t>& image, std::uint64_t seed,
@@ -84,10 +85,8 @@ Totals run_round(const Mode& mode, sim::ChannelParams params, int burst, const s
     rx.tuning().learned_attenuate = g_learned_attenuate;
     rx.tuning().learned_floor = g_learned_floor;
     rx.set_model(g_model);
-    if (g_merge != nullptr) {
-        rx.set_merge(g_merge);
-        rx.tuning().learned_merge = true;
-    }
+    if (g_merge != nullptr) rx.set_merge(g_merge);
+    if (g_use_merge) rx.tuning().learned_merge = true;
     Totals t;
     t.sent = burst * groups;
     auto drain = [&] {
@@ -201,19 +200,25 @@ int main(int argc, char** argv) {
             return 2;
         }
         if (args.has("merge") || args.has("merge-file")) {
-            const std::string merge_path = args.str("merge-file", default_merge_path(mode->id));
-            std::vector<std::uint8_t> merge_bytes;
-            error = merge_path.empty() ? "這個模式沒有預設的" : "讀不到檔案";
-            if (!merge_path.empty() && read_file(merge_path, merge_bytes)) g_merge = LearnedMerge::load(merge_bytes, &error);
-            if (g_merge == nullptr || g_merge->model_id() != g_model->model_id()) {
-                std::fprintf(stderr, "需要合併用的權重檔 %s：%s\n", merge_path.c_str(), g_merge == nullptr ? error.c_str() : "不是配這個模型的");
-                return 2;
+            if (!args.has("merge-file") && g_model->has_progressive_subspace()) {
+                g_use_merge = true;
+            } else {
+                const std::string merge_path = args.str("merge-file", default_merge_path(mode->id));
+                std::vector<std::uint8_t> merge_bytes;
+                error = merge_path.empty() ? "這個模式沒有預設的" : "讀不到檔案";
+                if (!merge_path.empty() && read_file(merge_path, merge_bytes)) g_merge = LearnedMerge::load(merge_bytes, &error);
+                if (g_merge == nullptr || g_merge->model_id() != g_model->model_id()) {
+                    std::fprintf(stderr, "需要合併用的權重檔 %s：%s\n", merge_path.c_str(), g_merge == nullptr ? error.c_str() : "不是配這個模型的");
+                    return 2;
+                }
+                g_use_merge = true;
             }
         }
     }
 
     std::printf("模式 %d，通道 %s", mode->id, channel_name.c_str());
     if (g_merge != nullptr) std::printf("，合併最近 %d 幀", g_merge->frames());
+    else if (g_use_merge && g_model->has_progressive_subspace()) std::printf("，四相位漸進合併最近 4 幀");
     if (params.freq_offset_hz != 0.0) std::printf("，頻偏 %+.1f Hz", params.freq_offset_hz);
     if (params.clock_ppm != 0.0) std::printf("，時脈 %+.0f ppm", params.clock_ppm);
     if (params.tone_hz > 0.0) std::printf("，載波干擾 %.0f Hz／%+.0f dB", params.tone_hz, params.tone_db);

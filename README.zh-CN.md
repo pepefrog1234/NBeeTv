@@ -6,9 +6,9 @@
 
 NBeeTV 是给业余无线电用的窄带电视（NBTV）软件：通过电台音频收发彩色图像，还能同时讲话。短波 SSB 最快每 0.67 秒一张 96×72，VHF／UHF FM 约每秒一张 192×144；需要高分辨率照片时，也能用 10 秒逐步收齐一张 288×216。macOS、Windows、Linux 均提供版面一致的图形界面与命令行工具。
 
-[下载最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.5 更新说明](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.5)
+[下载最新版](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [v0.8.6 更新说明](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.6)
 
-![NBeeTV 0.8.5 接收界面：收到的图像、通联标记、信号信息、最近收到与音频瀑布图](docs/images/app-receiving.zh-Hans.png)
+![NBeeTV 0.8.6 接收界面：收到的图像、通联标记、信号信息、最近收到与音频瀑布图](docs/images/app-receiving.zh-Hans.png)
 
 ## 亮点
 
@@ -131,7 +131,7 @@ NBeeTV 目前处于旧版模型过渡至新版无版权（GPL-3.0）模型的阶
 1. 在“设置 → 电台”填好有效呼号，勾选“启用 FreeDV Reporter”并输入 4 位或 6 位 Maidenhead 网格。
 2. App 会自动填入 CAT 读回的频率（无需打开 CAT 面板，也不自动调频）；使用 VOX、RTS／DTR 或读不到 CAT 时，改用手动保存的 **kHz** 值（如 `7140`）。`rigctld` 连接在启用语音或打开设置窗口时，待机每 2 秒自动读取一次频率；Hamlib 直连串口则在启用上报、切换电台或开启语音时读取。
 3. 开启“图像叠加语音”时上报为 `RADEV2` 搭配 `containing_mode: "NBeeTV"`（显示为 **RADEV2 (NBeeTV)**）；切换至纯语音则上报标准 **RADEV2** 或 **RADEV1**（不含 `containing_mode`）。暂停图像讲话期间维持发射状态。
-4. 启动时默认公开消息为 `NBeeTV <当前版本>`（如 `NBeeTV 0.8.5`）。可在主画面频谱上方的“FreeDV 公开消息”输入单行文字（最多 80 个 Unicode 码位），按 Enter 或“更新”生效，点“清除”移除。消息仅保留至关闭 App，不写入设置文件。
+4. 启动时默认公开消息为 `NBeeTV <当前版本>`（如 `NBeeTV 0.8.6`）。可在主画面频谱上方的“FreeDV 公开消息”输入单行文字（最多 80 个 Unicode 码位），按 Enter 或“更新”生效，点“清除”移除。消息仅保留至关闭 App，不写入设置文件。
 5. 实时收到分频语音时，以 `RADEV2 (NBeeTV)` 上报语音 SNR（须图像头呼号验证通过且当张语音同步才附上对方呼号）；收到标准 RADE V2 或纯语音 V1 则分别以 `RADEV2`／`RADEV1` 上报 SNR 且对方呼号留空。本台发射或解码录音文件时不发送接收报告。
 
 ### NBeeTV Spots
@@ -181,7 +181,7 @@ Horizon 3.0 可接收模式 8–14（含模式 10）；发射预设 **Fast** 对
 不接电台也能直接用命令行体验：在解压后的命令行工具目录执行以下命令（macOS／Linux 示例），下载 96×72 测试图，以模式 14 发送三张、加上可复现的短波多径衰落，并将解出的 PPM 图像保存到 `received/`：
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.5/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.6/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=NBeeTV
+Comment=Narrowband HF/FM video and voice transceiver
+Exec=nbtv-gui
+Icon=tw.yakumo.nbeetv
+Terminal=false
+Categories=HamRadio;AudioVideo;Utility;
+StartupWMClass=tw.yakumo.nbeetv

@@ -1,5 +1,6 @@
-// 學習式影像編碼的推論：編碼器、解碼器兩個卷積網路的前向計算。權重檔的解析與卷積這些零件在 learned_nn.hpp。
-// 結構和 tools/learned/model.py 的 JSCC 一一對應；改了那邊，這裡和權重檔的結構編號都要跟著改。
+// 學習式影像編碼的推論：
+//   - 結構 1、2：對應 tools/learned/model.py 的 JSCC；
+//   - 結構 3：對應 tools/learned/fast_hq/fast_hq_model.py 的 FastHQJSCC（見 fast_hq_nn.hpp）。
 #include "learned_codec.hpp"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "bits.hpp"
+#include "fast_hq_nn.hpp"
 #include "learned_nn.hpp"
 #include "modes.hpp"
 #include "types.hpp"
@@ -23,10 +25,10 @@ namespace {
 
 constexpr char kMagic[8] = {'N', 'B', 'T', 'V', 'L', 'R', 'N', '1'};
 constexpr std::uint32_t kFormatVersion = 1;
-// 結構編號：1 的解碼器只吃訊雜比；2 的另外吃各個值的可靠程度（輸入的通道數加倍），訓練時涵蓋的訊雜比也比較低
-constexpr std::uint32_t kMaxArchitecture = 2;
+// 結構編號：1 的解碼器只吃訊雜比；2 的另外吃各個值的可靠程度；3 是多尺度 4:2:0 金字塔與混合全域注意力架構（FastHQJSCC）；
+// 4 是四相位正交子空間漸進補細節架構（FastHQSubspaceJSCC）。
+constexpr std::uint32_t kMaxArchitecture = 4;
 
-// 以下和 model.py 相同。各層的寬度（解析度每減半一次的通道數，共 kStages + 1 個）不是固定的，由權重檔看出來
 constexpr int kStages = 3;
 constexpr int kBlocksPerStage = 2;
 constexpr int kSnrFeatures = 64;
@@ -38,6 +40,10 @@ float normalization_scale(std::span<const float> values) {
     return static_cast<float>(std::sqrt(0.5 / (power + 1e-9)));
 }
 
+struct LegacyScratch {
+    Map x, z, a, t1, t2;
+};
+
 }  // namespace
 
 // ---------------------------------------------------------------- 模型
@@ -46,19 +52,18 @@ struct LearnedCodec::Impl {
     std::uint32_t id = 0;
     int latent = 0;
     int architecture = 1;
-    int widths[kStages + 1] = {};  // 解析度每減半一次的通道數
-    int image_w = kImageWidth;     // 畫面大小；權重檔沒有記的是標準大小
+    int widths[kStages + 1] = {};  // 解析度每減半一次的通道數（結構 3 取前四級 48/96/192/384）
+    int image_w = kImageWidth;
     int image_h = kImageHeight;
-    int grid_w() const { return image_w / 8; }  // 潛在張量的格子：畫面縮小 8 倍
+    int grid_w() const { return image_w / 8; }
     int grid_h() const { return image_h / 8; }
 
-    // 編碼器：畫面（寬×高×3）→（每一級解析度減半）→ 格子×latent。96×72 的畫面是 12×9 的格子
+    // 結構 1、2 的層
     Conv enc_stem;
     Conv enc_down[kStages];
     Block enc_block[kStages][kBlocksPerStage];
     Conv enc_head;
 
-    // 解碼器：格子×latent 與訊雜比 →（每一級解析度加倍）→ 畫面
     Linear snr1, snr2;
     Conv dec_inp;
     Block dec_block[kStages][kBlocksPerStage];
@@ -66,12 +71,15 @@ struct LearnedCodec::Impl {
     Conv dec_up[kStages];
     Block dec_tail[kBlocksPerStage];
     Conv dec_out;
+
+    // 結構 3 的模型（預排 FP16 常駐）
+    std::unique_ptr<FastHQModel> fast_hq;
 };
 
 namespace {
 
-// 編一張畫面、解一張畫面各要幾次乘加：照 encode、decode 的順序把各層走一遍（那兩個函式改了，這裡要跟著改）
 double work_to_encode(const LearnedCodec::Impl& m) {
+    if (m.architecture >= 3 && m.fast_hq != nullptr) return m.fast_hq->enc_work;
     ForwardWork work{m.image_h, m.image_w};
     work.conv(m.enc_stem);
     for (int s = 0; s < kStages; ++s) {
@@ -83,6 +91,7 @@ double work_to_encode(const LearnedCodec::Impl& m) {
 }
 
 double work_to_decode(const LearnedCodec::Impl& m) {
+    if (m.architecture >= 3 && m.fast_hq != nullptr) return m.fast_hq->dec_work;
     ForwardWork work{m.grid_h(), m.grid_w()};
     work.conv(m.dec_inp);
     for (int s = 0; s < kStages; ++s) {
@@ -95,10 +104,7 @@ double work_to_decode(const LearnedCodec::Impl& m) {
     return work.total;
 }
 
-// 從解析好的張量組出模型：逐一核對名稱與形狀（Builder 在 learned_nn.hpp）
 bool build(std::span<const std::uint8_t> file, LearnedCodec::Impl& m, std::string& error) {
-    std::map<std::string, RawTensor> tensors;
-    FileHeader header;
     const auto accept = [](const FileHeader& h, std::string& why) {
         if (h.version != kFormatVersion || h.structure == 0 || h.structure > kMaxArchitecture) {
             why = "權重檔的格式版本或模型結構不是這個版本認得的";
@@ -106,11 +112,46 @@ bool build(std::span<const std::uint8_t> file, LearnedCodec::Impl& m, std::strin
         }
         return true;
     };
-    if (!parse_file(file, kMagic, "不是學習式編碼的權重檔", accept, tensors, header, m.id, error)) return false;
+
+    // 先以零複製切片讀標頭與驗證 CRC-32；若為結構 3，直接串流打包成預排 FP16，免去 250+ MB 單精度展開峰值
+    std::map<std::string, RawTensorSlice> slices;
+    FileHeader header;
+    if (!parse_file_slices(file, kMagic, "不是學習式編碼的權重檔", accept, slices, header, m.id, error)) return false;
+
     m.latent = static_cast<int>(header.latent);
     m.architecture = static_cast<int>(header.structure);
-    // 標頭的最後一個數是畫面大小：0 是 96×72（這個欄位原本是保留的，模式 11–14 的權重檔都是 0），
-    // 否則高 16 位元是寬、低 16 位元是高。網路把解析度減半三次，所以寬與高都要是 8 的倍數。
+
+    if (m.architecture >= 3) {
+        m.fast_hq = std::make_unique<FastHQModel>();
+        if (!build_fast_hq(slices, header, *m.fast_hq, error)) return false;
+        m.image_w = m.fast_hq->image_w;
+        m.image_h = m.fast_hq->image_h;
+        for (int i = 0; i <= kStages; ++i) m.widths[i] = m.fast_hq->widths[i];
+        return true;
+    }
+
+    // 結構 1、2：單尺度模型，標頭 latent 上限維持 1024
+    if (header.latent > 1024) {
+        error = "權重檔的標頭不合理";
+        return false;
+    }
+    std::map<std::string, RawTensor> tensors;
+    for (auto& [name, s] : slices) {
+        RawTensor t;
+        t.dims = std::move(s.dims);
+        t.data.resize(s.count);
+        if (s.dtype == 1) {
+            for (std::size_t i = 0; i < s.count; ++i) t.data[i] = half_to_float(le16(s.bytes + 2 * i));
+        } else {
+            for (std::size_t i = 0; i < s.count; ++i) {
+                const std::uint32_t bits = le32(s.bytes + 4 * i);
+                std::memcpy(&t.data[i], &bits, sizeof(float));
+            }
+        }
+        tensors.emplace(name, std::move(t));
+    }
+    slices.clear();
+
     if (header.extra != 0) {
         const std::uint32_t w = header.extra >> 16, h = header.extra & 0xFFFFu;
         if (w == 0 || h == 0 || w % 8 != 0 || h % 8 != 0 || w > static_cast<std::uint32_t>(kMaxImageWidth) ||
@@ -122,8 +163,6 @@ bool build(std::span<const std::uint8_t> file, LearnedCodec::Impl& m, std::strin
         m.image_h = static_cast<int>(h);
     }
 
-    // 各層的寬度不另外記在檔案裡：就是編碼器開頭的卷積，以及三個把解析度減半的卷積的輸出通道數。
-    // 其餘的張量下面逐一核對，都要和這四個數對得上。
     for (int i = 0; i <= kStages; ++i) {
         const std::string name = i == 0 ? "enc.stem.weight" : "enc.stages." + std::to_string((i - 1) * (1 + kBlocksPerStage)) + ".weight";
         const auto it = tensors.find(name);
@@ -137,7 +176,6 @@ bool build(std::span<const std::uint8_t> file, LearnedCodec::Impl& m, std::strin
     Builder b{tensors, error};
     bool ok = b.conv("enc.stem", m.widths[0], 3, 5, 1, 2, m.enc_stem);
     for (int s = 0; s < kStages; ++s) {
-        // model.py 的 stages 是 [縮小的卷積、殘差塊、殘差塊] 重複三次
         const int first = s * (1 + kBlocksPerStage);
         ok = ok && b.conv("enc.stages." + std::to_string(first), m.widths[s + 1], m.widths[s], 3, 2, 1, m.enc_down[s]);
         for (int j = 0; j < kBlocksPerStage; ++j)
@@ -146,7 +184,6 @@ bool build(std::span<const std::uint8_t> file, LearnedCodec::Impl& m, std::strin
     ok = ok && b.conv("enc.head", m.latent, m.widths[3], 1, 1, 0, m.enc_head);
 
     ok = ok && b.linear("dec.snr_embed.0", kSnrFeatures, 1, m.snr1) && b.linear("dec.snr_embed.2", kSnrFeatures, kSnrFeatures, m.snr2);
-    // 結構 2：輸入是「收到的值」接上「可靠程度」，通道數加倍
     ok = ok && b.conv("dec.inp", m.widths[3], m.latent * (m.architecture >= 2 ? 2 : 1), 1, 1, 0, m.dec_inp);
     for (int s = 0; s < kStages; ++s) {
         const int channels = m.widths[3 - s], next = m.widths[2 - s];
@@ -165,7 +202,6 @@ bool build(std::span<const std::uint8_t> file, LearnedCodec::Impl& m, std::strin
         error = "權重檔裡有這個模型用不到的張量";
         return false;
     }
-    // 每個張量都不大，整個模型算起來卻可以很久（見 kMaxForwardWork）
     if (std::max(work_to_encode(m), work_to_decode(m)) > kMaxForwardWork) {
         error = "權重檔的模型太大：一張畫面的運算量超過這個版本的上限";
         return false;
@@ -194,7 +230,10 @@ int LearnedCodec::image_width() const { return impl_->image_w; }
 
 int LearnedCodec::image_height() const { return impl_->image_h; }
 
-int LearnedCodec::value_count() const { return impl_->latent * impl_->grid_h() * impl_->grid_w(); }
+int LearnedCodec::value_count() const {
+    if (impl_->architecture >= 3) return impl_->latent;
+    return impl_->latent * impl_->grid_h() * impl_->grid_w();
+}
 
 int LearnedCodec::latent_channels() const { return impl_->latent; }
 
@@ -212,22 +251,22 @@ double LearnedCodec::decode_work() const { return work_to_decode(*impl_); }
 const Mode* LearnedCodec::hq_mode() const {
     const Mode* mode = nullptr;
     switch (model_id()) {
-        case kMode8SingleModelId:           // 261202-1，保留 36 個通道的網路結構，只傳第 0 組
-        case kMode8CleanSingleModelId:      // 261226-21，Clean-Room 模式 8 單組（無彩色正交定稿）
-        case kMode8PrevCleanSingleModelId:  // 261226-10，早期 Clean-Room 模式 8 單組
-        case 0xE5475519u:                   // 261226-3，Clean-Room 模式 8（8-CR7）
+        case kMode8SingleModelId:
+        case kMode8CleanSingleModelId:
+        case kMode8PrevCleanSingleModelId:
+        case 0xE5475519u:
         case 0xBC85E816u: mode = &kHq5sMode; break;
-        case kMode9SingleModelId:           // 261202-2
-        case kMode9CleanSingleModelId:      // 261226-22，Clean-Room 模式 9 單組（無彩色正交定稿）
-        case kMode9PrevCleanSingleModelId:  // 261226-19，早期 Clean-Room 模式 9 單組
-        case 0x1D71DFECu:                   // 261226-18，Clean-Room 模式 9
-        case 0x7DE331E2u:                   // 261129-1，v0.4.0 的模式 9
+        case kMode9SingleModelId:
+        case kMode9CleanSingleModelId:
+        case kMode9PrevCleanSingleModelId:
+        case 0x1D71DFECu:
+        case 0x7DE331E2u:
         case 0xB5481D19u: mode = &kHq10sMode; break;
-        case kMode10SingleModelId:           // 261202-3
-        case kMode10CleanSingleModelId:      // 261226-20，Clean-Room 模式 10 單組（無彩色正交定稿）
-        case kMode10PrevCleanSingleModelId:  // 261226-11，早期 Clean-Room 模式 10 單組
-        case 0xFC4C3131u:                    // 261226-4，Clean-Room 模式 10（10-CR7）
-        case 0x20FB1582u:                    // 261128-1，v0.4.0 的模式 10
+        case kMode10SingleModelId:
+        case kMode10CleanSingleModelId:
+        case kMode10PrevCleanSingleModelId:
+        case 0xFC4C3131u:
+        case 0x20FB1582u:
         case 0x7E69D57Fu: mode = &kHqMode; break;
         default: return nullptr;
     }
@@ -238,32 +277,36 @@ const Mode* LearnedCodec::hq_mode() const {
 
 float LearnedCodec::min_snr_db() const { return impl_->architecture >= 2 ? -6.0f : -2.0f; }
 
-bool LearnedCodec::encode(std::span<const std::uint8_t> rgb, std::span<float> values) const {
+float LearnedCodec::max_snr_db() const { return impl_->architecture >= 3 ? kFastHqMaxSnrDb : kLearnedMaxSnrDb; }
+
+bool LearnedCodec::encode(std::span<const std::uint8_t> rgb, std::span<float> values, int phase) const {
     const Impl& m = *impl_;
     if (rgb.size() != static_cast<std::size_t>(rgb_bytes()) || values.size() != static_cast<std::size_t>(value_count())) return false;
-    const int grid_h = m.grid_h(), grid_w = m.grid_w();
-
-    Map x, a, t1, t2;
-    x.shape(m.image_h, m.image_w, 3);
-    for (std::size_t i = 0; i < rgb.size(); ++i) x.v[i] = static_cast<float>(rgb[i]) / 255.0f;
-
-    conv2d(m.enc_stem, x, a);
-    for (int s = 0; s < kStages; ++s) {
-        conv2d(m.enc_down[s], a, t1);
-        std::swap(a, t1);
-        for (int j = 0; j < kBlocksPerStage; ++j) res_block(m.enc_block[s][j], a, nullptr, nullptr, t1, t2);
+    if (m.architecture >= 3 && m.fast_hq != nullptr) {
+        fast_hq_encode(*m.fast_hq, rgb, values, phase);
+        return true;
     }
-    gelu_inplace(a.v);
-    Map z;
-    conv2d(m.enc_head, a, z);
 
-    // 輸出 [通道][列][行]。單幀模型維持整張正規化；HQ 在轉成通道優先後逐塊計算。
+    const int grid_h = m.grid_h(), grid_w = m.grid_w();
+    thread_local LegacyScratch sc;
+    sc.x.shape(m.image_h, m.image_w, 3, Map::Init::overwrite);
+    for (std::size_t i = 0; i < rgb.size(); ++i) sc.x.v[i] = static_cast<float>(rgb[i]) / 255.0f;
+
+    conv2d(m.enc_stem, sc.x, sc.a);
+    for (int s = 0; s < kStages; ++s) {
+        conv2d(m.enc_down[s], sc.a, sc.t1);
+        std::swap(sc.a, sc.t1);
+        for (int j = 0; j < kBlocksPerStage; ++j) res_block(m.enc_block[s][j], sc.a, nullptr, nullptr, sc.t1, sc.t2);
+    }
+    gelu_inplace(sc.a.v);
+    conv2d(m.enc_head, sc.a, sc.z);
+
     const Mode* hq = hq_mode();
-    const float scale = hq ? 1.0f : normalization_scale(z.v);
+    const float scale = hq ? 1.0f : normalization_scale(sc.z.v);
     std::size_t n = 0;
     for (int c = 0; c < m.latent; ++c)
         for (int y = 0; y < grid_h; ++y)
-            for (int col = 0; col < grid_w; ++col) values[n++] = z.at(y, col)[c] * scale;
+            for (int col = 0; col < grid_w; ++col) values[n++] = sc.z.at(y, col)[c] * scale;
     if (hq) {
         const auto group_size = static_cast<std::size_t>(hq->group_values());
         const auto clean_size = static_cast<std::size_t>(hq->clean_channels * grid_h * grid_w);
@@ -282,22 +325,56 @@ bool LearnedCodec::decode_prefix(std::span<const float> full_values, int groups,
     const Mode* hq = hq_mode();
     const int total_groups = hq ? hq->groups : 1;
     if (groups < 1 || groups > total_groups || full_values.size() != static_cast<std::size_t>(value_count())) return false;
-    if (groups == total_groups) return decode(full_values, kLearnedMaxSnrDb, rgb);
+    if (groups == total_groups) return decode(full_values, max_snr_db(), rgb);
     const auto received = static_cast<std::size_t>(groups * hq->group_values());
     std::vector<float> values(full_values.size(), 0.0f), reliability(full_values.size(), 0.0f);
     std::copy_n(full_values.begin(), received, values.begin());
     std::fill_n(reliability.begin(), received, 1.0f);
-    return decode(values, reliability, kLearnedMaxSnrDb, rgb);
+    return decode(values, reliability, max_snr_db(), rgb);
+}
+
+bool LearnedCodec::has_progressive_subspace() const {
+    return impl_->architecture == 4 && impl_->fast_hq != nullptr && impl_->fast_hq->is_subspace;
+}
+
+int LearnedCodec::detect_phase(std::span<const float> values, std::span<const float> noise_var) const {
+    if (!has_progressive_subspace() || values.size() != static_cast<std::size_t>(value_count())) return 0;
+    return fast_hq_detect_phase(values, noise_var);
+}
+
+bool LearnedCodec::decode_progressive(const SubspaceFrame& current, std::span<const SubspaceFrame> earlier,
+                                      std::span<std::uint8_t> rgb, float* out_snr_db) const {
+    if (!has_progressive_subspace()) return false;
+    const std::size_t n = static_cast<std::size_t>(value_count());
+    if (current.values.size() != n || (!current.noise_var.empty() && current.noise_var.size() != n) ||
+        rgb.size() != static_cast<std::size_t>(rgb_bytes())) {
+        return false;
+    }
+    FastHQSubspaceFrame cur_f{current.values, current.noise_var, current.phase};
+    std::array<FastHQSubspaceFrame, 3> prev_f{};
+    std::size_t prev_cnt = 0;
+    for (const auto& e : earlier) {
+        if (prev_cnt >= prev_f.size()) break;
+        if (e.values.empty()) continue;
+        if (e.values.size() != n || (!e.noise_var.empty() && e.noise_var.size() != n)) return false;
+        prev_f[prev_cnt++] = FastHQSubspaceFrame{e.values, e.noise_var, e.phase};
+    }
+    fast_hq_decode_subspace(*impl_->fast_hq, cur_f, std::span<const FastHQSubspaceFrame>(prev_f.data(), prev_cnt), rgb, out_snr_db);
+    return true;
 }
 
 bool LearnedCodec::decode(std::span<const float> values, std::span<const float> reliability, float snr_db,
-                          std::span<std::uint8_t> rgb) const {
+                          std::span<std::uint8_t> rgb, std::span<const float> noise_var) const {
     const Impl& m = *impl_;
     if (values.size() != static_cast<std::size_t>(value_count()) || rgb.size() != static_cast<std::size_t>(rgb_bytes())) return false;
     if (!reliability.empty() && reliability.size() != values.size()) return false;
-    const int grid_h = m.grid_h(), grid_w = m.grid_w();
+    if (!noise_var.empty() && noise_var.size() != values.size()) return false;
+    if (m.architecture >= 3 && m.fast_hq != nullptr) {
+        fast_hq_decode(*m.fast_hq, values, reliability, snr_db, noise_var, rgb);
+        return true;
+    }
 
-    // 訊雜比 → 一組特徵，用來調整每個殘差塊
+    const int grid_h = m.grid_h(), grid_w = m.grid_w();
     const float snr = std::isnan(snr_db) ? 10.0f : std::clamp(snr_db, min_snr_db(), kLearnedMaxSnrDb);
     const float scaled = (snr - 12.0f) / 12.0f;
     std::vector<float> e = apply(m.snr1, &scaled);
@@ -305,39 +382,38 @@ bool LearnedCodec::decode(std::span<const float> values, std::span<const float> 
     e = apply(m.snr2, e.data());
     gelu_inplace(e);
 
-    // 輸入：收到的值；結構 2 後面再接上各個值的可靠程度（順序和 PyTorch 的 cat([值, 可靠程度]) 相同）
     const bool with_reliability = m.architecture >= 2;
-    Map z, a, t1, t2;
-    z.shape(grid_h, grid_w, m.latent * (with_reliability ? 2 : 1));
+    thread_local LegacyScratch sc;
+    sc.z.shape(grid_h, grid_w, m.latent * (with_reliability ? 2 : 1), Map::Init::overwrite);
     std::size_t n = 0;
     for (int c = 0; c < m.latent; ++c)
         for (int y = 0; y < grid_h; ++y)
             for (int col = 0; col < grid_w; ++col, ++n) {
                 const float v = values[n];
-                z.at(y, col)[c] = std::isfinite(v) ? v : 0.0f;
+                sc.z.at(y, col)[c] = std::isfinite(v) ? v : 0.0f;
                 if (with_reliability) {
                     const float w = reliability.empty() ? 1.0f : reliability[n];
-                    z.at(y, col)[m.latent + c] = w >= 0.0f && w <= 1.0f ? w : (w > 1.0f ? 1.0f : 0.0f);  // 非數值當成 0
+                    sc.z.at(y, col)[m.latent + c] = w >= 0.0f && w <= 1.0f ? w : (w > 1.0f ? 1.0f : 0.0f);
                 }
             }
 
-    conv2d(m.dec_inp, z, a);
+    conv2d(m.dec_inp, sc.z, sc.a);
     for (int s = 0; s < kStages; ++s) {
         for (int j = 0; j < kBlocksPerStage; ++j) {
-            const std::vector<float> film = apply(m.dec_film[s][j], e.data());  // 前半是縮放、後半是位移
-            res_block(m.dec_block[s][j], a, film.data(), film.data() + a.c, t1, t2);
+            const std::vector<float> film = apply(m.dec_film[s][j], e.data());
+            res_block(m.dec_block[s][j], sc.a, film.data(), film.data() + sc.a.c, sc.t1, sc.t2);
         }
-        gelu_inplace(a.v);
-        conv2d(m.dec_up[s], a, t1);
-        pixel_shuffle2(t1, a);
+        gelu_inplace(sc.a.v);
+        conv2d(m.dec_up[s], sc.a, sc.t1);
+        pixel_shuffle2(sc.t1, sc.a);
     }
-    for (int j = 0; j < kBlocksPerStage; ++j) res_block(m.dec_tail[j], a, nullptr, nullptr, t1, t2);
-    gelu_inplace(a.v);
-    conv2d(m.dec_out, a, t1);
+    for (int j = 0; j < kBlocksPerStage; ++j) res_block(m.dec_tail[j], sc.a, nullptr, nullptr, sc.t1, sc.t2);
+    gelu_inplace(sc.a.v);
+    conv2d(m.dec_out, sc.a, sc.t1);
 
     for (std::size_t i = 0; i < rgb.size(); ++i) {
-        float v = t1.v[i];
-        v = !(v > 0.0f) ? 0.0f : (v > 1.0f ? 1.0f : v);  // 非數值也歸零
+        float v = sc.t1.v[i];
+        v = !(v > 0.0f) ? 0.0f : (v > 1.0f ? 1.0f : v);
         rgb[i] = static_cast<std::uint8_t>(std::nearbyint(v * 255.0f));
     }
     return true;

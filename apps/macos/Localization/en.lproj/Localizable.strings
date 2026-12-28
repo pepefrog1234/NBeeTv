@@ -392,8 +392,6 @@
 "%d 組（原版）" = "%d groups (original)";
 "選擇發射組數。接收時會自動辨認組數和模型。" = "Choose the number of groups to transmit. The receiver detects the group count and model automatically.";
 "短波分頻 V2" = "HF Split V2";
-"此模式請選短波分頻 V2" = "For this mode, select HF Split V2.";
-"短波分頻 V2 僅適用於模式 8–14，這次只送畫面" = "HF Split V2 requires Modes 8–14. Only the picture will be sent.";
 "語音發射中 · 麥克風 %@" = "Sending voice · microphone %@";
 "這一次發射沒有語音" = "This transmission has no voice";
 "收到語音 · 訊雜比 %@" = "Receiving voice · SNR %@";
@@ -403,7 +401,6 @@
 "語音頻率偏高，嘗試自動校正" = "Voice frequency high, trying auto-correction";
 "語音頻率偏低，嘗試自動校正" = "Voice frequency low, trying auto-correction";
 "語音未播放，請檢查喇叭設定" = "No voice playback. Check speaker settings";
-"FM 請選標準或窄版面" = "For FM, select Standard or Narrow.";
 "和語音一起送時每張 %@（畫面放慢 %@ 倍）" = "With voice, %@ per frame (picture slowed %@ times)";
 "語音用的麥克風：%@" = "Microphone for voice: %@";
 "語音用的喇叭：%@" = "Speaker for voice: %@";
@@ -669,10 +666,11 @@
 "訊號錄音中" = "Recording signal";
 "訊號錄音已提早結束，已保留 %@（%@）" = "Signal recording ended early. Saved %@ (%@).";
 "影像" = "Image";
-"純語音版本" = "Voice-only version";
-"暫停影像" = "Pause image";
-"影像暫停中…" = "Pausing image…";
-"恢復影像" = "Resume image";
+"語音 V1" = "Voice V1";
+"語音 V2" = "Voice V2";
+"音訊設定…" = "Audio settings…";
+"以 %@ 發射（%@），停止後自動回到接收" = "Transmits as %@ (%@); returns to receive when stopped";
+"發射中可直接切換，不斷開 PTT" = "Switch live while transmitting without releasing PTT";
 "影像已暫停，語音持續發射" = "Image paused. Voice is still transmitting.";
 "送完目前這一組後暫停影像" = "Image will pause after this group";
 "送完這張後暫停影像" = "Image will pause after this picture";

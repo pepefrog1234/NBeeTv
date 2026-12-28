@@ -50,6 +50,8 @@ const MergeCase kCases[] = {
     {13, "261124-9", 0x2D0E0346u, 0x8D00009Au, 2.2, 0.2},
     // 量到的：同一張畫面 +1.63 dB，每幀換畫面 +0.00 dB（切鏡保護）
     {14, "261124-7", 0x48037DABu, 0xB60B3C50u, 1.3, 0.2},
+    // 模式 2（192×144 多尺度金字塔，結構 2 四幀融合）
+    {2, "261228-2", 0x17CE5094u, 0x5E5D60B8u, 0.9, 0.25},
 };
 
 std::uint32_t le32(const std::uint8_t* p) {
@@ -118,7 +120,7 @@ void test_loader(const MergeCase& expected, const std::vector<std::uint8_t>& fil
     }
     {
         std::vector<std::uint8_t> bad = file;  // 這一版不認得的結構編號
-        bad[12] = 2;
+        bad[12] = 3;
         fix_crc(bad);
         CHECK(LearnedMerge::load(bad) == nullptr);
     }
@@ -126,8 +128,9 @@ void test_loader(const MergeCase& expected, const std::vector<std::uint8_t>& fil
         std::vector<std::uint8_t> bad = file;  // 潛在通道數和張量的形狀對不上
         bad[16] = static_cast<std::uint8_t>(bad[16] + 1);
         fix_crc(bad);
+        error.clear();
         CHECK(LearnedMerge::load(bad, &error) == nullptr);
-        CHECK(error.find("estimator.0.weight") != std::string::npos);
+        CHECK(!error.empty());
     }
     {
         std::vector<std::uint8_t> bad = file;  // 第一個張量的名稱（位移 34 起）改掉一個字
@@ -592,7 +595,9 @@ void test_local_motion(const std::shared_ptr<const LearnedCodec>& model, const s
 void test_link(const MergeCase& expected, const std::shared_ptr<const LearnedCodec>& model, const std::shared_ptr<const LearnedMerge>& merge,
                const std::vector<std::uint8_t>& merge_file) {
     const Mode& mode = *find_mode(expected.mode_id);
-    const std::vector<std::uint8_t> cat = test_images::load("cat"), coffee = test_images::load("coffee"), rocket = test_images::load("rocket");
+    const std::vector<std::uint8_t> cat = test_images::load("cat", mode.image_width, mode.image_height),
+                                    coffee = test_images::load("coffee", mode.image_width, mode.image_height),
+                                    rocket = test_images::load("rocket", mode.image_width, mode.image_height);
     sim::ChannelParams weak;
     weak.snr_db = 3.0;
     weak.seed = 5;
@@ -731,14 +736,50 @@ void test_work_limit() {
 
 }  // namespace
 
+void test_motion_192() {
+    const auto base = test_images::load("cat", 192, 144);
+    const auto shift_img = [&](int dx, int dy, int seed, double sigma = 14.0) {
+        Rng rng(static_cast<std::uint64_t>(seed));
+        std::vector<std::uint8_t> out(base.size());
+        for (int y = 0; y < 144; ++y)
+            for (int x = 0; x < 192; ++x) {
+                const int sy = std::clamp(y + dy, 0, 143), sx = std::clamp(x + dx, 0, 191);
+                for (int c = 0; c < 3; ++c) {
+                    const int v = static_cast<int>(base[static_cast<std::size_t>((sy * 192 + sx) * 3 + c)]) +
+                                  static_cast<int>(std::lround(rng.gauss() * sigma));
+                    out[static_cast<std::size_t>((y * 192 + x) * 3 + c)] = static_cast<std::uint8_t>(std::clamp(v, 0, 255));
+                }
+            }
+        return out;
+    };
+    const auto cur = shift_img(0, 0, 101);
+    const auto p1 = shift_img(6, -4, 102);
+    const auto p2 = shift_img(12, -8, 103);
+    const std::array<motion::Picture, 2> hist{p1, p2};
+    std::vector<std::uint8_t> aligned;
+    CHECK(motion::compensate(cur, hist, aligned, true));
+    CHECK(test_images::psnr(aligned, base) > test_images::psnr(cur, base) + 1.0);
+
+    const auto s0 = shift_img(0, 0, 201, 6.0);
+    const auto s1 = shift_img(0, 0, 202, 6.0), s2 = shift_img(0, 0, 203, 6.0);
+    const std::array<motion::Picture, 2> shist{s1, s2};
+    std::vector<std::uint8_t> stab;
+    CHECK(motion::stabilize(s0, shist, 10.0f, stab));
+    CHECK(test_images::psnr(stab, base) > test_images::psnr(s0, base) + 1.5);
+}
+
 int main() {
     test_work_limit();
     test_motion_edges();
     test_stabilize();
+    test_motion_192();
     for (const MergeCase& c : kCases) {
         const std::string merge_path = std::string(NBTV_MODEL_DIR) + "/" + c.name + ".bin";
         const std::vector<std::uint8_t> file = read_file(merge_path);
-        const std::vector<std::uint8_t> model_file = read_file(tools::default_model_path(c.mode_id));
+        const std::string model_path = (std::strcmp(c.name, "261228-2") == 0)
+                                           ? (std::string(NBTV_MODEL_DIR) + "/261228-1.bin")
+                                           : tools::default_model_path(c.mode_id);
+        const std::vector<std::uint8_t> model_file = read_file(model_path);
         if (file.empty() || model_file.empty()) {
             std::printf("  找不到權重檔 %s 或模式 %d 的模型，略過\n", merge_path.c_str(), c.mode_id);
             continue;

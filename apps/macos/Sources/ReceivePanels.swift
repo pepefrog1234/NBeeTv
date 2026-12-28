@@ -68,11 +68,19 @@ struct PictureSection: View {
     @ViewBuilder private var picture: some View {
         if model.txPhase != .idle {
             if model.switchingPauseVoice {
-                placeholder(L("切換語音中…"), model.txPhase == .stopping ? L("語音收尾中") : "")
+                TxWaveformView(bins: model.txWaveform, title: L("切換語音中…"),
+                               detail: model.txPhase == .stopping ? L("語音收尾中") : "",
+                               levelDb: model.voiceTxLevelDb, active: false)
             } else if model.picturePaused {
-                placeholder(onAirMeta, model.txPhase == .stopping ? L("語音收尾中") : L("影像已暫停，語音持續發射"))
+                let detail = model.txPhase == .stopping ? L("語音收尾中") :
+                    model.txVoiceLayout?.voiceOnly == true ? L("純語音發射中") : L("影像已暫停，語音持續發射")
+                TxWaveformView(bins: model.txWaveform, title: onAirMeta, detail: detail,
+                               levelDb: model.voiceTxLevelDb, active: model.txPhase == .transmitting)
             } else if let voice = model.displayedTransmitVoiceLayout, voice.voiceOnly {
-                placeholder(voice.title, model.txPhase == .starting ? L("準備發射") : model.txPhase == .stopping ? L("語音收尾中") : L("純語音發射中"))
+                let detail = model.txPhase == .starting ? L("準備發射") :
+                    model.txPhase == .stopping ? L("語音收尾中") : L("純語音發射中")
+                TxWaveformView(bins: model.txWaveform, title: voice.title, detail: detail,
+                               levelDb: model.voiceTxLevelDb, active: model.txPhase == .transmitting)
             } else if let preview = model.txPreview {
                 PixelImage(image: preview)
                     .accessibilityLabel(L("正在送出的畫面：壓縮後對方會看到的 %@ 影像", "\(preview.width)×\(preview.height)"))
@@ -86,7 +94,8 @@ struct PictureSection: View {
                     if model.settings.showFrameSNR { SNRBadge(frame: frame) }
                 }
         } else if model.pureVoiceSelected {
-            placeholder(model.settings.voiceOnlyLayout.title, model.voiceRxSynced ? L("收到語音") : L("等待訊號"))
+            PureVoiceWaterfallView(image: model.waterfall, layout: model.settings.voiceOnlyLayout,
+                                   synced: model.voiceRxSynced, tuning: model.voiceRxTuning)
         } else {
             placeholder(L("等待訊號"), L("偵測到同步訊號後會自動解碼並顯示畫面"))
         }
@@ -120,9 +129,18 @@ struct PictureSection: View {
                     received(frame, sequence: count, level: .iconsOnly)
                 }
             } else if model.pureVoiceSelected {
-                if let snr = model.voiceRxSnrDb {
-                    Text(L("訊雜比") + "  " + AppModel.dbText(snr)).foregroundColor(Theme.secondary)
+                HStack(spacing: 8) {
+                    if let snr = model.voiceRxSnrDb {
+                        Text(L("訊雜比") + "  " + AppModel.dbText(snr)).font(Theme.mono(13, .medium)).foregroundColor(Theme.text)
+                        if let offset = model.voiceRxTuning?.offsetText {
+                            Text("· " + offset).font(Theme.mono(12)).foregroundColor(Theme.secondary)
+                        }
+                    } else {
+                        Text(L("訊雜比") + "  —").foregroundColor(Theme.secondary)
+                    }
                 }
+                .lineLimit(1)
+                .frame(height: 28)
                 Spacer(minLength: 0)
                 if model.choosingFrames {
                     saveVideoButton(count: model.videoExportCount, level: .full)
@@ -232,14 +250,19 @@ struct PictureSection: View {
 
     private var onAirMeta: String {
         if model.switchingPauseVoice { return L("切換語音中…") }
-        if model.picturePaused { return model.usesStandardPauseVoice ? VoiceLayout.voiceOnlyV2.title : VoiceLayout.hfSplitV2.title }
+        if model.picturePaused { return model.txVoiceLayout?.title ?? VoiceLayout.voiceOnlyV2.title }
         if let layout = model.displayedTransmitVoiceLayout, layout.voiceOnly { return layout.title }
         var parts = [model.txMode?.label ?? ""]
         if model.txFrameNumber > 0 { parts.append(L("第 %d 張", model.txFrameNumber)) }
         return parts.joined(separator: " · ")
     }
 
-    private var onAirNote: String { model.txPreview == nil || model.picturePaused ? "" : L("對方收到的樣子（沒有雜訊時）") }
+    private var onAirNote: String {
+        if model.switchingPauseVoice || model.picturePaused || model.displayedTransmitVoiceLayout?.voiceOnly == true {
+            return (model.displayedTransmitVoiceLayout ?? model.settings.voiceOnlyLayout).voiceBandText
+        }
+        return model.txPreview == nil ? "" : L("對方收到的樣子（沒有雜訊時）")
+    }
 }
 
 /// 停用的小按鈕外觀（尚未收到畫面時的「儲存圖片」）。
@@ -606,5 +629,278 @@ struct FrequencyAxis: View {
             .foregroundColor(Theme.tertiary)
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// 純語音接收模式的主畫面：放大顯示瀑布圖，標示目前語音模式的名目頻段（V1: 728–2228 Hz、V2: 1031–1906 Hz）。
+struct PureVoiceWaterfallView: View {
+    let image: CGImage?
+    let layout: VoiceLayout
+    let synced: Bool
+    let tuning: VoiceTuning?
+
+    private static let axisHeight: CGFloat = 22
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let fallH = max(0, h - Self.axisHeight)
+            let xLow = w * CGFloat(layout.voiceLowHz / NBTV.spectrumMaxHz)
+            let xHigh = w * CGFloat(layout.voiceHighHz / NBTV.spectrumMaxHz)
+
+            ZStack(alignment: .topLeading) {
+                Theme.waterfall
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .interpolation(.low)
+                        .frame(width: w, height: CGFloat(image.height))
+                }
+                // 500 Hz 垂直格線
+                ForEach(1..<6, id: \.self) { index in
+                    Rectangle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: 1, height: fallH)
+                        .offset(x: w * CGFloat(index) / 6)
+                }
+                // 語音通帶標示（半透明底色＋左右兩條青色界線）
+                Rectangle()
+                    .fill(Theme.rx.opacity(synced ? 0.10 : 0.055))
+                    .frame(width: max(0, xHigh - xLow), height: fallH)
+                    .offset(x: xLow)
+                ForEach(0..<2, id: \.self) { edge in
+                    Rectangle()
+                        .fill(Theme.rx.opacity(synced ? 0.85 : 0.68))
+                        .frame(width: synced ? 1.5 : 1, height: fallH)
+                        .offset(x: edge == 0 ? xLow : xHigh)
+                }
+                // 底部頻率刻度條（固定對齊可視區域底緣，不跟著 512 列的瀑布圖往下跑）
+                ZStack {
+                    Rectangle().fill(Theme.waterfall.opacity(0.84))
+                    VStack(spacing: 0) {
+                        Rectangle().fill(Color.white.opacity(0.10)).frame(height: 1)
+                        Spacer(minLength: 0)
+                    }
+                    ZStack {
+                        Text("0").frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 6)
+                        ForEach(1..<6, id: \.self) { index in
+                            Text(String(index * 500))
+                                .position(x: w * CGFloat(index) / 6, y: Self.axisHeight / 2)
+                        }
+                        Text("3000 Hz").frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 6)
+                    }
+                    .font(Theme.mono(10.5))
+                    .foregroundColor(Theme.secondary)
+                }
+                .frame(width: w, height: Self.axisHeight)
+                .offset(y: fallH)
+                // 頂部半透明狀態膠囊
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        if synced {
+                            Circle().fill(Theme.rx).frame(width: 6, height: 6)
+                        } else {
+                            Circle().strokeBorder(Theme.secondary, lineWidth: 1.2).frame(width: 6, height: 6)
+                        }
+                        Text(layout.title).font(Theme.ui(12, .semibold)).foregroundColor(Theme.text).fixedSize()
+                        Text("·").foregroundColor(Theme.tertiary)
+                        Text(statusText).font(Theme.ui(12)).foregroundColor(statusColor).lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.black.opacity(0.68)))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(synced ? Theme.rx.opacity(0.55) : Color.white.opacity(0.14), lineWidth: 1))
+
+                    Spacer(minLength: 4)
+
+                    Text(layout.voiceBandText)
+                        .font(Theme.mono(11, .medium))
+                        .foregroundColor(Theme.rx)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.black.opacity(0.62)))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.rx.opacity(0.32), lineWidth: 1))
+                }
+                .padding(10)
+                .frame(width: w)
+            }
+            .frame(width: w, height: h, alignment: .topLeading)
+            .clipped()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(layout.title)，\(statusText)，\(L("音訊的頻譜瀑布圖，最新的在上方"))")
+    }
+
+    private var statusText: String {
+        if synced { return L("收到語音") }
+        if let tuning { return tuning.detail }
+        return L("等待訊號")
+    }
+
+    private var statusColor: Color {
+        if synced { return Theme.rx }
+        if tuning != nil { return Theme.tx }
+        return Theme.secondary
+    }
+}
+
+/// 純語音（或暫停影像）發射模式的主畫面：即時捲動的語音調變波形示波器。
+struct TxWaveformView: View {
+    let bins: [TxWaveformBin]
+    let title: String
+    let detail: String
+    let levelDb: Double?
+    let active: Bool
+
+    private static let clipColor = Color(hex: 0xFF6B57)
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Canvas(opaque: true, rendersAsynchronously: false) { context, size in
+                let w = size.width
+                let h = size.height
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Theme.waterfall))
+
+                let midY = h * 0.53
+                let amp = h * 0.35
+
+                // 時間格線（4 等分）
+                var vGrid = Path()
+                for i in 1..<4 {
+                    let x = w * CGFloat(i) / 4
+                    vGrid.move(to: CGPoint(x: x, y: 0))
+                    vGrid.addLine(to: CGPoint(x: x, y: h))
+                }
+                context.stroke(vGrid, with: .color(Color.white.opacity(0.05)), lineWidth: 1)
+
+                // 振幅參考線（±1.0、±0.5、0）
+                for (level, opacity) in [(1.0, 0.06), (0.5, 0.08), (-0.5, 0.08), (-1.0, 0.06)] {
+                    var line = Path()
+                    let y = midY - CGFloat(level) * amp
+                    line.move(to: CGPoint(x: 0, y: y))
+                    line.addLine(to: CGPoint(x: w, y: y))
+                    context.stroke(line, with: .color(Color.white.opacity(opacity)), lineWidth: 1)
+                }
+                var centerLine = Path()
+                centerLine.move(to: CGPoint(x: 0, y: midY))
+                centerLine.addLine(to: CGPoint(x: w, y: midY))
+                context.stroke(centerLine, with: .color(Color.white.opacity(0.16)), lineWidth: 1)
+
+                let total = TxWaveformBuffer.binCount
+                if bins.isEmpty {
+                    context.stroke(centerLine, with: .color(Theme.tx.opacity(active ? 0.65 : 0.35)), lineWidth: 1.5)
+                } else {
+                    let count = min(bins.count, total)
+                    let startBin = bins.count - count
+                    let offset = total - count
+                    let step = total > 1 ? w / CGFloat(total - 1) : w
+
+                    // 左側尚無資料的區段畫一條平靜的橘色基準線
+                    if offset > 0 {
+                        var lead = Path()
+                        lead.move(to: CGPoint(x: 0, y: midY))
+                        lead.addLine(to: CGPoint(x: CGFloat(offset) * step, y: midY))
+                        context.stroke(lead, with: .color(Theme.tx.opacity(0.45)), lineWidth: 1.2)
+                    }
+
+                    // 峰值外包絡與 RMS 核心帶
+                    var peakPoly = Path()
+                    var rmsPoly = Path()
+                    var topTrace = Path()
+                    var bottomTrace = Path()
+                    var clips = Path()
+
+                    for i in 0..<count {
+                        let bin = bins[startBin + i]
+                        let x = CGFloat(offset + i) * step
+                        let hi = CGFloat(max(-1, min(1, bin.high)))
+                        let lo = CGFloat(max(-1, min(1, bin.low)))
+                        let rms = CGFloat(max(0, min(1, bin.rms)))
+                        let yHi = midY - hi * amp
+                        let yLo = midY - lo * amp
+                        let yRmsHi = midY - rms * amp
+
+                        if i == 0 {
+                            peakPoly.move(to: CGPoint(x: x, y: yHi))
+                            rmsPoly.move(to: CGPoint(x: x, y: yRmsHi))
+                            topTrace.move(to: CGPoint(x: x, y: yHi))
+                            bottomTrace.move(to: CGPoint(x: x, y: yLo))
+                        } else {
+                            peakPoly.addLine(to: CGPoint(x: x, y: yHi))
+                            rmsPoly.addLine(to: CGPoint(x: x, y: yRmsHi))
+                            topTrace.addLine(to: CGPoint(x: x, y: yHi))
+                            bottomTrace.addLine(to: CGPoint(x: x, y: yLo))
+                        }
+                        if max(abs(bin.high), abs(bin.low)) >= 0.95 {
+                            clips.move(to: CGPoint(x: x, y: yHi))
+                            clips.addLine(to: CGPoint(x: x, y: yLo))
+                        }
+                    }
+                    for i in stride(from: count - 1, through: 0, by: -1) {
+                        let bin = bins[startBin + i]
+                        let x = CGFloat(offset + i) * step
+                        let lo = CGFloat(max(-1, min(1, bin.low)))
+                        let rms = CGFloat(max(0, min(1, bin.rms)))
+                        peakPoly.addLine(to: CGPoint(x: x, y: midY - lo * amp))
+                        rmsPoly.addLine(to: CGPoint(x: x, y: midY + rms * amp))
+                    }
+                    peakPoly.closeSubpath()
+                    rmsPoly.closeSubpath()
+
+                    context.fill(peakPoly, with: .color(Theme.tx.opacity(0.24)))
+                    context.fill(rmsPoly, with: .color(Theme.tx.opacity(0.42)))
+                    context.stroke(topTrace, with: .color(Theme.tx), lineWidth: 1.4)
+                    context.stroke(bottomTrace, with: .color(Theme.tx), lineWidth: 1.4)
+                    if !clips.isEmpty {
+                        context.stroke(clips, with: .color(Self.clipColor.opacity(0.9)), lineWidth: max(1.5, step))
+                    }
+                }
+
+                // 右側極淡刻度（放在參考線上方一點，避免被基準線橫穿）
+                let tickStyle = Theme.mono(10)
+                let tickColor = Theme.tertiary.opacity(0.55)
+                context.draw(Text("+1").font(tickStyle).foregroundColor(tickColor), at: CGPoint(x: w - 6, y: midY - amp - 2), anchor: .bottomTrailing)
+                context.draw(Text("0").font(tickStyle).foregroundColor(tickColor), at: CGPoint(x: w - 6, y: midY - 2), anchor: .bottomTrailing)
+                context.draw(Text("−1").font(tickStyle).foregroundColor(tickColor), at: CGPoint(x: w - 6, y: midY + amp + 2), anchor: .topTrailing)
+            }
+
+            // 頂部半透明狀態膠囊與麥克風電平
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle().fill(Theme.tx).frame(width: 6, height: 6)
+                    Text(title).font(Theme.ui(12, .semibold)).foregroundColor(Theme.text).fixedSize()
+                    if !detail.isEmpty {
+                        Text("·").foregroundColor(Theme.tertiary)
+                        Text(detail).font(Theme.ui(12)).foregroundColor(Theme.tx).lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.black.opacity(0.70)))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.tx.opacity(0.55), lineWidth: 1))
+
+                Spacer(minLength: 4)
+
+                if let db = levelDb, db > -119 {
+                    let hot = db >= -3
+                    HStack(spacing: 5) {
+                        Text(L("麥克風")).font(Theme.ui(11)).foregroundColor(Theme.secondary)
+                        Text(AppModel.dbText(db)).font(Theme.mono(11, .medium)).foregroundColor(hot ? Self.clipColor : Theme.text)
+                    }
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.black.opacity(0.65)))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(hot ? Self.clipColor.opacity(0.7) : Color.white.opacity(0.14), lineWidth: 1))
+                }
+            }
+            .padding(10)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(detail.isEmpty ? title : "\(title)，\(detail)")
     }
 }

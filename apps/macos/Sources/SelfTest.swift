@@ -840,9 +840,9 @@ enum SelfTest {
         } else {
             problems.append("選單裡沒有模式 3")
         }
-        // 預覽另外解：只有模式 4
+        // 預覽另外解：快速大畫面的模式 2 與模式 4
         let apart = Modes.all.filter(\.previewApart).map(\.id)
-        if apart != [4] { problems.append("預覽另外解的模式是 \(apart)，應該只有模式 4") }
+        if Set(apart) != [2, 4] { problems.append("預覽另外解的模式是 \(apart)，應該是模式 2、4") }
         details.append("\(three.label)：\(three.secondsText)、模型 \(three.modelName)；\(four.label)：\(four.secondsText)、模型 \(four.modelName)")
 
         // 連續發射中換模式與畫面大小；模式 4 的預覽另外解
@@ -995,7 +995,7 @@ enum SelfTest {
 
         // 模式表與說明
         if large != PictureSize(width: 192, height: 144) || !mode.largePicture { problems.append("模式 15 的畫面是 \(large.text)") }
-        for standard in Modes.all where standard.id != 15 && !standard.progressive && !standard.pilotFree && standard.pictureSize != .standard {
+        for standard in Modes.all where standard.id != 15 && standard.id != 2 && !standard.progressive && !standard.pilotFree && standard.pictureSize != .standard {
             problems.append("\(standard.name) 的畫面是 \(standard.pictureSize.text)")
         }
         // 選單裡有導頻的模式排到模式 15 為止，後面只剩幀裡沒有導頻的那一組（見 testPilotFree）
@@ -1174,12 +1174,16 @@ enum SelfTest {
                 report("合併最近幾幀（\(mode.label)）", nil, "這個模式的模型沒有配合併用的權重")
                 continue
             }
+            guard let targetImage = mode.largePicture ? Demo.enlarge(image, to: mode.pictureSize) : image else {
+                report("合併最近幾幀（\(mode.label)）", false, "測試圖放大失敗")
+                return
+            }
             let tx = CoreTransmitter()
             tx.setMode(mode.id)
             tx.setCallsign("n0call")
             var signal: [Float] = []
             for _ in 0..<6 {
-                guard let frame = tx.encode(rgb: image) else {
+                guard let frame = tx.encode(rgb: targetImage) else {
                     report("合併最近幾幀（\(mode.label)）", false, "編碼失敗")
                     return
                 }
@@ -1210,8 +1214,8 @@ enum SelfTest {
                 report("合併最近幾幀（\(mode.label)）", false, "收到 \(plain.count)／\(merged.count) 張，應該各 6 張")
                 continue
             }
-            let before = plain[3...].map { difference($0, image) }.reduce(0, +) / 3
-            let after = merged[3...].map { difference($0, image) }.reduce(0, +) / 3
+            let before = plain[3...].map { difference($0, targetImage) }.reduce(0, +) / 3
+            let after = merged[3...].map { difference($0, targetImage) }.reduce(0, +) / 3
             report("合併最近幾幀（\(mode.label)）", plain[0] == merged[0] && after < before,
                    String(format: "訊雜比 3 dB、同一張畫面：第 4–6 張和原圖平均差 %.1f／255，不合併是 %.1f", after, before))
             // app 接收用的接收機固定開著合併（設定裡已經沒有這個選項）：解出來的要和打開合併的一模一樣，而且和沒有合併的不同
@@ -4208,14 +4212,14 @@ enum SelfTest {
         }
         guard !model.pureVoiceSelected, settings.voiceOnlyLayout == .voiceOnlyV2 else { return report(name, false, "初始模式有誤") }
         model.setPictureVoiceEnabled(true)
-        model.setVoiceOnlyLayout(.voiceOnlyV1)
-        guard model.requestedTransmitVoiceLayout == .hfSplitV2, model.videoPlaying else { return report(name, false, "選擇純語音版本影響了影像") }
-        model.setVoiceOnly(true)
+        model.selectPureVoice(.voiceOnlyV1)
         let paused = model.videoPosition
-        guard model.requestedTransmitVoiceLayout == .voiceOnlyV1, !model.videoPlaying else { return report(name, false, "未切換到 V1 或未暫停影片") }
-        model.setVoiceOnlyLayout(.voiceOnlyV2)
-        guard model.requestedTransmitVoiceLayout == .voiceOnlyV2 else { return report(name, false, "純語音時切換版本未生效") }
-        model.setVoiceOnlyLayout(.voiceOnlyV1)
+        guard model.pureVoiceSelected, model.requestedTransmitVoiceLayout == .voiceOnlyV1, !model.videoPlaying, model.canTransmit else {
+            return report(name, false, "一鍵切換到純語音 V1 失敗或未暫停影片")
+        }
+        model.selectPureVoice(.voiceOnlyV2)
+        guard model.pureVoiceSelected, model.requestedTransmitVoiceLayout == .voiceOnlyV2 else { return report(name, false, "純語音時一鍵切換 V2 未生效") }
+        model.selectPureVoice(.voiceOnlyV1)
         let saved = AppSettings(store: store)
         guard saved.voiceOnly, saved.voiceOnlyLayout == .voiceOnlyV1, saved.voiceEnabled, saved.voiceLayout == .hfSplitV2 else {
             return report(name, false, "重新載入後沒有保留兩組設定")
@@ -4224,11 +4228,74 @@ enum SelfTest {
         model.setVoiceOnly(false)
         Demo.spin(0.3)
         let restored = AppSettings(store: store)
-        let ok = !restored.voiceOnly && restored.voiceOnlyLayout == .voiceOnlyV1 && model.requestedTransmitVoiceLayout == .hfSplitV2
+        var ok = !restored.voiceOnly && restored.voiceOnlyLayout == .voiceOnlyV1 && model.requestedTransmitVoiceLayout == .hfSplitV2
             && settings.txModeID == 10 && settings.hqGroups == 6 && settings.hfSplitSingleModes == [9, 10]
             && settings.sourceKind == .video && settings.voiceSource == .video && !model.videoPlaying && abs(model.videoPosition - paused) < 0.15
             && model.txPhase == .idle && !model.voiceTxOn && ptt.take().isEmpty
-        report(name, ok, "版本選擇、舊設定移轉、短波分頻與影片音軌、HQ 組數、影片暫停位置與 PTT")
+
+        // 發射中不斷開 PTT 熱切換：從純語音 V2 起叫 → 熱切影像（分頻 V2）→ 熱切純語音 V1 → 熱切純語音 V2 → 停止
+        settings.txModeID = 14
+        settings.voiceSource = .microphone
+        settings.voiceEnabled = true
+        model.selectPureVoice(.voiceOnlyV2)
+        let speech = speechLike(seconds: 15)
+        var spoken = 0
+        let began = ProcessInfo.processInfo.systemUptime
+        func talkUntil(_ timeout: Double, _ done: () -> Bool) -> Bool {
+            Demo.wait(timeout: timeout) {
+                let due = min(speech.count, Int((ProcessInfo.processInfo.systemUptime - began + 0.6) * Double(NBTV.sampleRate)))
+                if due > spoken {
+                    model.debugSpeak(Array(speech[spoken..<due]))
+                    spoken = due
+                }
+                return done()
+            }
+        }
+        model.startTransmit()
+        ok = ok && talkUntil(5) { model.txPhase == .transmitting && model.activeTransmitMode == .voiceV2 && model.canHotSwitch }
+        ok = ok && ptt.take() == [true]
+        model.selectTransmitMode(.picture)
+        ok = ok && talkUntil(8) { model.activeTransmitMode == .picture && model.txFramesSent >= 1 && model.canHotSwitch }
+        ok = ok && ptt.take().isEmpty
+        model.selectTransmitMode(.voiceV1)
+        ok = ok && talkUntil(6) { model.activeTransmitMode == .voiceV1 && model.txVoiceLayout == .voiceOnlyV1 && model.canHotSwitch }
+        ok = ok && ptt.take().isEmpty
+        model.selectTransmitMode(.voiceV2)
+        ok = ok && talkUntil(6) { model.activeTransmitMode == .voiceV2 && model.txVoiceLayout == .voiceOnlyV2 && model.canHotSwitch }
+        ok = ok && ptt.take().isEmpty
+        model.stopTransmit()
+        ok = ok && talkUntil(6) { model.txPhase == .idle }
+        ok = ok && ptt.take() == [false] && model.pureVoiceSelected && settings.voiceOnlyLayout == .voiceOnlyV2
+
+        // 發射中熱切換「影像疊加語音」：純影像（無語音）→ 勾選疊加語音 → 取消疊加語音 → 停止，全程不斷 PTT
+        model.setVoiceOnly(false)
+        model.setPictureVoiceEnabled(false)
+        let speech2 = speechLike(seconds: 20)
+        var spoken2 = 0
+        let began2 = ProcessInfo.processInfo.systemUptime
+        func talkUntil2(_ timeout: Double, _ done: () -> Bool) -> Bool {
+            Demo.wait(timeout: timeout) {
+                let due = min(speech2.count, Int((ProcessInfo.processInfo.systemUptime - began2 + 0.6) * Double(NBTV.sampleRate)))
+                if due > spoken2 {
+                    model.debugSpeak(Array(speech2[spoken2..<due]))
+                    spoken2 = due
+                }
+                return done()
+            }
+        }
+        model.startTransmit()
+        ok = ok && talkUntil2(6) { model.txPhase == .transmitting && model.txFramesSent >= 1 && !model.voiceTxOn && model.canEditPictureOverlay }
+        ok = ok && ptt.take() == [true]
+        model.setPictureVoiceEnabled(true)
+        ok = ok && talkUntil2(8) { model.voiceTxOn && model.txVoiceLayout == .hfSplitV2 && model.txFramesSent >= 2 && model.canEditPictureOverlay }
+        ok = ok && ptt.take().isEmpty
+        model.setPictureVoiceEnabled(false)
+        ok = ok && talkUntil2(8) { !model.voiceTxOn && model.txVoiceLayout == nil && model.txFramesSent >= 3 && model.canEditPictureOverlay }
+        ok = ok && ptt.take().isEmpty
+        model.stopTransmit()
+        ok = ok && talkUntil2(6) { model.txPhase == .idle }
+        ok = ok && ptt.take() == [false] && !settings.voiceEnabled
+        report(name, ok, "頂部三段一鍵快切、發射中全模式熱切換（V2→影像→V1→V2 與影像疊加語音開關熱切不斷 PTT）、舊設定移轉與影片暫停位置")
     }
 
     private static func testVoiceSpeaker() {
@@ -4371,9 +4438,12 @@ enum SelfTest {
                 }
                 if spoken < speech.count { Demo.spin(0.02) }
             }
+            Demo.spin(0.1)
+            let waveformActive = model.txWaveform.contains { $0.high - $0.low > 0.05 && $0.rms > 0.01 }
             model.stopTransmit()
             guard model.txPhase == .stopping, locked() else { report(name, false, "語音收尾時未鎖定快切"); continue }
             guard Demo.wait(timeout: 6, until: { model.txPhase == .idle }) else { report(name, false, "發射沒有停止"); continue }
+            let waveformCleared = model.txWaveform.isEmpty
             Demo.spin(0.1)
             let signal = sent.take()
             guard let rx = VoiceReceiver(layout: layout) else { report(name, false, "語音接收器建立失敗"); continue }
@@ -4439,9 +4509,9 @@ enum SelfTest {
             receiver.setVoiceOnly(false)
             receiver.decodeRecordings([pictureFile])
             let resumed = Demo.wait(timeout: 15, until: { !receiver.decodingRecording }) && receiver.recordingDecode?.pictures == 2
-            let ok = hidPrevious && canBrowse && untouched && resumed && liveAudible && finished && seconds > 1 && pictures == 0 && model.txFramesSent == 0 &&
+            let ok = waveformActive && waveformCleared && hidPrevious && canBrowse && untouched && resumed && liveAudible && finished && seconds > 1 && pictures == 0 && model.txFramesSent == 0 &&
                 ptt.take() == [true, false] && rx.status.oversEnded == 1 && pcm.contains { abs($0) > 0.005 }
-            report(name, ok, String(format: "純語音錄音 %.2f 秒、%d 張圖片、%d 個結束標記；歷史保留、切回圖像解碼：%@", seconds, pictures, rx.status.oversEnded, untouched && resumed ? "通過" : "失敗"))
+            report(name, ok, String(format: "純語音錄音 %.2f 秒、%d 張圖片、%d 個結束標記、調變波形 %@；歷史保留、切回圖像解碼：%@", seconds, pictures, rx.status.oversEnded, waveformActive && waveformCleared ? "正常" : "異常", untouched && resumed ? "通過" : "失敗"))
         }
     }
 
@@ -6773,8 +6843,11 @@ enum SelfTest {
         model.reporterEditing = true
         ok = ok && model.reporterActivity(receiving: true) == .off
         model.reporterEditing = false
-        settings.voiceLayout = .standard   // FM 與短波模式 10 不相容
+        settings.voiceLayout = .standard   // 短波模式 10 永遠自動使用分頻 V2
+        ok = ok && model.reporterActivity(receiving: true) == .receiving && model.reporterModeLabel == "RADEV2 (NBeeTV)"
+        model.setPictureVoiceEnabled(false)
         ok = ok && model.reporterActivity(receiving: true) == .off
+        model.setPictureVoiceEnabled(true)
         settings.txModeID = 3
         ok = ok && model.reporterActivity(receiving: true) == .receiving && model.reporterModeLabel == "RADEV2 (NBeeTV)"
         model.txPhase = .transmitting

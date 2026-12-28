@@ -64,7 +64,69 @@ int gap_samples(VoiceLayout layout) {
     return nbtv_voice_gap_samples(nbtv_duplex_voice_codec(duplex_code(layout))) * (kSampleRate / NBTV_VOICE_SIGNAL_RATE);
 }
 
+int pause_mode(VoiceLayout layout) {
+    switch (layout) {
+        case VoiceLayout::hf_split_v2:
+        case VoiceLayout::narrow: return NBTV_PAUSE_MODE_SPLIT_V2;
+        case VoiceLayout::voice_only_v2: return NBTV_PAUSE_MODE_STANDARD_V2;
+        case VoiceLayout::standard: return NBTV_PAUSE_MODE_FM_STANDARD_V2;
+        case VoiceLayout::voice_only_v1: return NBTV_PAUSE_MODE_PURE_V1;
+    }
+    return NBTV_PAUSE_MODE_SPLIT_V2;
+}
+
+double voice_low_hz(VoiceLayout layout) { return nbtv_duplex_voice_low_hz(duplex_code(layout)); }
+
+double voice_high_hz(VoiceLayout layout) { return nbtv_duplex_voice_high_hz(duplex_code(layout)); }
+
+std::string voice_band_text(VoiceLayout layout) {
+    return std::to_string(static_cast<int>(std::lround(voice_low_hz(layout)))) + "–" +
+           std::to_string(static_cast<int>(std::lround(voice_high_hz(layout)))) + " Hz";
+}
+
 }  // namespace voice
+
+// ---------------------------------------------------------------- 發射調變波形緩衝
+
+void TxWaveformBuffer::reset() {
+    bins_.clear();
+    cur_low_ = 0;
+    cur_high_ = 0;
+    cur_energy_ = 0;
+    cur_count_ = 0;
+    ++version_;
+}
+
+void TxWaveformBuffer::push(const float* samples, std::size_t count) {
+    if (samples == nullptr || count == 0) return;
+    bool appended = false;
+    for (std::size_t i = 0; i < count; ++i) {
+        const float raw = samples[i];
+        const float v = std::isfinite(raw) ? std::clamp(raw, -1.0f, 1.0f) : 0.0f;
+        if (cur_count_ == 0) {
+            cur_low_ = v;
+            cur_high_ = v;
+            cur_energy_ = static_cast<double>(v) * static_cast<double>(v);
+            cur_count_ = 1;
+        } else {
+            if (v < cur_low_) cur_low_ = v;
+            if (v > cur_high_) cur_high_ = v;
+            cur_energy_ += static_cast<double>(v) * static_cast<double>(v);
+            ++cur_count_;
+        }
+        if (cur_count_ >= kSamplesPerBin) {
+            const float rms = static_cast<float>(std::sqrt(cur_energy_ / static_cast<double>(cur_count_)));
+            if (bins_.size() >= kBins) bins_.pop_front();
+            bins_.push_back(TxWaveformBin{cur_low_, cur_high_, rms});
+            cur_low_ = 0;
+            cur_high_ = 0;
+            cur_energy_ = 0;
+            cur_count_ = 0;
+            appended = true;
+        }
+    }
+    if (appended) ++version_;
+}
 
 // ---------------------------------------------------------------- 發射端
 
@@ -249,25 +311,54 @@ VoiceTransmitPath::VoiceTransmitPath() {
 
 VoiceTransmitPath::~VoiceTransmitPath() { stop(); }
 
+std::uint64_t VoiceTransmitPath::waveform_version() const {
+    std::lock_guard<std::mutex> lock(waveform_mutex_);
+    return waveform_.version();
+}
+
+std::vector<TxWaveformBin> VoiceTransmitPath::waveform_snapshot(std::uint64_t& version) const {
+    std::lock_guard<std::mutex> lock(waveform_mutex_);
+    version = waveform_.version();
+    return std::vector<TxWaveformBin>(waveform_.bins().begin(), waveform_.bins().end());
+}
+
+void VoiceTransmitPath::reset_metrics() {
+    level_.store(-120.0);
+    std::lock_guard<std::mutex> lock(waveform_mutex_);
+    waveform_.reset();
+}
+
 bool VoiceTransmitPath::start(VoiceLayout layout, int mode_id, VoiceSource source, std::optional<SDL_AudioDeviceID> microphone,
                               AudioOutput* output, std::string* error, bool switch_on_pause) {
     bool ready = false;
+    const bool use_pause = source == VoiceSource::microphone && switch_on_pause;
     worker_.sync([&] {
-        pause_tx_.reset(switch_on_pause ? nbtv_pause_tx_create() : nullptr);
-        sender_ = switch_on_pause ? nullptr : VoiceSender::create(layout, mode_id, source);
+        pause_tx_.reset(use_pause ? nbtv_pause_tx_create() : nullptr);
+        if (pause_tx_ && !nbtv_pause_tx_set_mode(pause_tx_.get(), voice::pause_mode(layout))) pause_tx_.reset();
+        sender_ = use_pause ? nullptr : VoiceSender::create(layout, mode_id, source);
         output_ = output;
         active_ = sender_ != nullptr || pause_tx_ != nullptr;
         ready = active_;
     });
-    level_.store(-120.0);
+    reset_metrics();
     if (!ready) {
         if (error != nullptr) *error = L("語音的編解碼器開不起來");
         return false;
     }
     if (!microphone) return true;
     if (microphone_.start(*microphone, error)) return true;
-    worker_.sync([this] { active_ = false; });
+    worker_.sync([this] {
+        active_ = false;
+        pause_tx_.reset();
+        sender_.reset();
+    });
     return false;
+}
+
+bool VoiceTransmitPath::is_hot_switch_active() const {
+    bool active = false;
+    const_cast<Worker&>(worker_).sync([&] { active = active_ && pause_tx_ != nullptr; });
+    return active;
 }
 
 void VoiceTransmitPath::speak(std::vector<float> samples) {
@@ -282,11 +373,31 @@ std::vector<float> VoiceTransmitPath::take_pause_audio() {
     return samples;
 }
 
-std::optional<std::int64_t> VoiceTransmitPath::switch_band(bool standard) {
+std::optional<std::int64_t> VoiceTransmitPath::switch_mode(int mode) {
     std::optional<std::int64_t> end;
     worker_.sync([&] {
-        if (active_ && pause_tx_ && output_ && nbtv_pause_tx_switch(pause_tx_.get(), standard ? 1 : 0))
+        if (active_ && pause_tx_ && output_ && nbtv_pause_tx_set_mode(pause_tx_.get(), mode)) {
+            if (mode == NBTV_PAUSE_MODE_OFF) reset_metrics();
             end = output_->enqueue_voice_boundary(take_pause_audio());
+        }
+    });
+    return end;
+}
+
+std::optional<std::int64_t> VoiceTransmitPath::switch_band(bool standard) {
+    return switch_mode(standard ? NBTV_PAUSE_MODE_STANDARD_V2 : NBTV_PAUSE_MODE_SPLIT_V2);
+}
+
+std::optional<std::int64_t> VoiceTransmitPath::finish_movie_for_hot_switch() {
+    std::optional<std::int64_t> end;
+    worker_.sync([&] {
+        if (active_ && sender_ && output_) {
+            active_ = false;
+            const auto tail = sender_->finish();
+            sender_.reset();
+            level_.store(-120.0);
+            end = output_->enqueue_voice_boundary(tail);
+        }
     });
     return end;
 }
@@ -310,22 +421,27 @@ void VoiceTransmitPath::stop() {
         pause_tx_.reset();
         output_ = nullptr;
     });
-    level_.store(-120.0);
+    reset_metrics();
 }
 
 void VoiceTransmitPath::feed(const std::vector<float>& samples) {
     if (!active_ || samples.empty()) return;
-    double input_level_db;
+    double input_level_db = -120.0;
     const int count = static_cast<int>(samples.size());
+    const bool muted_pause = pause_tx_ && nbtv_pause_tx_mode(pause_tx_.get()) == NBTV_PAUSE_MODE_OFF;
     std::vector<float> voice;
     if (pause_tx_) {
         nbtv_pause_tx_push(pause_tx_.get(), samples.data(), count);
         voice = take_pause_audio();
-        input_level_db = microphone_level(samples.data(), count);
+        if (!muted_pause) input_level_db = microphone_level(samples.data(), count);
     } else {
         voice = sender_->process(samples.data(), count, input_level_db);
     }
-    level_.store(input_level_db);
+    if (!muted_pause) {
+        level_.store(input_level_db);
+        std::lock_guard<std::mutex> lock(waveform_mutex_);
+        waveform_.push(samples.data(), samples.size());
+    }
     if (!voice.empty() && output_ != nullptr) output_->enqueue_voice(voice.data(), voice.size());
 }
 

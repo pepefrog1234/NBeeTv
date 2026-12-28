@@ -579,8 +579,9 @@ final class AudioOutput {
                 return
             }
             // 中途停過：停的長度要是 voiceGapStep 的整數倍才接回去（這一批裡輪不到的話，下一批再看）
-            if voiceBegun, voiceGapStep > 0 {
-                let pad = (voiceGapStep - voiceGap % voiceGapStep) % voiceGapStep
+            let step = voiceGapStep
+            if voiceBegun, step > 0 {
+                let pad = (step - voiceGap % step) % step
                 if pad >= count {
                     voiceGap += count
                     return

@@ -112,6 +112,8 @@ private:
     void draw_top_bar(const Rect& rect);
     void draw_bottom_bar(const Rect& rect);
     void draw_picture_panel(const Rect& rect);
+    void draw_voice_waterfall(ImDrawList* dl, const Rect& image, float radius) const;
+    void draw_tx_waveform(ImDrawList* dl, const Rect& image, float radius, const std::string& title, const std::string& detail, bool active) const;
     void draw_signal_panel(const Rect& rect);
     void draw_recent_panel(const Rect& rect);
     void draw_clear_recent_dialog();
@@ -123,8 +125,8 @@ private:
     std::pair<std::uint64_t, std::int64_t> spot_click_{};
     void draw_spectrum(const Rect& rect);
     void draw_side_panel(const Rect& rect);
-    void draw_voice_switch(const Rect& rect, bool pure, bool busy);
-    void draw_voice_menu(const Rect& anchor, bool version, bool enabled);
+    void draw_voice_switch(const Rect& rect);
+    void draw_voice_menu(const Rect& anchor, bool enabled);
     void draw_mode_menu();
     void draw_schedule_menu();
     void draw_cat_menu();

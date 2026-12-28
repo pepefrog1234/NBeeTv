@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(hf_nbtv VERSION 0.8.5 LANGUAGES CXX)
+project(hf_nbtv VERSION 0.8.6 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,48 @@ else()
   set(NBTV_INSTALL_DOCDIR "${CMAKE_INSTALL_DATADIR}/doc/nbtv")
 endif()
 
+# 超過 GitHub 單檔 100 MiB 上限的模型權重（模式 2 現役定稿 261228-3.bin，123.9 MiB）在版本庫裡切分儲存，
+# 設定時自動還原成單一完整檔並核對 SHA-256，不需 Git LFS 即可於三平台離線建置。
+set(NBTV_SPLIT_MODEL "${PROJECT_SOURCE_DIR}/models/261228-3.bin")
+set(NBTV_SPLIT_MODEL_PART0 "${NBTV_SPLIT_MODEL}.part0")
+set(NBTV_SPLIT_MODEL_PART1 "${NBTV_SPLIT_MODEL}.part1")
+set(NBTV_SPLIT_MODEL_SHA256 "024a4be9871d8a8de72e453f5bdc411b3791000d50e5e9878e7976b35d64c6c5")
+if(EXISTS "${NBTV_SPLIT_MODEL_PART0}" AND EXISTS "${NBTV_SPLIT_MODEL_PART1}")
+  set(NBTV_SPLIT_MODEL_READY OFF)
+  if(EXISTS "${NBTV_SPLIT_MODEL}")
+    file(SHA256 "${NBTV_SPLIT_MODEL}" NBTV_SPLIT_MODEL_GOT)
+    if(NBTV_SPLIT_MODEL_GOT STREQUAL "${NBTV_SPLIT_MODEL_SHA256}")
+      set(NBTV_SPLIT_MODEL_READY ON)
+    endif()
+  endif()
+  if(NOT NBTV_SPLIT_MODEL_READY)
+    set(NBTV_SPLIT_MODEL_TMP "${PROJECT_SOURCE_DIR}/models/261228-3.bin.tmp")
+    if(WIN32)
+      execute_process(
+        COMMAND cmd /c copy /b 261228-3.bin.part0+261228-3.bin.part1 261228-3.bin.tmp
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/models"
+        RESULT_VARIABLE NBTV_CAT_RC
+        OUTPUT_QUIET)
+    else()
+      execute_process(
+        COMMAND /bin/sh -c "cat 261228-3.bin.part0 261228-3.bin.part1 > 261228-3.bin.tmp"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/models"
+        RESULT_VARIABLE NBTV_CAT_RC)
+    endif()
+    if(NOT NBTV_CAT_RC EQUAL 0 OR NOT EXISTS "${NBTV_SPLIT_MODEL_TMP}")
+      file(REMOVE "${NBTV_SPLIT_MODEL_TMP}")
+      message(FATAL_ERROR "Failed to assemble models/261228-3.bin from split parts (rc=${NBTV_CAT_RC})")
+    endif()
+    file(SHA256 "${NBTV_SPLIT_MODEL_TMP}" NBTV_SPLIT_MODEL_GOT)
+    if(NOT NBTV_SPLIT_MODEL_GOT STREQUAL "${NBTV_SPLIT_MODEL_SHA256}")
+      file(REMOVE "${NBTV_SPLIT_MODEL_TMP}")
+      message(FATAL_ERROR "SHA-256 mismatch assembling models/261228-3.bin: got ${NBTV_SPLIT_MODEL_GOT}, expected ${NBTV_SPLIT_MODEL_SHA256}")
+    endif()
+    file(RENAME "${NBTV_SPLIT_MODEL_TMP}" "${NBTV_SPLIT_MODEL}")
+    message(STATUS "Assembled models/261228-3.bin from split parts (SHA-256 verified)")
+  endif()
+endif()
+
 add_subdirectory(core)
 add_subdirectory(sim)
 add_subdirectory(voice)
@@ -60,8 +102,8 @@ if(NBTV_BUILD_TOOLS)
 endif()
 # 權重檔與說明：命令列工具與桌面 app 都要用，有建其中一樣就裝
 if(NBTV_BUILD_TOOLS OR NBTV_BUILD_DESKTOP_APP)
-  # 隨附 19 份舊版與 19 份無版權 Clean-Room 現役定稿權重（含 261226-20..28 無彩色正交修正版），供新舊模型過渡期雙代自動接收與發射切換；
-  # 261224-20/30/36、261225-1/6 與已被 261226-20..28 取代的初版 261226-1/2/5/6/10/11/12/13/19 不納入發行包。
+  # 隨附 19 份舊版、19 份無版權 Clean-Room 現役定稿權重（含 261226-20..28 無彩色正交修正版）與模式 2 現役定稿 261228-3.bin；
+  # 261224-20/30/36、261225-1/6、261226-1/2/5/6/10/11/12/13/19 與模式 2 初版歸檔 261228-1/2 不納入發行包。
   install(DIRECTORY models/ DESTINATION "${NBTV_INSTALL_MODELDIR}" FILES_MATCHING
           PATTERN "*.bin"
           PATTERN "261224-20.bin" EXCLUDE
@@ -77,7 +119,9 @@ if(NBTV_BUILD_TOOLS OR NBTV_BUILD_DESKTOP_APP)
           PATTERN "261226-11.bin" EXCLUDE
           PATTERN "261226-12.bin" EXCLUDE
           PATTERN "261226-13.bin" EXCLUDE
-          PATTERN "261226-19.bin" EXCLUDE)
+          PATTERN "261226-19.bin" EXCLUDE
+          PATTERN "261228-1.bin" EXCLUDE
+          PATTERN "261228-2.bin" EXCLUDE)
   set(readmes README.md README.zh-CN.md README.ja.md README.es.md README.en.md)
   install(FILES LICENSE DESTINATION "${NBTV_INSTALL_DOCDIR}")
   if(NBTV_INSTALL_FLAT)

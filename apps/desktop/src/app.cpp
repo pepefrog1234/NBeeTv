@@ -874,7 +874,7 @@ int App::reporter_mode() const {
     const std::optional<VoiceLayout> active =
         (tx_phase == TxPhase::idle)
             ? (pure_voice_selected() ? std::optional<VoiceLayout>(settings.voice_only_layout)
-                                     : std::optional<VoiceLayout>(settings.voice_layout))
+                                     : std::optional<VoiceLayout>(compatible_picture_voice_layout()))
             : tx_voice_layout_;
     if (active == VoiceLayout::voice_only_v1) return NBTV_REPORTER_MODE_RADEV1;
     if (active == VoiceLayout::voice_only_v2) return NBTV_REPORTER_MODE_RADEV2;
@@ -1089,8 +1089,13 @@ void App::switch_to_clean_room_models() {
 }
 
 void App::set_voice_source(VoiceSource source) {
-    settings.voice_source = voice_source_locked_to_microphone() ? VoiceSource::microphone : source;
+    const VoiceSource resolved = voice_source_locked_to_microphone() ? VoiceSource::microphone : source;
+    if (resolved == settings.voice_source) return;
+    settings.voice_source = resolved;
     settings.save();
+    if (tx_phase == TxPhase::transmitting && can_hot_switch() && active_transmit_mode() == TransmitMode::picture && settings.voice_enabled) {
+        hot_switch_picture_overlay();
+    }
 }
 
 bool App::handle_transmit_hotkey() {
@@ -1112,8 +1117,69 @@ bool App::can_switch_voice() const { return voice::available() && tx_phase == Tx
 
 VoiceLayout App::compatible_picture_voice_layout() const {
     const auto* mode = modes::find(settings.tx_mode_id);
-    if (voice::supports(mode, settings.voice_layout)) return settings.voice_layout;
-    return mode && !mode->fm() ? VoiceLayout::hf_split_v2 : VoiceLayout::standard;
+    if (mode && mode->fm()) return settings.voice_layout == VoiceLayout::narrow ? VoiceLayout::narrow : VoiceLayout::standard;
+    return VoiceLayout::hf_split_v2;
+}
+
+App::TransmitMode App::active_transmit_mode() const {
+    if (tx_phase == TxPhase::idle) {
+        if (!pure_voice_selected() || scheduled_run) return TransmitMode::picture;
+        return settings.voice_only_layout == VoiceLayout::voice_only_v1 ? TransmitMode::voice_v1 : TransmitMode::voice_v2;
+    }
+    if (picture_pause_ == PicturePause::paused) {
+        return tx_voice_layout_ == VoiceLayout::voice_only_v1 ? TransmitMode::voice_v1 : TransmitMode::voice_v2;
+    }
+    return TransmitMode::picture;
+}
+
+bool App::can_hot_switch() const {
+    return voice::available() && engine_ && tx_phase == TxPhase::transmitting && !scheduled_run &&
+           (picture_pause_ == PicturePause::off || picture_pause_ == PicturePause::paused);
+}
+
+bool App::can_edit_picture_overlay() const {
+    if (tx_phase == TxPhase::idle) return can_switch_voice() && !pure_voice_selected();
+    return can_hot_switch() && active_transmit_mode() == TransmitMode::picture;
+}
+
+bool App::is_reconfiguring_picture_overlay() const {
+    return tx_phase == TxPhase::transmitting && picture_pause_ == PicturePause::pending && hot_switch_target_ == TransmitMode::picture;
+}
+
+bool App::can_hot_switch_to_picture() const {
+    const int id = tx_has_picture_session_ ? tx_mode_id : settings.tx_mode_id;
+    if (!modes::find(id)) return false;
+    if (!live || tx_has_picture_session_ || last_source_rgb_.has_value() || latest_frame_ != nullptr) return true;
+    switch (settings.source_kind) {
+        case SourceKind::camera: return !cameras.empty();
+        case SourceKind::video: return video_name.has_value();
+        case SourceKind::images: return !image_files.empty();
+    }
+    return false;
+}
+
+void App::select_transmit_mode(TransmitMode mode) {
+    if (tx_phase == TxPhase::idle) {
+        if (mode == TransmitMode::picture) select_pure_voice(false);
+        else select_pure_voice_layout(mode == TransmitMode::voice_v1 ? VoiceLayout::voice_only_v1 : VoiceLayout::voice_only_v2);
+        return;
+    }
+    hot_switch_transmit(mode, true);
+}
+
+void App::set_picture_voice_enabled(bool enabled) {
+    if (!can_edit_picture_overlay()) return;
+    settings.voice_enabled = enabled;
+    if (enabled) settings.voice_layout = compatible_picture_voice_layout();
+    settings.save();
+    if (tx_phase == TxPhase::transmitting) hot_switch_picture_overlay();
+}
+
+void App::set_picture_voice_layout(VoiceLayout layout) {
+    if (!can_edit_picture_overlay() || voice_only(layout)) return;
+    settings.voice_layout = layout;
+    settings.save();
+    if (tx_phase == TxPhase::transmitting && settings.voice_enabled) hot_switch_picture_overlay();
 }
 
 void App::select_pure_voice(bool enabled) {
@@ -1128,6 +1194,17 @@ void App::set_pure_voice_layout(VoiceLayout layout) {
     if (!can_switch_voice() || !voice_only(layout) || layout == settings.voice_only_layout) return;
     settings.voice_only_layout = layout;
     if (pure_voice_selected()) update_voice_reception();
+    settings.save();
+}
+
+void App::select_pure_voice_layout(VoiceLayout layout) {
+    if (!can_switch_voice() || !voice_only(layout)) return;
+    const bool entering = !pure_voice_selected();
+    if (!entering && layout == settings.voice_only_layout) return;
+    if (entering) pause_source_video();
+    settings.voice_only_layout = layout;
+    settings.voice_only_enabled = true;
+    update_voice_reception();
     settings.save();
 }
 
@@ -1155,7 +1232,9 @@ void App::update_voice_reception() {
 bool App::voice_with_transmit() const {
     if (scheduled_run) return false;
     if (pure_voice_selected()) return true;
-    return voice_on() && voice::supports(modes::find(settings.tx_mode_id), settings.voice_layout) && !video_voice_problem();
+    const auto* mode = modes::find(settings.tx_mode_id);
+    const auto layout = compatible_picture_voice_layout();
+    return voice_on() && voice::supports(mode, layout) && !video_voice_problem();
 }
 
 std::optional<std::string> App::video_voice_problem() const {
@@ -1211,15 +1290,15 @@ bool App::show_speaker_warning() const {
 }
 
 /// 這一次發射要和語音一起送：打開麥克風、開始編碼。麥克風開不了的話畫面照送，只是沒有語音。
-void App::start_voice_path(VoiceLayout layout) {
+void App::start_voice_path(VoiceLayout layout, bool force_mic) {
     if (!engine_) return;
-    if (!voice_only(layout) && effective_voice_source() == VoiceSource::video) {
+    if (!force_mic && !voice_only(layout) && effective_voice_source() == VoiceSource::video) {
         if (const auto problem = video_voice_problem()) {
             notice = *problem;
             return;
         }
         std::string error;
-        if (!engine_->voice_path.start(layout, tx_mode_id, VoiceSource::video, std::nullopt, &engine_->output, &error)) {
+        if (!engine_->voice_path.start(layout, tx_mode_id, VoiceSource::video, std::nullopt, &engine_->output, &error, false)) {
             notice = LF("無法讀取影片音軌：%@", {error});
             return;
         }
@@ -1250,11 +1329,12 @@ void App::start_voice_path(VoiceLayout layout) {
         }
     }
     std::string error;
-    tx_standard_on_pause_ = layout == VoiceLayout::hf_split_v2 && !scheduled_run && settings.standard_v2_on_pause;
+    if (layout == VoiceLayout::hf_split_v2 && !scheduled_run) tx_standard_on_pause_ = settings.standard_v2_on_pause;
     if (engine_->voice_path.start(layout, tx_mode_id, VoiceSource::microphone, device ? std::optional<SDL_AudioDeviceID>(device->id) : std::nullopt,
-                                  &engine_->output, &error, tx_standard_on_pause_)) {
+                                  &engine_->output, &error, true)) {
         tx_voice_active_ = true;
         tx_mic_ = true;
+        tx_video_voice_ = false;
         voice_tx_on = true;
         if (device) microphone_name = device->name;
         note("和語音一起送：麥克風「" + (device ? device->name : std::string("（測試：不開裝置）")) + "」");
@@ -1434,7 +1514,11 @@ const App::ReceivedFrame* App::displayed_frame() const {
 }
 
 void App::select(const ReceivedFrame& frame) {
-    // 收圖模式點最新一張會恢復跟隨；純語音模式仍可手動查看這張圖。
+    // 收圖模式點最新一張會恢復跟隨；純語音模式再點目前這張回到即時瀑布圖。
+    if (pure_voice_selected() && selected_id && *selected_id == frame.id) {
+        selected_id.reset();
+        return;
+    }
     if (!pure_voice_selected() && !history.empty() && frame.id == history.front().id) selected_id.reset();
     else selected_id = frame.id;
 }
@@ -2782,6 +2866,8 @@ void App::start_transmit(bool from_start) {
     tx_frame_progress = 0;
     tx_preview.reset();
     tx_preview_waiting_.reset();
+    tx_waveform.clear();
+    tx_waveform_version_ = 0;
     on_air_.clear();
     tx_next_number_ = 1;
     tx_preparing_ = true;
@@ -2793,16 +2879,25 @@ void App::start_transmit(bool from_start) {
     tx_last_image_queued_ = false;
     tx_image_style_.reset();
     // 這一次是不是和語音一起送，按下去的時候就定了：發射中改開關不影響這一次
-    const auto layout = pure_voice_selected() ? settings.voice_only_layout : settings.voice_layout;
+    const auto layout = pure_voice_selected() ? settings.voice_only_layout : compatible_picture_voice_layout();
     const std::optional<VoiceLayout> duplex = voice_with_transmit() ? std::optional<VoiceLayout>(layout) : std::nullopt;
     if (voice_on() && !scheduled_run && voice::supports(mode, layout)) {
         if (const auto problem = video_voice_problem()) notice = *problem;
     }
     tx_voice_layout_ = duplex;
+    tx_has_picture_session_ = !(duplex && voice_only(*duplex));
+    tx_picture_voice_layout_ = tx_has_picture_session_ ? duplex : std::nullopt;
+    tx_picture_voice_source_ = (!tx_has_picture_session_ || settings.source_kind == SourceKind::camera) ? VoiceSource::microphone : settings.voice_source;
+    tx_has_hot_switched_ = false;
+    hot_switch_target_.reset();
+    hot_switch_transmitter_ready_ = true;
+    tx_camera_warmup_attempts_ = 0;
+    picture_pause_ = tx_has_picture_session_ ? PicturePause::off : PicturePause::paused;
+    tx_standard_on_pause_ = duplex == VoiceLayout::hf_split_v2 && tx_picture_voice_source_ == VoiceSource::microphone && !scheduled_run && settings.standard_v2_on_pause;
     tx_voice_active_ = false;
     tx_video_voice_ = false;
     tx_voice_finished_ = false;
-    if (duplex && voice_only(*duplex)) {
+    if (!tx_has_picture_session_) {
         tx_preparing_ = false;
         key_transmitter(std::nullopt, session);
         return;
@@ -2888,6 +2983,22 @@ void App::wait_for_video_frame(int session, std::uint64_t since, int attempts, s
 /// 來源是只播一次的影片（沒有勾循環播放，或這一次是定時發射），而且已經播完、停在最後一格。
 bool App::video_finished() const {
     return settings.source_kind == SourceKind::video && video_.is_open() && !video_is_image && (!settings.loop_video || scheduled_run) && video_.has_ended();
+}
+
+void App::demo_set_pure_voice_transmit(VoiceLayout layout, const std::vector<float>& speech, double elapsed, double level_db) {
+    settings.voice_only_layout = layout;
+    settings.voice_only_enabled = true;
+    tx_phase = TxPhase::transmitting;
+    tx_voice_layout_ = layout;
+    tx_has_picture_session_ = false;
+    picture_pause_ = PicturePause::paused;
+    tx_elapsed = elapsed;
+    voice_tx_on = true;
+    voice_tx_level_db = level_db;
+    TxWaveformBuffer buf;
+    buf.push(speech.data(), speech.size());
+    tx_waveform.assign(buf.bins().begin(), buf.bins().end());
+    tx_waveform_version_ = buf.version();
 }
 
 void App::debug_use_simulated_output(std::function<void(const std::vector<float>&)> sink, std::optional<double> stall_after) {
@@ -2983,9 +3094,9 @@ void App::go_on_air(std::optional<EncodedFrame> first, int session) {
         }
     }
     engine_->output.gain = settings.output_gain();
-    engine_->output.voice_start_level = tx_voice_layout_ ? static_cast<std::size_t>(voice::kStartSeconds * kSampleRate) : 0;
-    engine_->output.voice_gap_step = tx_voice_layout_ ? static_cast<std::size_t>(voice::gap_samples(*tx_voice_layout_)) : 0;
-    engine_->output.keep_rendered = tx_voice_layout_.has_value();
+    engine_->output.voice_start_level = static_cast<std::size_t>(voice::kStartSeconds * kSampleRate);
+    engine_->output.voice_gap_step = static_cast<std::size_t>(voice::gap_samples(tx_voice_layout_.value_or(VoiceLayout::voice_only_v2)));
+    engine_->output.keep_rendered = tx_voice_layout_.has_value() || (voice::available() && !scheduled_run);
     std::string error;
     if (!engine_->output.start(device ? device->id : 0, &error)) {
         fail_transmit(LF("無法開啟輸出裝置「%@」：%@", {device ? device->name : std::string("—"), error}));
@@ -3105,8 +3216,9 @@ void App::tx_tick() {
         fail_transmit(L("音訊輸出裝置沒有回應（可能被拔掉了），已停止發射並放開 PTT"));
         return;
     }
-    const bool pure = tx_voice_layout_ && voice_only(*tx_voice_layout_);
-    if (tx_phase == TxPhase::transmitting && (pure || picture_pause_ != PicturePause::off)) {
+    const bool voice_stage = picture_pause_ == PicturePause::paused || switching_pause_voice();
+    if (tx_phase == TxPhase::transmitting && tx_voice_active_ && !tx_voice_finished_ &&
+        (picture_pause_ == PicturePause::paused || (switching_pause_voice() && (hot_switch_target_ != TransmitMode::picture || tx_picture_voice_layout_.has_value())))) {
         const auto played = engine_->output.voice_played_samples();
         if (played != tx_voice_played_) {
             tx_voice_played_ = played;
@@ -3116,14 +3228,36 @@ void App::tx_tick() {
             return;
         }
     }
-    if (pure) {
+    if (voice_stage) {
         auto samples = engine_->output.take_rendered();
         if (!samples.empty()) engine_->monitor(std::move(samples));
-        tx_elapsed = static_cast<double>(pulled) / kSampleRate;
+        if (engine_->voice_path.waveform_version() != tx_waveform_version_) {
+            tx_waveform = engine_->voice_path.waveform_snapshot(tx_waveform_version_);
+        }
+        tx_elapsed = tx_has_picture_session_ ? std::max(0.0, static_cast<double>(pulled - tx_lead_) / kSampleRate)
+                                             : static_cast<double>(pulled) / kSampleRate;
+        if (tx_display_) tx_display_->elapsed = tx_elapsed;
         if (tx_phase == TxPhase::stopping) {
-            if (engine_->output.voice_queued_samples() > 0) tx_dry_since_ = -1;
+            if (tx_voice_active_ && !tx_voice_finished_) {
+                tx_voice_finished_ = true;
+                video_.set_audio_sink({});
+                engine_->voice_path.finish();
+            }
+            if (engine_->output.voice_queued_samples() > 0 || engine_->output.played_samples() < tx_end_) tx_dry_since_ = -1;
             else if (tx_dry_since_ < 0) tx_dry_since_ = now;
             else if (now - tx_dry_since_ >= 0.1) finish_transmit();
+            return;
+        }
+        if (switching_pause_voice() && engine_->output.voice_played_samples() >= tx_voice_switch_end_) {
+            if (hot_switch_target_ == TransmitMode::picture) {
+                if (hot_switch_transmitter_ready_) finish_enter_picture();
+            } else if (hot_switch_target_) {
+                tx_voice_layout_ = *hot_switch_target_ == TransmitMode::voice_v1 ? VoiceLayout::voice_only_v1 : VoiceLayout::voice_only_v2;
+                hot_switch_target_.reset();
+                picture_pause_ = PicturePause::paused;
+                publish_transmit_display();
+                update_spot_tx();
+            }
         }
         return;
     }
@@ -3151,8 +3285,8 @@ void App::tx_tick() {
     }
 
     // 把已經送出去的部分交給頻譜分析
-    if (tx_voice_layout_) {
-        // 和語音一起送：顯示的是實際交給裝置的（畫面加語音），由輸出那邊留的那一份來
+    if (engine_->output.keep_rendered) {
+        // 和語音一起送或支援熱切換：顯示的是實際交給裝置的（畫面加語音），由輸出那邊留的那一份來
         tx_monitored_ = position;
         std::vector<float> chunk = engine_->output.take_rendered();
         if (!chunk.empty()) engine_->monitor(std::move(chunk));
@@ -3181,37 +3315,36 @@ void App::tx_tick() {
         display.preview = current->preview;
         display.progress = static_cast<double>(std::max<std::int64_t>(0, std::min(position, current->end) - current->start)) / kSampleRate;
         display.sent = position >= current->end ? current->number : current->number - 1;
-        // 暫停影像時只有語音在播，計時要跟著實際輸出，不能用影像佇列的位置。
-        const auto elapsed_samples = tx_voice_layout_ == VoiceLayout::hf_split_v2 ? pulled : position;
+        // 暫停影像或熱切換時，計時跟著實際輸出前進。
+        const auto elapsed_samples = (tx_voice_layout_ == VoiceLayout::hf_split_v2 || tx_has_hot_switched_) ? pulled : position;
         display.elapsed = std::max(0.0, static_cast<double>(elapsed_samples - tx_lead_) / kSampleRate);
         tx_display_ = display;
+    } else if (tx_has_hot_switched_) {
+        tx_elapsed = std::max(0.0, static_cast<double>(pulled - tx_lead_) / kSampleRate);
     }
     while (on_air_.size() > 1 && on_air_.front().end <= position) on_air_.pop_front();
 
     if (tx_phase == TxPhase::transmitting) {
-        if (picture_pause_ != PicturePause::off) {
+        if (picture_pause_ == PicturePause::pending) {
             if (!tx_preparing_ && tx_tail_state_ == 0) queue_tail();
-            if (picture_pause_ == PicturePause::pending && tx_tail_state_ == 2 && position >= tx_end_) {
-                if (tx_standard_on_pause_) switch_pause_voice(true);
-                else picture_pause_ = PicturePause::paused;
-            } else if (switching_pause_voice() && engine_->output.voice_played_samples() >= tx_voice_switch_end_) {
-                if (picture_pause_ == PicturePause::resuming) resume_pictures();
-                else picture_pause_ = PicturePause::paused;
+            if (tx_tail_state_ == 2 && position >= tx_end_) {
+                if (hot_switch_target_ == TransmitMode::picture) reconfigure_picture_overlay();
+                else enter_voice_target(hot_switch_target_.value_or(TransmitMode::voice_v2));
             }
             return;
         }
         if (tx_image_style_ && *tx_image_style_ != std::make_pair(settings.scale_mode, canvas_version_)) invalidate_image_lookahead(false);
         if (tx_last_image_queued_ && !settings.loop_images) {
             // 前一張還在播時，使用者仍可按停止並把已排好的最後一張退回。
-            if (position >= on_air_.back().start) stop_after_queued_frames();
+            if (!on_air_.empty() && position >= on_air_.back().start) stop_after_queued_frames();
         } else if (!tx_preparing_) {
             // 檔案已知順序，目前這張開始播就能把下一張排好。只預排一張，按停止時才退得回去。
             // 影片和鏡頭要取新畫面，仍然在目前這張接近結尾時才取。
-            const bool ready = settings.source_kind == SourceKind::images
+            const bool ready = on_air_.empty() || (settings.source_kind == SourceKind::images
                 ? on_air_.size() == 1 && position >= on_air_.front().start
-                : static_cast<double>(tx_end_ - position) / kSampleRate < prepare_lead();
+                : static_cast<double>(tx_end_ - position) / kSampleRate < prepare_lead());
             // 發射機只保留上一張的還原點，允許暫停時最多只預排一張。
-            if (ready && (on_air_.size() == 1 || !can_pause_picture())) prepare_next_frame();
+            if (ready && (on_air_.size() <= 1 || !can_pause_picture())) prepare_next_frame();
         }
         // 空著發射太久：停止發射、放開 PTT。和語音一起送的時候語音還在送，不算空著
         if (tx_dry_since_ >= 0 && now - tx_dry_since_ > dead_air_seconds && !(tx_voice_active_ && !tx_voice_finished_)) {
@@ -3229,10 +3362,10 @@ void App::tx_tick() {
         if (tx_tail_state_ == 0) {
             queue_tail();
         } else if (tx_tail_state_ == 2) {
-            // 一般停止有預留收尾靜音。等候暫停時按停止則送到畫面邊界才停麥克風。
-            const bool finish_voice = picture_pause_ == PicturePause::off
-                ? static_cast<double>(tx_end_ - position) / kSampleRate < voice::kEndSeconds : position >= tx_end_;
-            if (tx_voice_active_ && !tx_voice_finished_ && tx_voice_layout_ && finish_voice) {
+            // 一般停止有預留收尾靜音。等候暫停時按停止則送到畫面邊界才停麥克風；若語音處於 OFF 待機則直接收尾。
+            const bool finish_voice = !voice_tx_on || (picture_pause_ == PicturePause::off
+                ? static_cast<double>(tx_end_ - position) / kSampleRate < voice::kEndSeconds : position >= tx_end_);
+            if (tx_voice_active_ && !tx_voice_finished_ && finish_voice) {
                 tx_voice_finished_ = true;
                 video_.set_audio_sink({});
                 engine_->voice_path.finish();
@@ -3270,6 +3403,16 @@ void App::prepare_next_frame() {
         std::optional<Picture> rgb = capture.rgb;
         if (!rgb && tx_last_rgb_) rgb = resize_picture(*tx_last_rgb_, tx_picture_size());
         if (!rgb) {
+            if (settings.source_kind == SourceKind::camera && tx_camera_warmup_attempts_ < 40) {
+                ++tx_camera_warmup_attempts_;
+                after(0.05, [this, session, generation] {
+                    if (session == tx_session_ && generation == tx_capture_generation_ &&
+                        tx_phase == TxPhase::transmitting && picture_pause_ == PicturePause::off) {
+                        tx_preparing_ = false;
+                    }
+                });
+                return;
+            }
             tx_preparing_ = false;
             return;
         }
@@ -3330,8 +3473,9 @@ void App::invalidate_image_lookahead(bool selection_changed) {
 }
 
 bool App::can_pause_picture() const {
-    return tx_phase == TxPhase::transmitting && !scheduled_run && tx_voice_layout_ == VoiceLayout::hf_split_v2 &&
-        tx_mic_ && tx_voice_active_ && !tx_voice_finished_ && engine_ && !on_air_.empty();
+    return tx_phase == TxPhase::transmitting && !scheduled_run && tx_has_picture_session_ &&
+           tx_picture_voice_layout_ == VoiceLayout::hf_split_v2 && tx_picture_voice_source_ == VoiceSource::microphone &&
+           tx_mic_ && tx_voice_active_ && !tx_voice_finished_ && engine_ && !on_air_.empty();
 }
 
 // 影像和語音各有自己的佇列。舊頻帶的語音和 EOO 仍在等待播放時，不能提早排入新影像。
@@ -3347,34 +3491,113 @@ void App::resume_pictures() {
     tx_tail_state_ = 0;
     tx_group_cut_ = false;
     tx_dry_since_ = -1;
+    tx_camera_warmup_attempts_ = 0;
     if (tx_resume_video_ && settings.source_kind == SourceKind::video && !opening_video_ && video_.is_open() && !video_is_image) {
         video_.play();
         video_playing = true;
     }
     tx_resume_video_ = false;
+    update_spot_tx();
 }
 
 void App::toggle_picture_pause() {
     if (!can_pause_picture() || picture_pause_ == PicturePause::pending || switching_pause_voice()) return;
-    if (picture_pause_ == PicturePause::paused) {
-        if (tx_standard_on_pause_) switch_pause_voice(false);
-        else resume_pictures();
+    hot_switch_transmit(picture_pause_ == PicturePause::paused ? TransmitMode::picture : TransmitMode::voice_v2, false);
+}
+
+void App::hot_switch_transmit(TransmitMode target, bool sync_settings) {
+    if (!can_hot_switch() || target == active_transmit_mode()) return;
+    if (target == TransmitMode::picture && !can_hot_switch_to_picture()) {
+        notice = L("等來源有畫面後才能發射");
         return;
     }
+    tx_has_hot_switched_ = true;
+    if (sync_settings) {
+        if (target == TransmitMode::picture) {
+            settings.voice_only_enabled = false;
+        } else {
+            settings.voice_only_layout = target == TransmitMode::voice_v1 ? VoiceLayout::voice_only_v1 : VoiceLayout::voice_only_v2;
+            settings.voice_only_enabled = true;
+        }
+        update_voice_reception();
+        settings.save();
+    }
+    if (picture_pause_ == PicturePause::off) {
+        hot_switch_target_ = target;
+        picture_pause_ = PicturePause::pending;
+        tx_voice_played_ = engine_->output.voice_played_samples();
+        tx_voice_progress_at_ = uptime_seconds();
+        tx_resume_video_ = settings.source_kind == SourceKind::video && !opening_video_ && video_.is_playing();
+        pause_source_video();
+        // 網路磁碟等來源可能一直讀不回來；舊回呼即使在恢復後才抵達也不能再送。
+        // 已經在編的則等它完成並回復編碼器，之後才取濾波器尾巴。
+        if (tx_capturing_) {
+            ++tx_capture_generation_;
+            if (tx_image_style_) ++image_selection_revision_;
+            tx_preparing_ = tx_capturing_ = false;
+        }
+        // 預排的下一張，包含已經取走還在編的，恢復時要從它開始。
+        if (on_air_.size() > 1) {
+            if (const auto dropped = drop_queued_frame()) put_back_image(dropped->image);
+        }
+        put_back_image(tx_pending_image_);
+        tx_pending_image_.reset();
+        tx_image_style_.reset();
+        tx_last_image_queued_ = false;
 
+        // HQ 每一組都能獨立解碼。保留濾波器延遲，最後 4 ms 淡出，末組則照常送完（含模式 9 的保護間隔）。
+        if (const ModeInfo* mode = tx_mode(); mode && mode->progressive() && !on_air_.empty()) {
+            auto& frame = on_air_.back();
+            const double slow = tx_picture_voice_layout_ ? voice::slow_factor(*tx_picture_voice_layout_) : 1.0;
+            const auto step = std::llround(mode->frame_seconds * kSampleRate * slow);
+            for (auto edge = frame.start + step; edge + step <= frame.end; edge += step) {
+                const auto end = edge + kSampleRate / 50;
+                if (!engine_->output.discard_queued(end, kSampleRate / 250)) continue;
+                tx_group_cut_ = true;
+                frame.end = tx_end_ = end;
+                break;
+            }
+        }
+        if (!tx_preparing_) queue_tail();
+        return;
+    }
+    if (target == TransmitMode::picture) enter_picture_from_voice();
+    else enter_voice_target(target);
+}
+
+void App::hot_switch_picture_overlay() {
+    if (!can_hot_switch() || picture_pause_ != PicturePause::off) return;
+    const ModeInfo* mode = tx_mode();
+    if (!mode) return;
+    const VoiceSource desired_source = settings.source_kind == SourceKind::camera ? VoiceSource::microphone : settings.voice_source;
+    std::optional<VoiceLayout> desired_overlay;
+    if (voice::available() && settings.voice_enabled) {
+        const VoiceLayout candidate = compatible_picture_voice_layout();
+        if (desired_source == VoiceSource::video) {
+            if (settings.source_kind != SourceKind::video || opening_video_ || !video_.is_open() || video_is_image) {
+                notice = L("影片音軌需要選擇影片檔作為發射來源");
+            } else if (!video_.has_audio()) {
+                notice = L("這部影片沒有音軌，這次只送畫面");
+            } else if (voice::supports(mode, candidate)) {
+                desired_overlay = candidate;
+            }
+        } else if (voice::supports(mode, candidate)) {
+            desired_overlay = candidate;
+        }
+    }
+    if (desired_overlay == tx_picture_voice_layout_ && (!desired_overlay || desired_source == tx_picture_voice_source_)) return;
+    tx_has_hot_switched_ = true;
+    hot_switch_target_ = TransmitMode::picture;
     picture_pause_ = PicturePause::pending;
     tx_voice_played_ = engine_->output.voice_played_samples();
     tx_voice_progress_at_ = uptime_seconds();
     tx_resume_video_ = settings.source_kind == SourceKind::video && !opening_video_ && video_.is_playing();
     pause_source_video();
-    // 網路磁碟等來源可能一直讀不回來；舊回呼即使在恢復後才抵達也不能再送。
-    // 已經在編的則等它完成並回復編碼器，之後才取濾波器尾巴。
     if (tx_capturing_) {
         ++tx_capture_generation_;
         if (tx_image_style_) ++image_selection_revision_;
         tx_preparing_ = tx_capturing_ = false;
     }
-    // 預排的下一張，包含已經取走還在編的，恢復時要從它開始。
     if (on_air_.size() > 1) {
         if (const auto dropped = drop_queued_frame()) put_back_image(dropped->image);
     }
@@ -3382,11 +3605,10 @@ void App::toggle_picture_pause() {
     tx_pending_image_.reset();
     tx_image_style_.reset();
     tx_last_image_queued_ = false;
-
-    // HQ 每一組都能獨立解碼。保留濾波器延遲，最後 4 ms 淡出，末組則照常送完（含模式 9 的保護間隔）。
-    if (const ModeInfo* mode = tx_mode(); mode && mode->progressive()) {
+    if (mode->progressive() && !on_air_.empty()) {
         auto& frame = on_air_.back();
-        const auto step = std::llround(mode->frame_seconds * kSampleRate * voice::slow_factor(*tx_voice_layout_));
+        const double slow = tx_picture_voice_layout_ ? voice::slow_factor(*tx_picture_voice_layout_) : 1.0;
+        const auto step = std::llround(mode->frame_seconds * kSampleRate * slow);
         for (auto edge = frame.start + step; edge + step <= frame.end; edge += step) {
             const auto end = edge + kSampleRate / 50;
             if (!engine_->output.discard_queued(end, kSampleRate / 250)) continue;
@@ -3398,19 +3620,280 @@ void App::toggle_picture_pause() {
     if (!tx_preparing_) queue_tail();
 }
 
+void App::reconfigure_picture_overlay() {
+    if (!engine_) return;
+    const ModeInfo* mode = tx_mode();
+    if (!mode) return;
+    const double now = uptime_seconds();
+    const int session = tx_session_;
+    const VoiceSource voice_source = settings.source_kind == SourceKind::camera ? VoiceSource::microphone : settings.voice_source;
+    std::optional<VoiceLayout> overlay;
+    if (voice::available() && settings.voice_enabled) {
+        const VoiceLayout candidate = compatible_picture_voice_layout();
+        if (voice_source == VoiceSource::video) {
+            if (settings.source_kind != SourceKind::video || opening_video_ || !video_.is_open() || video_is_image) {
+                notice = L("影片音軌需要選擇影片檔作為發射來源");
+            } else if (!video_.has_audio()) {
+                notice = L("這部影片沒有音軌，這次只送畫面");
+            } else if (voice::supports(mode, candidate)) {
+                overlay = candidate;
+            }
+        } else if (voice::supports(mode, candidate)) {
+            overlay = candidate;
+        }
+    }
+    tx_picture_voice_layout_ = overlay;
+    tx_picture_voice_source_ = voice_source;
+    tx_standard_on_pause_ = overlay == VoiceLayout::hf_split_v2 && voice_source == VoiceSource::microphone && settings.standard_v2_on_pause;
+    const std::string callsign = settings.callsign;
+    const ModelGeneration generation = tx_model_generation_;
+    const int hq_groups = settings.picture_groups(mode->id, overlay == VoiceLayout::hf_split_v2);
+    hot_switch_transmitter_ready_ = false;
+    tx_worker_->post([this, session, callsign, hq_groups, id = mode->id, overlay, generation] {
+        CoreTransmitter& transmitter = engine_->transmitter;
+        transmitter.discard_last();
+        transmitter.finish();
+        transmitter.set_model_generation(generation);
+        transmitter.set_mode(id);
+        transmitter.set_duplex(overlay);
+        if (id >= 8 && id <= 10) transmitter.set_picture_groups(id, hq_groups);
+        transmitter.set_callsign(callsign);
+        post_main([this, session] {
+            if (session != tx_session_) return;
+            hot_switch_transmitter_ready_ = true;
+        });
+    });
+    if (overlay && voice_source == VoiceSource::microphone) {
+        engine_->output.set_voice_gap_step(static_cast<std::size_t>(voice::gap_samples(*overlay)));
+        if (engine_->voice_path.is_hot_switch_active()) {
+            const auto end = engine_->voice_path.switch_mode(voice::pause_mode(*overlay));
+            if (!end) return fail_transmit(L("無法切換語音，已停止發射"));
+            tx_voice_switch_end_ = *end;
+        } else if (tx_voice_active_ && !tx_voice_finished_) {
+            video_.set_audio_sink({});
+            const auto end = engine_->voice_path.finish_movie_for_hot_switch();
+            tx_voice_switch_end_ = end.value_or(engine_->output.voice_played_samples());
+            tx_voice_active_ = false;
+            tx_video_voice_ = false;
+            voice_tx_on = false;
+        } else {
+            tx_voice_switch_end_ = engine_->output.voice_played_samples();
+        }
+    } else {
+        if (engine_->voice_path.is_hot_switch_active()) {
+            const auto end = engine_->voice_path.switch_mode(NBTV_PAUSE_MODE_OFF);
+            if (!end) return fail_transmit(L("無法切換語音，已停止發射"));
+            tx_voice_switch_end_ = *end;
+        } else if (tx_voice_active_ && !tx_voice_finished_) {
+            video_.set_audio_sink({});
+            const auto end = engine_->voice_path.finish_movie_for_hot_switch();
+            tx_voice_switch_end_ = end.value_or(engine_->output.voice_played_samples());
+            tx_voice_active_ = false;
+            tx_video_voice_ = false;
+            voice_tx_on = false;
+        } else {
+            tx_voice_switch_end_ = engine_->output.voice_played_samples();
+        }
+    }
+    hot_switch_target_ = TransmitMode::picture;
+    picture_pause_ = PicturePause::resuming;
+    tx_voice_played_ = engine_->output.voice_played_samples();
+    tx_voice_progress_at_ = now;
+}
+
+void App::enter_voice_target(TransmitMode target) {
+    if (!engine_) return;
+    const double now = uptime_seconds();
+    if (target == TransmitMode::voice_v2 && tx_has_picture_session_ &&
+        tx_picture_voice_layout_ == VoiceLayout::hf_split_v2 && tx_picture_voice_source_ == VoiceSource::microphone &&
+        !tx_standard_on_pause_ && engine_->voice_path.is_hot_switch_active()) {
+        tx_voice_layout_ = VoiceLayout::hf_split_v2;
+        hot_switch_target_.reset();
+        picture_pause_ = PicturePause::paused;
+        tx_voice_played_ = engine_->output.voice_played_samples();
+        tx_voice_progress_at_ = now;
+        publish_transmit_display();
+        update_spot_tx();
+        return;
+    }
+    const VoiceLayout target_layout = target == TransmitMode::voice_v1 ? VoiceLayout::voice_only_v1 : VoiceLayout::voice_only_v2;
+    engine_->output.set_voice_gap_step(static_cast<std::size_t>(voice::gap_samples(target_layout)));
+    if (engine_->voice_path.is_hot_switch_active()) {
+        const auto end = engine_->voice_path.switch_mode(voice::pause_mode(target_layout));
+        if (!end) return fail_transmit(L("無法切換語音，已停止發射"));
+        hot_switch_target_ = target;
+        tx_voice_switch_end_ = *end;
+        picture_pause_ = PicturePause::entering_standard;
+        tx_voice_played_ = engine_->output.voice_played_samples();
+        tx_voice_progress_at_ = now;
+        return;
+    }
+    // 從純影像（無語音）或影片音軌熱切到麥克風純語音
+    std::optional<std::int64_t> boundary;
+    if (tx_voice_active_ && !tx_voice_finished_) {
+        video_.set_audio_sink({});
+        boundary = engine_->voice_path.finish_movie_for_hot_switch();
+        tx_voice_active_ = false;
+        tx_video_voice_ = false;
+        voice_tx_on = false;
+    }
+    start_voice_path(target_layout, true);
+    if (!tx_voice_active_) return fail_transmit(notice.value_or(L("無法切換語音，已停止發射")));
+    tx_voice_finished_ = false;
+    tx_voice_played_ = engine_->output.voice_played_samples();
+    tx_voice_progress_at_ = now;
+    if (boundary) {
+        hot_switch_target_ = target;
+        tx_voice_switch_end_ = *boundary;
+        picture_pause_ = PicturePause::entering_standard;
+    } else {
+        tx_voice_layout_ = target_layout;
+        hot_switch_target_.reset();
+        picture_pause_ = PicturePause::paused;
+        publish_transmit_display();
+        update_spot_tx();
+    }
+}
+
+void App::enter_picture_from_voice() {
+    if (!engine_) return;
+    const int mode_id = tx_has_picture_session_ ? tx_mode_id : settings.tx_mode_id;
+    const ModeInfo* mode = modes::find(mode_id);
+    if (!mode) return;
+    const double now = uptime_seconds();
+    const int session = tx_session_;
+    if (!tx_has_picture_session_) {
+        const ModelGeneration generation = settings.model_generation;
+        tx_mode_id = mode->id;
+        tx_model_generation_ = generation;
+        if (generation == ModelGeneration::legacy) check_legacy_model_notice();
+        const VoiceSource voice_source = settings.source_kind == SourceKind::camera ? VoiceSource::microphone : settings.voice_source;
+        std::optional<VoiceLayout> overlay;
+        if (voice::available() && settings.voice_enabled) {
+            const VoiceLayout candidate = compatible_picture_voice_layout();
+            if (voice_source == VoiceSource::video) {
+                if (settings.source_kind != SourceKind::video || opening_video_ || !video_.is_open() || video_is_image) {
+                    notice = L("影片音軌需要選擇影片檔作為發射來源");
+                } else if (!video_.has_audio()) {
+                    notice = L("這部影片沒有音軌，這次只送畫面");
+                } else if (voice::supports(mode, candidate)) {
+                    overlay = candidate;
+                }
+            } else if (voice::supports(mode, candidate)) {
+                overlay = candidate;
+            }
+        }
+        tx_picture_voice_layout_ = overlay;
+        tx_picture_voice_source_ = voice_source;
+        tx_standard_on_pause_ = overlay == VoiceLayout::hf_split_v2 && voice_source == VoiceSource::microphone && settings.standard_v2_on_pause;
+        const std::string callsign = settings.callsign;
+        const int hq_groups = settings.picture_groups(mode->id, overlay == VoiceLayout::hf_split_v2);
+        hot_switch_transmitter_ready_ = false;
+        tx_worker_->post([this, session, callsign, hq_groups, id = mode->id, overlay, generation] {
+            CoreTransmitter& transmitter = engine_->transmitter;
+            transmitter.discard_last();
+            transmitter.finish();
+            transmitter.set_model_generation(generation);
+            transmitter.set_mode(id);
+            transmitter.set_duplex(overlay);
+            if (id >= 8 && id <= 10) transmitter.set_picture_groups(id, hq_groups);
+            transmitter.set_callsign(callsign);
+            post_main([this, session] {
+                if (session != tx_session_) return;
+                hot_switch_transmitter_ready_ = true;
+            });
+        });
+        if (settings.source_kind == SourceKind::camera && started_) start_camera();
+    }
+    // 維持分頻暫停且已有影像發射機時，不需切換語音頻帶即可恢復影像
+    if (tx_has_picture_session_ && tx_picture_voice_layout_ && tx_picture_voice_source_ == VoiceSource::microphone &&
+        engine_->voice_path.is_hot_switch_active() && tx_voice_layout_ == tx_picture_voice_layout_) {
+        finish_enter_picture();
+        return;
+    }
+    int target_pause_mode = NBTV_PAUSE_MODE_OFF;
+    if (tx_picture_voice_layout_ && tx_picture_voice_source_ == VoiceSource::microphone) {
+        engine_->output.set_voice_gap_step(static_cast<std::size_t>(voice::gap_samples(*tx_picture_voice_layout_)));
+        target_pause_mode = voice::pause_mode(*tx_picture_voice_layout_);
+    }
+    if (engine_->voice_path.is_hot_switch_active()) {
+        const auto end = engine_->voice_path.switch_mode(target_pause_mode);
+        if (!end) return fail_transmit(L("無法切換語音，已停止發射"));
+        hot_switch_target_ = TransmitMode::picture;
+        tx_voice_switch_end_ = *end;
+        picture_pause_ = PicturePause::resuming;
+        tx_voice_played_ = engine_->output.voice_played_samples();
+        tx_voice_progress_at_ = now;
+    } else {
+        hot_switch_target_ = TransmitMode::picture;
+        tx_voice_switch_end_ = engine_->output.voice_played_samples();
+        picture_pause_ = PicturePause::resuming;
+        tx_voice_played_ = engine_->output.voice_played_samples();
+        tx_voice_progress_at_ = now;
+    }
+}
+
+void App::finish_enter_picture() {
+    if (!engine_) return;
+    if (!tx_has_picture_session_) {
+        tx_has_picture_session_ = true;
+        on_air_.clear();
+        tx_next_number_ = 1;
+        tx_frames_sent = 0;
+        tx_frame_number = 0;
+        tx_frame_progress = 0;
+        tx_preview.reset();
+        tx_preview_waiting_.reset();
+        if (settings.source_kind == SourceKind::video && video_.is_open() && !opening_video_ && !video_is_image && !video_.is_playing()) {
+            video_.play();
+            video_playing = true;
+        }
+    }
+    tx_end_ = engine_->output.played_samples();
+    tx_monitored_ = tx_end_;
+    if (tx_picture_voice_layout_) {
+        if (tx_picture_voice_source_ == VoiceSource::video) {
+            engine_->voice_path.stop();
+            tx_voice_active_ = false;
+            tx_mic_ = false;
+            voice_tx_on = false;
+            tx_voice_finished_ = false;
+            start_voice_path(*tx_picture_voice_layout_, false);
+        } else if (!engine_->voice_path.is_hot_switch_active()) {
+            tx_voice_finished_ = false;
+            start_voice_path(*tx_picture_voice_layout_, true);
+        } else {
+            voice_tx_on = tx_voice_active_;
+        }
+        if (!tx_voice_active_) {
+            tx_picture_voice_layout_.reset();
+            tx_standard_on_pause_ = false;
+        }
+    } else {
+        voice_tx_on = false;
+        voice_tx_level_db.reset();
+    }
+    tx_voice_layout_ = tx_picture_voice_layout_;
+    hot_switch_target_.reset();
+    resume_pictures();
+}
+
 /// 停止發射：送完目前這張後放開 PTT、回到接收。
 void App::stop_transmit() {
     switch (tx_phase) {
     case TxPhase::transmitting: {
         tx_phase = TxPhase::stopping;
         tx_stopping_at_ = uptime_seconds();
-        if (picture_pause_ != PicturePause::off) return;   // 影像已在收尾，tx_tick 接著送語音結束標記
-        if (tx_voice_layout_ && voice_only(*tx_voice_layout_)) {
-            tx_voice_finished_ = true;
-            engine_->voice_path.finish();
+        if (picture_pause_ == PicturePause::paused || switching_pause_voice()) {
+            if (tx_voice_active_ && !tx_voice_finished_) {
+                tx_voice_finished_ = true;
+                video_.set_audio_sink({});
+                engine_->voice_path.finish();
+            }
             tx_dry_since_ = -1;
             return;
         }
+        if (picture_pause_ != PicturePause::off) return;   // 影像已在收尾，tx_tick 接著送語音結束標記
         pause_source_video();   // 之後不會再取新的畫面，影片不必等這一張送完才停
         const std::optional<OnAirFrame> dropped = drop_queued_frame();
         // 圖片序列：取走了卻不會送出去的退回去，下一次發射從它開始——已經排進佇列又被拿掉的那一張；
@@ -3536,6 +4019,12 @@ void App::end_transmit(const std::optional<std::string>& failure) {
     release_ptt();
     tx_contact_tag = {};
     tx_voice_layout_.reset();
+    tx_has_picture_session_ = false;
+    tx_picture_voice_layout_.reset();
+    tx_has_hot_switched_ = false;
+    hot_switch_target_.reset();
+    hot_switch_transmitter_ready_ = true;
+    tx_camera_warmup_attempts_ = 0;
     tx_voice_active_ = false;
     tx_mic_ = false;
     tx_video_voice_ = false;
@@ -3551,6 +4040,8 @@ void App::end_transmit(const std::optional<std::string>& failure) {
     on_air_.clear();
     tx_preview.reset();
     tx_preview_waiting_.reset();
+    tx_waveform.clear();
+    tx_waveform_version_ = 0;
     // 接收在開始送音訊時停掉了（還沒走到那一步就取消的話，接收一直沒停）
     if (engine_ && !engine_->is_receiving()) start_receiving();
     if (scheduled_run) finish_scheduled_run(failure);

@@ -70,19 +70,32 @@ public:
     const Mode* hq_mode() const;
     bool is_hq() const { return hq_mode() != nullptr; }
 
-    // 解碼器認得的最低訊雜比（dB），訓練時涵蓋到這裡：結構 1 是 −2，結構 2 是 −6。更低的值會被夾到這裡。
+    // 解碼器認得的最低與最高訊雜比（dB），訓練時涵蓋到這裡：結構 1 下限是 −2，結構 2–4 下限是 −6；結構 3、4 上限為 32，其餘為 30。
     float min_snr_db() const;
+    float max_snr_db() const;
 
     // rgb 是一張畫面（rgb_bytes() 個位元組）；values 收 value_count() 個實數，均方值是 1/2
-    // （兩個一組當 I、Q 時，格點的平均功率是 1）。長度不對時回傳 false。
-    bool encode(std::span<const std::uint8_t> rgb, std::span<float> values) const;
+    // （兩個一組當 I、Q 時，格點的平均功率是 1）。phase 為結構 4 的四相位正交子空間編號（0..3；其他結構忽略）。長度不對時回傳 false。
+    bool encode(std::span<const std::uint8_t> rgb, std::span<float> values, int phase = 0) const;
+
+    // 結構 4 四相位正交子空間漸進補細節：單幀獨立解出完整 192×144，連續收訊時融合最多 4 個正交子空間（等效 5,808 維自由度）。
+    struct SubspaceFrame {
+        std::span<const float> values;
+        std::span<const float> noise_var;
+        int phase = -1;  // 0..3；-1 表示由正交微信標自動辨識
+    };
+    bool has_progressive_subspace() const;
+    int detect_phase(std::span<const float> values, std::span<const float> noise_var = {}) const;
+    bool decode_progressive(const SubspaceFrame& current, std::span<const SubspaceFrame> earlier,
+                            std::span<std::uint8_t> rgb, float* out_snr_db = nullptr) const;
 
     // values 是等化後收到的值（順序和 encode 的輸出相同），snr_db 是格點訊雜比；rgb 收一張畫面（rgb_bytes() 個位元組）。
     // reliability 是各個值的可靠程度，0 到 1：1 是照常，愈小表示那個值愈不可信（接收端已經把它按比例壓小），
     // 0 等於沒收到。長度和 values 相同；給空的表示全部是 1。結構 1 的模型不看它。
+    // noise_var（可省略）為各實數對應的複數雜訊變異數，供結構 3 計算逐元素訊雜比與色度雜訊底線；省略時自動由 reliability 與 snr_db 推回。
     // 長度不對時回傳 false。
     bool decode(std::span<const float> values, std::span<const float> reliability, float snr_db,
-                std::span<std::uint8_t> rgb) const;
+                std::span<std::uint8_t> rgb, std::span<const float> noise_var = {}) const;
     // 每個值都一樣可靠時的簡便寫法。
     bool decode(std::span<const float> values, float snr_db, std::span<std::uint8_t> rgb) const {
         return decode(values, {}, snr_db, rgb);

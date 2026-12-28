@@ -156,7 +156,7 @@ struct ModeInfo {
     bool large_model = false; // 用的是加寬的大型網路（運算量約四倍）
 
     bool progressive() const { return id == 8 || id == 9 || id == 10; }
-    bool fm() const { return !progressive() && (pilot_free() || large_picture()); }
+    bool fm() const { return !progressive() && (pilot_free() || id == 15); }
     double picture_seconds(int groups) const { return nbtv_mode_picture_samples(id, groups) / 12000.0; }
     bool large_picture() const { return picture != kStandardPicture; }
     /// 幀裡沒有導頻（模式 3–7）。這種幀只能用在訊號穩定、沒有頻偏的 FM 語音通道。

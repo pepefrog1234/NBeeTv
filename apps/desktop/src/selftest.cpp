@@ -535,7 +535,8 @@ void test_models(Check& c) {
         if (std::find(used.begin(), used.end(), mode.model_name) == used.end()) used.push_back(mode.model_name);
         // 「合併最近幾幀」用的權重：命令列工具的那一份對照（tools/model_file.hpp）說這個模式有配的，就要載入而且配得上這個模型；
         // 沒有配的不能有。現在是模式 11–14 各配一份，192×144 的大畫面沒有
-        const bool expects_merge = !nbtv::tools::default_merge_path(mode.id).empty();
+        const bool expects_merge = !nbtv::tools::default_merge_path(mode.id).empty() ||
+                                   (model != nullptr && nbtv_model_has_progressive_merge(model->handle) != 0);
         if (mode.id >= 11 && mode.id <= 14) c.expect(expects_merge, "模式 " + std::to_string(mode.id) + " 應該配有合併用的權重");
         if (mode.id == 15 || (mode.id >= 5 && mode.id <= 7) || mode.progressive()) c.expect(!expects_merge, "模式 " + std::to_string(mode.id) + " 不應該配有合併用的權重");
         if (model != nullptr) {
@@ -2970,7 +2971,7 @@ void test_fast_fm(Check& c) {
     for (const ModeInfo& mode : modes::all()) {
         if (mode.preview_apart()) apart += std::to_string(mode.id) + " ";
     }
-    c.expect(apart == "4 ", "預覽另外解的模式是「" + apart + "」，應該只有模式 4");
+    c.expect(apart == "4 2 ", "預覽另外解的模式是「" + apart + "」，應該是模式 4 與 2");
     c.info(three->label() + "：" + three->seconds_text() + "、模型 " + three->model_name + "；" + four->label() + "：" + four->seconds_text() + "、模型 " + four->model_name);
 
     // 連續發射中換模式與畫面大小；模式 4 的預覽另外解
@@ -3371,8 +3372,8 @@ void test_ui_render(Check& c, const std::string& work) {
                 c.expect(previous->y + previous->h <= loop->y && loop->y + loop->h <= level->y && loop->x + loop->w <= scale->x && level->y + level->h <= button->y + 1 && button->y + button->h < static_cast<float>(height),
                          where + "：右側欄的東西疊在一起或跑出視窗");
                 if (voice::available()) {
-                    const auto layout = side.ui().rect_of("##voicelayout");
-                    c.expect(layout && layout->y + layout->h + 4 <= level->y, where + "：語音版面與輸出音量需要分開");
+                    const auto voice_box = side.ui().rect_of("##voice");
+                    c.expect(voice_box && voice_box->y + voice_box->h + 4 <= level->y, where + "：影像疊加語音與輸出音量需要分開");
                 }
                 // 視窗縮到最小也要能看到所有模式
                 if (width == 1040) {
@@ -3385,16 +3386,19 @@ void test_ui_render(Check& c, const std::string& work) {
                         images->settings.voice_enabled = true;
                         images->settings.voice_layout = VoiceLayout::standard;
                         side.frames(3);
-                        c.expect(side.click("##voicelayout") && !side.ui().rect_of("##voicelayout/standard") && !side.ui().rect_of("##voicelayout/voice-only-v1") &&
-                                     side.click("##voicelayout/hf-split-v2") && images->settings.voice_layout == VoiceLayout::hf_split_v2,
-                                 where + "：短波影像選單只提供短波分頻 V2");
-                        side.frames(2);
-                        const auto layout = side.ui().rect_of("##voicelayout"), note = side.ui().rect_of("##voicenote"), level = side.ui().rect_of("##level");
-                        const auto quick = side.ui().rect_of("##purevoice"), tag = side.ui().rect_of("##tagcq");
-                        c.expect(layout && note && level && quick && tag && layout->y + layout->h <= note->y && note->y + note->h + 4 <= tag->y &&
-                                     tag->y + tag->h <= quick->y && quick->y + quick->h <= level->y && side.ui().rect_of("##hqgroups"),
-                                 where + "：顯示 HQ 組數及語音說明時也能操作標記、快切和音量");
+                        c.expect(!side.ui().rect_of("##voicelayout") && images->voice_with_transmit(),
+                                 where + "：短波模式隱藏短波分頻 V2 選單並自動啟用分頻 V2");
+                        const auto voice_box = side.ui().rect_of("##voice"), note = side.ui().rect_of("##voicenote"), level = side.ui().rect_of("##level");
+                        const auto pic_tab = side.ui().rect_of("##picturemode"), v1_tab = side.ui().rect_of("##purevoice/v1"), v2_tab = side.ui().rect_of("##purevoice/v2");
+                        const auto tag = side.ui().rect_of("##tagcq");
+                        c.expect(voice_box && note && level && pic_tab && v1_tab && v2_tab && tag &&
+                                     pic_tab->x + pic_tab->w <= v1_tab->x + 1 && v1_tab->x + v1_tab->w <= v2_tab->x + 1 &&
+                                     v2_tab->x + v2_tab->w <= static_cast<float>(width) &&
+                                     voice_box->y + voice_box->h <= note->y && note->y + note->h + 4 <= tag->y &&
+                                     tag->y + tag->h <= level->y && side.ui().rect_of("##hqgroups"),
+                                 where + "：頂部三段快切與顯示 HQ 組數及語音說明時都能操作標記和音量");
                         if (const auto source = side.ui().rect_of("##sourcearea")) {
+                            c.expect(pic_tab && pic_tab->y + pic_tab->h <= source->y, where + "：頂部三段快切位於來源捲動區上方");
                             side.move_mouse(source->x + source->w / 2, source->y + source->h / 2);
                             side.scroll(-5);
                             const auto canvas = side.ui().rect_of("##canvas"), scope = side.ui().rect_of("##scope/all");
@@ -3423,8 +3427,8 @@ void test_ui_render(Check& c, const std::string& work) {
                         images->settings.voice_layout = VoiceLayout::standard;
                         images->choose_mode(8);
                         side.frames(2);
-                        c.expect(side.click("##voicelayout") && side.click("##voicelayout/hf-split-v2") && images->settings.voice_layout == VoiceLayout::hf_split_v2 &&
-                                     images->voice_with_transmit(), where + "：模式 8 可從語音選單選取短波分頻 V2");
+                        c.expect(!side.ui().rect_of("##voicelayout") && images->voice_with_transmit(),
+                                 where + "：模式 8 固定使用短波分頻 V2 且不顯示下拉選單");
                         for (int id : {8, 9, 10}) {
                             images->choose_mode(id);
                             const int multi = images->settings.picture_groups(id, false);
@@ -4455,8 +4459,9 @@ void test_ui_images(Check& c, const std::string& work) {
     c.expect(screen.click("##nextimage") && screen.click("##nextimage") && app.image_index == 3, "再按兩次：第四張");
     c.expect(screen.click("##previmage") && app.image_index == 2 && frames_until(5, [&] { return shows(2); }), "按「上一張」：回到第三張");
     if (voice::available()) {
-        c.expect(screen.click("##purevoice") && app.pure_voice_selected() && screen.click("##picturemode") &&
-                     !app.pure_voice_selected() && !app.settings.voice_enabled && app.image_index == 2 && shows(2) && rig.ptt->keys().empty(),
+        c.expect(screen.click("##purevoice/v1") && app.pure_voice_selected() && app.settings.voice_only_layout == VoiceLayout::voice_only_v1 &&
+                     screen.click("##purevoice/v2") && app.pure_voice_selected() && app.settings.voice_only_layout == VoiceLayout::voice_only_v2 &&
+                     screen.click("##picturemode") && !app.pure_voice_selected() && !app.settings.voice_enabled && app.image_index == 2 && shows(2) && rig.ptt->keys().empty(),
                  "無語音的圖片序列快切來回仍停在第三張，不按 PTT");
     }
     // 滑桿：按在最右邊是最後一張，最左邊是第一張，正中間是第三張
@@ -5521,8 +5526,8 @@ void test_ux_transition(Check& c, const std::string& work) {
         c.expect(Models::shared().has_clean_room_models(), "桌面版應載入新版無版權模型（19 份現役定稿）");
         c.expect(Models::shared().clean_models().size() == Models::shared().models().size(),
                  "新版模型數量應與舊版一致（載入 " + std::to_string(Models::shared().clean_models().size()) + " 份）");
-        c.expect(Models::shared().clean_merges().size() == 4 && Models::shared().all_merges().size() == 8,
-                 "新舊合併權重各應載入 4 份（共 8 份）");
+        c.expect(Models::shared().clean_merges().size() == 5 && Models::shared().all_merges().size() == 9,
+                 "新舊合併權重各應載入 5 份（扣掉共用的模式 2 後共 9 份）");
         for (const ModeInfo& mode : modes::all()) {
             const LoadedModel* cm = Models::shared().find(mode.id, 0, ModelGeneration::clean_room);
             c.expect(cm != nullptr && cm->name == nbtv::tools::clean_model_name(mode.id, 0),
@@ -5789,7 +5794,10 @@ void test_freedv_reporter(Check& c) {
     c.expect(app.reporter_activity(true) == State::receiving && app.reporter_status() == NBTV_REPORTER_OFF &&
              std::string(app.reporter_mode_label()) == "RADEV2 (NBeeTV)", "短波分頻可回報 RADEV2 (NBeeTV)，模擬電台不連線");
     prefs.voice_layout = VoiceLayout::standard;
-    c.expect(app.reporter_activity(true) == State::off, "語音版面不相容不能通報");
+    c.expect(app.reporter_activity(true) == State::receiving && std::string(app.reporter_mode_label()) == "RADEV2 (NBeeTV)",
+             "短波模式自動使用分頻 V2 通報");
+    prefs.voice_enabled = false;
+    c.expect(app.reporter_activity(true) == State::off, "關閉影像疊加語音不通報");
     for (auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2}) {
         app.select_pure_voice(true);
         app.set_pure_voice_layout(layout);
@@ -5919,25 +5927,32 @@ void test_voice_switch(Check& c) {
     screen.frames();
     if (!voice::available()) {
         app.select_pure_voice(true);
-        c.expect(!screen.ui().rect_of("##purevoice") && !screen.ui().rect_of("##voice") && !app.pure_voice_selected(),
+        c.expect(!screen.ui().rect_of("##picturemode") && !screen.ui().rect_of("##purevoice/v1") && !screen.ui().rect_of("##purevoice/v2") &&
+                     !screen.ui().rect_of("##voice") && !app.pure_voice_selected(),
                  "沒編入語音時只提供影像模式");
         return;
     }
+    const auto pic_tab = screen.ui().rect_of("##picturemode"), v1_tab = screen.ui().rect_of("##purevoice/v1"),
+               v2_tab = screen.ui().rect_of("##purevoice/v2"), src0 = screen.ui().rect_of("##source/0");
+    c.expect(pic_tab && v1_tab && v2_tab && src0 && pic_tab->y + pic_tab->h <= src0->y &&
+                 pic_tab->x + pic_tab->w <= v1_tab->x + 1 && v1_tab->x + v1_tab->w <= v2_tab->x + 1,
+             "頂部三段快切應位於發射來源上方且三格並排");
     c.expect(screen.click("##voice") && prefs.voice_enabled && prefs.voice_layout == VoiceLayout::hf_split_v2, "啟用疊加時依短波模式選擇相容版面");
     prefs.hq_groups = 7;
     prefs.hf_split_mode10_single = true;
     prefs.voice_source = VoiceSource::video;
     screen.frames();
     keep_screen(screen, "voice-switch-picture");
-    c.expect(screen.click("##voiceversion") && screen.click("##voiceversion/voice-only-v1") &&
-                 prefs.voice_only_layout == VoiceLayout::voice_only_v1 && !app.pure_voice_selected(),
-             "在影像模式選擇 V1 只設定版本");
-    c.expect(screen.click("##purevoice") && app.pure_voice_selected() && app.voice_with_transmit() &&
-                 !screen.ui().rect_of("##tagcq") && !screen.ui().rect_of("##voice") && !screen.ui().rect_of("##mode"),
-             "點擊純語音直接切換，隱藏影像設定");
+    c.expect(screen.click("##purevoice/v1") && app.pure_voice_selected() && prefs.voice_only_layout == VoiceLayout::voice_only_v1 &&
+                 app.voice_with_transmit() && app.can_transmit() &&
+                 !screen.ui().rect_of("##tagcq") && !screen.ui().rect_of("##voice") && !screen.ui().rect_of("##mode") &&
+                 screen.ui().rect_of("##voiceaudiosettings"),
+             "從影像模式點一下語音 V1 直接切換並可直接發射，隱藏影像設定並顯示音訊設定入口");
     keep_screen(screen, "voice-switch-only");
-    c.expect(screen.click("##voiceversion") && screen.click("##voiceversion/voice-only-v2") &&
-                 app.pure_voice_selected() && prefs.voice_only_layout == VoiceLayout::voice_only_v2, "純語音模式可直接變更版本");
+    c.expect(screen.click("##voiceaudiosettings") && screen.ui().show_settings && screen.click("##closesettings"),
+             "純語音側欄點音訊設定可開啟設定視窗");
+    c.expect(screen.click("##purevoice/v2") && app.pure_voice_selected() && prefs.voice_only_layout == VoiceLayout::voice_only_v2,
+             "純語音模式可一鍵切換到 V2");
     RxUpdate voice;
     voice.has_status = true;
     voice.voice_synced = false;
@@ -5973,21 +5988,104 @@ void test_voice_switch(Check& c) {
     app.choose_mode(3);
     screen.frames();
     c.expect(screen.click("##voicelayout") && !screen.ui().rect_of("##voicelayout/hf-split-v2") &&
-                 screen.click("##voicelayout/narrow") && screen.click("##purevoice") && screen.click("##picturemode") &&
+                 screen.click("##voicelayout/narrow") && screen.click("##purevoice/v2") && screen.click("##picturemode") &&
                  prefs.voice_layout == VoiceLayout::narrow && prefs.voice_enabled, "切回影像保留 FM 窄版面");
     // 模擬各階段的畫面，不要讓離屏繪圖的 tick 真的開始處理發射。
     App locked(prefs, false);
     OffscreenUI locked_screen(locked, 1040, 700, 1.0f);
-    for (const auto phase : {App::TxPhase::starting, App::TxPhase::transmitting, App::TxPhase::stopping}) {
+    for (const auto phase : {App::TxPhase::starting, App::TxPhase::stopping}) {
         locked.tx_phase = phase;
         locked_screen.frames();
-        c.expect(locked_screen.click("##purevoice") && locked_screen.click("##voiceversion") && !locked_screen.ui().rect_of("##voiceversion/voice-only-v1"),
-                 "準備、發射與收尾期間不能打開版本選單");
+        c.expect(locked_screen.click("##purevoice/v1") && locked_screen.click("##purevoice/v2") &&
+                     !locked.pure_voice_selected() && locked.settings.voice_only_layout == VoiceLayout::voice_only_v2,
+                 "準備與收尾期間點擊語音快切不生效");
         locked.select_pure_voice(true);
         locked.set_pure_voice_layout(VoiceLayout::voice_only_v1);
-        c.expect(!locked.pure_voice_selected() && locked.settings.voice_only_layout == VoiceLayout::voice_only_v2, "發射各階段都不接受切換");
+        locked.select_pure_voice_layout(VoiceLayout::voice_only_v1);
+        c.expect(!locked.pure_voice_selected() && locked.settings.voice_only_layout == VoiceLayout::voice_only_v2, "準備與收尾期間都不接受切換");
     }
-    c.expect(rig.ptt->keys().empty() && !app.voice_tx_on, "切換本身不操作 PTT，也不啟動語音發射");
+    c.expect(rig.ptt->keys().empty() && !app.voice_tx_on, "待機切換本身不操作 PTT，也不啟動語音發射");
+
+    // 實際發射中不斷開 PTT 熱切換：從純語音 V2 起叫 → 點頂部影像切入送圖 → 點語音 V1 → 點語音 V2 → 停止
+    Rig live_rig(14);
+    auto& live_app = *live_rig.app;
+    live_app.settings.voice_enabled = true;
+    live_app.settings.voice_source = VoiceSource::microphone;
+    live_rig.set_still(picture_or_gray("cat"));
+    live_app.select_pure_voice_layout(VoiceLayout::voice_only_v2);
+    OffscreenUI live_screen(live_app, 1040, 700, 1.0f);
+    if (!live_screen.ok()) return c.expect(false, "熱切換離屏繪圖起不來：" + live_screen.error());
+    auto talk = [&live_rig, speech = speech_like(20), began = uptime_seconds(), spoken = std::size_t{0}]
+                (double timeout, const std::function<bool()>& done) mutable {
+        return live_rig.wait(timeout, [&] {
+            const auto due = std::min(speech.size(), static_cast<std::size_t>((uptime_seconds() - began + 0.6) * kSampleRate));
+            if (due > spoken) {
+                live_rig.app->debug_speak(std::vector<float>(speech.begin() + spoken, speech.begin() + due));
+                spoken = due;
+            }
+            return done();
+        });
+    };
+    live_app.start_transmit();
+    c.expect(talk(5, [&] { return live_app.tx_phase == App::TxPhase::transmitting &&
+                                  live_app.active_transmit_mode() == App::TransmitMode::voice_v2 && live_app.can_hot_switch(); }),
+             "從純語音 V2 直接起叫");
+    c.expect(live_rig.ptt->keys() == std::vector<bool>{true}, "起叫只按一次 PTT");
+    live_screen.frames();
+    c.expect(live_screen.click("##picturemode") &&
+                 talk(8, [&] { return live_app.active_transmit_mode() == App::TransmitMode::picture &&
+                                      live_app.tx_frames_sent >= 1 && live_app.can_hot_switch(); }),
+             "純語音 V2 發射中直接點頂部影像熱切換送圖");
+    live_screen.frames();
+    c.expect(live_screen.click("##purevoice/v1") &&
+                 talk(6, [&] { return live_app.active_transmit_mode() == App::TransmitMode::voice_v1 &&
+                                      live_app.tx_voice_layout() == VoiceLayout::voice_only_v1 && live_app.can_hot_switch(); }),
+             "送圖途中點頂部語音 V1 熱切換至 V1");
+    live_screen.frames();
+    c.expect(live_screen.click("##purevoice/v2") &&
+                 talk(6, [&] { return live_app.active_transmit_mode() == App::TransmitMode::voice_v2 &&
+                                      live_app.tx_voice_layout() == VoiceLayout::voice_only_v2 && live_app.can_hot_switch(); }),
+             "純語音 V1 發射中點頂部語音 V2 熱切換至 V2");
+    c.expect(live_rig.ptt->keys() == std::vector<bool>{true}, "全程熱切換不斷開 PTT");
+    live_app.stop_transmit();
+    c.expect(live_rig.wait_idle(6) && live_rig.ptt->keys() == std::vector<bool>({true, false}) &&
+                 live_app.pure_voice_selected() && live_app.settings.voice_only_layout == VoiceLayout::voice_only_v2,
+             "停止後僅放開一次 PTT 並維持在最後選定的純語音 V2");
+
+    // 影像發射中熱切換「影像疊加語音」：純影像（無語音）→ 勾選疊加語音 → 取消疊加語音 → 停止，全程不斷 PTT
+    live_rig.ptt->take();
+    live_app.select_pure_voice(false);
+    live_app.set_picture_voice_enabled(false);
+    auto talk2 = [&live_rig, speech = speech_like(25), began = uptime_seconds(), spoken = std::size_t{0}]
+                 (double timeout, const std::function<bool()>& done) mutable {
+        return live_rig.wait(timeout, [&] {
+            const auto due = std::min(speech.size(), static_cast<std::size_t>((uptime_seconds() - began + 0.6) * kSampleRate));
+            if (due > spoken) {
+                live_rig.app->debug_speak(std::vector<float>(speech.begin() + spoken, speech.begin() + due));
+                spoken = due;
+            }
+            return done();
+        });
+    };
+    live_app.start_transmit();
+    c.expect(talk2(6, [&] { return live_app.tx_phase == App::TxPhase::transmitting && live_app.tx_frames_sent >= 1 &&
+                                   !live_app.voice_tx_on && live_app.can_edit_picture_overlay(); }),
+             "從無語音純影像啟動發射");
+    c.expect(live_rig.ptt->keys() == std::vector<bool>{true}, "純影像發射只按一次 PTT");
+    live_screen.frames();
+    c.expect(live_screen.click("##voice") && live_app.settings.voice_enabled &&
+                 talk2(8, [&] { return live_app.voice_tx_on && live_app.tx_voice_layout() == VoiceLayout::hf_split_v2 &&
+                                       live_app.tx_frames_sent >= 2 && live_app.can_edit_picture_overlay(); }),
+             "發射中點選影像疊加語音熱切開啟分頻語音");
+    live_screen.frames();
+    c.expect(live_screen.click("##voice") && !live_app.settings.voice_enabled &&
+                 talk2(8, [&] { return !live_app.voice_tx_on && !live_app.tx_voice_layout().has_value() &&
+                                       live_app.tx_frames_sent >= 3 && live_app.can_edit_picture_overlay(); }),
+             "發射中取消影像疊加語音熱切回純影像");
+    c.expect(live_rig.ptt->keys() == std::vector<bool>{true}, "影像疊加語音熱切全程不斷開 PTT");
+    live_app.stop_transmit();
+    c.expect(live_rig.wait_idle(6) && live_rig.ptt->keys() == std::vector<bool>({true, false}) && !live_app.settings.voice_enabled,
+             "熱切回純影像後停止發射應立即放開 PTT 不卡住");
 }
 
 // 用和裝置相同的時鐘補語音，讓發射實際經過組邊界與暫停時段。
@@ -6042,7 +6140,7 @@ void test_standard_picture_pause(Check& c) {
         if (n == 1) {
             screen.frames();
             keep_screen(screen, "picture-paused-standard");
-            c.expect(screen.click("##pausepicture") && app.picture_pause() == Pause::resuming, "恢復前要送完標準語音的結束標記");
+            c.expect(screen.click("##picturemode") && app.picture_pause() == Pause::resuming, "恢復前要送完標準語音的結束標記");
             app.toggle_picture_pause();
             c.expect(app.picture_pause() == Pause::resuming && app.tx_frames_sent == n, "恢復時不可連按或先送下一張");
         }
@@ -6116,7 +6214,7 @@ void test_picture_pause(Check& c, const std::string& work) {
     OffscreenUI screen(app, 1040, 700, 1.0f);
     if (!screen.ok()) return c.expect(false, "離屏繪圖起不來：" + screen.error());
     screen.frames();
-    c.expect(!screen.ui().rect_of("##pausepicture"), "尚未發射時沒有暫停按鈕");
+    c.expect(screen.ui().rect_of("##picturemode") && screen.ui().rect_of("##purevoice/v2"), "頂部三段快切在待機與發射中皆可用");
     app.start_transmit();
     if (!rig.wait(10, [&] { return app.can_pause_picture(); })) return c.expect(false, "短波分頻 V2 麥克風未啟動");
 
@@ -6125,8 +6223,8 @@ void test_picture_pause(Check& c, const std::string& work) {
     const auto pending = [&] { return app.picture_pause() == App::PicturePause::pending; };
     c.expect(talk_until(4, [&] { return app.image_index == 2 && app.tx_elapsed > 0.8; }), "應已取出第二張預排");
     screen.frames();
-    if (!screen.click("##pausepicture") || !pending()) return c.expect(false, "按暫停後應等待第一組送完");
-    c.expect(screen.click("##pausepicture") && pending(), "等待組邊界的按鈕應停用");
+    if (!screen.click("##purevoice/v2") || !pending()) return c.expect(false, "發射中點語音 V2 應等待第一組送完");
+    c.expect(screen.click("##purevoice/v2") && pending(), "等待組邊界時頂部按鈕應暫停連按");
     if (!talk_until(7, paused)) return c.expect(false, "沒有在第一組送完後暫停");
     c.expect(app.reporter_activity(false) == App::ReporterActivity::transmitting, "影像暫停不改變發射狀態");
     const double at = app.tx_elapsed;
@@ -6139,7 +6237,7 @@ void test_picture_pause(Check& c, const std::string& work) {
     app.toggle_picture_pause();
     app.toggle_picture_pause();   // 還沒再取圖就要求暫停
     c.expect(talk_until(1, paused) && app.tx_frames_sent == 1 && app.image_index == 1, "立即再暫停不可跳圖");
-    c.expect(screen.click("##pausepicture") && app.picture_pause() == App::PicturePause::off, "再次點按應恢復影像");
+    c.expect(screen.click("##picturemode") && app.picture_pause() == App::PicturePause::off, "點頂部影像應恢復影像");
     if (!talk_until(4, [&] { return app.tx_frame_number == 2 && app.tx_frame_progress > 0.4; })) return c.expect(false, "恢復後未送出下一張");
     app.toggle_picture_pause();
     c.expect(talk_until(7, paused) && app.image_index == 2 && rig.ptt->keys() == std::vector<bool>{true}, "再次暫停後應保留第三張，PTT 一直按著");
@@ -6274,9 +6372,13 @@ void test_voice_only(Check& c, const std::string& work) {
             const double until = uptime_seconds() + 0.1;
             rig.wait(1, [&] { return uptime_seconds() >= until; });
         }
+        const bool waveform_active = std::any_of(app.tx_waveform.begin(), app.tx_waveform.end(),
+                                                 [](const TxWaveformBin& b) { return b.high - b.low > 0.05f && b.rms > 0.01f; });
+        c.expect(waveform_active, label + " 發射中應產生即時調變波形");
         app.stop_transmit();
         c.expect(rig.wait_idle(6) && rig.ptt->keys() == std::vector<bool>{true, false} && app.tx_frames_sent == 0,
                  label + " 應只按放 PTT 各一次、發送 0 張圖");
+        c.expect(app.tx_waveform.empty(), label + " 停止發射後應清除調變波形");
         auto signal = rig.sink->take();
         auto decoder = VoiceReceiver::create(layout);
         if (!decoder) { c.expect(false, label + " 接收器建立失敗"); continue; }

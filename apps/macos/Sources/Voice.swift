@@ -70,11 +70,24 @@ enum VoiceLayout: String, CaseIterable {
     var slowFactor: Double { nbtv_duplex_slow_factor(code) }
     /// 畫面佔到多高的頻率（Hz）
     var pictureHighHz: Double { nbtv_duplex_picture_high_hz(code) }
+    /// 語音在空中的名目頻率範圍（Hz）
+    var voiceLowHz: Double { nbtv_duplex_voice_low_hz(code) }
+    var voiceHighHz: Double { nbtv_duplex_voice_high_hz(code) }
+    var voiceBandText: String { "\(Int(voiceLowHz.rounded()))–\(Int(voiceHighHz.rounded())) Hz" }
     /// 這個模式能不能照這個版面和語音一起送。
     func supports(_ mode: ModeInfo?) -> Bool {
         if voiceOnly { return true }
         guard let mode else { return false }
         return mode.receiveFamily == receiveFamily
+    }
+    /// 對應 nbtv_pause_tx_set_mode 的語音模式代號。
+    var pauseMode: Int32 {
+        switch self {
+        case .hfSplitV2, .narrow: return Int32(NBTV_PAUSE_MODE_SPLIT_V2)
+        case .voiceOnlyV2: return Int32(NBTV_PAUSE_MODE_STANDARD_V2)
+        case .standard: return Int32(NBTV_PAUSE_MODE_FM_STANDARD_V2)
+        case .voiceOnlyV1: return Int32(NBTV_PAUSE_MODE_PURE_V1)
+        }
     }
     /// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段）
     var startSeconds: Double { 0.12 }
@@ -319,6 +332,63 @@ final class MovieVoiceInput {
     }
 }
 
+/// 語音發射調變波形的一格（每格 320 個 48 kHz 取樣 ≈ 6.67 ms，240 格 ≈ 1.6 秒）。
+struct TxWaveformBin: Equatable {
+    var low: Float = 0
+    var high: Float = 0
+    var rms: Float = 0
+}
+
+struct TxWaveformBuffer {
+    static let binCount = 240
+    static let samplesPerBin = 320
+    private(set) var bins: [TxWaveformBin] = []
+    private(set) var version: UInt64 = 0
+    private var curLow: Float = 0
+    private var curHigh: Float = 0
+    private var curEnergy = 0.0
+    private var curCount = 0
+
+    mutating func reset() {
+        bins.removeAll(keepingCapacity: true)
+        curLow = 0
+        curHigh = 0
+        curEnergy = 0
+        curCount = 0
+        version &+= 1
+    }
+
+    mutating func push(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
+        var appended = false
+        for raw in samples {
+            let v: Float = raw.isFinite ? max(-1, min(1, raw)) : 0
+            if curCount == 0 {
+                curLow = v
+                curHigh = v
+                curEnergy = Double(v) * Double(v)
+                curCount = 1
+            } else {
+                if v < curLow { curLow = v }
+                if v > curHigh { curHigh = v }
+                curEnergy += Double(v) * Double(v)
+                curCount += 1
+            }
+            if curCount >= TxWaveformBuffer.samplesPerBin {
+                let rms = Float(sqrt(curEnergy / Double(curCount)))
+                if bins.count >= TxWaveformBuffer.binCount { bins.removeFirst(bins.count - TxWaveformBuffer.binCount + 1) }
+                bins.append(TxWaveformBin(low: curLow, high: curHigh, rms: rms))
+                curLow = 0
+                curHigh = 0
+                curEnergy = 0
+                curCount = 0
+                appended = true
+            }
+        }
+        if appended { version &+= 1 }
+    }
+}
+
 /// 麥克風或影片音軌 → 編碼 → 輸出的語音佇列。解碼檔案與語音編碼都在自己的佇列上做。
 final class VoiceTransmitPath {
     private let microphone = AudioInput()
@@ -330,6 +400,7 @@ final class VoiceTransmitPath {
     private weak var output: AudioOutput?
     private var active = false
     private var level = -120.0
+    private var waveform = TxWaveformBuffer()
     private let levelLock = NSLock()
 
     init() {
@@ -346,27 +417,47 @@ final class VoiceTransmitPath {
         return level
     }
 
+    var waveformVersion: UInt64 {
+        levelLock.lock()
+        defer { levelLock.unlock() }
+        return waveform.version
+    }
+
+    func waveformSnapshot() -> (version: UInt64, bins: [TxWaveformBin]) {
+        levelLock.lock()
+        defer { levelLock.unlock() }
+        return (waveform.version, waveform.bins)
+    }
+
     /// 開始。microphoneID 是 nil 時不開任何裝置（測試用：語音由 speak 給）。開不了麥克風時丟出錯誤，這條路不會啟動。
     func start(layout: VoiceLayout, modeID: Int, microphoneID: AudioDeviceID?, output: AudioOutput,
-               switchOnPause: Bool = false) throws {
+               switchOnPause: Bool = true) throws {
         var ready = false
         queue.sync {
-            let canSwitch = layout == .hfSplitV2 && switchOnPause
-            sender = canSwitch ? nil : VoiceSender(layout: layout, modeID: modeID)
-            pauseSender = canSwitch ? PauseVoiceSender() : nil
+            if switchOnPause, let p = PauseVoiceSender(), nbtv_pause_tx_set_mode(p.handle, layout.pauseMode) == 1 {
+                sender = nil
+                pauseSender = p
+            } else {
+                sender = VoiceSender(layout: layout, modeID: modeID)
+                pauseSender = nil
+            }
             self.output = output
             active = sender != nil || pauseSender != nil
             ready = active
-            setLevel(-120)
+            resetMetrics()
         }
         guard ready else { throw AudioIOError(message: L("語音的編解碼器開不起來")) }
         guard let microphoneID else { return }
         do {
             try microphone.start(deviceID: microphoneID)
         } catch {
-            queue.sync { active = false }
+            queue.sync { active = false; pauseSender = nil; sender = nil }
             throw error
         }
+    }
+
+    var isHotSwitchActive: Bool {
+        queue.sync { active && pauseSender != nil }
     }
 
     /// 測試用：當成麥克風收到了這一段語音（48 kHz）。
@@ -374,18 +465,37 @@ final class VoiceTransmitPath {
         queue.async { self.feed(samples) }
     }
 
-    /// 保留麥克風、佇列與裝置時鐘。回傳前一個頻帶在語音輸出佇列中的結束位置。
-    func switchPauseVoice(standard: Bool) -> Int64? {
+    /// 保留麥克風、佇列與裝置時鐘，熱切換至指定的語音模式（NBTV_PAUSE_MODE_*）。回傳前一段在語音輸出佇列中的結束位置。
+    func switchMode(_ mode: Int32) -> Int64? {
         queue.sync {
             guard active, let pauseSender, let output,
-                  nbtv_pause_tx_switch(pauseSender.handle, standard ? 1 : 0) == 1 else { return nil }
+                  nbtv_pause_tx_set_mode(pauseSender.handle, mode) == 1 else { return nil }
+            if mode == Int32(NBTV_PAUSE_MODE_OFF) { resetMetrics() }
             return output.enqueueVoiceTransition(pauseSender.take())
+        }
+    }
+
+    /// 保留麥克風、佇列與裝置時鐘。回傳前一個頻帶在語音輸出佇列中的結束位置。
+    func switchPauseVoice(standard: Bool) -> Int64? {
+        switchMode(standard ? Int32(NBTV_PAUSE_MODE_STANDARD_V2) : Int32(NBTV_PAUSE_MODE_SPLIT_V2))
+    }
+
+    /// 發射中從影片音軌熱切到麥克風時，先送完影片音軌的結束標記並回傳佇列結束位置。
+    func finishMovieForHotSwitch() -> Int64? {
+        queue.sync {
+            guard active, let sender, let output else { return nil }
+            active = false
+            movie = nil
+            let tail = sender.finish()
+            self.sender = nil
+            setLevel(-120)
+            return output.enqueueVoiceTransition(tail)
         }
     }
 
     /// 影片來源用同一個 VoiceSender，完全不開麥克風。播放器的位置只能在主執行緒取一次快照。
     func startMovie(layout: VoiceLayout, modeID: Int, video: VideoFileSource, output: AudioOutput) throws {
-        try start(layout: layout, modeID: modeID, microphoneID: nil, output: output)
+        try start(layout: layout, modeID: modeID, microphoneID: nil, output: output, switchOnPause: false)
         let track = video.seeking ? nil : video.audioTrack
         let position = video.position, generation = video.seekGeneration
         try queue.sync {
@@ -436,8 +546,15 @@ final class VoiceTransmitPath {
             sender = nil
             pauseSender = nil
             output = nil
-            setLevel(-120)
+            resetMetrics()
         }
+    }
+
+    private func resetMetrics() {
+        levelLock.lock()
+        level = -120
+        waveform.reset()
+        levelLock.unlock()
     }
 
     private func setLevel(_ value: Double) {
@@ -446,9 +563,16 @@ final class VoiceTransmitPath {
         levelLock.unlock()
     }
 
+    private func recordWaveform(_ samples: [Float]) {
+        levelLock.lock()
+        waveform.push(samples)
+        levelLock.unlock()
+    }
+
     private func feed(_ samples: [Float], source: VoiceSource = .microphone) {
         guard active, !samples.isEmpty else { return }
         let voice: [Float]
+        let mutedPause = pauseSender.map { nbtv_pause_tx_mode($0.handle) == Int32(NBTV_PAUSE_MODE_OFF) } ?? false
         if let pauseSender {
             nbtv_pause_tx_push(pauseSender.handle, samples, Int32(samples.count))
             voice = pauseSender.take()
@@ -457,14 +581,17 @@ final class VoiceTransmitPath {
         } else {
             return
         }
-        switch source {
-        case .video:
-            guard let sender else { return }
-            setLevel(20 * log10(max(Double(sender.takeMoviePeak()), 1e-6)))
-        case .microphone:
-            var energy = 0.0
-            for v in samples where v.isFinite { energy += Double(v) * Double(v) }
-            setLevel(10 * log10(max(energy / Double(samples.count), 1e-12)))
+        if !mutedPause {
+            recordWaveform(samples)
+            switch source {
+            case .video:
+                guard let sender else { return }
+                setLevel(20 * log10(max(Double(sender.takeMoviePeak()), 1e-6)))
+            case .microphone:
+                var energy = 0.0
+                for v in samples where v.isFinite { energy += Double(v) * Double(v) }
+                setLevel(10 * log10(max(energy / Double(samples.count), 1e-12)))
+            }
         }
         if !voice.isEmpty { output?.enqueueVoice(voice) }
     }

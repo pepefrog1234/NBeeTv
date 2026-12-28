@@ -29,7 +29,7 @@ extern "C" {
 
 #define NBTV_VERSION_MAJOR 0
 #define NBTV_VERSION_MINOR 8
-#define NBTV_VERSION_PATCH 5
+#define NBTV_VERSION_PATCH 6
 
 /* 標準的畫面大小（像素）：模式 11–14 的畫面。 */
 #define NBTV_IMAGE_WIDTH 96
@@ -122,6 +122,9 @@ int nbtv_model_width(const nbtv_model *model);
 /* 模型的畫面大小（像素）：模型是照這個大小訓練的，記在權重檔裡；要和模式的 image_width、image_height 相同才能用在那個模式。 */
 int nbtv_model_image_width(const nbtv_model *model);
 int nbtv_model_image_height(const nbtv_model *model);
+
+/* 模型是否內建多幀正交子空間漸進融合與動態閘門（結構 4 回傳 1，無須額外 nbtv_merge 權重檔即可支援 nbtv_rx_set_merging）。 */
+int nbtv_model_has_progressive_merge(const nbtv_model *model);
 
 /*
  * 把一張畫面的通道值（nbtv_tx_last_values 取出來的，count 要等於 nbtv_model_values）解回畫面：

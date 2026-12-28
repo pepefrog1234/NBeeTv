@@ -3,15 +3,35 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <system_error>
 #include <thread>
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#define NBTV_CPU_RELAX() __yield()
+#else
+#define NBTV_CPU_RELAX() __asm__ __volatile__("yield" ::: "memory")
+#endif
+#elif defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#define NBTV_CPU_RELAX() _mm_pause()
+#else
+#define NBTV_CPU_RELAX() std::atomic_signal_fence(std::memory_order_seq_cst)
+#endif
+
 namespace nbtv {
 
 namespace {
+
+// 同一幀內連續幾十到一百多層卷積／正規化之間只隔幾微秒：幫手做完上一層後先在 user-space 短暫自旋等待下一層，
+// 避免每層都進出作業系統的 condvar 休眠與喚醒；一幀算完後逾時立即退回 condvar 休眠（待機 0% CPU）。
+constexpr int kWorkerSpinIters = 2400;
+constexpr int kCallerSpinIters = 600;
 
 // 一次 parallel_for：放在呼叫者的堆疊上，幫手只在它還排在 Pool 裡、或自己正在做的時候碰它。
 struct Job {
@@ -20,6 +40,7 @@ struct Job {
     long long count = 0;
     long long grain = 1;
     std::atomic<long long> next{0};  // 下一段從哪裡開始；誰先加到就是誰的
+    std::atomic<bool> done{false};   // 所有幫手都已離開此 Job
 
     // 以下由 Pool 的鎖保護
     int limit = 0;    // 最多讓幾條幫手來做
@@ -43,15 +64,31 @@ thread_local bool inside = false;
 class Pool {
 public:
     void run(Job& job) {
+        bool need_wake = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             spawn_locked(job.limit);
             jobs_.push_back(&job);
+            epoch_.fetch_add(1, std::memory_order_release);
+            need_wake = sleeping_ > 0;
         }
-        wake_.notify_all();
+        if (need_wake) wake_.notify_all();
         job.work();
+
+        // 先移除佇列入口，防止新的幫手在此之後才加入；若剛好沒有幫手在裡面即可直接返回。
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            drop_locked(&job);
+            if (job.helpers == 0) {
+                job.done.store(true, std::memory_order_release);
+                return;
+            }
+        }
+        for (int s = 0; s < kCallerSpinIters; ++s) {
+            if (job.done.load(std::memory_order_acquire)) return;
+            NBTV_CPU_RELAX();
+        }
         std::unique_lock<std::mutex> lock(mutex_);
-        drop_locked(&job);  // 之後不會再有幫手加進來
         done_.wait(lock, [&job] { return job.helpers == 0; });
     }
 
@@ -71,15 +108,32 @@ private:
         inside = true;
         std::unique_lock<std::mutex> lock(mutex_);
         for (;;) {
-            Job* job = nullptr;
-            wake_.wait(lock, [this, &job] { return (job = pick_locked()) != nullptr; });
+            Job* job = pick_locked();
+            if (job == nullptr) {
+                const std::uint64_t seen = epoch_.load(std::memory_order_acquire);
+                lock.unlock();
+                for (int s = 0; s < kWorkerSpinIters; ++s) {
+                    if (epoch_.load(std::memory_order_acquire) != seen) break;
+                    NBTV_CPU_RELAX();
+                }
+                lock.lock();
+                job = pick_locked();
+                if (job == nullptr) {
+                    ++sleeping_;
+                    wake_.wait(lock, [this, &job] { return (job = pick_locked()) != nullptr; });
+                    --sleeping_;
+                }
+            }
             ++job->joined;
             ++job->helpers;
             lock.unlock();
             job->work();
             lock.lock();
             drop_locked(job);
-            if (--job->helpers == 0) done_.notify_all();
+            if (--job->helpers == 0) {
+                job->done.store(true, std::memory_order_release);
+                done_.notify_all();
+            }
         }
     }
 
@@ -106,6 +160,8 @@ private:
     std::condition_variable wake_;  // 有新的工作
     std::condition_variable done_;  // 某一件工作的幫手都做完了
     std::deque<Job*> jobs_;
+    std::atomic<std::uint64_t> epoch_{0};
+    int sleeping_ = 0;
     int threads_ = 0;
     bool refused_ = false;
 };

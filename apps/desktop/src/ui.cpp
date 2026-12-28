@@ -796,7 +796,12 @@ void UI::draw_top_bar(const Rect& rect) {
         ring = rgb(0x6E4A2C);
     } else if (app_.is_on_air()) {
         state = L("發射中");
-        detail = App::clock_text(app_.tx_elapsed);
+        const auto active = app_.active_transmit_mode();
+        const std::string mode_text = active == App::TransmitMode::picture ? L("影像")
+            : active == App::TransmitMode::voice_v1 ? voice::layout_title(VoiceLayout::voice_only_v1)
+            : app_.tx_voice_layout() == VoiceLayout::hf_split_v2 ? voice::layout_title(VoiceLayout::hf_split_v2)
+            : voice::layout_title(VoiceLayout::voice_only_v2);
+        detail = mode_text + "  " + App::clock_text(app_.tx_elapsed);
         fill = kTx;
         ring = kTx;
         ink = kTxInk;
@@ -813,8 +818,12 @@ void UI::draw_top_bar(const Rect& rect) {
         detail = std::to_string(static_cast<int>(std::floor(app_.recording_decode->progress * 100))) + "%";
     } else {
         state = L("接收中");
-        if (app_.pure_voice_selected() && app_.voice_rx_synced) detail = voice::layout_title(app_.settings.voice_only_layout);
-        else detail = !app_.synced ? L("等待訊號") : app_.sync_callsign.empty() ? L("已同步") : LF("已同步 %@", {app_.sync_callsign});
+        if (app_.pure_voice_selected()) {
+            const std::string layout = voice::layout_title(app_.settings.voice_only_layout);
+            detail = app_.voice_rx_synced ? layout + " · " + L("收到語音") : layout;
+        } else {
+            detail = !app_.synced ? L("等待訊號") : app_.sync_callsign.empty() ? L("已同步") : LF("已同步 %@", {app_.sync_callsign});
+        }
     }
     const bool on_air = app_.is_on_air();
     const float state_w = text_width(bold_, 13.5f, state);
@@ -1146,18 +1155,21 @@ void UI::draw_picture_panel(const Rect& rect) {
     };
 
     if (on_air || starting) {
-        // 發射：正在送出的那一張（壓縮後對方會看到的樣子）
-        const bool speech_only = app_.pure_voice_selected() && !app_.scheduled_run;
+        // 發射：正在送出的那一張（壓縮後對方會看到的樣子）；純語音／暫停影像時顯示即時調變波形。
+        const bool speech_only = app_.active_transmit_mode() != App::TransmitMode::picture;
         const bool switching = app_.switching_pause_voice();
         const bool paused = switching || app_.picture_pause() == App::PicturePause::paused;
+        const auto voice_layout = app_.tx_voice_layout().value_or(app_.settings.voice_only_layout);
         if (paused) {
-            const auto title = switching ? L("切換語音中…") : app_.standard_pause_voice() ? L("純語音 V2") : L("短波分頻 V2");
-            const auto detail = app_.tx_phase == App::TxPhase::stopping ? L("語音收尾中") :
-                                switching ? L("標準 RADE V2 · 重新同步時語音會短暫中斷") : L("影像已暫停，語音持續發射");
-            placeholder(title, fitted(regular_, 12, detail, image.w - S(16)));
+            const auto title = switching ? L("切換語音中…") : voice::layout_title(voice_layout);
+            const auto detail = starting ? L("準備發射")
+                : app_.tx_phase == App::TxPhase::stopping ? L("語音收尾中")
+                : switching ? std::string()
+                : voice_only(voice_layout) ? L("純語音發射中") : L("影像已暫停，語音持續發射");
+            draw_tx_waveform(dl, image, radius, title, detail, !switching && app_.tx_phase == App::TxPhase::transmitting);
         } else if (speech_only) {
-            placeholder(voice::layout_title(app_.settings.voice_only_layout), starting ? L("準備發射") :
-                        app_.tx_phase == App::TxPhase::stopping ? L("語音收尾中") : L("純語音發射中"));
+            const auto detail = starting ? L("準備發射") : app_.tx_phase == App::TxPhase::stopping ? L("語音收尾中") : L("純語音發射中");
+            draw_tx_waveform(dl, image, radius, voice::layout_title(voice_layout), detail, app_.tx_phase == App::TxPhase::transmitting);
         } else if (app_.tx_preview) {
             picture(dl, app_.tx_preview, image, radius, ImDrawFlags_RoundTop);
         } else {
@@ -1167,13 +1179,23 @@ void UI::draw_picture_panel(const Rect& rect) {
         float x = rect.x + S(14);
         text(dl, mono_bold_, 17, x, text_y, kText, app_.settings.callsign);
         x += text_width(mono_bold_, 17, app_.settings.callsign) + S(14);
-        if (const ModeInfo* mode = app_.tx_mode(); mode && !speech_only && !paused) {
-            const std::string info = app_.tx_frame_number > 0 ? mode->label() + " · " + LF("第 %d 張", {app_.tx_frame_number}) : mode->label();
-            text(dl, regular_, 12, x, caption_y + (caption - S(12)) / 2 - S(1.5f), kSecondary, info);
-        }
-        if (!speech_only && !paused) {
+        const float note_y = caption_y + (caption - S(12)) / 2 - S(1.5f);
+        if (speech_only || paused) {
+            const std::string band = voice::voice_band_text(voice_layout);
+            const float band_w = text_width(mono_, 12, band);
+            const float band_x = rect.right() - S(14) - band_w;
+            const std::string info = switching ? L("切換語音中…") : voice::layout_title(voice_layout);
+            text(dl, regular_, 12, x, note_y, kSecondary, fitted(regular_, 12, info, std::max(0.0f, band_x - S(12) - x)));
+            if (band_x > x) text(dl, mono_, 12, band_x, note_y, kSecondary, band);
+        } else {
             const std::string note = L("對方收到的樣子（沒有雜訊時）");
-            text(dl, regular_, 12, rect.right() - S(14) - text_width(regular_, 12, note), caption_y + (caption - S(12)) / 2 - S(1.5f), kSecondary, note);
+            const float note_w = text_width(regular_, 12, note);
+            const float note_x = rect.right() - S(14) - note_w;
+            if (const ModeInfo* mode = app_.tx_mode()) {
+                const std::string info = app_.tx_frame_number > 0 ? mode->label() + " · " + LF("第 %d 張", {app_.tx_frame_number}) : mode->label();
+                text(dl, regular_, 12, x, note_y, kSecondary, fitted(regular_, 12, info, std::max(0.0f, note_x - S(12) - x)));
+            }
+            if (note_x > x) text(dl, regular_, 12, note_x, note_y, kSecondary, note);
         }
         return;
     }
@@ -1183,10 +1205,18 @@ void UI::draw_picture_panel(const Rect& rect) {
         picture(dl, frame->picture, image, radius, ImDrawFlags_RoundTop);
         if (app_.settings.show_frame_snr) draw_snr_badge(dl, image.x + S(10), image.y + S(10), *frame, 13, false);
     } else if (app_.pure_voice_selected()) {
-        const auto tuning = app_.voice_tuning_text();
-        placeholder(voice::layout_title(app_.settings.voice_only_layout), app_.voice_rx_synced ? L("收到語音") : tuning.empty() ? L("等待訊號") : tuning);
+        draw_voice_waterfall(dl, image, radius);
+        const float info_y = caption_y + (caption - S(12.5f)) / 2 - S(1.5f);
         if (app_.voice_rx_snr_db) {
-            text(dl, regular_, 12.5f, rect.x + S(14), text_y, kSecondary, L("訊雜比") + "  " + App::db_text(*app_.voice_rx_snr_db));
+            float x = rect.x + S(14);
+            const std::string snr = L("訊雜比") + "  " + App::db_text(*app_.voice_rx_snr_db);
+            text(dl, mono_, 12.5f, x, info_y, kText, snr);
+            if (app_.voice_rx_synced && app_.voice_rx_tuning) {
+                x += text_width(mono_, 12.5f, snr) + S(8);
+                text(dl, mono_, 12, x, caption_y + (caption - S(12)) / 2 - S(1.5f), kSecondary, "· " + App::offset_text(app_.voice_rx_tuning->offset_hz));
+            }
+        } else {
+            text(dl, regular_, 12.5f, rect.x + S(14), info_y, kSecondary, L("訊雜比") + "  —");
         }
         if (!app_.selecting_video_frames) return;
     } else if (modes::all().empty()) {
@@ -1246,6 +1276,209 @@ void UI::draw_picture_panel(const Rect& rect) {
         text(dl, regular_, 12.5f, rect.x + S(14), caption_y + (caption - S(12.5f)) / 2 - S(1.5f), kSecondary,
              fitted(regular_, 12.5f, L("尚未收到畫面"), limit - rect.x - S(14)));
     }
+}
+
+void UI::draw_voice_waterfall(ImDrawList* dl, const Rect& image, float radius) const {
+    const auto layout = app_.settings.voice_only_layout;
+    const bool synced = app_.voice_rx_synced;
+    const float axis_h = S(22);
+    const float fall_bottom = std::max(image.y, image.bottom() - axis_h);
+
+    dl->AddRectFilled(ImVec2(image.x, image.y), ImVec2(image.right(), image.bottom()), kWaterfall, radius, ImDrawFlags_RoundTop);
+    dl->PushClipRect(ImVec2(image.x, image.y), ImVec2(image.right(), image.bottom()), true);
+    if (waterfall_texture_ != nullptr) {
+        const float lines = std::min(static_cast<float>(WaterfallStore::kHeight), image.h / scale_);
+        dl->AddImageRounded(tex(waterfall_texture_), ImVec2(image.x, image.y), ImVec2(image.right(), image.bottom()),
+                            ImVec2(0, 0), ImVec2(1, lines / WaterfallStore::kHeight), IM_COL32_WHITE, radius, ImDrawFlags_RoundTop);
+    }
+
+    const auto x_of = [&](double hz) { return image.x + image.w * static_cast<float>(hz / kSpectrumMaxHz); };
+    // 500 Hz 垂直格線
+    for (int i = 1; i < 6; ++i) {
+        const float gx = x_of(i * 500.0);
+        dl->AddLine(ImVec2(gx, image.y), ImVec2(gx, fall_bottom), rgb(0xFFFFFF, 20), 1.0f);
+    }
+    // 語音通帶標示（半透明底色＋左右兩條青色界線）
+    const float x_low = x_of(voice::voice_low_hz(layout));
+    const float x_high = x_of(voice::voice_high_hz(layout));
+    dl->AddRectFilled(ImVec2(x_low, image.y), ImVec2(x_high, fall_bottom), rgb(0x44D6D6, synced ? 26 : 14));
+    const ImU32 edge_color = rgb(0x44D6D6, synced ? 216 : 174);
+    const float edge_w = synced ? S(1.5f) : S(1.0f);
+    dl->AddLine(ImVec2(x_low, image.y), ImVec2(x_low, fall_bottom), edge_color, edge_w);
+    dl->AddLine(ImVec2(x_high, image.y), ImVec2(x_high, fall_bottom), edge_color, edge_w);
+
+    // 底部頻率刻度條
+    dl->AddRectFilled(ImVec2(image.x, fall_bottom), ImVec2(image.right(), image.bottom()), rgb(0x05070A, 214));
+    dl->AddLine(ImVec2(image.x, fall_bottom), ImVec2(image.right(), fall_bottom), rgb(0xFFFFFF, 26), 1.0f);
+    const float label_y = fall_bottom + (axis_h - S(10.5f)) / 2 - S(1.0f);
+    for (int hz = 0; hz <= 3000; hz += 500) {
+        const std::string label = hz == 3000 ? "3000 Hz" : std::to_string(hz);
+        const float w = text_width(mono_, 10.5f, label);
+        const float x = hz == 0 ? image.x + S(6) : hz == 3000 ? image.right() - S(6) - w : x_of(hz) - w / 2;
+        text(dl, mono_, 10.5f, x, label_y, kSecondary, label);
+    }
+
+    // 頂部半透明狀態膠囊（左上狀態＋右上頻段）
+    const float inset = S(10), pill_h = S(24), pill_pad = S(9);
+    const std::string band = voice::voice_band_text(layout);
+    const float band_pill_w = text_width(mono_, 11.0f, band) + S(16);
+    const float band_x = image.right() - inset - band_pill_w;
+    dl->AddRectFilled(ImVec2(band_x, image.y + inset), ImVec2(band_x + band_pill_w, image.y + inset + pill_h), rgb(0x000000, 158), S(5));
+    dl->AddRect(ImVec2(band_x, image.y + inset), ImVec2(band_x + band_pill_w, image.y + inset + pill_h), rgb(0x44D6D6, 82), S(5), 1.0f);
+    text(dl, mono_, 11.0f, band_x + S(8), image.y + inset + (pill_h - S(11.0f)) / 2 - S(1.0f), kRx, band);
+
+    const std::string title = voice::layout_title(layout);
+    const std::string tuning = app_.voice_tuning_text();
+    const std::string status = synced ? L("收到語音") : tuning.empty() ? L("等待訊號") : tuning;
+    const ImU32 status_color = synced ? kRx : tuning.empty() ? kSecondary : kTx;
+    const float dot_w = S(6), gap = S(6);
+    const float title_w = text_width(bold_, 12.0f, title);
+    const float sep_w = text_width(regular_, 12.0f, "·");
+    const float max_pill_w = std::max(S(80), band_x - S(8) - (image.x + inset));
+    const float max_status_w = std::max(0.0f, max_pill_w - 2 * pill_pad - dot_w - 3 * gap - title_w - sep_w);
+    const std::string shown_status = fitted(regular_, 12.0f, status, max_status_w);
+    const float status_w = text_width(regular_, 12.0f, shown_status);
+    const float left_pill_w = std::min(max_pill_w, 2 * pill_pad + dot_w + gap + title_w + (shown_status.empty() ? 0 : 2 * gap + sep_w + status_w));
+    const float px = image.x + inset, py = image.y + inset;
+    dl->AddRectFilled(ImVec2(px, py), ImVec2(px + left_pill_w, py + pill_h), rgb(0x000000, 174), S(5));
+    dl->AddRect(ImVec2(px, py), ImVec2(px + left_pill_w, py + pill_h), synced ? rgb(0x44D6D6, 140) : rgb(0xFFFFFF, 36), S(5), 1.0f);
+    const float cy = py + pill_h / 2;
+    if (synced) dl->AddCircleFilled(ImVec2(px + pill_pad + dot_w / 2, cy), dot_w / 2, kRx);
+    else dl->AddCircle(ImVec2(px + pill_pad + dot_w / 2, cy), dot_w / 2, kSecondary, 0, S(1.2f));
+    float cx = px + pill_pad + dot_w + gap;
+    const float ty = py + (pill_h - S(12.0f)) / 2 - S(1.0f);
+    text(dl, bold_, 12.0f, cx, ty, kText, title);
+    if (!shown_status.empty()) {
+        cx += title_w + gap;
+        text(dl, regular_, 12.0f, cx, ty, kTertiary, "·");
+        cx += sep_w + gap;
+        text(dl, regular_, 12.0f, cx, ty, status_color, shown_status);
+    }
+    dl->PopClipRect();
+}
+
+void UI::draw_tx_waveform(ImDrawList* dl, const Rect& image, float radius, const std::string& title, const std::string& detail, bool active) const {
+    constexpr ImU32 kClipColor = rgb(0xFF6B57);
+    dl->AddRectFilled(ImVec2(image.x, image.y), ImVec2(image.right(), image.bottom()), kWaterfall, radius, ImDrawFlags_RoundTop);
+    dl->PushClipRect(ImVec2(image.x, image.y), ImVec2(image.right(), image.bottom()), true);
+
+    const float mid_y = image.y + image.h * 0.53f;
+    const float amp = image.h * 0.35f;
+
+    // 時間格線（4 等分）
+    for (int i = 1; i < 4; ++i) {
+        const float gx = image.x + image.w * static_cast<float>(i) / 4.0f;
+        dl->AddLine(ImVec2(gx, image.y), ImVec2(gx, image.bottom()), rgb(0xFFFFFF, 13), 1.0f);
+    }
+    // 振幅參考線（±1.0、±0.5、0）
+    for (const auto& [level, alpha] : std::array<std::pair<float, unsigned>, 4>{{{1.0f, 15}, {0.5f, 20}, {-0.5f, 20}, {-1.0f, 15}}}) {
+        const float gy = mid_y - level * amp;
+        dl->AddLine(ImVec2(image.x, gy), ImVec2(image.right(), gy), rgb(0xFFFFFF, alpha), 1.0f);
+    }
+    dl->AddLine(ImVec2(image.x, mid_y), ImVec2(image.right(), mid_y), rgb(0xFFFFFF, 40), 1.0f);
+
+    const auto& bins = app_.tx_waveform;
+    const std::size_t total = TxWaveformBuffer::kBins;
+    if (bins.empty()) {
+        dl->AddLine(ImVec2(image.x, mid_y), ImVec2(image.right(), mid_y), rgb(0xF9A870, active ? 166 : 90), S(1.5f));
+    } else {
+        const std::size_t count = std::min(bins.size(), total);
+        const std::size_t start_bin = bins.size() - count;
+        const std::size_t offset = total - count;
+        const float step = total > 1 ? image.w / static_cast<float>(total - 1) : image.w;
+
+        if (offset > 0) {
+            dl->AddLine(ImVec2(image.x, mid_y), ImVec2(image.x + static_cast<float>(offset) * step, mid_y), rgb(0xF9A870, 115), S(1.2f));
+        }
+
+        std::vector<ImVec2> top_pts;
+        std::vector<ImVec2> bot_pts;
+        top_pts.reserve(count);
+        bot_pts.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const TxWaveformBin& bin = bins[start_bin + i];
+            const float x = image.x + static_cast<float>(offset + i) * step;
+            const float hi = std::clamp(bin.high, -1.0f, 1.0f);
+            const float lo = std::clamp(bin.low, -1.0f, 1.0f);
+            top_pts.emplace_back(x, mid_y - hi * amp);
+            bot_pts.emplace_back(x, mid_y - lo * amp);
+        }
+        // 以凸四邊形逐段填滿峰值外包絡與 RMS 核心帶，避免凹多邊形破面。
+        for (std::size_t i = 0; i + 1 < count; ++i) {
+            dl->AddQuadFilled(top_pts[i], top_pts[i + 1], bot_pts[i + 1], bot_pts[i], rgb(0xF9A870, 62));
+            const float r0 = std::clamp(bins[start_bin + i].rms, 0.0f, 1.0f) * amp;
+            const float r1 = std::clamp(bins[start_bin + i + 1].rms, 0.0f, 1.0f) * amp;
+            dl->AddQuadFilled(ImVec2(top_pts[i].x, mid_y - r0), ImVec2(top_pts[i + 1].x, mid_y - r1),
+                              ImVec2(top_pts[i + 1].x, mid_y + r1), ImVec2(top_pts[i].x, mid_y + r0), rgb(0xF9A870, 108));
+        }
+        if (count >= 2) {
+            dl->AddPolyline(top_pts.data(), static_cast<int>(count), kTx, S(1.4f));
+            dl->AddPolyline(bot_pts.data(), static_cast<int>(count), kTx, S(1.4f));
+        } else if (count == 1) {
+            dl->AddLine(top_pts[0], bot_pts[0], kTx, S(1.5f));
+        }
+        // 接近削波（≥ 0.95）的尖峰用橘紅色提醒
+        for (std::size_t i = 0; i < count; ++i) {
+            const TxWaveformBin& bin = bins[start_bin + i];
+            if (std::max(std::abs(bin.high), std::abs(bin.low)) >= 0.95f) {
+                dl->AddLine(top_pts[i], bot_pts[i], rgb(0xFF6B57, 230), std::max(S(1.5f), step));
+            }
+        }
+    }
+
+    // 右側極淡刻度（放在參考線外緣一點，避免被基準線橫穿）
+    {
+        const auto tick = [&](const char* label, float y) {
+            const float tw = text_width(mono_, 10.0f, label);
+            text(dl, mono_, 10.0f, image.right() - S(6) - tw, y, rgb(0x909AA5, 140), label);
+        };
+        tick("+1", mid_y - amp - S(13.0f));
+        tick("0", mid_y - S(13.0f));
+        tick("−1", mid_y + amp + S(2.0f));
+    }
+
+    // 頂部半透明狀態膠囊＋麥克風電平
+    const float inset = S(10), pill_h = S(24), pill_pad = S(9);
+    float right_limit = image.right() - inset;
+    if (app_.voice_tx_level_db && *app_.voice_tx_level_db > -119.0) {
+        const double db = *app_.voice_tx_level_db;
+        const bool hot = db >= -3.0;
+        const std::string mic_label = L("麥克風");
+        const std::string db_str = App::db_text(db);
+        const float lw = text_width(regular_, 11.0f, mic_label);
+        const float dw = text_width(mono_, 11.0f, db_str);
+        const float mic_pill_w = lw + S(5) + dw + S(16);
+        const float mx = image.right() - inset - mic_pill_w;
+        dl->AddRectFilled(ImVec2(mx, image.y + inset), ImVec2(mx + mic_pill_w, image.y + inset + pill_h), rgb(0x000000, 166), S(5));
+        dl->AddRect(ImVec2(mx, image.y + inset), ImVec2(mx + mic_pill_w, image.y + inset + pill_h), hot ? rgb(0xFF6B57, 178) : rgb(0xFFFFFF, 36), S(5), 1.0f);
+        const float my = image.y + inset + (pill_h - S(11.0f)) / 2 - S(1.0f);
+        text(dl, regular_, 11.0f, mx + S(8), my, kSecondary, mic_label);
+        text(dl, mono_, 11.0f, mx + S(8) + lw + S(5), my, hot ? kClipColor : kText, db_str);
+        right_limit = mx - S(8);
+    }
+
+    const float dot_w = S(6), gap = S(6);
+    const float title_w = text_width(bold_, 12.0f, title);
+    const float sep_w = text_width(regular_, 12.0f, "·");
+    const float max_pill_w = std::max(S(80), right_limit - (image.x + inset));
+    const float max_detail_w = std::max(0.0f, max_pill_w - 2 * pill_pad - dot_w - 3 * gap - title_w - sep_w);
+    const std::string shown_detail = detail.empty() ? std::string() : fitted(regular_, 12.0f, detail, max_detail_w);
+    const float detail_w = shown_detail.empty() ? 0 : text_width(regular_, 12.0f, shown_detail);
+    const float left_pill_w = std::min(max_pill_w, 2 * pill_pad + dot_w + gap + title_w + (shown_detail.empty() ? 0 : 2 * gap + sep_w + detail_w));
+    const float px = image.x + inset, py = image.y + inset;
+    dl->AddRectFilled(ImVec2(px, py), ImVec2(px + left_pill_w, py + pill_h), rgb(0x000000, 178), S(5));
+    dl->AddRect(ImVec2(px, py), ImVec2(px + left_pill_w, py + pill_h), rgb(0xF9A870, 140), S(5), 1.0f);
+    dl->AddCircleFilled(ImVec2(px + pill_pad + dot_w / 2, py + pill_h / 2), dot_w / 2, kTx);
+    float cx = px + pill_pad + dot_w + gap;
+    const float ty = py + (pill_h - S(12.0f)) / 2 - S(1.0f);
+    text(dl, bold_, 12.0f, cx, ty, kText, title);
+    if (!shown_detail.empty()) {
+        cx += title_w + gap;
+        text(dl, regular_, 12.0f, cx, ty, kTertiary, "·");
+        cx += sep_w + gap;
+        text(dl, regular_, 12.0f, cx, ty, kTx, shown_detail);
+    }
+    dl->PopClipRect();
 }
 
 void UI::draw_signal_panel(const Rect& rect) {
@@ -1562,67 +1795,67 @@ void UI::draw_spectrum(const Rect& rect) {
 
 // ---------------------------------------------------------------- 右側欄
 
-void UI::draw_voice_switch(const Rect& rect, bool pure, bool busy) {
+void UI::draw_voice_switch(const Rect& rect) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float pad = S(2);
-    const Rect arrow{rect.right() - pad - S(30), rect.y + pad, S(30), rect.h - 2 * pad};
-    const float cell_w = (arrow.x - rect.x - pad) / 2;
+    const bool on_air = app_.tx_phase != App::TxPhase::idle;
+    const bool interactive = on_air ? app_.can_hot_switch() : app_.can_switch_voice();
+    const auto active_mode = app_.active_transmit_mode();
+    const bool can_picture = !on_air || app_.can_hot_switch_to_picture();
+    const std::string tx_tip = L("發射中可直接切換，不斷開 PTT");
+    const float pad = S(2), gap = S(2);
+    const float cell_w = (rect.w - 2 * pad - 2 * gap) / 3.0f;
     dl->AddRectFilled({rect.x, rect.y}, {rect.right(), rect.bottom()}, kWell, S(7));
-    const auto choice = [&](const char* id, bool voice, Icon symbol, const std::string& label) {
-        const Rect cell{rect.x + pad + (voice ? cell_w : 0), rect.y + pad, cell_w, rect.h - 2 * pad};
+    const auto choice = [&](int index, const char* id, bool active, bool enabled, Icon symbol, const std::string& label, const std::string& tip, const auto& on_click) {
+        const Rect cell{rect.x + pad + static_cast<float>(index) * (cell_w + gap), rect.y + pad, cell_w, rect.h - 2 * pad};
         note_hit(id, cell);
         ImGui::SetCursorScreenPos({cell.x, cell.y});
-        ImGui::BeginDisabled(busy);
+        ImGui::BeginDisabled(!enabled);
         const bool clicked = ImGui::InvisibleButton(id, {cell.w, cell.h});
-        const bool hover = ImGui::IsItemHovered();
+        const bool hover = enabled && ImGui::IsItemHovered();
         ImGui::EndDisabled();
-        if (clicked) app_.select_pure_voice(voice);
-        const bool active = pure == voice;
-        const ImU32 ink = busy ? kTertiary : active ? kRx : kSecondary;
-        const float end = voice ? arrow.right() : cell.right();
+        tooltip(tip);
+        if (clicked) on_click();
+        const ImU32 active_ink = on_air ? kTx : kRx;
+        const ImU32 active_fill = on_air ? rgb(0x2B2118) : kRxPill;
+        const ImU32 active_ring = on_air ? kTx : kRxPillRing;
+        const ImU32 ink = active ? active_ink : enabled ? kSecondary : kTertiary;
         if (active) {
-            dl->AddRectFilled({cell.x, cell.y}, {end, cell.bottom()}, kRxPill, S(6));
-            dl->AddRect({cell.x, cell.y}, {end, cell.bottom()}, kRxPillRing, S(6));
+            dl->AddRectFilled({cell.x, cell.y}, {cell.right(), cell.bottom()}, active_fill, S(6));
+            dl->AddRect({cell.x, cell.y}, {cell.right(), cell.bottom()}, active_ring, S(6));
         } else if (hover) {
-            dl->AddRectFilled({cell.x, cell.y}, {end, cell.bottom()}, kButtonHover, S(6));
+            dl->AddRectFilled({cell.x, cell.y}, {cell.right(), cell.bottom()}, kButtonHover, S(6));
         }
         ImFont* font = active ? bold_ : regular_;
-        const float w = text_width(font, 12.5f, label);
-        const float x = cell.x + (cell.w - w - S(20)) / 2;
-        icon(dl, symbol, x, cell.y + (cell.h - S(15)) / 2, S(15), S(15), ink);
-        text(dl, font, 12.5f, x + S(20), cell.y + (cell.h - S(12.5f)) / 2 - S(1.5f), ink, label);
+        const float icon_sz = S(13), icon_gap = S(4);
+        float size = 12.0f;
+        const float room = std::max(S(16), cell.w - S(8) - icon_sz - icon_gap);
+        const float natural = text_width(bold_, size, label);
+        if (natural > room && natural > 0) size = std::max(9.5f, size * room / natural);
+        const float w = text_width(font, size, label);
+        const float x = cell.x + (cell.w - icon_sz - icon_gap - w) / 2;
+        icon(dl, symbol, x, cell.y + (cell.h - icon_sz) / 2, icon_sz, icon_sz, ink);
+        text(dl, font, size, x + icon_sz + icon_gap, cell.y + (cell.h - S(size)) / 2 - S(1.5f), ink, label);
     };
-    choice("##picturemode", false, Icon::image_file, L("影像"));
-    choice("##purevoice", true, Icon::microphone, voice::layout_title(app_.settings.voice_only_layout));
-    draw_voice_menu(arrow, true, !busy);
+    const std::string pic_tip = on_air ? (can_picture ? L("影像") + " · " + tx_tip : L("等來源有畫面後才能發射")) : L("影像");
+    const std::string v1_tip = on_air ? L("純語音 V1") + " · " + tx_tip : L("純語音 V1");
+    const std::string v2_tip = on_air ? L("純語音 V2") + " · " + tx_tip : L("純語音 V2");
+    choice(0, "##picturemode", active_mode == App::TransmitMode::picture, interactive && can_picture, Icon::image_file, L("影像"), pic_tip,
+           [&] { app_.select_transmit_mode(App::TransmitMode::picture); });
+    choice(1, "##purevoice/v1", active_mode == App::TransmitMode::voice_v1, interactive, Icon::microphone, L("語音 V1"), v1_tip,
+           [&] { app_.select_transmit_mode(App::TransmitMode::voice_v1); });
+    choice(2, "##purevoice/v2", active_mode == App::TransmitMode::voice_v2, interactive, Icon::microphone, L("語音 V2"), v2_tip,
+           [&] { app_.select_transmit_mode(App::TransmitMode::voice_v2); });
 }
 
-/// 版面選單與快切旁的版本選單共用外觀，兩者只會改各自的設定。
-void UI::draw_voice_menu(const Rect& anchor, bool version, bool enabled) {
+/// 影像疊加語音的版面選單（僅 FM 模式提供標準／窄版面）。
+void UI::draw_voice_menu(const Rect& anchor, bool enabled) {
     auto& settings = app_.settings;
-    const auto selected = version ? settings.voice_only_layout : settings.voice_layout;
-    const char* key = version ? "##voiceversion" : "##voicelayout";
-    const char* popup = version ? "##voiceversionmenu" : "##voicelayoutmenu";
-    if (version) {
-        note_hit(key, anchor);
-        ImGui::SetCursorScreenPos({anchor.x, anchor.y});
-        ImGui::BeginDisabled(!enabled);
-        if (ImGui::InvisibleButton(key, {anchor.w, anchor.h})) ImGui::OpenPopup(popup);
-        ImGui::EndDisabled();
-        auto* dl = ImGui::GetWindowDrawList();
-        const bool active = app_.pure_voice_selected() && !app_.scheduled_run;
-        const float x = anchor.x + anchor.w / 2, y = anchor.y + anchor.h / 2;
-        dl->AddLine({anchor.x, y - S(9)}, {anchor.x, y + S(9)}, active ? kRxPillRing : kButtonRing);
-        const auto color = !enabled ? kTertiary : ImGui::IsItemHovered() ? kText : active ? kRx : kSecondary;
-        dl->AddLine({x - S(4), y - S(2)}, {x, y + S(2)}, color, S(1.6f));
-        dl->AddLine({x, y + S(2)}, {x + S(4), y - S(2)}, color, S(1.6f));
-        tooltip(L("純語音版本"));
-    } else {
-        const auto layout = settings.voice_enabled ? selected : app_.compatible_picture_voice_layout();
-        if (popup_button(key, anchor, voice::layout_title(layout), enabled)) ImGui::OpenPopup(popup);
-        tooltip(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"));
-    }
-    const float width = version ? S(140) : anchor.w;
+    const auto selected = app_.compatible_picture_voice_layout();
+    const char* key = "##voicelayout";
+    const char* popup = "##voicelayoutmenu";
+    if (popup_button(key, anchor, voice::layout_title(selected), enabled)) ImGui::OpenPopup(popup);
+    tooltip(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"));
+    const float width = anchor.w;
     ImGui::SetNextWindowPos({anchor.right() - width, anchor.bottom() + S(4)});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(6), S(6)));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, S(8));
@@ -1635,14 +1868,10 @@ void UI::draw_voice_menu(const Rect& anchor, bool version, bool enabled) {
         if (!enabled) ImGui::CloseCurrentPopup();
         ImGui::PushFont(regular_, 12.5f * scale_);
         for (const auto each : voice::kLayouts) {
-            if (voice_only(each) != version || !voice::supports(modes::find(settings.tx_mode_id), each)) continue;
+            if (voice_only(each) || !voice::supports(modes::find(settings.tx_mode_id), each)) continue;
             if (ImGui::Selectable(voice::layout_title(each).c_str(), each == selected, ImGuiSelectableFlags_None, ImVec2(width - S(12), 0)) &&
                 enabled && each != selected) {
-                if (version) app_.set_pure_voice_layout(each);
-                else {
-                    settings.voice_layout = each;
-                    settings.save();
-                }
+                app_.set_picture_voice_layout(each);
             }
             const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
             note_hit(std::string(key) + "/" + voice::layout_key(each), Rect{a.x, a.y, b.x - a.x, b.y - a.y});
@@ -1661,8 +1890,8 @@ void UI::draw_side_panel(const Rect& rect) {
     const float left = rect.x + S(16), width = rect.w - S(32);
     const bool busy = app_.tx_phase != App::TxPhase::idle;
     Settings& settings = app_.settings;
-    const bool pure = app_.pure_voice_selected() && !app_.scheduled_run;
-    const bool paused = app_.picture_pause() == App::PicturePause::paused;
+    const bool pure = app_.active_transmit_mode() != App::TransmitMode::picture;
+    const bool paused = app_.picture_pause() == App::PicturePause::paused && app_.tx_has_picture_session();
     const bool switching = app_.switching_pause_voice();
     const bool pending = app_.picture_pause() == App::PicturePause::pending;
     const std::string pure_hint = L("用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。");
@@ -1672,10 +1901,11 @@ void UI::draw_side_panel(const Rect& rect) {
     // 先把會折行的兩段字準備好：它們有多高，決定預覽可以多大
     const ModeInfo* mode = busy ? app_.tx_mode() : modes::find(settings.tx_mode_id);
     const std::string mode_label = mode != nullptr ? mode->label() : L("沒有可以用的模式");
-    const bool hf_split = !pure && !app_.scheduled_run && mode && !mode->fm() && app_.voice_on() && settings.voice_layout == VoiceLayout::hf_split_v2;
+    const VoiceLayout pic_voice_layout = app_.compatible_picture_voice_layout();
+    const bool hf_split = !pure && !app_.scheduled_run && mode && !mode->fm() && app_.voice_on() && pic_voice_layout == VoiceLayout::hf_split_v2;
     const bool hf_split_hq = hf_split && mode->progressive();
     const bool split_tx = hf_split && app_.voice_with_transmit();
-    const double slow = split_tx ? voice::slow_factor(settings.voice_layout) : 1.0;
+    const double slow = split_tx ? voice::slow_factor(pic_voice_layout) : 1.0;
     const int groups = settings.picture_groups(settings.tx_mode_id, split_tx);
     const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(groups, slow, app_.tx_model_generation()) : L("找不到模型的權重檔");
     const std::string mode_heading = L("發射模式");
@@ -1687,10 +1917,13 @@ void UI::draw_side_panel(const Rect& rect) {
     std::string hint;
     if (app_.tx_phase == App::TxPhase::stopping) hint = pure || paused || switching ? L("語音收尾中") : L("正在送完這張；再按一次立刻停止（這張不完整）");
     else if (busy && app_.scheduled_run) hint = L("定時發射：影片播完會自動停止，也可以隨時按停止");
-    else if (busy && pure) hint = app_.tx_phase == App::TxPhase::starting ? L("準備發射") : L("純語音發射中");
-    else if (switching || (paused && app_.standard_pause_voice())) hint = L("標準 RADE V2 · 重新同步時語音會短暫中斷");
+    else if (switching) hint = L("切換語音中…");
+    else if (paused && app_.tx_voice_layout() == VoiceLayout::voice_only_v1) hint = L("純語音發射中");
+    else if (paused && app_.standard_pause_voice()) hint = L("標準 RADE V2 · 重新同步時語音會短暫中斷");
     else if (paused) hint = L("影像已暫停，語音持續發射");
-    else if (pending) hint = hf_split_hq && groups > 1 ? L("送完目前這一組後暫停影像") : L("送完這張後暫停影像");
+    else if (pending) hint = app_.is_reconfiguring_picture_overlay() ? L("切換語音中…")
+                                 : (hf_split_hq && groups > 1 ? L("送完目前這一組後暫停影像") : L("送完這張後暫停影像"));
+    else if (busy && pure) hint = app_.tx_phase == App::TxPhase::starting ? L("準備發射") : L("純語音發射中");
     else if (busy && app_.video_plays_once()) hint = L("影片播完會自動停止，也可以隨時按停止");
     else if (busy && app_.images_play_once()) hint = L("圖片送完會自動停止，也可以隨時按停止");
     else if (busy) hint = L("送完目前這張後放開 PTT，自動回到接收");
@@ -1698,6 +1931,7 @@ void UI::draw_side_panel(const Rect& rect) {
     else if (settings.callsign.empty()) hint = L("還沒設定呼號，請先到設定裡填寫");
     else if (app_.decoding_recording()) hint = L("正在解碼錄音檔，解完或按停止之後才能發射");
     else if (!app_.can_transmit()) hint = L("等來源有畫面後才能發射");
+    else if (app_.pure_voice_selected()) hint = LF("以 %@ 發射（%@），停止後自動回到接收", {settings.callsign, voice::layout_title(settings.voice_only_layout)});
     else if (!app_.pure_voice_selected() && app_.video_plays_once()) hint = LF("以 %@ 發射，影片播完自動停止", {settings.callsign});
     else if (!app_.pure_voice_selected() && app_.images_play_once()) hint = LF("以 %@ 發射，圖片送完自動停止", {settings.callsign});
     else hint = LF("以 %@ 發射，停止後自動回到接收", {settings.callsign});
@@ -1710,7 +1944,7 @@ void UI::draw_side_panel(const Rect& rect) {
         const ModeInfo* chosen = modes::find(settings.tx_mode_id);
         if (app_.voice_tx_on) {
             if (!app_.voice_tx_level_db) voice_note = L("語音發射中");
-            else if (!app_.pure_voice_selected() && app_.tx_using_video_voice())
+            else if (!pure && app_.tx_using_video_voice())
                 voice_note = LF("語音發射中 · 影片編碼輸入峰值 %.0f dBFS", {*app_.voice_tx_level_db});
             else voice_note = LF("語音發射中 · 麥克風 %@", {App::db_text(*app_.voice_tx_level_db)});
         } else if (pure && app_.tx_phase == App::TxPhase::stopping) {
@@ -1722,50 +1956,68 @@ void UI::draw_side_panel(const Rect& rect) {
             if (!tuning.empty()) voice_note += "\n" + tuning;
         } else if (!tuning.empty()) {
             voice_note = tuning;
-        } else if (app_.pure_voice_selected()) {
+        } else if (pure) {
             voice_note = pure_hint;
-        } else if (!voice::supports(chosen, settings.voice_layout)) {
-            if (settings.voice_layout == VoiceLayout::hf_split_v2) voice_note = L("短波分頻 V2 僅適用於模式 8–14，這次只送畫面");
-            else if (chosen && !chosen->fm()) voice_note = L("此模式請選短波分頻 V2");
-            else voice_note = L("FM 請選標準或窄版面");
         } else if (const auto problem = app_.video_voice_problem()) {
             voice_note = *problem;
-        } else if (settings.voice_layout == VoiceLayout::hf_split_v2) {
+        } else if (chosen && pic_voice_layout == VoiceLayout::hf_split_v2) {
             const auto seconds = chosen->seconds_text(groups, slow);
             voice_note = LF("語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。", {seconds});
-        } else {
-            const double slow = voice::slow_factor(settings.voice_layout);
+        } else if (chosen) {
+            const double slow_fm = voice::slow_factor(pic_voice_layout);
             char factor[16];
-            std::snprintf(factor, sizeof factor, "%.1f", slow);
-            voice_note = LF("和語音一起送時每張 %@（畫面放慢 %@ 倍）", {LF("%.2f 秒", {chosen->frame_seconds * slow}), std::string(factor)});
+            std::snprintf(factor, sizeof factor, "%.1f", slow_fm);
+            voice_note = LF("和語音一起送時每張 %@（畫面放慢 %@ 倍）", {LF("%.2f 秒", {chosen->frame_seconds * slow_fm}), std::string(factor)});
         }
     }
     const float voice_note_h = voice_note.empty() ? 0 : paragraph_height(regular_, 12, voice_note, width);
     const float voice_input_h = voice_row && !pure && settings.voice_enabled ? S(32) : 0;
     const float voice_h = voice_row ? S(10) + S(30) + voice_input_h + (voice_note.empty() ? 0 : S(4) + voice_note_h) : 0;
-    // 通聯標記、影像／純語音快切、音量和發射按鈕固定在底部，只有來源區可以捲動。
-    const float switch_h = voice_row ? S(42) : 0;
-    const float bottom_block = (pure ? 0 : S(36)) + switch_h + S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
+    // 影像／語音 V1／語音 V2 快切固定在側欄頂部（待機切換、發射中熱切換）；通聯標記、音量和發射按鈕固定在底部，只有來源區可以捲動。
+    const float top_switch_h = voice_row ? S(55) : 0;
+    const float content_top = rect.y + top_switch_h;
+    const float bottom_block = (pure ? 0 : S(36)) + S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
     const bool adjustable_groups = (mode && mode->id == 10) || hf_split_hq;
     const float mode_h = S(24) + scope_extra + S(40) + (adjustable_groups ? S(32) : 0) + summary_h + voice_h + S(14);
-    const float source_h = std::max(S(1), rect.h - bottom_block - mode_h);
-    const float source_controls_h = S(18 + 24 + 40 + 40 + 8 + 26 + 38 + 42 + 14) + (is_video || is_images ? S(34) : 0);
+    const float source_h = std::max(S(1), rect.h - top_switch_h - bottom_block - mode_h);
+    const float top_pad = voice_row ? S(14) : S(18);
+    const float source_controls_h = top_pad + S(24 + 40 + 40 + 8 + 26 + 38 + 42 + 14) + (is_video || is_images ? S(34) : 0);
     const float min_preview = std::min(S(48), width * 3 / 4);
     const float preview_h = std::clamp(source_h - source_controls_h, min_preview, width * 3 / 4);
     // 圖片序列、HQ 組數與較長的語音說明同時出現時，先縮預覽；仍放不下才捲動來源區。
-    // 接收範圍、模式按鈕和底部發射控制留在原視窗，捲動時也能使用。
+    // 頂部快切、接收範圍、模式按鈕和底部發射控制留在原視窗，捲動時也能使用。
     const bool scroll_source = source_controls_h + min_preview > source_h;
-    float y = rect.y + S(18);
+    if (voice_row) {
+        draw_voice_switch({left, rect.y + S(12), width, S(32)});
+        dl->AddLine(ImVec2(rect.x, rect.y + S(54.5f)), ImVec2(rect.right(), rect.y + S(54.5f)), kBarBorder);
+    }
+    float y = content_top + top_pad;
     if (pure) {
         text(dl, bold_, 12, left, y, kSecondary, L("發射來源"));
         y += S(24);
-        text(dl, regular_, 13, left, y, kText, L("麥克風"));
-        y += S(24);
+        const std::string mic = app_.microphone_name.empty() || app_.microphone_name == "—"
+                                    ? (settings.microphone.empty() ? L("系統預設") : settings.microphone)
+                                    : app_.microphone_name;
+        const std::string mic_line = LF("語音用的麥克風：%@", {mic});
+        icon(dl, Icon::microphone, left, y + S(1.5f), S(14), S(14), kSecondary);
+        const float mic_h = paragraph(dl, regular_, 13, left + S(20), y, width - S(20), kText, mic_line);
+        y += std::max(S(20), mic_h) + S(8);
+        if (!voice_note.empty()) {
+            paragraph(dl, regular_, 12, left, y, width, tuning.empty() ? kTertiary : app_.voice_rx_synced ? kRx : kTx, voice_note);
+            note_hit("##voicenote", Rect{left, y, width, voice_note_h});
+            y += voice_note_h + S(12);
+        }
+        Icon gear = Icon::settings;
+        const std::string audio_btn = L("音訊設定…");
+        const float btn_w = std::min(width, S(14) + S(6) + text_width(regular_, 12.5f, audio_btn) + S(24));
+        if (button("##voiceaudiosettings", Rect{left, y, btn_w, S(30)}, fitted(regular_, 12.5f, audio_btn, btn_w - S(28)), true, &gear)) {
+            show_settings = true;
+        }
     } else {
         if (scroll_source) {
             const float scroll_h = std::max(S(1), source_h - S(8));
-            note_hit("##sourcearea", Rect{rect.x, rect.y, rect.w, scroll_h});
-            ImGui::SetCursorScreenPos(ImVec2(rect.x, rect.y));
+            note_hit("##sourcearea", Rect{rect.x, content_top, rect.w, scroll_h});
+            ImGui::SetCursorScreenPos(ImVec2(rect.x, content_top));
             ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, S(8));
             ImGui::BeginChild("##sourcearea", ImVec2(rect.w, scroll_h), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
             y -= ImGui::GetScrollY();
@@ -1976,7 +2228,7 @@ void UI::draw_side_panel(const Rect& rect) {
             ImGui::EndChild();
             ImGui::PopStyleVar();
             dl = ImGui::GetWindowDrawList();
-            y = rect.y + source_h;
+            y = content_top + source_h;
         }
 
         // ---- 發射模式
@@ -2022,25 +2274,27 @@ void UI::draw_side_panel(const Rect& rect) {
         paragraph(dl, regular_, 12, left, y, width, kTertiary, summary);
     }
 
-    // ---- 影像疊加語音。純語音使用獨立的版本選單，不改變影像設定。
+    // ---- 影像疊加語音：短波（模式 8–14）固定分頻 V2 不顯示版面選單；FM 提供標準與窄版面。
     if (voice_row && !pure) {
         y += summary_h + S(10);
-        float layout_w = 0;   // 照最長的那個名稱留寬度：換版面時這個鈕不會忽大忽小
-        for (const auto each : voice::kLayouts) {
-            if (!voice_only(each)) layout_w = std::max(layout_w, text_width(regular_, 12.5f, voice::layout_title(each)));
+        const bool fm_layout_menu = mode && mode->fm();
+        float layout_w = 0;
+        if (fm_layout_menu) {
+            for (const auto each : {VoiceLayout::standard, VoiceLayout::narrow}) {
+                layout_w = std::max(layout_w, text_width(regular_, 12.5f, voice::layout_title(each)));
+            }
+            layout_w += S(10) + S(8) + S(12) + S(10);
         }
-        layout_w += S(10) + S(8) + S(12) + S(10);
         const Rect layout_rect{rect.right() - S(16) - layout_w, y, layout_w, S(28)};
-        const bool can_edit = app_.can_switch_voice() && mode;
+        const bool can_edit = app_.can_edit_picture_overlay() && mode;
         ImGui::BeginDisabled(!can_edit);
-        if (checkbox("##voice", left, y + S(5), fitted(regular_, 12.5f, L("影像疊加語音"), layout_rect.x - left - S(34)), settings.voice_enabled)) {
-            settings.voice_enabled = !settings.voice_enabled;
-            if (settings.voice_enabled) settings.voice_layout = app_.compatible_picture_voice_layout();
-            settings.save();
+        const float label_max_w = fm_layout_menu ? layout_rect.x - left - S(34) : width - S(26);
+        if (checkbox("##voice", left, y + S(5), fitted(regular_, 12.5f, L("影像疊加語音"), label_max_w), settings.voice_enabled)) {
+            app_.set_picture_voice_enabled(!settings.voice_enabled);
         }
         ImGui::EndDisabled();
-        tooltip(L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"));
-        draw_voice_menu(layout_rect, false, can_edit && settings.voice_enabled);
+        tooltip(busy ? L("發射中可直接切換，不斷開 PTT") : L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"));
+        if (fm_layout_menu) draw_voice_menu(layout_rect, can_edit && settings.voice_enabled);
         if (voice_input_h > 0) {
             y += voice_input_h;
             const std::string label = L("語音來源");
@@ -2052,13 +2306,13 @@ void UI::draw_side_panel(const Rect& rect) {
                 tooltip(L("鏡頭模式固定使用麥克風"));
             } else {
                 const int current = settings.voice_source == VoiceSource::video ? 1 : 0;
-                const int selected = segmented("##voicesource", source_rect, {L("麥克風"), L("影片音軌")}, current, !busy);
+                const int selected = segmented("##voicesource", source_rect, {L("麥克風"), L("影片音軌")}, current, can_edit);
                 if (selected != current) app_.set_voice_source(selected == 1 ? VoiceSource::video : VoiceSource::microphone);
             }
         }
         y += S(30);
     }
-    if (!voice_note.empty()) {
+    if (!pure && !voice_note.empty()) {
         const float note_y = y + S(4);
         paragraph(dl, regular_, 12, left, note_y, width, tuning.empty() ? kTertiary : app_.voice_rx_synced ? kRx : kTx, voice_note);
         note_hit("##voicenote", Rect{left, note_y, width, voice_note_h});
@@ -2097,17 +2351,6 @@ void UI::draw_side_panel(const Rect& rect) {
     double level = settings.output_level_db;
     if (slider("##level", Rect{slider_x, by, rect.right() - S(16) - level_value_w - S(10) - slider_x, S(22)}, level, -40, 0, kTx)) settings.output_level_db = std::round(level);
     tooltip(L("送去電台的聲音大小。發射中看著電台的 ALC 調：ALC 剛好不動或只動一點點"));
-    if (voice_row) {
-        by -= switch_h;
-        if (app_.can_pause_picture()) {
-            Icon symbol = paused ? Icon::play : Icon::pause;
-            const std::string label = switching ? L("切換語音中…") : paused ? L("恢復影像") : pending ? L("影像暫停中…") : L("暫停影像");
-            if (button("##pausepicture", {left, by, width, S(32)}, fitted(regular_, 12.5f, label, width - S(32)),
-                       !pending && !switching, &symbol, {}, paused)) app_.toggle_picture_pause();
-        } else {
-            draw_voice_switch({left, by, width, S(32)}, pure, !app_.can_switch_voice());
-        }
-    }
     if (pure) return;
     by -= S(8) + S(28);
     const float tag_w = S(45), gap = S(5), tag_x = left + width - (3 * tag_w + 2 * gap);
@@ -2240,7 +2483,7 @@ void UI::draw_mode_menu() {
                 if (selected) icon(dl, Icon::check, row.x + S(10), row.y + (row.h - S(14)) / 2, S(14), S(14), kRx, 2.0f);
                 const float ty = row.y + (row.h - S(16)) / 2;
                 text(dl, bold_, 13, col_name, ty, kText, mode.name());
-                const bool split = !mode.fm() && app_.voice_on() && app_.settings.voice_layout == VoiceLayout::hf_split_v2 && !app_.video_voice_problem();
+                const bool split = !mode.fm() && app_.voice_on() && !app_.video_voice_problem();
                 const std::string seconds = mode.seconds_text(app_.settings.picture_groups(mode.id, split), split ? voice::slow_factor(VoiceLayout::hf_split_v2) : 1.0);
                 const std::string content = mode.content_text();
                 const float seconds_x = col_time - text_width(mono_, 13, seconds);

@@ -113,17 +113,21 @@ Models::Models() {
     };
     load_models(legacy_model_paths, legacy_models_);
     load_models(clean_model_paths, clean_models_);
-    // 全部模型清單先放新版、再放舊版：接收機依序註冊後，兩代都可自動解碼，無標頭／無證據時退回舊版預設。
-    all_models_.reserve(clean_models_.size() + legacy_models_.size());
-    all_models_.insert(all_models_.end(), clean_models_.begin(), clean_models_.end());
-    all_models_.insert(all_models_.end(), legacy_models_.begin(), legacy_models_.end());
+    // 全部模型清單先放新版、再放不重複的舊版：接收機依序註冊後，兩代都可自動解碼，無標頭／無證據時退回舊版預設。
+    all_models_ = clean_models_;
+    for (const LoadedModel& leg : legacy_models_) {
+        if (std::none_of(clean_models_.begin(), clean_models_.end(), [&](const LoadedModel& c) { return c.name == leg.name; }))
+            all_models_.push_back(leg);
+    }
     for (const LoadedModel& model : all_models_) names_by_id_[nbtv_model_id(model.handle)] = model.name;
 
     load_merges(legacy_merge_paths, legacy_merges_);
     load_merges(clean_merge_paths, clean_merges_);
-    all_merges_.reserve(clean_merges_.size() + legacy_merges_.size());
-    all_merges_.insert(all_merges_.end(), clean_merges_.begin(), clean_merges_.end());
-    all_merges_.insert(all_merges_.end(), legacy_merges_.begin(), legacy_merges_.end());
+    all_merges_ = clean_merges_;
+    for (const LoadedMerge& leg : legacy_merges_) {
+        if (std::none_of(clean_merges_.begin(), clean_merges_.end(), [&](const LoadedMerge& c) { return c.name == leg.name; }))
+            all_merges_.push_back(leg);
+    }
 }
 
 const Models& Models::shared() {
@@ -154,6 +158,9 @@ bool Models::merge_covers(std::uint32_t model_id) const {
     for (const LoadedMerge& merge : all_merges_) {
         if (nbtv_merge_model_id(merge.handle) == model_id) return true;
     }
+    for (const LoadedModel& model : all_models_) {
+        if (nbtv_model_id(model.handle) == model_id && nbtv_model_has_progressive_merge(model.handle) != 0) return true;
+    }
     return false;
 }
 
@@ -165,7 +172,7 @@ std::string ModeInfo::quality() const {
     return payload_symbols < 30 ? L("快速") : payload_symbols < 60 ? L("粗略") : payload_symbols < 150 ? L("中等") : L("細緻");
 }
 
-std::string ModeInfo::detail() const { return progressive() ? L("短波 HQ") : pilot_free() ? L("FM 無導頻") : large_picture() ? L("FM 大畫面") : quality(); }
+std::string ModeInfo::detail() const { return progressive() ? L("短波 HQ") : pilot_free() ? L("FM 無導頻") : (fm() && large_picture()) ? L("FM 大畫面") : quality(); }
 
 std::string ModeInfo::menu_detail() const {
     // 沒有導頻的模式在選單裡自成一組（標題已經說了是哪一種幀），這裡只寫畫面的細緻程度：一張畫面送的值愈多愈細
@@ -199,7 +206,8 @@ std::string ModeInfo::seconds_text(int groups, double slow) const {
 std::string ModeInfo::content_text() const { return large_picture() ? picture.text() : large_model ? L("大型網路") : L("類神經網路"); }
 
 std::string ModeInfo::summary(int groups, double slow, ModelGeneration generation) const {
-    if (progressive() && groups == 1) return LF("每張 %@ · %@ · 模型 %@", {seconds_text(groups, slow), picture.text(), model_name_for_groups(groups, generation)});
+    if ((progressive() && groups == 1) || (!fm() && large_picture() && !progressive()))
+        return LF("每張 %@ · %@ · 模型 %@", {seconds_text(groups, slow), picture.text(), model_name_for_groups(groups, generation)});
     const std::string text = id == 9 ? LF("每張固定 %@ · %@，分四組逐步接收", {seconds_text(groups, slow), picture.text()})
                              : progressive() ? LF("每張 %@ · %@，每收到一組就更新畫面", {seconds_text(groups, slow), picture.text()})
                              : large_picture() && pilot_free() ? LF("每張 %@ · %@ 的大畫面，幀裡沒有導頻，只給 FM 用，實驗中", {seconds_text(groups, slow), picture.text()})

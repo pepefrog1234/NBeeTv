@@ -282,6 +282,7 @@ private:
         std::int64_t start = 0;  // 幀開頭的取樣編號
         bool header_ok = false;
         int sequence = -1;
+        int phase = -1;
         std::string callsign;
         std::vector<float> values;
         std::vector<float> noise_var;

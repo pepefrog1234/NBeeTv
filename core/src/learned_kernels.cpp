@@ -1,5 +1,6 @@
 #include "learned_kernels.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -13,6 +14,43 @@
 namespace nbtv::nn {
 
 namespace {
+
+// ---------------------------------------------------------------- 半精度查表（給沒有硬體 FP16 轉換的通用核心用）
+
+float decode_fp16_scalar(std::uint16_t h) {
+    const std::uint32_t sign = static_cast<std::uint32_t>(h & 0x8000u) << 16;
+    const std::uint32_t exponent = (h >> 10) & 0x1Fu;
+    std::uint32_t mantissa = h & 0x3FFu;
+    std::uint32_t bits = 0;
+    if (exponent == 0) {
+        if (mantissa == 0) {
+            bits = sign;
+        } else {
+            std::uint32_t shift = 0;
+            while ((mantissa & 0x400u) == 0) {
+                mantissa <<= 1;
+                ++shift;
+            }
+            bits = sign | ((113u - shift) << 23) | ((mantissa & 0x3FFu) << 13);
+        }
+    } else if (exponent == 31) {
+        bits = sign | 0x7F800000u | (mantissa << 13);
+    } else {
+        bits = sign | ((exponent + 112u) << 23) | (mantissa << 13);
+    }
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+const float* fp16_lut() {
+    static const std::array<float, 65536> table = [] {
+        std::array<float, 65536> t{};
+        for (std::uint32_t i = 0; i < 65536; ++i) t[i] = decode_fp16_scalar(static_cast<std::uint16_t>(i));
+        return t;
+    }();
+    return table.data();
+}
 
 // ---------------------------------------------------------------- 一般的寫法
 
@@ -192,13 +230,6 @@ void conv_tile_generic(const ConvTile& t) {
 }
 
 // GELU(x) = 0.5·x·(1 + erf(x/√2))，PyTorch 預設的那一種。
-//
-// 誤差函數不用 C 函式庫的 erf：各家的實作速度差很多（一張畫面要算幾百萬次），結果也有末位的差異。
-// 這裡用一個有理式 erf(z) ≈ z·P(z²)/Q(z²)，在 |z| ≤ 4 上和真正的 erf 最多差 7.5e-10（係數是自己擬合的，
-// 擬合的做法與誤差在 core/tests/test_kernels.cpp 裡對照 std::erf 檢查）；|z| ≥ 4 時 erf 和 ±1 的差不到 1.6e-8，
-// 直接當成 ±1，所以很負的輸入得到的是精確的 0。整個式子用雙精度算，最後才轉回單精度：
-// 結果和「用精確的 erf、全程雙精度」算出來的最多差單精度的一個末位。
-// avx2 的版本（learned_kernels_avx2.cpp）用的是同一組係數、同樣的順序。
 void gelu_generic(float* values, std::size_t count) {
     for (std::size_t i = 0; i < count; ++i) {
         const double x = static_cast<double>(values[i]);
@@ -216,7 +247,115 @@ void gelu_generic(float* values, std::size_t count) {
     }
 }
 
-constexpr Kernels kGeneric{"generic", conv_tile_generic, gelu_generic};
+// 通用預排 FP16 外積 GEMM（查表解半精度，一次算 4 個像素 × 16 個輸出通道）
+void gemm_fp16_generic(const GemmFp16Tile& t) {
+    const float* lut = fp16_lut();
+    const auto cin = static_cast<std::size_t>(t.cin);
+    const auto cout = static_cast<std::size_t>(t.cout);
+
+    for (int oc = t.oc_begin; oc < t.oc_end; oc += kGemmBlockN) {
+        const int valid_oc = (oc + kGemmBlockN <= t.oc_end) ? kGemmBlockN : (t.oc_end - oc);
+        const std::uint16_t* wb_base = t.packed_w + (static_cast<std::size_t>(oc / kGemmBlockN) * cin) * kGemmBlockN;
+        float b_blk[kGemmBlockN] = {};
+        for (int c = 0; c < valid_oc; ++c) b_blk[c] = t.bias != nullptr ? t.bias[oc + c] : 0.0f;
+
+        int m = t.m_begin;
+        for (; m + 4 <= t.m_end; m += 4) {
+            float acc0[kGemmBlockN], acc1[kGemmBlockN], acc2[kGemmBlockN], acc3[kGemmBlockN];
+            std::memcpy(acc0, b_blk, sizeof b_blk);
+            std::memcpy(acc1, b_blk, sizeof b_blk);
+            std::memcpy(acc2, b_blk, sizeof b_blk);
+            std::memcpy(acc3, b_blk, sizeof b_blk);
+
+            const float* x0 = t.src + static_cast<std::size_t>(m) * cin;
+            const float* x1 = x0 + cin;
+            const float* x2 = x1 + cin;
+            const float* x3 = x2 + cin;
+            const std::uint16_t* wp = wb_base;
+            for (std::size_t i = 0; i < cin; ++i, wp += kGemmBlockN) {
+                const float v0 = x0[i], v1 = x1[i], v2 = x2[i], v3 = x3[i];
+                for (int c = 0; c < kGemmBlockN; ++c) {
+                    const float w = lut[wp[c]];
+                    acc0[c] += v0 * w;
+                    acc1[c] += v1 * w;
+                    acc2[c] += v2 * w;
+                    acc3[c] += v3 * w;
+                }
+            }
+            float* d0 = t.dst + static_cast<std::size_t>(m) * cout + static_cast<std::size_t>(oc);
+            float* d1 = d0 + cout;
+            float* d2 = d1 + cout;
+            float* d3 = d2 + cout;
+            if (t.res_scale == nullptr) {
+                for (int c = 0; c < valid_oc; ++c) {
+                    d0[c] = acc0[c];
+                    d1[c] = acc1[c];
+                    d2[c] = acc2[c];
+                    d3[c] = acc3[c];
+                }
+            } else {
+                const float* rs = t.res_scale + oc;
+                for (int c = 0; c < valid_oc; ++c) {
+                    const float s = rs[c];
+                    d0[c] += s * acc0[c];
+                    d1[c] += s * acc1[c];
+                    d2[c] += s * acc2[c];
+                    d3[c] += s * acc3[c];
+                }
+            }
+        }
+        for (; m < t.m_end; ++m) {
+            float acc[kGemmBlockN];
+            std::memcpy(acc, b_blk, sizeof b_blk);
+            const float* xm = t.src + static_cast<std::size_t>(m) * cin;
+            const std::uint16_t* wp = wb_base;
+            for (std::size_t i = 0; i < cin; ++i, wp += kGemmBlockN) {
+                const float v = xm[i];
+                for (int c = 0; c < kGemmBlockN; ++c) acc[c] += v * lut[wp[c]];
+            }
+            float* dm = t.dst + static_cast<std::size_t>(m) * cout + static_cast<std::size_t>(oc);
+            if (t.res_scale == nullptr) {
+                for (int c = 0; c < valid_oc; ++c) dm[c] = acc[c];
+            } else {
+                const float* rs = t.res_scale + oc;
+                for (int c = 0; c < valid_oc; ++c) dm[c] += rs[c] * acc[c];
+            }
+        }
+    }
+}
+
+// 通用 HWC Depthwise 卷積
+void dwconv_fp16_generic(const DwConvFp16Rows& r) {
+    const float* lut = fp16_lut();
+    const auto w = static_cast<std::size_t>(r.w);
+    const auto c = static_cast<std::size_t>(r.c);
+    const auto cp = static_cast<std::size_t>(r.c_padded);
+    const auto ks = static_cast<std::size_t>(r.k);
+
+    for (int y = r.y_begin; y < r.y_end; ++y) {
+        const int ky_lo = (y < r.pad) ? (r.pad - y) : 0;
+        const int ky_hi = (y + r.k - r.pad > r.h) ? (r.h - y + r.pad) : r.k;
+        for (int x = 0; x < r.w; ++x) {
+            const int kx_lo = (x < r.pad) ? (r.pad - x) : 0;
+            const int kx_hi = (x + r.k - r.pad > r.w) ? (r.w - x + r.pad) : r.k;
+            float* dst = r.dst + (static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)) * c;
+            if (r.bias != nullptr) std::memcpy(dst, r.bias, c * sizeof(float));
+            else std::memset(dst, 0, c * sizeof(float));
+
+            for (int ky = ky_lo; ky < ky_hi; ++ky) {
+                const auto sy = static_cast<std::size_t>(y + ky - r.pad);
+                for (int kx = kx_lo; kx < kx_hi; ++kx) {
+                    const auto sx = static_cast<std::size_t>(x + kx - r.pad);
+                    const float* sp = r.src + (sy * w + sx) * c;
+                    const std::uint16_t* wp = r.packed_w + (static_cast<std::size_t>(ky) * ks + static_cast<std::size_t>(kx)) * cp;
+                    for (std::size_t ch = 0; ch < c; ++ch) dst[ch] += sp[ch] * lut[wp[ch]];
+                }
+            }
+        }
+    }
+}
+
+constexpr Kernels kGeneric{"generic", conv_tile_generic, gelu_generic, gemm_fp16_generic, dwconv_fp16_generic};
 
 // ---------------------------------------------------------------- 這台電腦用哪一組
 
@@ -227,15 +366,16 @@ bool cpu_has_avx2_fma() {
     __cpuid(r, 0);
     if (r[0] < 7) return false;
     __cpuid(r, 1);
-    const bool fma = (r[2] & (1 << 12)) != 0, osxsave = (r[2] & (1 << 27)) != 0, avx = (r[2] & (1 << 28)) != 0;
-    if (!fma || !osxsave || !avx) return false;
+    const bool fma = (r[2] & (1 << 12)) != 0, osxsave = (r[2] & (1 << 27)) != 0, avx = (r[2] & (1 << 28)) != 0,
+               f16c = (r[2] & (1 << 29)) != 0;
+    if (!fma || !osxsave || !avx || !f16c) return false;
     if ((_xgetbv(0) & 6) != 6) return false;  // 作業系統有沒有在切換執行緒時保存 YMM 暫存器
     __cpuidex(r, 7, 0);
     // AVX2。另外要有 BMI1、BMI2：那個檔案是照 /arch:AVX2 編的，MSVC 在這個選項下也可能用到它們（有 AVX2 的處理器實際上都有）
     return (r[1] & (1 << 5)) != 0 && (r[1] & (1 << 3)) != 0 && (r[1] & (1 << 8)) != 0;
 #else
     __builtin_cpu_init();
-    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");  // 作業系統不保存 YMM 時也回報沒有
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c");
 #endif
 }
 #endif

@@ -128,6 +128,11 @@ void AudioOutput::reset() {
     rendered_tap_.clear();
 }
 
+void AudioOutput::set_voice_gap_step(std::size_t step) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    voice_gap_step = step;
+}
+
 void AudioOutput::enqueue_voice(const float* samples, std::size_t count) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (voice_finished_) return;

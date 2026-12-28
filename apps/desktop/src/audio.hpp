@@ -89,6 +89,7 @@ public:
     /// 語音的佇列中途空掉（電腦一時忙不過來，語音還沒編出來）之後，要等到停的長度是這麼多個取樣的整數倍才接回去；
     /// 0 是墊夠了就接。發射端設為整個數據幀的長度（voice::gap_samples），讓短暫的停頓保留接收端的幀邊界。要在 start 之前設定。
     std::size_t voice_gap_step = 0;
+    void set_voice_gap_step(std::size_t step);
     /// 語音中途停下來、後來又接回去的次數（除錯用）。
     int voice_gaps() const;
     std::int64_t voice_played_samples() const;

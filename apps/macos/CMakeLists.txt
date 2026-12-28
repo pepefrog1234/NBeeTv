@@ -94,6 +94,8 @@ set(NBTV_APP_RESOURCES
   ${PROJECT_SOURCE_DIR}/models/261226-26.bin
   ${PROJECT_SOURCE_DIR}/models/261226-27.bin
   ${PROJECT_SOURCE_DIR}/models/261226-28.bin
+  # 模式 2（短波分頻快速高畫質 192×144，100% Clean-Room 結構 4 四相位正交子空間漸進融合定稿）
+  ${PROJECT_SOURCE_DIR}/models/261228-3.bin
 )
 # 語音編解碼器與 FreeDV Reporter 使用的第三方程式授權
 if(NBTV_VOICE)
@@ -140,9 +142,25 @@ set(NBTV_APP_HEADERS
 )
 set_source_files_properties(${NBTV_APP_HEADERS} PROPERTIES HEADER_FILE_ONLY ON)
 
+# App 圖示：Apple Icon Composer 的 AppIcon.icon（macOS 26 Liquid Glass＋淺／深色），由 actool 編成 Assets.car 與 AppIcon.icns；
+# 沒有完整 Xcode（只有 Command Line Tools）或舊版 actool 時，自動改用預編好的 AppIcon.icns。
+set(NBTV_APP_ICON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/AppIcon.icon")
+set(NBTV_APP_ICON_FALLBACK "${CMAKE_CURRENT_SOURCE_DIR}/AppIcon.icns")
+set(NBTV_APP_ICON_DEPS
+  "${NBTV_APP_ICON_DIR}/icon.json"
+  "${NBTV_APP_ICON_DIR}/Assets/layer0.png"
+  "${NBTV_APP_ICON_DIR}/Assets/layer2.png"
+  "${NBTV_APP_ICON_DIR}/Assets/layer3.png"
+  "${NBTV_APP_ICON_FALLBACK}"
+)
+set(NBTV_APP_ICON_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+if(NOT NBTV_APP_ICON_TARGET)
+  set(NBTV_APP_ICON_TARGET "14.0")
+endif()
+
 add_executable(nbtv_mac MACOSX_BUNDLE ${NBTV_APP_SOURCES} ${NBTV_APP_HEADERS})
-# 翻譯檔改了也要重新連結一次，下面「建置完成後」的那幾步（檢查、複製、簽章）才會再跑
-set_property(TARGET nbtv_mac APPEND PROPERTY LINK_DEPENDS ${NBTV_APP_RESOURCES} ${NBTV_APP_STRINGS} "${CMAKE_CURRENT_SOURCE_DIR}/Localization/check_strings.py")
+# 翻譯檔與圖示改了也要重新連結一次，下面「建置完成後」的那幾步（檢查、複製、編圖示、簽章）才會再跑
+set_property(TARGET nbtv_mac APPEND PROPERTY LINK_DEPENDS ${NBTV_APP_RESOURCES} ${NBTV_APP_STRINGS} ${NBTV_APP_ICON_DEPS} "${CMAKE_CURRENT_SOURCE_DIR}/Localization/check_strings.py")
 
 set_target_properties(nbtv_mac PROPERTIES
   OUTPUT_NAME "NBTV"
@@ -185,6 +203,8 @@ add_custom_command(TARGET nbtv_mac POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:nbtv_mac>/Resources"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${NBTV_APP_RESOURCES} "$<TARGET_BUNDLE_CONTENT_DIR:nbtv_mac>/Resources"
   ${NBTV_APP_LPROJ_COMMANDS}
+  COMMAND /bin/sh -c "set -e; out=\"$1\"; res=\"$2\"; src=\"$3\"; fallback=\"$4\"; target=\"$5\"; rm -rf \"$out\"; mkdir -p \"$out\"; if xcrun --find actool >/dev/null 2>&1 && xcrun actool \"$src\" --compile \"$out\" --output-format human-readable-text --errors --output-partial-info-plist \"$out/partial.plist\" --app-icon AppIcon --include-all-app-icons --enable-on-demand-resources NO --development-region en --target-device mac --minimum-deployment-target \"$target\" --platform macosx >/dev/null 2>&1 && [ -f \"$out/Assets.car\" ]; then cp -f \"$out/Assets.car\" \"$res/Assets.car\"; if [ -f \"$out/AppIcon.icns\" ]; then cp -f \"$out/AppIcon.icns\" \"$res/AppIcon.icns\"; else cp -f \"$fallback\" \"$res/AppIcon.icns\"; fi; else cp -f \"$fallback\" \"$res/AppIcon.icns\"; fi"
+          _ "${CMAKE_CURRENT_BINARY_DIR}/AppIcon" "$<TARGET_BUNDLE_CONTENT_DIR:nbtv_mac>/Resources" "${NBTV_APP_ICON_DIR}" "${NBTV_APP_ICON_FALLBACK}" "${NBTV_APP_ICON_TARGET}"
   COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:nbtv_mac>"
   COMMENT "檢查翻譯、複製資源並做 ad-hoc 簽章：NBTV.app"
   VERBATIM)

@@ -392,6 +392,136 @@ void test_conv_nan(const Kernels& kernel) {
     CHECK_EQ(cases, 18);
 }
 
+// ---------------------------------------------------------------- FP16 外積 GEMM 與 HWC Depthwise 卷積
+
+void test_gemm_and_dwconv_fp16(const Kernels& kernel) {
+    Random random(20261228);
+
+    // 1. 預排 FP16 外積 GEMM（含尾巴通道數、不同像素數、是否融合殘差縮放、1 vs 8 執行緒逐位元一致）
+    const int shapes[][3] = {
+        {17, 48, 96},
+        {43, 64, 19},   // 輸出通道 19：第一塊 16、第二塊尾巴 3
+        {11, 32, 3},    // 輸出通道 3：全部是尾巴
+        {108, 128, 64}, // 12×9 特徵圖
+        {432, 96, 128}, // 24×18 特徵圖，觸發多執行緒切塊
+    };
+    for (const auto& sh : shapes) {
+        const int m_cnt = sh[0], cin = sh[1], cout = sh[2];
+        Gemm1x1Fp16 g;
+        g.cin = cin;
+        g.cout = cout;
+        const std::size_t blocks = static_cast<std::size_t>((cout + kGemmBlockN - 1) / kGemmBlockN);
+        g.packed_w.assign(blocks * static_cast<std::size_t>(cin) * kGemmBlockN, 0);
+        g.b.resize(static_cast<std::size_t>(cout));
+        std::vector<float> w_exact(static_cast<std::size_t>(cout) * static_cast<std::size_t>(cin));
+        for (int o = 0; o < cout; ++o) {
+            g.b[static_cast<std::size_t>(o)] = random.unit() * 0.5f;
+            for (int i = 0; i < cin; ++i) {
+                const std::uint16_t h = float_to_half(random.unit());
+                g.packed_w[(static_cast<std::size_t>(o / kGemmBlockN) * static_cast<std::size_t>(cin) + static_cast<std::size_t>(i)) * kGemmBlockN +
+                           static_cast<std::size_t>(o % kGemmBlockN)] = h;
+                w_exact[static_cast<std::size_t>(o) * static_cast<std::size_t>(cin) + static_cast<std::size_t>(i)] = half_to_float(h);
+            }
+        }
+        Map in, out8, out1;
+        in.shape(1, m_cnt, cin);
+        for (float& v : in.v) v = random.unit() * 1.5f;
+
+        for (bool with_res : {false, true}) {
+            std::vector<float> res_scale(static_cast<std::size_t>(cout));
+            Map base;
+            base.shape(1, m_cnt, cout);
+            for (float& v : base.v) v = random.unit();
+            for (float& v : res_scale) v = random.unit() * 0.25f;
+
+            if (with_res) out8 = base;
+            set_parallel_threads(8);
+            gemm1x1_fp16(g, in, out8, with_res ? res_scale.data() : nullptr, kernel);
+
+            if (with_res) out1 = base;
+            set_parallel_threads(1);
+            gemm1x1_fp16(g, in, out1, with_res ? res_scale.data() : nullptr, kernel);
+            CHECK(same_bits(out8.v, out1.v));
+
+            int off = 0;
+            for (int m = 0; m < m_cnt; ++m) {
+                for (int o = 0; o < cout; ++o) {
+                    double sum = g.b[static_cast<std::size_t>(o)];
+                    double mag = std::fabs(sum);
+                    for (int i = 0; i < cin; ++i) {
+                        const double term = static_cast<double>(in.v[static_cast<std::size_t>(m * cin + i)]) *
+                                            static_cast<double>(w_exact[static_cast<std::size_t>(o * cin + i)]);
+                        sum += term;
+                        mag += std::fabs(term);
+                    }
+                    double want = sum;
+                    if (with_res) {
+                        const double base_v = base.v[static_cast<std::size_t>(m * cout + o)];
+                        const double rs = res_scale[static_cast<std::size_t>(o)];
+                        want = base_v + rs * sum;
+                        mag = std::fabs(base_v) + std::fabs(rs) * mag;
+                    }
+                    const double got = out8.v[static_cast<std::size_t>(m * cout + o)];
+                    if (!(std::fabs(got - want) <= 2e-6 * mag + 1e-6)) ++off;
+                }
+            }
+            CHECK_EQ(off, 0);
+        }
+    }
+
+    // 2. HWC Depthwise 卷積（含 3×3、5×5、7×7 以及非 16 倍數通道尾巴）
+    const int dw_shapes[][4] = {
+        {12, 16, 48, 5},
+        {9, 12, 64, 7},
+        {7, 9, 19, 3},  // 非 16 倍數尾巴
+        {36, 48, 96, 7},
+    };
+    for (const auto& ds : dw_shapes) {
+        const int h = ds[0], w = ds[1], c = ds[2], k = ds[3], pad = k / 2;
+        DwConvFp16 dw;
+        dw.c = c;
+        dw.c_padded = ((c + 15) / 16) * 16;
+        dw.k = k;
+        dw.pad = pad;
+        dw.b.resize(static_cast<std::size_t>(c));
+        dw.packed_w.assign(static_cast<std::size_t>(k * k * dw.c_padded), 0);
+        for (int ch = 0; ch < c; ++ch) {
+            dw.b[static_cast<std::size_t>(ch)] = random.unit() * 0.3f;
+            for (int ky = 0; ky < k; ++ky)
+                for (int kx = 0; kx < k; ++kx)
+                    dw.packed_w[static_cast<std::size_t>((ky * k + kx) * dw.c_padded + ch)] = float_to_half(random.unit());
+        }
+        Map in, out8, out1;
+        in.shape(h, w, c);
+        for (float& v : in.v) v = random.unit() * 1.5f;
+
+        set_parallel_threads(8);
+        dwconv2d_fp16(dw, in, out8, kernel);
+        set_parallel_threads(1);
+        dwconv2d_fp16(dw, in, out1, kernel);
+        CHECK(same_bits(out8.v, out1.v));
+
+        int off = 0;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                for (int ch = 0; ch < c; ++ch) {
+                    double sum = dw.b[static_cast<std::size_t>(ch)], mag = std::fabs(sum);
+                    for (int ky = 0; ky < k; ++ky)
+                        for (int kx = 0; kx < k; ++kx) {
+                            const int sy = y + ky - pad, sx = x + kx - pad;
+                            if (sy < 0 || sy >= h || sx < 0 || sx >= w) continue;
+                            const double xv = in.at(sy, sx)[ch];
+                            const double wv = half_to_float(dw.packed_w[static_cast<std::size_t>((ky * k + kx) * dw.c_padded + ch)]);
+                            sum += xv * wv;
+                            mag += std::fabs(xv * wv);
+                        }
+                    if (!(std::fabs(static_cast<double>(out8.at(y, x)[ch]) - sum) <= 2e-6 * mag + 1e-6)) ++off;
+                }
+        CHECK_EQ(off, 0);
+    }
+    set_parallel_threads(0);
+}
+
 void test_selection() {
     const Kernels& chosen = kernels();
     const char* wanted = std::getenv("NBTV_KERNEL");
@@ -422,15 +552,28 @@ int main() {
     test_gelu(generic_kernels());
     test_conv(generic_kernels());
     test_conv_nan(generic_kernels());
+    test_gemm_and_dwconv_fp16(generic_kernels());
     if (const Kernels* neon = neon_kernels()) {
-        CHECK(neon->gelu == generic_kernels().gelu);
+        test_gelu(*neon);
         test_conv(*neon);
         test_conv_nan(*neon);
+        test_gemm_and_dwconv_fp16(*neon);
+        Random random(5);
+        std::vector<float> a(50000), b;
+        for (float& v : a) v = random.unit() * 7.0f;
+        b = a;
+        generic_kernels().gelu(a.data(), a.size());
+        neon->gelu(b.data(), b.size());
+        long long worst = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) worst = std::max(worst, ulps_apart(a[i], b[i]));
+        CHECK(worst <= 1);
+        std::printf("  generic 與 neon4x4 的 GELU 最多差 %lld 個末位\n", worst);
     }
     if (const Kernels* avx2 = avx2_kernels()) {
         test_gelu(*avx2);
         test_conv(*avx2);
         test_conv_nan(*avx2);
+        test_gemm_and_dwconv_fp16(*avx2);
         // 兩種寫法的 GELU 最多差一個末位
         Random random(5);
         std::vector<float> a(50000), b;

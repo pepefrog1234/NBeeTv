@@ -194,6 +194,8 @@ final class AppModel: ObservableObject {
     /// 正在把一段畫面存成影片檔（見 saveDisplayedSequence）
     @Published private(set) var exportingVideo = false
 
+    enum TransmitMode: Equatable { case picture, voiceV1, voiceV2 }
+
     // 發射
     @Published var txPhase: TxPhase = .idle
     @Published private(set) var txContactTag: ContactTag?
@@ -208,16 +210,55 @@ final class AppModel: ObservableObject {
     @Published var txFrameNumber = 0
     @Published var txFrameProgress = 0.0
     @Published var txPreview: CGImage?
-    private enum PictureTransmission { case sending, draining, enteringStandard, paused, resuming }
+    @Published private(set) var txWaveform: [TxWaveformBin] = []
+    private var txWaveformVersion: UInt64 = 0
+    private enum PictureTransmission { case sending, draining, switchingVoice, voiceOnly }
     @Published private var pictureTransmission = PictureTransmission.sending
-    var switchingPauseVoice: Bool { pictureTransmission == .enteringStandard || pictureTransmission == .resuming }
+    private var txHasPictureSession = false
+    private var txPictureVoiceLayout: VoiceLayout?
+    private var txPictureVoiceSource: VoiceSource = .microphone
+    private var txHasHotSwitched = false
+    private var hotSwitchTarget: TransmitMode?
+    private var hotSwitchTransmitterReady = true
+    private var txCameraWarmupAttempts = 0
+    var switchingPauseVoice: Bool { pictureTransmission == .switchingVoice }
     var picturePausePending: Bool { pictureTransmission == .draining || switchingPauseVoice }
-    var picturePaused: Bool { pictureTransmission == .paused }
+    var picturePaused: Bool { pictureTransmission == .voiceOnly && txHasPictureSession }
     private(set) var usesStandardPauseVoice = false
     private var voiceSwitchEnd: Int64 = 0
     var canPausePicture: Bool {
-        txPhase == .transmitting && !scheduledRun && txVoiceLayout == .hfSplitV2 &&
-            txVoiceSource == .microphone && voiceTxOn && !picturePausePending
+        txPhase == .transmitting && !scheduledRun && txHasPictureSession && txPictureVoiceLayout == .hfSplitV2 &&
+            txPictureVoiceSource == .microphone && txVoiceActive && !txVoiceFinished && !picturePausePending
+    }
+    var canHotSwitch: Bool {
+        Voice.available && txPhase == .transmitting && !scheduledRun &&
+            (pictureTransmission == .sending || pictureTransmission == .voiceOnly)
+    }
+    var canEditPictureOverlay: Bool {
+        if txPhase == .idle { return canSwitchVoice && !pureVoiceSelected }
+        return canHotSwitch && activeTransmitMode == .picture
+    }
+    var isReconfiguringPictureOverlay: Bool {
+        txPhase == .transmitting && pictureTransmission == .draining && hotSwitchTarget == .picture
+    }
+    var canHotSwitchToPicture: Bool {
+        guard Modes.find(txHasPictureSession ? txModeID : settings.txModeID) != nil else { return false }
+        if !live || txHasPictureSession || lastSourceRGB != nil || latestFrame.get().buffer != nil { return true }
+        switch settings.sourceKind {
+        case .camera: return !cameras.isEmpty
+        case .video: return videoName != nil
+        case .images: return !imageFiles.isEmpty
+        }
+    }
+    var activeTransmitMode: TransmitMode {
+        if txPhase == .idle {
+            guard pureVoiceSelected else { return .picture }
+            return settings.voiceOnlyLayout == .voiceOnlyV1 ? .voiceV1 : .voiceV2
+        }
+        if pictureTransmission == .voiceOnly {
+            return txVoiceLayout == .voiceOnlyV1 ? .voiceV1 : .voiceV2
+        }
+        return .picture
     }
 
     // 發射來源
@@ -329,7 +370,7 @@ final class AppModel: ObservableObject {
         let preview: CGImage?
         let progress: Double
         let sent: Int
-        let elapsed: Double
+        var elapsed: Double
     }
     private var txDisplay: TransmitDisplay?
     var onAirContactTag: ContactTag? { txDisplay?.tag }
@@ -376,7 +417,7 @@ final class AppModel: ObservableObject {
     private var onAir: [OnAirFrame] = []
     private let voicePath = VoiceTransmitPath()
     private(set) var txVoiceSource: VoiceSource = .microphone
-    private var txVoiceLayout: VoiceLayout?   // 這一次發射是和語音一起送的話，用的是哪一種版面；不是的話是 nil
+    @Published private(set) var txVoiceLayout: VoiceLayout?   // 這一次發射是和語音一起送的話，用的是哪一種版面；不是的話是 nil
     private var txVoiceActive = false         // 語音那一條路真的開起來了（麥克風開不了的話畫面照送，只是沒有語音）
     private var txVoiceFinished = false       // 這一次發射的語音已經收尾了
     private var txSession = 0           // 每次開始或結束發射就加一；晚到的非同步結果靠它認出自己已經過期
@@ -767,12 +808,46 @@ final class AppModel: ObservableObject {
         settings.voiceOnlyLayout = layout
     }
 
+    /// 一步切換到指定的純語音版本（V1 或 V2），不按 PTT；保留影像端的所有設定。
+    func selectPureVoice(_ layout: VoiceLayout) {
+        guard canSwitchVoice, layout.voiceOnly else { return }
+        if settings.voiceOnlyLayout != layout { settings.voiceOnlyLayout = layout }
+        if !settings.voiceOnly { setVoiceOnly(true) }
+    }
+
     func setPictureVoiceEnabled(_ enabled: Bool) {
-        guard canSwitchVoice, !pureVoiceSelected else { return }
-        if enabled, let mode = Modes.find(settings.txModeID), !settings.voiceLayout.supports(mode) {
-            settings.voiceLayout = mode.fm ? .standard : .hfSplitV2
-        }
+        guard canEditPictureOverlay else { return }
+        if enabled { settings.voiceLayout = compatiblePictureVoiceLayout() }
         settings.voiceEnabled = enabled
+        if txPhase == .transmitting { hotSwitchPictureOverlay() }
+    }
+
+    func setPictureVoiceLayout(_ layout: VoiceLayout) {
+        guard canEditPictureOverlay, !layout.voiceOnly else { return }
+        settings.voiceLayout = layout
+        if txPhase == .transmitting, settings.voiceEnabled { hotSwitchPictureOverlay() }
+    }
+
+    /// 頂部三段式收發快切入口：待機時切換收發模式，發射中則不斷開 PTT 熱切換。
+    func selectTransmitMode(_ mode: TransmitMode) {
+        if txPhase == .idle {
+            switch mode {
+            case .picture: setVoiceOnly(false)
+            case .voiceV1: selectPureVoice(.voiceOnlyV1)
+            case .voiceV2: selectPureVoice(.voiceOnlyV2)
+            }
+            return
+        }
+        hotSwitchTransmit(to: mode, syncSettings: true)
+    }
+
+    /// 短波（模式 8–14）固定使用短波分頻 V2；FM 依使用者選擇的標準或窄版面。
+    func compatiblePictureVoiceLayout(for mode: ModeInfo? = nil) -> VoiceLayout {
+        let target = mode ?? Modes.find(settings.txModeID)
+        if target?.receiveFamily == .fm {
+            return settings.voiceLayout == .narrow ? .narrow : .standard
+        }
+        return .hfSplitV2
     }
 
     /// 現在按下發射的話會不會和語音一起送：開關開著，而且選的模式配得上選的版面。
@@ -780,7 +855,10 @@ final class AppModel: ObservableObject {
     var requestedTransmitVoiceLayout: VoiceLayout? {
         guard Voice.available, !scheduledRun else { return nil }
         if pureVoiceSelected { return settings.voiceOnlyLayout }
-        return settings.voiceEnabled && movieVoiceProblem == nil ? settings.voiceLayout : nil
+        guard settings.voiceEnabled, movieVoiceProblem == nil else { return nil }
+        let mode = Modes.find(settings.txModeID)
+        let layout = compatiblePictureVoiceLayout(for: mode)
+        return layout.supports(mode) ? layout : nil
     }
     var displayedTransmitVoiceLayout: VoiceLayout? { txPhase == .idle ? requestedTransmitVoiceLayout : txVoiceLayout }
     var voiceWithTransmit: Bool { requestedTransmitVoiceLayout?.supports(Modes.find(settings.txModeID)) == true }
@@ -867,7 +945,7 @@ final class AppModel: ObservableObject {
         }
         do {
             try voicePath.start(layout: layout, modeID: txModeID, microphoneID: device?.id, output: output,
-                                switchOnPause: usesStandardPauseVoice)
+                                switchOnPause: true)
             txVoiceActive = true
             voiceTxOn = true
             if let device { microphoneName = device.name }
@@ -1008,7 +1086,11 @@ final class AppModel: ObservableObject {
     }
 
     func select(_ frame: ReceivedFrame) {
-        // 收圖模式點最新一張會恢復跟隨；純語音模式仍可手動查看這張圖。
+        // 收圖模式點最新一張會恢復跟隨；純語音模式再點目前這張回到即時瀑布圖。
+        if pureVoiceSelected && selectedID == frame.id {
+            selectedID = nil
+            return
+        }
         selectedID = !pureVoiceSelected && frame.id == history.first?.id ? nil : frame.id
     }
 
@@ -1141,6 +1223,23 @@ final class AppModel: ObservableObject {
 
     /// 示範圖用：直接換成這樣的進度與結果（不真的解）。
     func debugSetRecordingDecode(_ decode: RecordingDecode?) { recordingDecode = decode }
+
+    /// 示範圖用：直接設成純語音發射狀態與調變波形。
+    func debugSetPureVoiceTransmit(layout: VoiceLayout, speech: [Float], elapsed: Double, levelDb: Double) {
+        settings.voiceOnlyLayout = layout
+        settings.voiceOnly = true
+        txPhase = .transmitting
+        txVoiceLayout = layout
+        txHasPictureSession = false
+        pictureTransmission = .voiceOnly
+        txElapsed = elapsed
+        voiceTxOn = true
+        voiceTxLevelDb = levelDb
+        var buf = TxWaveformBuffer()
+        buf.push(speech)
+        txWaveform = buf.bins
+        txWaveformVersion = buf.version
+    }
 
     /// 結果看過了：拿掉那一條。解出來的語音沒有存的話就沒了。
     func dismissRecordingDecode() {
@@ -1489,7 +1588,12 @@ final class AppModel: ObservableObject {
 
     /// 語音來源設定：鏡頭模式固定鎖定為麥克風。
     func setVoiceSource(_ source: VoiceSource) {
-        settings.voiceSource = settings.sourceKind == .camera ? .microphone : source
+        let resolved: VoiceSource = settings.sourceKind == .camera ? .microphone : source
+        guard resolved != settings.voiceSource else { return }
+        settings.voiceSource = resolved
+        if txPhase == .transmitting, canHotSwitch, activeTransmitMode == .picture, settings.voiceEnabled {
+            hotSwitchPictureOverlay()
+        }
     }
 
     /// 處理應用程式內的自訂快捷鍵（目前支援開始／停止發射）。
@@ -2067,36 +2171,340 @@ final class AppModel: ObservableObject {
 
     /// 手動暫停保留音訊裝置與 PTT。可選擇維持分頻，或在圖片排空後切換到標準語音。
     func togglePicturePause() {
-        guard canPausePicture, let engine else { return }
-        if picturePaused {
-            if usesStandardPauseVoice { switchPauseVoice(standard: false) }
-            else { resumePictures() }
+        guard canPausePicture else { return }
+        hotSwitchTransmit(to: picturePaused ? .picture : .voiceV2, syncSettings: false)
+    }
+
+    /// 發射中不斷開 PTT 熱切換：影像 ↔ 語音 V1 ↔ 語音 V2。
+    func hotSwitchTransmit(to target: TransmitMode, syncSettings: Bool) {
+        guard canHotSwitch, let engine, target != activeTransmitMode else { return }
+        if target == .picture, !canHotSwitchToPicture {
+            notice = L("等來源有畫面後才能發射")
             return
         }
+        txHasHotSwitched = true
+        if syncSettings {
+            switch target {
+            case .picture:
+                if settings.voiceOnly { settings.voiceOnly = false }
+            case .voiceV1:
+                if settings.voiceOnlyLayout != .voiceOnlyV1 { settings.voiceOnlyLayout = .voiceOnlyV1 }
+                if !settings.voiceOnly { settings.voiceOnly = true }
+            case .voiceV2:
+                if settings.voiceOnlyLayout != .voiceOnlyV2 { settings.voiceOnlyLayout = .voiceOnlyV2 }
+                if !settings.voiceOnly { settings.voiceOnly = true }
+            }
+        }
+        if pictureTransmission == .sending {
+            hotSwitchTarget = target
+            pictureTransmission = .draining
+            resumeVideoAfterPause = settings.sourceKind == .video && video.isPlaying
+            pauseVideoWithTransmit()
+            // 開頭 PTT 的前置靜音期間，第一張仍須傳送。只退回尚未開始的下一張。
+            let dropped = onAir.count > 1 ? dropQueuedFrame() : nil
+            putBackImage(dropped?.image ?? txPendingImage)
+            txPendingImage = nil
+            txImageStyle = nil
+            txLastImageQueued = false
+            pictureGeneration += 1
+            txShortenedPicture = finishCurrentGroup(output: engine.output)
+            txVoicePlayed = engine.output.voicePlayedSamples
+            txVoiceProgressAt = ProcessInfo.processInfo.systemUptime
+            if !txPreparing { queueTail() }
+            return
+        }
+        if target == .picture {
+            enterPictureFromVoice(output: engine.output)
+        } else {
+            enterVoiceTarget(target, output: engine.output)
+        }
+    }
 
+    /// 影像發射中熱切換「影像疊加語音」開關、FM 版面或語音來源，不斷開 PTT。
+    func hotSwitchPictureOverlay() {
+        guard canHotSwitch, pictureTransmission == .sending, let engine, let mode = txMode else { return }
+        let desiredSource: VoiceSource = settings.sourceKind == .camera ? .microphone : settings.voiceSource
+        var desiredOverlay: VoiceLayout? = nil
+        if Voice.available, settings.voiceEnabled {
+            let candidate = compatiblePictureVoiceLayout(for: mode)
+            if desiredSource == .video, settings.sourceKind != .video || video.audioTrack == nil {
+                notice = settings.sourceKind != .video ? L("影片音軌需要選擇影片檔作為發射來源")
+                    : video.url == nil ? L("尚未選擇影片檔") : L("這部影片沒有音軌，這次只送畫面")
+            } else if candidate.supports(mode) {
+                desiredOverlay = candidate
+            }
+        }
+        if desiredOverlay == txPictureVoiceLayout, desiredOverlay == nil || desiredSource == txPictureVoiceSource {
+            return
+        }
+        txHasHotSwitched = true
+        hotSwitchTarget = .picture
         pictureTransmission = .draining
         resumeVideoAfterPause = settings.sourceKind == .video && video.isPlaying
         pauseVideoWithTransmit()
-        // 開頭 PTT 的前置靜音期間，第一張仍須傳送。只退回尚未開始的下一張。
         let dropped = onAir.count > 1 ? dropQueuedFrame() : nil
         putBackImage(dropped?.image ?? txPendingImage)
         txPendingImage = nil
         txImageStyle = nil
         txLastImageQueued = false
+        pictureGeneration += 1
         txShortenedPicture = finishCurrentGroup(output: engine.output)
         txVoicePlayed = engine.output.voicePlayedSamples
         txVoiceProgressAt = ProcessInfo.processInfo.systemUptime
         if !txPreparing { queueTail() }
     }
 
-    /// 語音佇列可能還留有舊頻帶的資料，待裝置取走結束標記後才可顯示暫停或排下一張。
-    private func switchPauseVoice(standard: Bool) {
-        guard let end = voicePath.switchPauseVoice(standard: standard) else {
-            failTransmit(L("無法切換語音，已停止發射"))
+    private func reconfigurePictureOverlay(output: AudioOutput) {
+        guard let mode = txMode else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let session = txSession
+        let voiceSource: VoiceSource = settings.sourceKind == .camera ? .microphone : settings.voiceSource
+        var overlay: VoiceLayout? = nil
+        if Voice.available, settings.voiceEnabled {
+            let candidate = compatiblePictureVoiceLayout(for: mode)
+            if voiceSource == .video, settings.sourceKind != .video || video.audioTrack == nil {
+                notice = settings.sourceKind != .video ? L("影片音軌需要選擇影片檔作為發射來源")
+                    : video.url == nil ? L("尚未選擇影片檔") : L("這部影片沒有音軌，這次只送畫面")
+            } else if candidate.supports(mode) {
+                overlay = candidate
+            }
+        }
+        txPictureVoiceLayout = overlay
+        txPictureVoiceSource = voiceSource
+        usesStandardPauseVoice = overlay == .hfSplitV2 && voiceSource == .microphone && settings.standardV2OnPause
+        let callsign = settings.callsign
+        let generation = txModelGeneration
+        let groups = mode.transmitGroups(hqGroups: settings.hqGroups, voice: overlay, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
+        hotSwitchTransmitterReady = false
+        txQueue.async { [weak self] in
+            guard let self else { return }
+            self.transmitter.discardLast()
+            _ = self.transmitter.finish()
+            self.transmitter.setModelGeneration(generation)
+            let ok = self.transmitter.setDuplex(overlay, modeID: mode.id) && self.transmitter.setMode(mode.id) &&
+                (!mode.progressive || self.transmitter.setPictureGroups(modeID: mode.id, groups: groups))
+            if ok { self.transmitter.setCallsign(callsign) }
+            DispatchQueue.main.async {
+                guard session == self.txSession else { return }
+                if !ok {
+                    self.failTransmit(L("畫面編碼失敗"))
+                    return
+                }
+                self.hotSwitchTransmitterReady = true
+            }
+        }
+        if let overlay, voiceSource == .microphone {
+            output.voiceGapStep = overlay.gapSamples
+            if voicePath.isHotSwitchActive {
+                guard let end = voicePath.switchMode(overlay.pauseMode) else {
+                    failTransmit(L("無法切換語音，已停止發射"))
+                    return
+                }
+                voiceSwitchEnd = end
+            } else if txVoiceActive, !txVoiceFinished {
+                voiceSwitchEnd = voicePath.finishMovieForHotSwitch() ?? output.voicePlayedSamples
+                txVoiceActive = false
+                voiceTxOn = false
+            } else {
+                voiceSwitchEnd = output.voicePlayedSamples
+            }
+        } else {
+            if voicePath.isHotSwitchActive {
+                guard let end = voicePath.switchMode(Int32(NBTV_PAUSE_MODE_OFF)) else {
+                    failTransmit(L("無法切換語音，已停止發射"))
+                    return
+                }
+                voiceSwitchEnd = end
+            } else if txVoiceActive, !txVoiceFinished {
+                voiceSwitchEnd = voicePath.finishMovieForHotSwitch() ?? output.voicePlayedSamples
+                txVoiceActive = false
+                voiceTxOn = false
+            } else {
+                voiceSwitchEnd = output.voicePlayedSamples
+            }
+        }
+        hotSwitchTarget = .picture
+        pictureTransmission = .switchingVoice
+        txVoicePlayed = output.voicePlayedSamples
+        txVoiceProgressAt = now
+    }
+
+    private func enterVoiceTarget(_ target: TransmitMode, output: AudioOutput) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if target == .voiceV2, txHasPictureSession, txPictureVoiceLayout == .hfSplitV2,
+           txPictureVoiceSource == .microphone, !usesStandardPauseVoice, voicePath.isHotSwitchActive {
+            txVoiceLayout = .hfSplitV2
+            hotSwitchTarget = nil
+            pictureTransmission = .voiceOnly
+            txVoicePlayed = output.voicePlayedSamples
+            txVoiceProgressAt = now
+            publishTransmitDisplay()
+            refreshReporter()
             return
         }
-        voiceSwitchEnd = end
-        pictureTransmission = standard ? .enteringStandard : .resuming
+        let targetLayout: VoiceLayout = target == .voiceV1 ? .voiceOnlyV1 : .voiceOnlyV2
+        output.voiceGapStep = targetLayout.gapSamples
+        if voicePath.isHotSwitchActive {
+            guard let end = voicePath.switchMode(targetLayout.pauseMode) else {
+                failTransmit(L("無法切換語音，已停止發射"))
+                return
+            }
+            hotSwitchTarget = target
+            voiceSwitchEnd = end
+            pictureTransmission = .switchingVoice
+            txVoicePlayed = output.voicePlayedSamples
+            txVoiceProgressAt = now
+            return
+        }
+        // 從純影像（無語音）或影片音軌熱切到麥克風純語音
+        var boundary: Int64?
+        if txVoiceActive, !txVoiceFinished {
+            boundary = voicePath.finishMovieForHotSwitch()
+            txVoiceActive = false
+            voiceTxOn = false
+        }
+        txVoiceSource = .microphone
+        startVoicePath(targetLayout, output: output)
+        guard txVoiceActive else {
+            failTransmit(notice ?? L("無法切換語音，已停止發射"))
+            return
+        }
+        txVoiceFinished = false
+        txVoicePlayed = output.voicePlayedSamples
+        txVoiceProgressAt = now
+        if let boundary {
+            hotSwitchTarget = target
+            voiceSwitchEnd = boundary
+            pictureTransmission = .switchingVoice
+        } else {
+            txVoiceLayout = targetLayout
+            hotSwitchTarget = nil
+            pictureTransmission = .voiceOnly
+            publishTransmitDisplay()
+            refreshReporter()
+        }
+    }
+
+    private func enterPictureFromVoice(output: AudioOutput) {
+        let modeID = txHasPictureSession ? txModeID : settings.txModeID
+        guard let mode = Modes.find(modeID) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let session = txSession
+        if !txHasPictureSession {
+            let generation = settings.modelGeneration
+            txModeID = mode.id
+            txModelGeneration = generation
+            if generation == .legacy { checkLegacyModelNotice() }
+            let voiceSource: VoiceSource = settings.sourceKind == .camera ? .microphone : settings.voiceSource
+            var overlay: VoiceLayout? = nil
+            if Voice.available, settings.voiceEnabled {
+                let candidate = compatiblePictureVoiceLayout(for: mode)
+                if voiceSource == .video, settings.sourceKind != .video || video.audioTrack == nil {
+                    notice = settings.sourceKind != .video ? L("影片音軌需要選擇影片檔作為發射來源")
+                        : video.url == nil ? L("尚未選擇影片檔") : L("這部影片沒有音軌，這次只送畫面")
+                } else if candidate.supports(mode) {
+                    overlay = candidate
+                }
+            }
+            txPictureVoiceLayout = overlay
+            txPictureVoiceSource = voiceSource
+            usesStandardPauseVoice = overlay == .hfSplitV2 && voiceSource == .microphone && settings.standardV2OnPause
+            let callsign = settings.callsign
+            let groups = mode.transmitGroups(hqGroups: settings.hqGroups, voice: overlay, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
+            hotSwitchTransmitterReady = false
+            txQueue.async { [weak self] in
+                guard let self else { return }
+                self.transmitter.discardLast()
+                _ = self.transmitter.finish()
+                self.transmitter.setModelGeneration(generation)
+                let ok = self.transmitter.setDuplex(overlay, modeID: mode.id) && self.transmitter.setMode(mode.id) &&
+                    (!mode.progressive || self.transmitter.setPictureGroups(modeID: mode.id, groups: groups))
+                if ok { self.transmitter.setCallsign(callsign) }
+                DispatchQueue.main.async {
+                    guard session == self.txSession else { return }
+                    if !ok {
+                        self.failTransmit(L("畫面編碼失敗"))
+                        return
+                    }
+                    self.hotSwitchTransmitterReady = true
+                }
+            }
+            if settings.sourceKind == .camera, uiTimer != nil { startCamera() }
+        }
+        // 不需要切換語音頻帶（維持分頻暫停且已有影像發射機）
+        if txHasPictureSession, let overlay = txPictureVoiceLayout, txPictureVoiceSource == .microphone,
+           voicePath.isHotSwitchActive, txVoiceLayout == overlay {
+            finishEnterPicture(output: output)
+            return
+        }
+        let targetPauseMode: Int32
+        if let overlay = txPictureVoiceLayout, txPictureVoiceSource == .microphone {
+            output.voiceGapStep = overlay.gapSamples
+            targetPauseMode = overlay.pauseMode
+        } else {
+            targetPauseMode = Int32(NBTV_PAUSE_MODE_OFF)
+        }
+        if voicePath.isHotSwitchActive {
+            guard let end = voicePath.switchMode(targetPauseMode) else {
+                failTransmit(L("無法切換語音，已停止發射"))
+                return
+            }
+            hotSwitchTarget = .picture
+            voiceSwitchEnd = end
+            pictureTransmission = .switchingVoice
+            txVoicePlayed = output.voicePlayedSamples
+            txVoiceProgressAt = now
+        } else {
+            hotSwitchTarget = .picture
+            voiceSwitchEnd = output.voicePlayedSamples
+            pictureTransmission = .switchingVoice
+            txVoicePlayed = output.voicePlayedSamples
+            txVoiceProgressAt = now
+        }
+    }
+
+    private func finishEnterPicture(output: AudioOutput) {
+        if !txHasPictureSession {
+            txHasPictureSession = true
+            onAir.removeAll()
+            txNextNumber = 1
+            txFramesSent = 0
+            txFrameNumber = 0
+            txFrameProgress = 0
+            txPreview = nil
+            txPreviewWaiting = nil
+            if settings.sourceKind == .video, video.url != nil, !video.isPlaying {
+                video.play()
+                videoPlaying = video.isPlaying
+            }
+        }
+        txEnd = output.playedSamples
+        txMonitored = txEnd
+        txVoiceSource = txPictureVoiceSource
+        if let overlay = txPictureVoiceLayout {
+            if txPictureVoiceSource == .video {
+                voicePath.stop()
+                txVoiceActive = false
+                voiceTxOn = false
+                txVoiceFinished = false
+                startVoicePath(overlay, output: output)
+            } else if !voicePath.isHotSwitchActive {
+                txVoiceFinished = false
+                startVoicePath(overlay, output: output)
+            } else {
+                voiceTxOn = txVoiceActive
+            }
+            if !txVoiceActive {
+                txPictureVoiceLayout = nil
+                usesStandardPauseVoice = false
+            }
+        } else {
+            voiceTxOn = false
+            voiceTxLevelDb = nil
+        }
+        txVoiceLayout = txPictureVoiceLayout
+        hotSwitchTarget = nil
+        resumePictures()
     }
 
     private func resumePictures() {
@@ -2105,12 +2513,14 @@ final class AppModel: ObservableObject {
         txShortenedPicture = false
         txTailState = 0
         txDrySince = -1
+        txCameraWarmupAttempts = 0
         if resumeVideoAfterPause, settings.sourceKind == .video, video.url != nil {
             video.play()
             videoPlaying = video.isPlaying
         }
         resumeVideoAfterPause = false
         prepareNextFrame()
+        refreshReporter()
         AppModel.trace?("恢復影像：開始準備下一張")
     }
 
@@ -2119,7 +2529,8 @@ final class AppModel: ObservableObject {
     private func finishCurrentGroup(output: AudioOutput) -> Bool {
         guard let mode = txMode, mode.progressive, let frame = onAir.last else { return false }
         let rate = NBTV.sampleRate
-        let group = Int64((mode.frameSeconds * VoiceLayout.hfSplitV2.slowFactor * Double(rate)).rounded())
+        let slow = txPictureVoiceLayout?.slowFactor ?? 1.0
+        let group = Int64((mode.frameSeconds * slow * Double(rate)).rounded())
         let elapsed = max(0, output.playedSamples - frame.start)
         var end = frame.start + (elapsed / group + 1) * group
         while end + group / 2 < frame.end {
@@ -2187,6 +2598,8 @@ final class AppModel: ObservableObject {
         txFrameProgress = 0
         txPreview = nil
         txPreviewWaiting = nil
+        txWaveform = []
+        txWaveformVersion = 0
         onAir.removeAll()
         txNextNumber = 1
         txPreparing = true
@@ -2202,6 +2615,14 @@ final class AppModel: ObservableObject {
         if Voice.available, settings.voiceEnabled, !scheduledRun, let problem = movieVoiceProblem { notice = problem }
         txVoiceSource = (duplex?.voiceOnly == true || settings.sourceKind == .camera) ? .microphone : settings.voiceSource
         txVoiceLayout = duplex
+        txHasPictureSession = duplex?.voiceOnly != true
+        txPictureVoiceLayout = txHasPictureSession ? duplex : nil
+        txPictureVoiceSource = txVoiceSource
+        txHasHotSwitched = false
+        hotSwitchTarget = nil
+        hotSwitchTransmitterReady = true
+        txCameraWarmupAttempts = 0
+        pictureTransmission = txHasPictureSession ? .sending : .voiceOnly
         usesStandardPauseVoice = duplex == .hfSplitV2 && txVoiceSource == .microphone && !scheduledRun && settings.standardV2OnPause
         txVoiceActive = false
         txVoiceFinished = false
@@ -2365,9 +2786,9 @@ final class AppModel: ObservableObject {
         let deviceName = device?.name ?? "模擬的輸出"
         do {
             engine.output.gain = settings.outputGain
-            engine.output.voiceStartLevel = Int((txVoiceLayout?.startSeconds ?? 0) * Double(NBTV.sampleRate))
-            engine.output.voiceGapStep = txVoiceLayout?.gapSamples ?? 0
-            engine.output.keepRendered = txVoiceLayout != nil
+            engine.output.voiceStartLevel = Int((txVoiceLayout?.startSeconds ?? VoiceLayout.standard.startSeconds) * Double(NBTV.sampleRate))
+            engine.output.voiceGapStep = txVoiceLayout?.gapSamples ?? VoiceLayout.voiceOnlyV2.gapSamples
+            engine.output.keepRendered = txVoiceLayout != nil || (Voice.available && !scheduledRun)
             try engine.output.start(deviceID: device?.id ?? 0)
             if let device { outputDeviceName = device.name }
         } catch {
@@ -2494,20 +2915,47 @@ final class AppModel: ObservableObject {
             failTransmit(L("音訊輸出裝置沒有回應（可能被拔掉了），已停止發射並放開 PTT"))
             return
         }
-        if txVoiceLayout?.voiceOnly == true {
+        if pictureTransmission == .voiceOnly || pictureTransmission == .switchingVoice {
             let samples = engine.output.takeRendered()
             if !samples.isEmpty {
                 txTap?.write(samples)
                 engine.monitor(samples)
             }
-            txElapsed = Double(pulled) / Double(NBTV.sampleRate)
+            if voicePath.waveformVersion != txWaveformVersion {
+                let snap = voicePath.waveformSnapshot()
+                txWaveformVersion = snap.version
+                txWaveform = snap.bins
+            }
+            let rate = Double(NBTV.sampleRate)
+            txElapsed = txHasPictureSession ? max(0, Double(pulled - txLead) / rate) : Double(pulled) / rate
+            txDisplay?.elapsed = txElapsed
             if txPhase == .stopping {
-                if engine.output.voiceQueuedSamples > 0 { txDrySince = -1 }
+                if txVoiceActive, !txVoiceFinished {
+                    txVoiceFinished = true
+                    voicePath.finish()
+                }
+                if engine.output.voiceQueuedSamples > 0 || engine.output.playedSamples < txEnd { txDrySince = -1 }
                 else if txDrySince < 0 { txDrySince = now }
                 else if now - txDrySince >= 0.1 { finishTransmit() }
-            } else {
-                checkVoiceProgress(engine.output, now: now)
+                return
             }
+            if pictureTransmission == .switchingVoice {
+                if engine.output.voicePlayedSamples >= voiceSwitchEnd {
+                    if hotSwitchTarget == .picture {
+                        if hotSwitchTransmitterReady { finishEnterPicture(output: engine.output) }
+                    } else if let target = hotSwitchTarget {
+                        txVoiceLayout = target == .voiceV1 ? .voiceOnlyV1 : .voiceOnlyV2
+                        hotSwitchTarget = nil
+                        pictureTransmission = .voiceOnly
+                        publishTransmitDisplay()
+                        refreshReporter()
+                    }
+                } else if txVoiceActive && !txVoiceFinished && (hotSwitchTarget != .picture || txPictureVoiceLayout != nil) {
+                    checkVoiceProgress(engine.output, now: now)
+                }
+                return
+            }
+            if txVoiceActive, !txVoiceFinished { checkVoiceProgress(engine.output, now: now) }
             return
         }
         let position = engine.output.playedSamples
@@ -2536,8 +2984,8 @@ final class AppModel: ObservableObject {
         }
 
         // 把已經送出去的部分交給頻譜分析
-        if txVoiceLayout != nil {
-            // 和語音一起送：顯示的是實際交給裝置的（畫面加語音），由輸出那邊留的那一份來
+        if engine.output.keepRendered {
+            // 和語音一起送或支援熱切換：顯示的是實際交給裝置的（畫面加語音），由輸出那邊留的那一份來
             txMonitored = position
             let chunk = engine.output.takeRendered()
             if !chunk.isEmpty { engine.monitor(chunk) }
@@ -2556,12 +3004,14 @@ final class AppModel: ObservableObject {
         // 目前正在播的那一張（還在開頭的靜音時是第一張）。這裡只記下來，畫面上的數字由 uiTick 更新。
         if let current = onAir.last(where: { $0.start <= position }) ?? onAir.first {
             let rate = Double(NBTV.sampleRate)
-            // 分頻時影像可以暫停，但語音與發射時鐘仍繼續前進。
-            let clock = txVoiceLayout == .hfSplitV2 ? pulled : position
+            // 分頻或熱切換時影像可以暫停，但語音與發射時鐘仍繼續前進。
+            let clock = (txVoiceLayout == .hfSplitV2 || txHasHotSwitched) ? pulled : position
             txDisplay = TransmitDisplay(tag: current.tag, number: current.number, preview: current.preview,
                                         progress: Double(max(0, min(position, current.end) - current.start)) / rate,
                                         sent: position >= current.end ? current.number : current.number - 1,
                                         elapsed: max(0, Double(clock - txLead) / rate))
+        } else if txHasHotSwitched {
+            txElapsed = max(0, Double(pulled - txLead) / Double(NBTV.sampleRate))
         }
         while onAir.count > 1, let first = onAir.first, first.end <= position { onAir.removeFirst() }
 
@@ -2581,9 +3031,9 @@ final class AppModel: ObservableObject {
             } else if !txPreparing {
                 // 檔案已知順序，目前這張開始播就能把下一張排好。只預排一張，按停止時才退得回去。
                 // 影片和鏡頭要取新畫面，仍然在目前這張接近結尾時才取。
-                let ready = settings.sourceKind == .images
+                let ready = onAir.isEmpty || (settings.sourceKind == .images
                     ? onAir.count == 1 && position >= onAir[0].start
-                    : Double(txEnd - position) / Double(NBTV.sampleRate) < prepareLead
+                    : Double(txEnd - position) / Double(NBTV.sampleRate) < prepareLead)
                 if ready { prepareNextFrame() }
             }
         } else if txPreparing {
@@ -2598,33 +3048,24 @@ final class AppModel: ObservableObject {
             if txTailState == 0 {
                 queueTail()
             } else if txTailState == 2, txPhase == .transmitting {
-                // 影像排空時，聲音仍由音訊回呼混入。發射時間看裝置取樣數，影像進度停在邊界。
+                // 影像排空完畢，切換至目標純語音模式或套用新的影像疊加語音設定
                 if position >= txEnd, pictureTransmission == .draining {
-                    if usesStandardPauseVoice {
-                        switchPauseVoice(standard: true)
+                    if hotSwitchTarget == .picture {
+                        reconfigurePictureOverlay(output: engine.output)
                     } else {
-                        pictureTransmission = .paused
-                        publishTransmitDisplay()
+                        enterVoiceTarget(hotSwitchTarget ?? .voiceV2, output: engine.output)
                     }
                 }
-                if switchingPauseVoice, engine.output.voicePlayedSamples >= voiceSwitchEnd {
-                    if pictureTransmission == .resuming {
-                        resumePictures()
-                    } else {
-                        pictureTransmission = .paused
-                        publishTransmitDisplay()
-                    }
-                }
-                if picturePaused || switchingPauseVoice { checkVoiceProgress(engine.output, now: now) }
             } else if txTailState == 2 {
                 // 一般停止已預留語音收尾的空白。暫停中按停止則沒有預留，要等影像送完再結束語音。
-                if txVoiceActive, !txVoiceFinished, let layout = txVoiceLayout,
-                   picturePausePending ? position >= txEnd : Double(txEnd - position) / Double(NBTV.sampleRate) < layout.endSeconds {
+                // 若語音路徑處於靜音（OFF）待機，直接收尾不阻塞放開 PTT。
+                let endSec = txVoiceLayout?.endSeconds ?? VoiceLayout.standard.endSeconds
+                let readyToFinishVoice = !voiceTxOn || (picturePausePending ? position >= txEnd : Double(txEnd - position) / Double(NBTV.sampleRate) < endSec)
+                if txVoiceActive, !txVoiceFinished, readyToFinishVoice {
                     txVoiceFinished = true
                     voicePath.finish()
-                    // 語音剩下的（最後一小段語音與「結束」的標記，加上中途停過時對齊語音數據幀所需的等待）
-                    // 這時候都排進語音的佇列了，要在放開 PTT 之前播完。
-                    let voiceLeft = engine.output.voiceQueuedSamples + max(layout.gapSamples, NBTV.sampleRate / 50)
+                    let gap = txVoiceLayout?.gapSamples ?? VoiceLayout.voiceOnlyV2.gapSamples
+                    let voiceLeft = engine.output.voiceQueuedSamples + max(gap, NBTV.sampleRate / 50)
                     let left = Int(txEnd - engine.output.playedSamples)
                     if voiceLeft > left {
                         let extra = [Float](repeating: 0, count: voiceLeft - left)
@@ -2670,9 +3111,17 @@ final class AppModel: ObservableObject {
                 if !image || revision == self.imageSelectionRevision { self.stopAfterQueuedFrames() }
                 return
             }
-            // 來源一時沒有畫面（剛切換來源）：重送上一格，不要讓電台空著發射
-            // （上一格是照另一種畫面大小縮的話，換成現在這個模式的大小）
+            // 來源一時沒有畫面（剛切換來源或剛從純語音切進鏡頭）：重送上一格，或短暫等待鏡頭啟動
             guard let rgb = capture.rgb ?? self.txLastRGB.flatMap({ FrameScaler.resize($0, to: self.txPictureSize) }) else {
+                if self.settings.sourceKind == .camera, self.txCameraWarmupAttempts < 40 {
+                    self.txCameraWarmupAttempts += 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                        guard let self, session == self.txSession, generation == self.pictureGeneration,
+                              self.txPhase == .transmitting, self.pictureTransmission == .sending else { return }
+                        self.txPreparing = false
+                    }
+                    return
+                }
                 DebugTap.log("準備下一張：沒有畫面可用")
                 self.txPreparing = false
                 return
@@ -2749,9 +3198,11 @@ final class AppModel: ObservableObject {
         case .transmitting:
             txPhase = .stopping
             txStoppingAt = ProcessInfo.processInfo.systemUptime
-            if txVoiceLayout?.voiceOnly == true {
-                txVoiceFinished = true
-                voicePath.finish()
+            if pictureTransmission == .voiceOnly || pictureTransmission == .switchingVoice {
+                if txVoiceActive, !txVoiceFinished {
+                    txVoiceFinished = true
+                    voicePath.finish()
+                }
                 txDrySince = -1
                 return
             }
@@ -2885,12 +3336,19 @@ final class AppModel: ObservableObject {
         txDrySince = -1
         txLastRGB = nil
         txDisplay = nil
+        txWaveform = []
+        txWaveformVersion = 0
         queuedMonitorRows.removeAll()
         voicePath.stop()
         engine?.output.stop()
         releasePTT()
         txVoiceLayout = nil
         txVoiceActive = false
+        txHasPictureSession = false
+        txPictureVoiceLayout = nil
+        txHasHotSwitched = false
+        hotSwitchTarget = nil
+        hotSwitchTransmitterReady = true
         usesStandardPauseVoice = false
         voiceSwitchEnd = 0
         pictureTransmission = .sending

@@ -87,13 +87,13 @@ enum ModelGeneration: String, CaseIterable {
 /// 各個模式用的模型（畫面的編解碼是類神經網路）：每個模式各一份權重，放在 app 的 Resources 裡，第一次用到時載入
 /// （小的約 0.1 秒，加寬的約 0.35 秒），之後所有的發射機、接收機共用；核心載入之後不會再改動它們，所以可以同時在不同的佇列上使用。
 enum LearnedModel {
-    /// 舊版權重檔（不含副檔名），過渡期預設發射與向下相容接收使用。
+    /// 舊版權重檔（不含副檔名），過渡期預設發射與向下相容接收使用（模式 2 為全新無版權四相位漸進模式，兩代共用 261228-3）。
     static let singleGroupNames = [8: "261202-1", 9: "261202-2", 10: "261202-3"]
-    static let resourceNames = ["261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261201-3", "261201-2", "261201-1"] + singleGroupNames.values.sorted()
+    static let resourceNames = ["261228-3", "261123-1", "261122-3", "261122-4", "261123-4", "261125-3", "261126-2", "261126-1", "261126-4", "261126-5", "261201-3", "261201-2", "261201-1"] + singleGroupNames.values.sorted()
 
-    /// 新版無版權（Clean-Room）權重檔（含 261226-20..28 無彩色零色度正交修正定稿，與舊版全模式 model_tag 互斥，可同時註冊給接收端）。
+    /// 新版無版權（Clean-Room）權重檔（含 261226-20..28 無彩色零色度正交修正定稿與模式 2 261228-3，可同時註冊給接收端）。
     static let cleanSingleGroupNames = [8: "261226-21", 9: "261226-22", 10: "261226-20"]
-    static let cleanResourceNames = ["261226-16", "261226-23", "261226-14", "261226-25", "261226-7", "261226-8", "261226-9", "261226-28", "261226-27", "261226-4", "261226-18", "261226-3"] + cleanSingleGroupNames.values.sorted()
+    static let cleanResourceNames = ["261228-3", "261226-16", "261226-23", "261226-14", "261226-25", "261226-7", "261226-8", "261226-9", "261226-28", "261226-27", "261226-4", "261226-18", "261226-3"] + cleanSingleGroupNames.values.sorted()
 
     private static func loadResources(_ names: [String]) -> [(name: String, handle: OpaquePointer)] {
         names.compactMap { name in
@@ -106,8 +106,11 @@ enum LearnedModel {
 
     static let legacyLoaded: [(name: String, handle: OpaquePointer)] = loadResources(resourceNames)
     static let cleanLoaded: [(name: String, handle: OpaquePointer)] = loadResources(cleanResourceNames)
-    /// 全部載入成功的模型（先載入新版、再載入舊版，讓接收端兩代皆可依標頭自動解碼，無標頭時退回舊版預設）。
-    static let allLoaded: [(name: String, handle: OpaquePointer)] = cleanLoaded + legacyLoaded
+    /// 全部載入成功的模型（先載入新版、再載入不重複的舊版，讓接收端兩代皆可依標頭自動解碼，無標頭時退回舊版預設）。
+    static let allLoaded: [(name: String, handle: OpaquePointer)] = {
+        let seen = Set(cleanLoaded.map(\.name))
+        return cleanLoaded + legacyLoaded.filter { !seen.contains($0.name) }
+    }()
     /// 向下相容別名：舊版載入清單。
     static let loaded: [(name: String, handle: OpaquePointer)] = legacyLoaded
     static let handles: [OpaquePointer] = legacyLoaded.map(\.handle)
@@ -134,7 +137,7 @@ enum LearnedModel {
     static let hasCleanRoomModels: Bool = !cleanLoaded.isEmpty
     static let legacyModelIDs: Set<UInt32> = Set(legacyLoaded.map { nbtv_model_id($0.handle) })
     static let cleanModelIDs: Set<UInt32> = Set(cleanLoaded.map { nbtv_model_id($0.handle) })
-    static let namesByID = Dictionary(uniqueKeysWithValues: allLoaded.map { (nbtv_model_id($0.handle), $0.name) })
+    static let namesByID = Dictionary(allLoaded.map { (nbtv_model_id($0.handle), $0.name) }, uniquingKeysWith: { first, _ in first })
 
     static func find(modeID: Int, singleGroup: Bool = false, generation: ModelGeneration = .legacy) -> (name: String, handle: OpaquePointer)? {
         let pool = loaded(for: generation)
@@ -175,7 +178,7 @@ enum LearnedModel {
 /// 訊號弱時畫面比較清楚也比較穩定。每個畫面模型各配一份，放在 app 的 Resources 裡；和模型一樣第一次用到時載入，
 /// 之後所有的接收機共用。少了哪一份，用那個模型的模式就照原來的方式解（模式 15 的大畫面沒有這種權重）。
 enum MergeWeights {
-    /// 舊版合併權重（模式 11、12、13、14）。
+    /// 舊版合併權重（模式 11、12、13、14；模式 2 的 261228-3 內建結構 4 四相位漸進融合，不需外部合併檔）。
     static let resourceNames = ["261124-10", "261124-8", "261124-9", "261124-7"]
     /// 新版無版權（Clean-Room）合併權重（模式 11g、12g、13g、14g）。
     static let cleanResourceNames = ["261226-17", "261226-24", "261226-15", "261226-26"]
@@ -191,15 +194,21 @@ enum MergeWeights {
 
     static let loaded: [(name: String, handle: OpaquePointer)] = loadResources(resourceNames)
     static let cleanLoaded: [(name: String, handle: OpaquePointer)] = loadResources(cleanResourceNames)
-    static let allLoaded: [(name: String, handle: OpaquePointer)] = cleanLoaded + loaded
+    static let allLoaded: [(name: String, handle: OpaquePointer)] = {
+        let seen = Set(cleanLoaded.map(\.name))
+        return cleanLoaded + loaded.filter { !seen.contains($0.name) }
+    }()
     static let handles: [OpaquePointer] = loaded.map(\.handle)
     static let allHandles: [OpaquePointer] = allLoaded.map(\.handle)
 
     /// 各份權重配的畫面模型的識別碼（舊版順序同 loaded）
     static let modelIDs: [UInt32] = handles.map { nbtv_merge_model_id($0) }
     static let allModelIDs: [UInt32] = allHandles.map { nbtv_merge_model_id($0) }
-    /// 這個畫面模型（以識別碼表示）有沒有配合併用的權重
-    static func covers(modelID: UInt32) -> Bool { allModelIDs.contains(modelID) }
+    /// 這個畫面模型（以識別碼表示）有沒有配合併用的權重（或模型本身內建結構 4 四相位漸進融合）
+    static func covers(modelID: UInt32) -> Bool {
+        if allModelIDs.contains(modelID) { return true }
+        return LearnedModel.allHandles.contains { nbtv_model_id($0) == modelID && nbtv_model_has_progressive_merge($0) != 0 }
+    }
 }
 
 enum ReceiveFamily {
@@ -225,7 +234,7 @@ struct ModeInfo: Identifiable, Hashable {
 
     var adjustableGroups: Bool { id == 10 }
     var progressive: Bool { id == 8 || id == 9 || adjustableGroups }
-    var fm: Bool { !progressive && (pilotFree || largePicture) }
+    var fm: Bool { !progressive && (pilotFree || id == 15) }
     var receiveFamily: ReceiveFamily { fm ? .fm : .shortwave }
     func pictureSeconds(groups: Int) -> Double {
         Double(nbtv_mode_picture_samples(Int32(id), Int32(groups))) / Double(NBTV_DUPLEX_PICTURE_RATE)
@@ -246,7 +255,7 @@ struct ModeInfo: Identifiable, Hashable {
     var pilotFree: Bool { !scatteredPilots }
 
     /// 「中等」；給 FM 用的模式是「FM 大畫面」，幀裡沒有導頻的（不管畫面大小）是「FM 無導頻」
-    var detail: String { progressive ? L("短波 HQ") : pilotFree ? L("FM 無導頻") : largePicture ? L("FM 大畫面") : Self.qualityName(payloadSymbols: payloadSymbols) }
+    var detail: String { progressive ? L("短波 HQ") : pilotFree ? L("FM 無導頻") : (fm && largePicture) ? L("FM 大畫面") : Self.qualityName(payloadSymbols: payloadSymbols) }
 
     /// 模式選單裡那一列的說明。沒有導頻的幾個模式自成一組（標題已經說了是哪一種幀），這裡只寫畫面的細緻程度：
     /// 一張畫面送的值愈多愈細（模式 3、4 最少，是「快速」；模式 5 和模式 15 一樣多，是「標準」；模式 6 是「較細」；模式 7 是「細緻」）。
@@ -295,7 +304,7 @@ struct ModeInfo: Identifiable, Hashable {
     func summary(groups: Int, voice: VoiceLayout? = nil, singleGroup: Bool = false, generation: ModelGeneration = .legacy) -> String {
         let duration = secondsText(groups: groups, voice: voice, singleGroup: singleGroup)
         let activeModel = transmitModelName(voice: voice, singleGroup: singleGroup, generation: generation)
-        if voice == .hfSplitV2, progressive, singleGroup {
+        if (voice == .hfSplitV2 && progressive && singleGroup) || (!fm && largePicture && !progressive) {
             return L("每張 %@ · %@ · 模型 %@", duration, pictureSize.text, activeModel)
         }
         let text = id == 9 ? L("每張固定 %@ · %@，分四組逐步接收", duration, pictureSize.text)
