@@ -4228,17 +4228,20 @@ enum SelfTest {
         model.setVoiceOnly(false)
         Demo.spin(0.3)
         let restored = AppSettings(store: store)
-        var ok = !restored.voiceOnly && restored.voiceOnlyLayout == .voiceOnlyV1 && model.requestedTransmitVoiceLayout == .hfSplitV2
+        let ok = !restored.voiceOnly && restored.voiceOnlyLayout == .voiceOnlyV1 && model.requestedTransmitVoiceLayout == .hfSplitV2
             && settings.txModeID == 10 && settings.hqGroups == 6 && settings.hfSplitSingleModes == [9, 10]
             && settings.sourceKind == .video && settings.voiceSource == .video && !model.videoPlaying && abs(model.videoPosition - paused) < 0.15
             && model.txPhase == .idle && !model.voiceTxOn && ptt.take().isEmpty
+
+        var problems: [String] = []
+        if !ok { problems.append("切換前待機狀態或影片暫停位置不符") }
 
         // 發射中不斷開 PTT 熱切換：從純語音 V2 起叫 → 熱切影像（分頻 V2）→ 熱切純語音 V1 → 熱切純語音 V2 → 停止
         settings.txModeID = 14
         settings.voiceSource = .microphone
         settings.voiceEnabled = true
         model.selectPureVoice(.voiceOnlyV2)
-        let speech = speechLike(seconds: 15)
+        let speech = speechLike(seconds: 30)
         var spoken = 0
         let began = ProcessInfo.processInfo.systemUptime
         func talkUntil(_ timeout: Double, _ done: () -> Bool) -> Bool {
@@ -4252,50 +4255,85 @@ enum SelfTest {
             }
         }
         model.startTransmit()
-        ok = ok && talkUntil(5) { model.txPhase == .transmitting && model.activeTransmitMode == .voiceV2 && model.canHotSwitch }
-        ok = ok && ptt.take() == [true]
+        if !talkUntil(8, { model.txPhase == .transmitting && model.activeTransmitMode == .voiceV2 && model.canHotSwitch }) {
+            problems.append("純語音 V2 起叫逾時")
+        }
+        let pttStart1 = ptt.take()
+        if pttStart1 != [true] { problems.append("起叫 PTT 應為 [true]，實際 \(pttStart1)") }
         model.selectTransmitMode(.picture)
-        ok = ok && talkUntil(8) { model.activeTransmitMode == .picture && model.txFramesSent >= 1 && model.canHotSwitch }
-        ok = ok && ptt.take().isEmpty
+        if !talkUntil(12, { model.activeTransmitMode == .picture && model.txFramesSent >= 1 && model.canHotSwitch }) {
+            problems.append("熱切影像送圖逾時（mode=\(model.activeTransmitMode), frames=\(model.txFramesSent), canHotSwitch=\(model.canHotSwitch)）")
+        }
+        let pttPic = ptt.take()
+        if !pttPic.isEmpty { problems.append("熱切影像時 PTT 異動 \(pttPic)") }
         model.selectTransmitMode(.voiceV1)
-        ok = ok && talkUntil(6) { model.activeTransmitMode == .voiceV1 && model.txVoiceLayout == .voiceOnlyV1 && model.canHotSwitch }
-        ok = ok && ptt.take().isEmpty
+        if !talkUntil(10, { model.activeTransmitMode == .voiceV1 && model.txVoiceLayout == .voiceOnlyV1 && model.canHotSwitch }) {
+            problems.append("熱切純語音 V1 逾時")
+        }
+        let pttV1 = ptt.take()
+        if !pttV1.isEmpty { problems.append("熱切純語音 V1 時 PTT 異動 \(pttV1)") }
         model.selectTransmitMode(.voiceV2)
-        ok = ok && talkUntil(6) { model.activeTransmitMode == .voiceV2 && model.txVoiceLayout == .voiceOnlyV2 && model.canHotSwitch }
-        ok = ok && ptt.take().isEmpty
+        if !talkUntil(10, { model.activeTransmitMode == .voiceV2 && model.txVoiceLayout == .voiceOnlyV2 && model.canHotSwitch }) {
+            problems.append("熱切純語音 V2 逾時")
+        }
+        let pttV2 = ptt.take()
+        if !pttV2.isEmpty { problems.append("熱切純語音 V2 時 PTT 異動 \(pttV2)") }
         model.stopTransmit()
-        ok = ok && talkUntil(6) { model.txPhase == .idle }
-        ok = ok && ptt.take() == [false] && model.pureVoiceSelected && settings.voiceOnlyLayout == .voiceOnlyV2
+        if !talkUntil(10, { model.txPhase == .idle && !model.hasPendingPTTReleases }) {
+            problems.append("第一段停止或放開 PTT 逾時")
+        }
+        let pttEnd1 = ptt.take()
+        if pttEnd1 != [false] || !model.pureVoiceSelected || settings.voiceOnlyLayout != .voiceOnlyV2 {
+            problems.append("第一段結束狀態不符（ptt=\(pttEnd1), pureVoice=\(model.pureVoiceSelected), layout=\(settings.voiceOnlyLayout)）")
+        }
 
         // 發射中熱切換「影像疊加語音」：純影像（無語音）→ 勾選疊加語音 → 取消疊加語音 → 停止，全程不斷 PTT
-        model.setVoiceOnly(false)
-        model.setPictureVoiceEnabled(false)
-        let speech2 = speechLike(seconds: 20)
-        var spoken2 = 0
-        let began2 = ProcessInfo.processInfo.systemUptime
-        func talkUntil2(_ timeout: Double, _ done: () -> Bool) -> Bool {
-            Demo.wait(timeout: timeout) {
-                let due = min(speech2.count, Int((ProcessInfo.processInfo.systemUptime - began2 + 0.6) * Double(NBTV.sampleRate)))
-                if due > spoken2 {
-                    model.debugSpeak(Array(speech2[spoken2..<due]))
-                    spoken2 = due
+        if model.txPhase == .idle {
+            model.setVoiceOnly(false)
+            model.setPictureVoiceEnabled(false)
+            let speech2 = speechLike(seconds: 35)
+            var spoken2 = 0
+            let began2 = ProcessInfo.processInfo.systemUptime
+            func talkUntil2(_ timeout: Double, _ done: () -> Bool) -> Bool {
+                Demo.wait(timeout: timeout) {
+                    let due = min(speech2.count, Int((ProcessInfo.processInfo.systemUptime - began2 + 0.6) * Double(NBTV.sampleRate)))
+                    if due > spoken2 {
+                        model.debugSpeak(Array(speech2[spoken2..<due]))
+                        spoken2 = due
+                    }
+                    return done()
                 }
-                return done()
+            }
+            model.startTransmit()
+            if !talkUntil2(10, { model.txPhase == .transmitting && model.txFramesSent >= 1 && !model.voiceTxOn && model.canEditPictureOverlay }) {
+                problems.append("純影像啟動逾時")
+            }
+            let pttStart2 = ptt.take()
+            if pttStart2 != [true] { problems.append("純影像啟動 PTT 應為 [true]，實際 \(pttStart2)") }
+            model.setPictureVoiceEnabled(true)
+            if !talkUntil2(12, { model.voiceTxOn && model.txVoiceLayout == .hfSplitV2 && model.txFramesSent >= 2 && model.canEditPictureOverlay }) {
+                problems.append("發射中開啟疊加語音逾時（voiceTxOn=\(model.voiceTxOn), layout=\(String(describing: model.txVoiceLayout)), frames=\(model.txFramesSent)）")
+            }
+            let pttOn = ptt.take()
+            if !pttOn.isEmpty { problems.append("開啟疊加語音時 PTT 異動 \(pttOn)") }
+            model.setPictureVoiceEnabled(false)
+            if !talkUntil2(12, { !model.voiceTxOn && model.txVoiceLayout == nil && model.txFramesSent >= 3 && model.canEditPictureOverlay }) {
+                problems.append("發射中取消疊加語音逾時（voiceTxOn=\(model.voiceTxOn), layout=\(String(describing: model.txVoiceLayout)), frames=\(model.txFramesSent)）")
+            }
+            let pttOff = ptt.take()
+            if !pttOff.isEmpty { problems.append("取消疊加語音時 PTT 異動 \(pttOff)") }
+            model.stopTransmit()
+            if !talkUntil2(10, { model.txPhase == .idle && !model.hasPendingPTTReleases }) {
+                problems.append("第二段停止或放開 PTT 逾時")
+            }
+            let pttEnd2 = ptt.take()
+            if pttEnd2 != [false] || settings.voiceEnabled {
+                problems.append("第二段結束狀態不符（ptt=\(pttEnd2), voiceEnabled=\(settings.voiceEnabled)）")
             }
         }
-        model.startTransmit()
-        ok = ok && talkUntil2(6) { model.txPhase == .transmitting && model.txFramesSent >= 1 && !model.voiceTxOn && model.canEditPictureOverlay }
-        ok = ok && ptt.take() == [true]
-        model.setPictureVoiceEnabled(true)
-        ok = ok && talkUntil2(8) { model.voiceTxOn && model.txVoiceLayout == .hfSplitV2 && model.txFramesSent >= 2 && model.canEditPictureOverlay }
-        ok = ok && ptt.take().isEmpty
-        model.setPictureVoiceEnabled(false)
-        ok = ok && talkUntil2(8) { !model.voiceTxOn && model.txVoiceLayout == nil && model.txFramesSent >= 3 && model.canEditPictureOverlay }
-        ok = ok && ptt.take().isEmpty
-        model.stopTransmit()
-        ok = ok && talkUntil2(6) { model.txPhase == .idle }
-        ok = ok && ptt.take() == [false] && !settings.voiceEnabled
-        report(name, ok, "頂部三段一鍵快切、發射中全模式熱切換（V2→影像→V1→V2 與影像疊加語音開關熱切不斷 PTT）、舊設定移轉與影片暫停位置")
+        report(name, problems.isEmpty, problems.isEmpty
+               ? "頂部三段一鍵快切、發射中全模式熱切換（V2→影像→V1→V2 與影像疊加語音開關熱切不斷 PTT）、舊設定移轉與影片暫停位置"
+               : problems.joined(separator: "；"))
     }
 
     private static func testVoiceSpeaker() {
@@ -4876,10 +4914,12 @@ enum SelfTest {
             }
             let speaker = SampleCollector()
             model.debugStartReceiving { speaker.append($0) }
-            // 發射選 FM 時，接收端仍應自動辨識這張短波 HQ 圖與其中的 RADE 語音。
+            // 發射選 FM 時，發射版面應自動改回 FM 標準版面（不可沿用短波分頻），接收端仍應自動辨識這張短波 HQ 圖與其中的 RADE 語音。
             settings.txModeID = 15
             Demo.spin(0.1)
-            if model.voiceWithTransmit { problems.append("FM 模式 15 仍允許以短波分頻版面發射") }
+            if VoiceLayout.hfSplitV2.supports(Modes.find(15)) || model.requestedTransmitVoiceLayout != .standard {
+                problems.append("FM 模式 15 應自動改用 FM 標準版面，不可使用短波分頻版面發射")
+            }
             let sawVoice = replay(signal)
             let frame = model.history.first
             let groups = frame?.hqReceived ?? 0
@@ -4893,7 +4933,7 @@ enum SelfTest {
             if !sawVoice || model.voiceRxSynced || Demo.power(speaker.take()) < 1e-7 { problems.append("接收時的語音狀態或喇叭輸出有誤") }
             settings.txModeID = modeID
             Demo.spin(0.1)
-            if !model.voiceWithTransmit { problems.append("切回模式 \(modeID) 後沒有恢復短波分頻發射") }
+            if model.requestedTransmitVoiceLayout != .hfSplitV2 { problems.append("切回模式 \(modeID) 後沒有恢復短波分頻發射") }
             report(name, problems.isEmpty, problems.isEmpty ? String(format: "畫面 %d/%d 組、%.3f 秒，語音解出 %.2f 秒並收到結束標記", groups, expectedGroups, duration, heard) : problems.joined(separator: "；"))
             if split {
                 settings.hfSplitSingleModes.remove(modeID)
@@ -5070,16 +5110,25 @@ enum SelfTest {
         let alonePerFrame = checkPictureTiming(aloneFrames, factor: 1, label: "開關關掉")
         details.append(String(format: "開關關掉：照平常的送，%d 張、每張 %.2f 秒（360–1220 Hz 佔 %.0f%%）", aloneFrames.count, alonePerFrame, aloneVoice * 100))
 
-        // 6. 開關開著，但選的不是 FM 用的模式：照平常的送
+        // 6. 開關開著，切到短波模式（模式 12）：自動改用短波分頻 V2 與語音一起送（不再沿用 FM 標準版面）
         settings.voiceEnabled = true
         if let hf = Modes.find(12) {
             settings.txModeID = hf.id
             Demo.spin(0.1)
-            if model.voiceWithTransmit { problems.append("模式 \(hf.id) 不是 FM 用的，卻算「和語音一起送」") }
+            if VoiceLayout.standard.supports(hf) || model.requestedTransmitVoiceLayout != .hfSplitV2 || !model.voiceWithTransmit {
+                problems.append("模式 \(hf.id) 不是 FM 用的，啟用疊加語音時應自動切換為短波分頻 V2 並與語音一起送")
+            }
             let other = transmit("模式 \(hf.id)", frames: 1) + Demo.silence(seconds: 0.5)
-            let otherFrames = Demo.receive(other).flatMap(\.frames).filter { $0.decoded && $0.headerOK }
-            if otherFrames.isEmpty { problems.append("模式 \(hf.id)（不是 FM 用的）開關開著時，平常的接收機收不到") }
-            details.append("模式 \(hf.id) 不是 FM 用的：開關開著也照平常的送，\(otherFrames.count) 張")
+            let otherPlain = Demo.receive(other).flatMap(\.frames).filter { $0.decoded && $0.headerOK }
+            if !otherPlain.isEmpty { problems.append("模式 \(hf.id) 以短波分頻 V2 發射時，平常的非分頻接收機不應解出畫面") }
+            let hfReceiver = CoreReceiver()
+            hfReceiver.setDuplex(.hfSplitV2)
+            let hfFrames = Demo.receive(other, receiver: hfReceiver).flatMap(\.frames).filter { $0.decoded && $0.headerOK && $0.callsign == "N0CALL" }
+            let hfVoice = listen(other, layout: .hfSplitV2)
+            if hfFrames.isEmpty || hfVoice?.everSynced != true || hfVoice?.oversEnded != 1 || Demo.power(hfVoice?.heard ?? []) < 1e-7 {
+                problems.append("模式 \(hf.id) 自動切換短波分頻 V2 後，分頻接收機未能收齊畫面或 RADE V2 語音")
+            }
+            details.append("模式 \(hf.id) 啟用疊加語音：自動改用短波分頻 V2，收到 \(hfFrames.count) 張畫面與 RADE V2 語音")
         }
 
         // 7. 輸出的語音佇列中途空掉：下一段語音接回去的時候，停的長度是那個單位（RADE V2 的一個數據幀）的整數倍

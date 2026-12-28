@@ -314,6 +314,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var pttTesting = false
     @Published private(set) var catBusy = false
     @Published private var pendingPTTReleases = 0
+    var hasPendingPTTReleases: Bool { pendingPTTReleases > 0 }
     @Published private(set) var pttTestStatus: String?
     private var pttTestCancel: DispatchSemaphore?
     /// 發射模式的選單是否開著

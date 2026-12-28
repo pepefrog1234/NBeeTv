@@ -5043,14 +5043,29 @@ void test_voice(Check& c) {
     const double alone_per_frame = check_picture_timing(alone_frames, 1.0, "開關關掉");
     c.info("開關關掉：照平常的送，" + std::to_string(alone_sent) + " 張、每張 " + number(alone_per_frame) + " 秒");
 
-    // 6. 開關開著，但選的不是 FM 用的模式：照平常的送
+    // 6. 開關開著，切到短波模式（模式 12）：自動改用短波分頻 V2 與語音一起送（不再沿用 FM 標準版面）
     rig.app->settings.voice_enabled = true;
-    if (modes::find(12) != nullptr) {
-        rig.app->settings.tx_mode_id = 12;
-        c.expect(!rig.app->voice_with_transmit(), "模式 12 不是 FM 用的，不應該算「和語音一起送」");
+    if (const ModeInfo* hf12 = modes::find(12); hf12 != nullptr) {
+        rig.app->settings.tx_mode_id = hf12->id;
+        rig.set_still(picture_or_gray("rocket", hf12->picture));
+        c.expect(!voice::supports(hf12, VoiceLayout::standard) &&
+                     rig.app->compatible_picture_voice_layout() == VoiceLayout::hf_split_v2 && rig.app->voice_with_transmit(),
+                 "模式 12 不是 FM 用的，啟用疊加語音時應自動切換為短波分頻 V2 並與語音一起送");
         const std::vector<float> other = padded(transmit(1));
-        c.expect(good(decode(other)) >= 1, "模式 12（不是 FM 用的）開關開著時，平常的接收機應該收得到");
-        c.info("模式 12 不是 FM 用的：開關開著也照平常的送");
+        c.expect(good(decode(other)) == 0, "模式 12 以短波分頻 V2 發射時，平常的非分頻接收機不應解出畫面");
+        std::vector<DecodedFrame> hf12_frames;
+        {
+            CoreReceiver receiver;
+            receiver.set_duplex(VoiceLayout::hf_split_v2);
+            for (std::size_t at = 0; at < other.size(); at += 960) {
+                receiver.push(other.data() + at, static_cast<int>(std::min<std::size_t>(960, other.size() - at)));
+                while (std::optional<DecodedFrame> frame = receiver.poll_frame()) hf12_frames.push_back(std::move(*frame));
+            }
+        }
+        const Heard hf12_voice = listen(other, VoiceLayout::hf_split_v2);
+        c.expect(good(hf12_frames) >= 1 && hf12_voice.ever_synced && hf12_voice.overs == 1 && demo::power(hf12_voice.speech) > 1e-7,
+                 "模式 12 自動切換短波分頻 V2 後，分頻接收機應收到畫面並解出 RADE V2 語音與結束標記");
+        c.info("模式 12 啟用疊加語音：自動改用短波分頻 V2，收到 " + std::to_string(good(hf12_frames)) + " 張畫面與 RADE V2 語音");
     }
 
     // 7. 輸出的語音佇列中途空掉：下一段語音接回去的時候，停的長度是那個單位（RADE V2 的一個數據幀）的整數倍
@@ -5526,8 +5541,10 @@ void test_ux_transition(Check& c, const std::string& work) {
         c.expect(Models::shared().has_clean_room_models(), "桌面版應載入新版無版權模型（19 份現役定稿）");
         c.expect(Models::shared().clean_models().size() == Models::shared().models().size(),
                  "新版模型數量應與舊版一致（載入 " + std::to_string(Models::shared().clean_models().size()) + " 份）");
-        c.expect(Models::shared().clean_merges().size() == 5 && Models::shared().all_merges().size() == 9,
-                 "新舊合併權重各應載入 5 份（扣掉共用的模式 2 後共 9 份）");
+        const LoadedModel* m2 = Models::shared().find(2, 0, ModelGeneration::clean_room);
+        c.expect(Models::shared().clean_merges().size() == 4 && Models::shared().all_merges().size() == 8 &&
+                     m2 != nullptr && Models::shared().merge_covers(nbtv_model_id(m2->handle)),
+                 "新舊外掛合併權重各應載入 4 份（共 8 份），模式 2 應具內建 4-phase 合併");
         for (const ModeInfo& mode : modes::all()) {
             const LoadedModel* cm = Models::shared().find(mode.id, 0, ModelGeneration::clean_room);
             c.expect(cm != nullptr && cm->name == nbtv::tools::clean_model_name(mode.id, 0),
