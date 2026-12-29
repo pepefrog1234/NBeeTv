@@ -269,7 +269,8 @@ void MuseNotifier::merge() {
 void MuseNotifier::receive(std::uint64_t id, int mode, double snr, const std::string& callsign,
                            int groups, int received, const PicturePtr& picture) {
     if (!enabled_ || !id || !picture || (wait_for_hq && groups > 1 && received < groups)) return;
-    if ((picture->size != kStandardPicture && picture->size != PictureSize{192, 144}) ||
+    const auto* info = modes::find(mode);
+    if (!info || picture->size != info->picture ||
         picture->rgb.size() != static_cast<std::size_t>(picture->size.rgb_bytes())) return;
     if (!seen_.insert(id).second) return;
     Item item;

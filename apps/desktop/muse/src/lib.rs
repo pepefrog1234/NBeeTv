@@ -1,5 +1,5 @@
 // Backend shared by the Windows and Linux desktop apps.
-#[derive(Clone, serde::Serialize, serde::Deserialize, zeroize::ZeroizeOnDrop)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, zeroize::ZeroizeOnDrop)]
 pub struct Credentials {
     pub access_token: String,
     pub refresh_token: String,
@@ -126,7 +126,7 @@ impl Account {
                     if record.credentials.session_id != *id {
                         return Err(Error::Credentials);
                     }
-                    vault::update(&record.credentials).await?;
+                    vault::update(&record.credentials, &record.credentials).await?;
                 }
                 self.accepted = true;
                 events.send(Event::Accepted, "");
@@ -166,7 +166,10 @@ async fn worker(
 ) {
     let mut account = Account::default();
     while let Some((generation, cmd)) = requests.recv().await {
-        if generation != *cancel.borrow_and_update() {
+        // Explicit removal must survive a subsequent quit. Only pairing
+        // and network work can be abandoned when the window closes.
+        let removal = matches!(cmd, Command::Unpair);
+        if generation != *cancel.borrow_and_update() && !removal {
             continue;
         }
         let events = Events {
@@ -177,7 +180,7 @@ async fn worker(
         // Dropping the losing future tears down BLE, HTTP and WebSocket I/O.
         let result = tokio::select! {
             biased;
-            _=cancel.changed()=>Err(Error::Cancelled),
+            _ = cancel.changed(), if !removal => Err(Error::Cancelled),
             r=account.execute(cmd,&events,&mut created)=>r,
         };
         if let Err(error) = result {
@@ -405,8 +408,11 @@ mod tests {
         rt.block_on(async {
             vault::add(&saved).await.unwrap();
             assert!(vault::add(&saved).await.is_err());
+            // A second copy must not overwrite newer credentials.
+            let stale = saved.clone();
             saved.access_token = "updated".into();
-            vault::update(&saved).await.unwrap();
+            vault::update(&stale, &saved).await.unwrap();
+            assert!(vault::update(&stale, &stale).await.is_err());
             assert_eq!(
                 vault::load()
                     .await
@@ -423,11 +429,16 @@ mod tests {
             assert!(!handle.is_null());
             muse_inspect(handle);
             assert_eq!(next_event(handle), Event::Paired as i32);
+            // Closing the window immediately must not cancel a confirmed removal.
             muse_unpair(handle);
-            assert_eq!(next_event(handle), Event::Unpaired as i32);
             muse_destroy(handle);
+            let reopened = muse_create();
+            assert!(!reopened.is_null());
+            muse_inspect(reopened);
+            assert_eq!(next_event(reopened), Event::Unpaired as i32);
+            muse_destroy(reopened);
         }
-        assert!(rt.block_on(vault::update(&saved)).is_err());
+        assert!(rt.block_on(vault::update(&saved, &saved)).is_err());
         assert!(rt.block_on(vault::load()).unwrap().is_none());
     }
 }

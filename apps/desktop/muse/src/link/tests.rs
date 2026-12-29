@@ -66,7 +66,7 @@ impl Backend for Fake {
         self.outcomes.pop_front().unwrap()
     }
 
-    async fn save(&mut self, c: &Credentials) -> Result<(), Error> {
+    async fn save(&mut self, _: &Credentials, c: &Credentials) -> Result<(), Error> {
         self.hold = c.refresh_hold_until != 0;
         Ok(())
     }

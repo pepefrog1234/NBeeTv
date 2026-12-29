@@ -38,10 +38,52 @@ async fn time_limit<T>(f: impl std::future::Future<Output = Result<T, Error>>) -
         .await
         .map_err(|_| Error::Storage)?
 }
-async fn store(c: &Credentials, new: bool) -> Result<(), Error> {
-    match load().await? {
-        None if new => (),
-        Some(old) if !new && old.credentials.session_id == c.session_id => (),
+// Two receivers may be running at once. Take a per-user file lock only
+// around the vault transaction. No key material goes into this file and
+// no HTTP request runs under the lock.
+async fn mutation_lock() -> Result<std::fs::File, Error> {
+    use std::{fs, path::PathBuf};
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+    };
+    let dir = base
+        .filter(|p| p.is_absolute())
+        .ok_or(Error::Storage)?
+        .join("NBeeTV");
+    fs::create_dir_all(&dir).map_err(|_| Error::Storage)?;
+    let file = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .open(dir.join("muse-vault.lock"))
+        .map_err(|_| Error::Storage)?;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(25)).await
+                }
+                Err(fs::TryLockError::Error(_)) => return Err(Error::Storage),
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::Storage)?
+}
+
+async fn store(c: &Credentials, prior: Option<&Credentials>) -> Result<(), Error> {
+    let _lock = mutation_lock().await?;
+    let new = prior.is_none();
+    match (load().await?, prior) {
+        (None, None) => (),
+        (Some(old), Some(expected))
+            if old.credentials == *expected && old.credentials.session_id == c.session_id => {}
         _ => return Err(Error::Cancelled),
     }
     let record = Record {
@@ -52,12 +94,13 @@ async fn store(c: &Credentials, new: bool) -> Result<(), Error> {
     time_limit(os::write(&raw, new)).await
 }
 pub async fn add(c: &Credentials) -> Result<(), Error> {
-    store(c, true).await
+    store(c, None).await
 }
-pub async fn update(c: &Credentials) -> Result<(), Error> {
-    store(c, false).await
+pub async fn update(prior: &Credentials, c: &Credentials) -> Result<(), Error> {
+    store(c, Some(prior)).await
 }
 pub async fn remove(id: &str) -> Result<(), Error> {
+    let _lock = mutation_lock().await?;
     if let Some(existing) = load().await? {
         if existing.credentials.session_id != id {
             return Err(Error::Cancelled);

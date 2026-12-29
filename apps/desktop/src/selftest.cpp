@@ -1746,7 +1746,7 @@ void test_muse(Check& c) {
     update.has_status = true;
     update.frames.resize(1);
     auto& frame = update.frames.front();
-    frame.picture = std::make_shared<Picture>(kStandardPicture, 117);
+    frame.picture = std::make_shared<Picture>(PictureSize{288, 216}, 117);
     frame.mode_id = 10;
     frame.snr_db = -6.25;
     frame.header_ok = true;
@@ -1774,6 +1774,8 @@ void test_muse(Check& c) {
 
     frame.hq_id = {};
     frame.hq_groups = frame.hq_received = 0;
+    frame.picture = std::make_shared<Picture>(kStandardPicture, 117);
+    frame.mode_id = 11;
     app.apply(update);
     muse.share(true, true, true);
     app.apply(update);
@@ -1797,6 +1799,8 @@ void test_muse(Check& c) {
     muse.tick(later + 60);
     c.expect(service.messages.size() == 4, "撤銷權限清除尚未送出的附圖");
     muse.set_interval(0);
+    frame.mode_id = 9;
+    frame.picture = std::make_shared<Picture>(PictureSize{288, 216}, 115);
     frame.callsign = "IGNORE ME";
     frame.hq_id.reception_id = 77;
     std::copy(frame.callsign.begin(), frame.callsign.end(), frame.hq_id.callsign);
@@ -1814,6 +1818,28 @@ void test_muse(Check& c) {
     muse.tick(later + 61);
     muse.tick(later + 600);
     c.expect(muse.failed() && !muse.busy() && service.messages.size() == 6, "未確認送達不可自動重送");
+    // Use the actual decoded picture size of each HQ mode. The PNG IHDR
+    // uses four bytes per dimension (288 cannot fit into a single byte).
+    service.reply = MUSE_SENT;
+    muse.share(true, false, true);
+    muse.wait_for_hq = true;
+    for (const auto& mode : modes::menu_order()) {
+        if (mode.id != 8 && mode.id != 9 && mode.id != 10) continue;
+        frame.mode_id = mode.id;
+        frame.picture = std::make_shared<Picture>(mode.picture, 125);
+        frame.hq_id.reception_id = 100 + mode.id;
+        frame.hq_groups = mode.id == 8 ? 2 : 4;
+        frame.hq_received = frame.hq_groups;
+        const auto count = service.messages.size();
+        app.apply(update);
+        app.apply(update);
+        const auto& png = service.last_png;
+        c.expect(wait() && service.messages.size() == count + 1 && png.size() >= 24 &&
+                 png[18] * 256 + png[19] == mode.picture.width && png[22] * 256 + png[23] == mode.picture.height &&
+                 png == encode_png(frame.picture->rgb.data(), mode.picture.width, mode.picture.height),
+                 "HQ 模式 " + std::to_string(mode.id) + " 應傳一張原尺寸 " + mode.picture.text() + " PNG");
+    }
+    muse.share(false, false, true);
     service.reply = MUSE_NONE;
     frame.hq_id = {};
     app.apply(update);

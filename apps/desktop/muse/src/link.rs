@@ -39,7 +39,7 @@ trait Backend {
         body: Option<Value>,
     ) -> Result<(u16, Vec<u8>), Error>;
     async fn post(&mut self, vm: &Vm, body: &[u8]) -> Result<(), Error>;
-    async fn save(&mut self, c: &Credentials) -> Result<(), Error>;
+    async fn save(&mut self, prior: &Credentials, c: &Credentials) -> Result<(), Error>;
 }
 
 struct Live;
@@ -93,8 +93,8 @@ impl Backend for Live {
         channel::send(vm, body).await
     }
 
-    async fn save(&mut self, c: &Credentials) -> Result<(), Error> {
-        vault::update(c).await
+    async fn save(&mut self, prior: &Credentials, c: &Credentials) -> Result<(), Error> {
+        vault::update(prior, c).await
     }
 }
 
@@ -176,8 +176,9 @@ async fn refresh(service: &mut impl Backend, c: &mut Credentials) -> Result<(), 
         return Err(Error::Credentials);
     }
     // A cancelled refresh may already have spent the token. Persist the hold first.
+    let prior = c.clone();
     c.refresh_hold_until = now + 300;
-    service.save(c).await?;
+    service.save(&prior, c).await?;
     let body = json!({"device_id": c.device_id, "sdk_token": c.sdk_token});
     let (code, data) = call(
         service,
@@ -203,7 +204,7 @@ async fn refresh(service: &mut impl Backend, c: &mut Credentials) -> Result<(), 
     updated.access_token = token("access_token")?;
     updated.refresh_token = token("refresh_token")?;
     updated.refresh_hold_until = 0;
-    service.save(&updated).await?;
+    service.save(c, &updated).await?;
     *c = updated;
     Ok(())
 }
@@ -222,8 +223,9 @@ async fn notify(
         other => other?,
     };
     if c.preferred_vm_id.is_none() {
+        let prior = c.clone();
         c.preferred_vm_id = Some(selected.id.clone());
-        service.save(c).await?;
+        service.save(&prior, c).await?;
     }
     match service.post(&selected, body).await {
         // Sleeping can only be returned before the WebSocket upgrade. In particular,
