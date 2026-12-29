@@ -30,6 +30,8 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>NBeeTV uses Bluetooth to pair this Mac with the Muse app on your phone when you choose to pair.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>NBeeTV connects to the radio control service you choose to read the frequency and, when requested, change mode or control transmit and receive.</string>
     <key>NSCameraUsageDescription</key>

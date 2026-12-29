@@ -1,0 +1,32 @@
+NBeeTV macOS integration for Muse
+
+This independent Swift implementation targets the public Muse
+Gadget device protocol. It is not an official Meta product.
+
+Protocol, SDK and fixture references under the Apache License, Version 2.0
+https://github.com/meta/muse-gadget-sdk
+decedeb4bfef030e7a7cfdef6bbefaf470697944
+Copyright (c) Meta Platforms, Inc. and affiliates.
+
+macOS Bluetooth reference under the Apache License, Version 2.0
+https://github.com/wong2/muse-client
+42057e9272d75d74a6810e2d93614a99fc0cef12
+
+NBeeTV changes include native Swift pairing, device credentials in Keychain,
+a send-only connection and notification of live receiver events. The upstream
+license is included in Apache-2.0.txt. Personal SDK tokens are subject to
+separate terms at https://gadgets.muse.ai/sdk-terms and are not included.
+
+Original muse-client NOTICE follows.
+
+muse-client is an unofficial client, not affiliated with or endorsed by Meta.
+
+The Noise protocol, pairing v5 implementation, public pairing test vector,
+Muse wire protocol, and MuseTurn reply tracking were adapted from:
+https://github.com/facebookincubator/muse-gadget-sdk
+Copyright (c) Meta Platforms, Inc. and affiliates.
+Licensed under the Apache License, Version 2.0.
+
+Modifications: TypeScript port, Node.js transport, async chat subscription API,
+credential-file adapter, macOS Bluetooth helper, and CLI example.
+MuseTurn also bounds retained events and requires linked activity in shared chats.

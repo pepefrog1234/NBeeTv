@@ -4,3 +4,4 @@
 "NSCameraUsageDescription" = "选择摄像头作为发射来源时，会采集当前画面，并调整为所选模式的分辨率。";
 "NSMicrophoneUsageDescription" = "NBeeTV 使用电台输入的音频解码接收信号。使用麦克风发射时，会采集你的声音，用于纯语音通话或与图像一起发送。";
 "NSLocalNetworkUsageDescription" = "NBeeTV 会连接你指定的电台控制服务，读取频率，并按你的设置切换模式或控制收发。";
+"NSBluetoothAlwaysUsageDescription" = "选择配对时，NBeeTV 会使用蓝牙将这台 Mac 与手机上的 Muse 配对。";

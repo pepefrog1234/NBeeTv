@@ -4,3 +4,4 @@
 "NSCameraUsageDescription" = "When the camera is selected as the transmit source, NBTV captures each picture and scales it to the resolution of the selected mode.";
 "NSMicrophoneUsageDescription" = "NBeeTV uses audio from your radio to decode received signals. When you transmit using the microphone, it captures your voice for voice-only or picture-and-voice transmissions.";
 "NSLocalNetworkUsageDescription" = "NBeeTV connects to the radio control service you choose to read the frequency and, when requested, change mode or control transmit and receive.";
+"NSBluetoothAlwaysUsageDescription" = "NBeeTV uses Bluetooth to pair this Mac with the Muse app on your phone when you choose to pair.";

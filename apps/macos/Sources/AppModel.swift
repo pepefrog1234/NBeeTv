@@ -146,6 +146,7 @@ final class AppModel: ObservableObject {
     /// false 時不碰任何裝置（算示範圖用）。
     let live: Bool
     private let allowReporting: Bool
+    let muse = MuseNotifier()
     private var reporter: OpaquePointer?
     private var reporterSleeping = false
     var reporterEditing = false
@@ -517,6 +518,8 @@ final class AppModel: ObservableObject {
         }
 
         // 電腦要睡眠了（蓋上筆電、選「睡眠」）：見 systemWillSleep
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)
+            .sink { [weak self] _ in self?.muse.suspend() }.store(in: &cancellables)
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
             .sink { [weak self] _ in self?.systemWillSleep() }.store(in: &cancellables)
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
@@ -553,6 +556,7 @@ final class AppModel: ObservableObject {
     /// 開始接收、打開發射來源。app 啟動後呼叫一次。
     func start() {
         guard live else { return }
+        if allowReporting { muse.start() }
         refreshDevices()
         DebugTap.log("啟動：輸入「\(inputDeviceName)」、輸出「\(outputDeviceName)」、來源 \(settings.sourceKind.rawValue)、模式 \(settings.txModeID)、PTT \(settings.pttMode.rawValue)、輸出音量 \(settings.outputLevelDb) dB")
         reopenLastImages()   // 先帶回來：下面打開來源時，圖片序列才有東西
@@ -572,6 +576,7 @@ final class AppModel: ObservableObject {
 
     /// app 結束前呼叫：停止輸出並放開 PTT（同步做完才回來）。
     func shutdown() {
+        muse.stop()
         uiTimer?.invalidate()
         uiTimer = nil
         cancelReporterRead()
@@ -612,6 +617,7 @@ final class AppModel: ObservableObject {
     /// 電台會空著發射到電腦醒來為止：所以正在發射的話立刻停止，而且等 PTT 真的放開了才回來
     /// （系統會等這個通知處理完才睡）。
     func systemWillSleep() {
+        muse.discardPending()
         reporterSleeping = true
         cancelReporterRead()
         disconnectReporter()
@@ -1029,7 +1035,9 @@ final class AppModel: ObservableObject {
                 }
             }
         }
-        for frame in update.frames { add(frame, time: update.recording ? recordingTime(of: frame) : Date()) }
+        for frame in update.frames {
+            add(frame, time: update.recording ? recordingTime(of: frame) : Date(), liveReception: !update.recording)
+        }
         if update.synced {
             synced = true
             rxModeID = update.modeID
@@ -1041,7 +1049,7 @@ final class AppModel: ObservableObject {
         appendSpectrum(update.spectrumRows, reference: update.synced ? .hold : .noise)
     }
 
-    func add(_ frame: DecodedFrame, time: Date) {
+    func add(_ frame: DecodedFrame, time: Date, liveReception: Bool = false) {
         guard frame.decoded, let rgb = frame.rgb, let image = NBTV.image(fromRGB: rgb) else {
             // 幀收到了，但對方用的是另一份權重（或 app 裡沒有那個模式的權重檔）
             lastResult = frame.modelMissing ? .modelMissing : .failed
@@ -1056,7 +1064,9 @@ final class AppModel: ObservableObject {
                                      airtimeFactor: frame.airtimeFactor, decodedModelID: frame.decodedModelID,
                                      airStart: frame.airStart, rxSession: frame.rxSession, receivedSpeech: frame.receivedSpeech,
                                      time: time, snrDb: frame.snrDb, radeV2SnrDb: frame.radeV2SnrDb)
-        if let receptionID = received.hqReceptionID, let index = history.firstIndex(where: { $0.hqReceptionID == receptionID }) {
+        if let receptionID = received.hqReceptionID, let index = history.firstIndex(where: {
+            $0.rxSession == received.rxSession && $0.hqReceptionID == receptionID
+        }) {
             received.id = history[index].id
             if index == 0 { history[0] = received }
             else {
@@ -1067,9 +1077,13 @@ final class AppModel: ObservableObject {
             history.insert(received, at: 0)
         }
         if history.count > AppModel.historyLimit {
-            for frame in history.suffix(history.count - AppModel.historyLimit) { chosenFrameIDs.remove(frame.id) }
+            for frame in history.suffix(history.count - AppModel.historyLimit) {
+                chosenFrameIDs.remove(frame.id)
+                muse.forget(frame.id)
+            }
             history.removeLast(history.count - AppModel.historyLimit)
         }
+        if liveReception { muse.receive(received, rgb: rgb) }
         // 有新的畫面進來：主畫面一律換成它。先前點選來看的那一張還在「最近收到」裡，要看可以再點
         if !choosingFrames { selectedID = nil }
     }
@@ -1117,6 +1131,7 @@ final class AppModel: ObservableObject {
         guard canClearRecent, !ids.isEmpty else { return }
         setChoosingFrames(false)
         selectedID = nil
+        for id in ids { muse.forget(id) }
         history.removeAll { ids.contains($0.id) }
     }
 

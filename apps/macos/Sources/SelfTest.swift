@@ -243,6 +243,10 @@ enum SelfTest {
         run("hq9") { testHQ(coffee, rocket, modeID: 9) }
         run("hq8") { testHQ(coffee, rocket, modeID: 8) }
         run("rx-family") { testReceiveFamily(coffee) }
+        run("rx-muse") {
+            do { report("Muse", true, try MuseSelfTest.run(coffee)) }
+            catch { report("Muse", false, String(describing: error)) }
+        }
         run("mode-menu") { testModeMenu(snapshots: option("--menu-snapshots", in: arguments)) }
         run("window-resize") { testWindowResize(coffee) }
         run("fm") { testLargePicture(coffee, rocket) }

@@ -4,3 +4,4 @@
 "NSCameraUsageDescription" = "送信元にカメラを選ぶと、1 枚送るたびにその時点の映像を取り込み、選択したモードの解像度に合わせます。";
 "NSMicrophoneUsageDescription" = "NBeeTV は無線機からの音声入力で受信信号を復号します。マイクで送信するときは、取り込んだ声を音声のみ、または画像と一緒に送信します。";
 "NSLocalNetworkUsageDescription" = "NBeeTV は指定された無線機の制御サービスに接続して周波数を読み取ります。設定に応じて、モードの変更や送受信の切り替えにも使います。";
+"NSBluetoothAlwaysUsageDescription" = "ペアリングを選ぶと、NBeeTV は Bluetooth を使ってこの Mac とスマートフォンの Muse アプリをペアリングします。";

@@ -95,6 +95,9 @@ runs:
         codesign --verify --deep --strict --verbose=2 "$work/NBTV.app"
         "$work/NBTV.app/Contents/MacOS/NBTV" --selftest --no-devices 2>&1 | tee "$work/selftest.txt"
         grep -q "同時送語音：發射、接收、開關：通過" "$work/selftest.txt"
+        grep -q "Muse：通過" "$work/selftest.txt"
+        test -s "$work/NBTV.app/Contents/Resources/Muse-NOTICE.txt"
+        test -s "$work/NBTV.app/Contents/Resources/Apache-2.0.txt"
         test -s "$work/NBTV.app/Contents/Resources/rade_c-LICENSE.txt"
         test -s "$work/NBTV.app/Contents/Resources/opus-COPYING.txt"
 

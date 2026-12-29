@@ -4,6 +4,13 @@ enable_language(Swift)
 
 set(NBTV_APP_SOURCES
   Sources/main.swift
+  Sources/MuseAccount.swift
+  Sources/MusePairing.swift
+  Sources/MuseLink.swift
+  Sources/MuseNoise.swift
+  Sources/MuseNotifier.swift
+  Sources/MuseSettingsView.swift
+  Sources/MuseSelfTest.swift
   Sources/NBTVApp.swift
   Sources/AppUpdater.swift
   Sources/UpdateInstaller.swift
@@ -97,6 +104,9 @@ set(NBTV_APP_RESOURCES
   # 模式 2（短波分頻快速高畫質 192×144，100% Clean-Room 結構 4 四相位正交子空間漸進融合定稿）
   ${PROJECT_SOURCE_DIR}/models/261228-3.bin
 )
+list(APPEND NBTV_APP_RESOURCES
+  "${CMAKE_CURRENT_SOURCE_DIR}/MuseNotices/Apache-2.0.txt"
+  "${CMAKE_CURRENT_SOURCE_DIR}/MuseNotices/Muse-NOTICE.txt")
 # 語音編解碼器與 FreeDV Reporter 使用的第三方程式授權
 if(NBTV_VOICE)
   list(APPEND NBTV_APP_RESOURCES

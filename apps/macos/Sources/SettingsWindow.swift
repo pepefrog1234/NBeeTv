@@ -26,6 +26,7 @@ struct SettingsView: View {
                     if LearnedModel.hasCleanRoomModels {
                         section(L("影像模型")) { modelsSection }
                     }
+                    section(L("Muse 主動通知")) { MuseSettingsView(muse: model.muse) }
                     section(L("快捷鍵")) { hotkeysSection }
                     section(L("音訊")) { audio }
                     section(L("PTT 控制")) { ptt.disabled(model.pttTesting || model.catBusy) }

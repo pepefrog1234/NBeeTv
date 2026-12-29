@@ -8,6 +8,29 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum Demo {
+    /// 供手動測試通知使用的 192 × 144 RGB 色條，中間標示 TEST，不取用接收記錄。
+    static func notificationTestBars() -> [UInt8] {
+        let width = 192, height = 144
+        let glyphs = [[31, 4, 4, 4, 4, 4, 4], [31, 16, 16, 30, 16, 16, 31], [31, 16, 16, 31, 1, 1, 31], [31, 4, 4, 4, 4, 4, 4]]
+        var rgb = [UInt8]()
+        rgb.reserveCapacity(width * height * 3)
+        for y in 0..<height {
+            for x in 0..<width {
+                if (48..<96).contains(y) {
+                    let row = (y - 51) / 6, col = (x - 27) / 6
+                    let ink = (51..<93).contains(y) && (27..<165).contains(x) && col % 6 < 5
+                        && (glyphs[col / 6][row] & (16 >> (col % 6))) != 0
+                    let level: UInt8 = ink ? 255 : 16
+                    rgb.append(contentsOf: [level, level, level])
+                } else {
+                    let stripe = 7 - x / 24
+                    rgb.append(contentsOf: [stripe & 2 != 0 ? 211 : 36, stripe & 4 != 0 ? 211 : 36, stripe & 1 != 0 ? 211 : 36])
+                }
+            }
+        }
+        return rgb
+    }
+
     /// bundle 裡的測試圖（96×72 的 PPM）：coffee、rocket、cat。
     static func testImage(_ name: String) -> Data? {
         guard let url = Bundle.main.url(forResource: name, withExtension: "ppm"), let data = try? Data(contentsOf: url) else { return nil }
