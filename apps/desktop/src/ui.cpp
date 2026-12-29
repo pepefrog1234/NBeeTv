@@ -97,6 +97,7 @@ void UI::apply_style() {
 }
 
 UI::~UI() {
+    forget_muse_token();
     if (show_spots_) app_.set_spots_open(false);
     for (auto& [picture, cached] : textures_) SDL_DestroyTexture(cached.texture);
     if (waterfall_texture_ != nullptr) SDL_DestroyTexture(waterfall_texture_);
@@ -2888,6 +2889,203 @@ void UI::draw_save_video_menu() {
     ImGui::PopStyleVar(3);
 }
 
+void UI::forget_muse_token() {
+    volatile char* p = muse_token_.data();
+    for (std::size_t i = 0; i < muse_token_.size(); ++i) p[i] = 0;
+}
+
+void UI::suspend_muse() {
+    forget_muse_token();
+    app_.muse.suspend();
+    muse_close_ = true;
+}
+
+// 首次使用、重新檢視條款、配對及解除配對共用一個面板。內容可捲動，確認按鈕固定在下緣。
+void UI::draw_muse() {
+    auto& muse = app_.muse;
+    const bool terms = !muse_remove_ && (!muse.accepted() || muse_terms_);
+    const auto size = ImGui::GetIO().DisplaySize;
+    const float w = std::min(S(554), size.x - S(30));
+    const float height = muse_remove_ ? 195 : (terms || muse.paired()) ? 540 : muse.confirming() ? 280 : 375;
+    const float h = std::min(S(height), size.y - S(32));
+    ImGui::SetNextWindowPos({(size.x - w) / 2, (size.y - h) / 2});
+    ImGui::SetNextWindowSize({w, h});
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kPanel);
+    ImGui::PushStyleColor(ImGuiCol_Border, kButtonRing);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(12));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+    const bool open = ImGui::BeginPopupModal("##musedialog", nullptr,
+                                           ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    if (!open) return;
+    if (muse_close_) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    modal_open_ = true;
+    const auto pos = ImGui::GetWindowPos();
+    const float x = pos.x + S(20), inner = w - S(40), by = pos.y + h - S(47);
+    auto* panel = ImGui::GetWindowDrawList();
+    const auto title = muse_remove_ ? L("解除這台電腦與 Muse 的配對？") : terms ? L("Muse 條款與資料使用說明") : L("Muse 主動通知");
+    text(panel, bold_, 16, x, pos.y + S(16), kText, title);
+    panel->AddLine({x, by - S(12)}, {x + inner, by - S(12)}, kSeparator);
+    ImGui::SetCursorScreenPos({x, pos.y + S(51)});
+    const char* page = muse_remove_ ? "##remove" : terms ? "##terms" : muse.paired() ? "##paired" : muse.pairing() ? "##pairing" : "##setup";
+    ImGui::BeginChild(page, {inner + S(16), h - S(116)});
+    const auto origin = ImGui::GetCursorScreenPos();
+    float y = origin.y;
+    auto* dl = ImGui::GetWindowDrawList();
+    const auto info = [&](const std::string& value, ImU32 color = kSecondary) {
+        y += paragraph(dl, regular_, 13, x, y, inner, color, value) + S(10);
+    };
+    const auto heading = [&](const std::string& value) {
+        y += paragraph(dl, bold_, 13, x, y, inner, kText, value) + S(3);
+    };
+    const auto row = [&](const char* id, const std::string& value, bool on) {
+        const bool hit = checkbox(id, x, y, fitted(regular_, 12.5f, value, inner - S(24)), on);
+        tooltip(value);
+        y += S(28);
+        return hit;
+    };
+    const auto action = [&](const char* id, const std::string& label, bool enabled = true) {
+        const bool hit = button(id, {x, y, std::min(inner, text_width(regular_, 12.5f, label) + S(24)), S(30)}, label, enabled);
+        y += S(40);
+        return hit;
+    };
+    const auto pair_guide = [&] {
+        info(L("請在可信任的環境中配對，並留在此頁。在手機的 Muse 開啟 Settings → Devices → Developer mode → Allow community devices，再選 Add Device。"));
+#ifdef _WIN32
+        info(L("Windows 會廣播系統藍牙名稱。若找不到裝置，請確認藍牙名稱以 MG- 開頭（例如 MG-RADIO）。NBeeTV 不會變更電腦名稱。"));
+#endif
+    };
+    const float half = (inner - S(10)) / 2;
+    if (muse_remove_) {
+        info(L("通知會停止，這台電腦中的配對資料也會刪除。請另在手機的 Muse 中移除裝置。"));
+    } else {
+        if (muse.paired()) {
+            const auto unpair = L("解除配對");
+            const float bw = text_width(regular_, 12.5f, unpair) + S(24);
+            text(dl, mono_, 13, x, y + S(6), kRx, fitted(mono_, 13, L("已配對") + "   " + muse.device(), inner - bw - S(12)));
+            if (button("##museunpair", {x + inner - bw, y, bw, S(30)}, unpair)) muse_remove_ = true;
+            y += S(43);
+        }
+        if (terms) {
+            if (muse.failed()) info(muse.notice(), kTx);
+            heading(L("個人使用與權杖"));
+            info(L("NBeeTV 提供第三方整合，使用時須遵守 Muse 服務與 SDK 權杖條款。僅限個人非商業用途。請用自己的 Muse 帳號申請權杖，切勿分享。每枚權杖最多連結 50 台裝置。"));
+            if (action("##museofficial", L("閱讀 Muse SDK 權杖條款"))) App::open_external_url("https://gadgets.muse.ai/sdk-terms");
+            heading(L("配對與儲存"));
+            info(L("經你確認後，NBeeTV 會透過藍牙將 SDK 權杖傳到手機。這台電腦會使用 Windows DPAPI 或 Linux Secret Service 保護權杖與裝置憑證。NBeeTV 會透過網路向 Muse 驗證及更新憑證。"));
+#ifdef _WIN32
+            info(L("配對期間，附近的裝置可能會看到這台電腦的藍牙名稱。"));
+#endif
+            heading(L("傳送到 Muse 的資料"));
+            info(L("啟用通知後，即時收到新圖或手動傳送 TEST 時，NBeeTV 會直接通知 Muse 雲端，可能消耗額度。閒置時不輪詢。收圖通知預設包含張數、模式與訊雜比（SNR）。可另附呼號或圖片，圖片可能含個資。"));
+            heading(L("停止通知"));
+            info(L("你可以隨時停用通知，或解除配對以刪除本機的配對資料。這些操作無法撤回已送達 Muse 的資料。"));
+        } else if (muse.paired()) {
+            if (row("##museenabled", L("收到新圖時通知 Muse（僅限本次執行）"), muse.enabled())) muse.enable(!muse.enabled());
+            info(L("資料會送到 Muse 雲端，請只勾選必要項目。圖片可能含呼號或個資。"));
+            if (row("##museimages", L("附上收到的圖片"), muse.images())) muse.share(!muse.images(), muse.callsigns(), muse.signal());
+            if (row("##musecalls", L("附上對方呼號"), muse.callsigns())) muse.share(muse.images(), !muse.callsigns(), muse.signal());
+            if (row("##musesignal", L("附上模式與訊雜比（SNR）"), muse.signal())) muse.share(muse.images(), muse.callsigns(), !muse.signal());
+            if (row("##musehq", L("HQ 模式等收到最終畫面再通知"), muse.wait_for_hq)) muse.wait_for_hq = !muse.wait_for_hq;
+            heading(L("最短通知間隔"));
+            constexpr std::array<int, 5> intervals{0, 10, 30, 60, 300};
+            const auto current = std::find(intervals.begin(), intervals.end(), muse.interval()) - intervals.begin();
+            const int index = segmented("##museinterval", {x, y, inner, S(31)},
+                                        {L("不限"), LF("%d 秒", {10}), LF("%d 秒", {30}), LF("%d 分鐘", {1}), LF("%d 分鐘", {5})},
+                                        static_cast<int>(current));
+            if (index != current) muse.set_interval(intervals[index]);
+            y += S(40);
+            if (muse.interval()) info(L("第一張立即通知。間隔內合併回報張數，若允許附圖，只附最新一張。"));
+            else info(L("每張圖都會通知，連續收圖可能很快用完 Muse 額度。"), kTx);
+            if (muse.enabled()) {
+                if (action("##musetest", L("傳送 TEST 到 Muse"), !muse.busy())) muse.send_test();
+                info(L("會傳送實際通知，不會從電台發射。"));
+            }
+        } else if (muse.pairing()) {
+            heading(L("正在配對") + "   " + muse.device());
+            if (muse.confirming()) {
+                info(L("確認你的手機正在配對，才允許透過藍牙傳送 SDK 權杖。"), kTx);
+                info(L("請在 60 秒內確認。若不是你發起的配對，請拒絕。"));
+                if (button("##musereject", {x, y, half, S(31)}, L("拒絕"))) muse.cancel_pairing();
+                if (button("##museapprove", {x + half + S(10), y, half, S(31)}, L("允許傳送權杖"))) muse.approve();
+                y += S(40);
+            } else {
+                pair_guide();
+#ifdef _WIN32
+                info(L("在手機的裝置搜尋頁等至少 5 秒，再選取這台電腦的藍牙名稱。若詢問 Wi-Fi，請選 Use current connection。"));
+#else
+                info(L("在手機上開啟裝置搜尋頁後，請至少等 5 秒，再選取上方裝置並確認配對。若詢問 Wi-Fi，請選 Use current connection。"));
+#endif
+            }
+        } else {
+            info(L("請用自己的 Muse 帳號申請 SDK 權杖。配對後仍須手動啟用通知。"));
+            if (button("##musegettoken", {x, y, half, S(30)}, L("取得權杖"))) App::open_external_url("https://gadgets.muse.ai/settings/sdk-tokens");
+            if (button("##musesdkterms", {x + half + S(10), y, half, S(30)}, L("SDK 條款"))) App::open_external_url("https://gadgets.muse.ai/sdk-terms");
+            y += S(43);
+            heading(L("個人 SDK 權杖"));
+            const auto pair = L("透過藍牙配對");
+            const float bw = text_width(regular_, 12.5f, pair) + S(24);
+            const Rect field{x, y, inner - bw - S(10), S(32)};
+            note_hit("##musetoken", field);
+            ImGui::SetCursorScreenPos({x, y});
+            ImGui::SetNextItemWidth(field.w);
+            ImGui::PushFont(mono_, S(13));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {S(9), S(9)});
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, S(6));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, kWell);
+            ImGui::InputText("##musetoken", muse_token_.data(), muse_token_.size(),
+                             ImGuiInputTextFlags_Password | ImGuiInputTextFlags_NoUndoRedo);
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(2);
+            ImGui::PopFont();
+            if (button("##musepair", {x + inner - bw, y, bw, S(32)}, pair, muse_token_[0] && !muse.busy())) {
+                muse.pair(muse_token_.data());
+                forget_muse_token();
+            }
+            y += S(46);
+            pair_guide();
+        }
+        if (!terms && !muse.notice().empty()) info(muse.notice(), muse.failed() ? kTx : kRx);
+    }
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy({inner, y - origin.y});
+    ImGui::EndChild();
+
+    const bool confirm = muse_remove_ || !muse.accepted();
+    const auto close = muse.pairing() ? L("取消配對") : confirm ? L("取消") : L("關閉");
+    const bool dismiss = button("##museclose", {x, by, half, S(31)}, close) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    const Rect right{x + half + S(10), by, half, S(31)};
+    if (dismiss) {
+        if (muse_remove_) muse_remove_ = false;
+        else if (muse_terms_) muse_terms_ = false;
+        else {
+            forget_muse_token();
+            muse.cancel_pairing();
+            ImGui::CloseCurrentPopup();
+        }
+    } else if (muse_remove_) {
+        if (button("##museconfirmremove", right, L("解除配對"), true, nullptr, {}, true)) {
+            muse.unpair();
+            muse_remove_ = muse_terms_ = false;
+        }
+    } else if (!muse.inspected() && muse.failed()) {
+        if (button("##museretry", right, L("重試"))) muse.inspect();
+    } else if (!muse.accepted()) {
+        if (button("##museaccept", right, L("同意條款並繼續"), muse.inspected() && !muse.busy())) muse.accept();
+    } else if (!terms && !muse.pairing()) {
+        if (button("##musereview", right, L("查看條款與資料使用說明"))) {
+            forget_muse_token();
+            muse_terms_ = true;
+        }
+    }
+    ImGui::EndPopup();
+}
+
 void UI::draw_settings() {
     ImGuiIO& io = ImGui::GetIO();
     Settings& settings = app_.settings;
@@ -3270,6 +3468,28 @@ void UI::draw_settings() {
         y += row_h + note_h + S(16);
     }
 
+    section(L("Muse 主動通知"));
+    {
+        const auto& muse = app_.muse;
+        const std::string summary = muse.failed() ? muse.notice() :
+            muse.enabled() ? L("收到新圖時通知 Muse（僅限本次執行）") :
+            muse.paired() ? L("已配對。請勾選通知，再傳送 TEST。") :
+            L("收到新圖時，可直接通知 Muse。通知預設關閉，首次使用前請先閱讀條款與資料使用說明。");
+        const float bw = S(104), note_w = inner - S(40) - bw;
+        const float note_h = paragraph_height(regular_, 12, summary, note_w);
+        const float height = std::max(S(56), note_h + S(24));
+        const float top = card(height);
+        paragraph(dl, regular_, 12, left + S(14), top + (height - note_h) / 2, note_w,
+                  muse.failed() ? kTx : muse.enabled() ? kRx : kSecondary, summary);
+        if (button("##muse", {left + inner - S(14) - bw, top + (height - S(30)) / 2, bw, S(30)}, L("設定"), muse.available())) {
+            app_.muse.inspect();
+            muse_close_ = muse_terms_ = muse_remove_ = false;
+            ImGui::OpenPopup("##musedialog");
+        }
+        if (ImGui::IsPopupOpen("##musedialog")) draw_muse();
+        y += height + S(16);
+    }
+
     // ---- 快捷鍵
     section(L("快捷鍵"));
     {
@@ -3337,6 +3557,8 @@ void UI::draw_settings() {
     ImGui::SetCursorScreenPos(origin);
     ImGui::Dummy(ImVec2(w - S(12), y - origin.y));
     if (!show_settings) {
+        forget_muse_token();
+        app_.muse.cancel_pairing();
         recording_hotkey_ = false;
         hotkey_rejected_ = false;
         app_.cancel_ptt_test();

@@ -520,6 +520,7 @@ void App::after(double seconds, std::function<void()> job) { timers_.emplace_bac
 
 void App::start(bool allow_reporting) {
     if (!live) return;
+    if (allow_reporting) muse.start();
     refresh_devices();
     reopen_last_images();   // 先帶回來：下面打開來源時，圖片序列才有東西
     if (std::getenv("NBTV_NO_DEVICES") == nullptr) {
@@ -555,6 +556,7 @@ void App::release_radio() {
 
 void App::shutdown() {
     release_radio();
+    muse.stop();
     // 設定先存：下面等檔案的那幾步萬一回不來（讀檔卡在系統裡），電台已經收好、設定也已經存好了
     settings.save();
     reporter_.reset();
@@ -614,6 +616,7 @@ void App::check_signal_recordings() {
 }
 
 void App::tick() {
+    muse.tick(uptime_seconds());
     check_signal_recordings();
     if (last_cat_target_ && (tx_phase != TxPhase::idle || last_cat_target_ != cat_target())) last_cat_target_.reset();
     if (!settings.uses_cat()) {
@@ -1416,7 +1419,16 @@ void App::apply(const RxUpdate& update) {
         voice_rx_snr_db = voice_rx_synced ? std::optional<double>(std::round(update.voice_snr_db)) : std::nullopt;
         for (const DecodedFrame& frame : update.frames) {
             if (update.recording) add(frame, recording_time(frame), recording_tag_, update.generation);
-            else add(frame, schedule::now(), 0, update.generation);
+            else {
+                add(frame, schedule::now(), 0, update.generation);
+                // 只有即時收圖能送到 Muse。錄音回放、無法解出的幀和來不及解的幀都不算。
+                if (muse.enabled() && !decoding_recording() && tx_phase == TxPhase::idle &&
+                    !frame.skipped && frame.decoded && frame.picture) {
+                    const auto& image = history.front();
+                    muse.receive(image.id, image.mode_id, image.snr_db, image.callsign, image.hq_groups,
+                                 image.hq_received, image.picture);
+                }
+            }
         }
         if (reporter_ && reporter_status_ == NBTV_REPORTER_ONLINE) {
             const auto spots = update.voice_spots(receive_voice_layout_, uptime_seconds());
@@ -1492,6 +1504,7 @@ void App::add(const DecodedFrame& frame, double time, int recording, int rx_sess
     if (!received.id) received.id = next_frame_id_++;
     history.push_front(std::move(received));
     while (history.size() > kHistoryLimit) {
+        muse.forget(history.back().id);
         video_frame_ids.erase(history.back().id);
         history.pop_back();
     }
@@ -1533,6 +1546,7 @@ void App::clear_recent(const std::set<std::uint64_t>& ids) {
     selecting_video_frames = false;
     video_frame_ids.clear();
     selected_id.reset();
+    for (const auto id : ids) muse.forget(id);
     // 等待確認時仍在接收，保留開啟對話框後收到的新圖。
     std::erase_if(history, [&](const ReceivedFrame& frame) { return ids.count(frame.id) != 0; });
 }

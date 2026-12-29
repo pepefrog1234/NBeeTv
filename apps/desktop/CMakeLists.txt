@@ -156,6 +156,7 @@ set(NBTV_DESKTOP_SOURCES
   src/png.cpp
   src/voice.cpp
   src/app.cpp
+  src/muse.cpp
   src/ui.cpp
   src/demo.cpp
   src/offscreen.cpp
@@ -187,6 +188,7 @@ set(NBTV_DESKTOP_HEADERS
   src/png.hpp
   src/voice.hpp
   src/app.hpp
+  src/muse.hpp
   src/ui.hpp
   src/demo.hpp
   src/offscreen.hpp
@@ -221,6 +223,7 @@ add_custom_command(
 add_executable(nbtv-gui WIN32 ${NBTV_DESKTOP_SOURCES} ${NBTV_DESKTOP_HEADERS} "${NBTV_DESKTOP_STRINGS_CPP}" "${NBTV_DEMO_IMAGES_CPP}" "${NBTV_APP_ICON_CPP}")
 target_include_directories(nbtv-gui PRIVATE src "${NBTV_STB_DIR}" "${PROJECT_SOURCE_DIR}/tools")
 target_compile_features(nbtv-gui PRIVATE cxx_std_20)
+include(muse/build.cmake)
 # 權重檔：執行檔旁邊沒有的時候從這裡找（tools/model_file.hpp，和命令列工具同一套規則）
 target_compile_definitions(nbtv-gui PRIVATE NBTV_MODEL_DIR="${PROJECT_SOURCE_DIR}/models")
 # 語音的編解碼器（voice/）是選用的：沒有打開 -DNBTV_VOICE=ON 時連結到的是空殼，介面上不會出現「同時送語音」

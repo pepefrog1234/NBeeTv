@@ -55,6 +55,18 @@
 #include "ui.hpp"
 #include "update.hpp"
 
+#if defined(_WIN32)
+#include <windows.h>
+#include <commctrl.h>
+#include <wtsapi32.h>
+#elif defined(__linux__)
+#include <cerrno>
+#include <dlfcn.h>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+#endif
+
 namespace nbtvgui::app_icon {
 struct EmbeddedPng {
     const unsigned char* data;
@@ -142,12 +154,85 @@ float window_scale(SDL_Window* window) {
 /// 這個語言要中文、日文的字型才顯示得出來
 bool needs_cjk(const std::string& language) { return language == "zh-Hant" || language == "zh-Hans" || language == "ja"; }
 
+// 只在使用者開過 Muse 設定後才監聽本機工作階段。原生回呼只立旗標，主執行緒處理取消。
+struct MuseSession {
+    std::atomic<bool> interrupted{false};
+#if defined(_WIN32)
+    HWND window = nullptr;
+    static LRESULT CALLBACK handle(HWND hwnd, UINT message, WPARAM kind, LPARAM data, UINT_PTR, DWORD_PTR self) {
+        if (message == WM_WTSSESSION_CHANGE && (kind == WTS_CONSOLE_DISCONNECT || kind == WTS_REMOTE_DISCONNECT ||
+                                               kind == WTS_SESSION_LOCK || kind == WTS_SESSION_LOGOFF)) {
+            reinterpret_cast<MuseSession*>(self)->interrupted = true;
+        }
+        return DefSubclassProc(hwnd, message, kind, data);
+    }
+    explicit MuseSession(SDL_Window* sdl) {
+        HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(sdl), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+        if (!hwnd || !SetWindowSubclass(hwnd, handle, 1, reinterpret_cast<DWORD_PTR>(this))) return;
+        if (WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)) window = hwnd;
+        else RemoveWindowSubclass(hwnd, handle, 1);
+    }
+    ~MuseSession() {
+        if (window) {
+            WTSUnRegisterSessionNotification(window);
+            RemoveWindowSubclass(window, handle, 1);
+        }
+    }
+#elif defined(__linux__)
+    // logind 的監聽描述符由系統事件喚醒，沒有定時查詢。未安裝 systemd 時保留 SDL 的背景事件。
+    struct Monitor;
+    void* lib = nullptr;
+    Monitor* monitor = nullptr;
+    Monitor* (*release)(Monitor*) = nullptr;
+    int stop = -1;
+    std::thread watcher;
+    explicit MuseSession(SDL_Window*) {
+        lib = dlopen("libsystemd.so.0", RTLD_LOCAL | RTLD_NOW);
+        if (!lib) return;
+        const auto create = reinterpret_cast<int (*)(const char*, Monitor**)>(dlsym(lib, "sd_login_monitor_new"));
+        release = reinterpret_cast<Monitor* (*)(Monitor*)>(dlsym(lib, "sd_login_monitor_unref"));
+        const auto get_fd = reinterpret_cast<int (*)(Monitor*)>(dlsym(lib, "sd_login_monitor_get_fd"));
+        const auto flush = reinterpret_cast<int (*)(Monitor*)>(dlsym(lib, "sd_login_monitor_flush"));
+        const auto active = reinterpret_cast<int (*)(const char*)>(dlsym(lib, "sd_session_is_active"));
+        if (!create || !release || !get_fd || !flush || !active || create("session", &monitor) < 0) return;
+        const int fd = get_fd(monitor);
+        const char* name = std::getenv("XDG_SESSION_ID");
+        if (fd < 0 || active(name) < 0) return;
+        stop = eventfd(0, EFD_CLOEXEC);
+        if (stop < 0) return;
+        watcher = std::thread([this, fd, active, flush, id = std::string(name ? name : "")] {
+            pollfd fds[]{{fd, POLLIN, 0}, {stop, POLLIN, 0}};
+            for (;;) {
+                if (poll(fds, 2, -1) < 0) {
+                    if (errno == EINTR) continue;
+                    return;
+                }
+                if (fds[1].revents || !(fds[0].revents & POLLIN) || flush(monitor) < 0) return;
+                if (active(id.empty() ? nullptr : id.c_str()) <= 0) interrupted = true;
+            }
+        });
+    }
+    ~MuseSession() {
+        if (watcher.joinable()) {
+            while (eventfd_write(stop, 1) < 0 && errno == EINTR) {}
+            watcher.join();
+        }
+        if (stop >= 0) close(stop);
+        if (monitor) release(monitor);
+        if (lib) dlclose(lib);
+    }
+#else
+    explicit MuseSession(SDL_Window*) {}
+#endif
+};
+
 struct Loop {
     Options options;
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     std::unique_ptr<App> app;
     std::unique_ptr<UI> ui;
+    std::optional<MuseSession> muse_session;
     float scale = 1.0f;
     std::string applied_language;   // 設定裡的語言上次看到的值（空字串：跟著系統）
     bool language_fallback = false; // 找不到中文、日文的字型，介面改用英文
@@ -181,6 +266,8 @@ struct Loop {
     void step() {
         if (stepping) return;
         stepping = true;
+        if (!muse_session && app->muse.opened()) muse_session.emplace(window);
+        if (muse_session && muse_session->interrupted.exchange(false)) ui->suspend_muse();
         const double now = uptime_seconds();
         MainQueue::shared().drain();
         app->tick();
@@ -517,7 +604,10 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
             if (event.type == SDL_EVENT_KEY_DOWN) consumed = loop.ui->handle_key_event(event.key);
             if (!consumed) ImGui_ImplSDL3_ProcessEvent(&event);
             if (event.type == SDL_EVENT_QUIT) loop.running = false;
-            if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND) app.reporter_suspended = true;
+            if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+                app.reporter_suspended = true;
+                loop.ui->suspend_muse();
+            }
             if (event.type == SDL_EVENT_DID_ENTER_FOREGROUND) app.reporter_suspended = false;
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(loop.window)) loop.running = false;
             // 把檔案拖進視窗：一次拖好幾個的話，系統是一個檔案一個事件接連送來的，最後再說「這一批到此為止」。先收齊
@@ -581,6 +671,7 @@ int run_window(const Options& options, bool check_updates, std::string& restart_
         if (can_start) app.shutdown();
         MainQueue::shared().set_waker(nullptr);
         log::line("nbtv-gui：結束，開了 " + std::to_string(seconds) + " 秒，畫了 " + std::to_string(loop.frames) + " 格");
+        loop.muse_session.reset();
         loop.ui.reset();
         loop.app.reset();
         MainQueue::shared().drain();

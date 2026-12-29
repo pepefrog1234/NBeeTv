@@ -5,6 +5,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -36,6 +37,7 @@ public:
     void set_scale(float scale);
     /// 畫整個視窗。width、height 是 ImGui 的顯示大小。
     void draw(float width, float height);
+    void suspend_muse();
     /// 處理快捷鍵錄製與發射快捷鍵；回傳 true 表示事件已消耗。
     bool handle_key_event(const SDL_KeyboardEvent& event);
     bool recording_hotkey() const { return recording_hotkey_; }
@@ -132,6 +134,10 @@ private:
     void draw_cat_menu();
     void draw_save_video_menu();
     void draw_settings();
+    void draw_muse();
+    void forget_muse_token();
+    bool muse_terms_ = false, muse_remove_ = false, muse_close_ = false;
+    std::array<char, 256> muse_token_{};
     void draw_update_offer(float width, float height);
     float draw_ptt_warning(const Rect& rect);
     float draw_legacy_model_notice(const Rect& rect);

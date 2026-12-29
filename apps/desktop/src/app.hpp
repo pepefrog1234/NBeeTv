@@ -21,6 +21,7 @@
 #include "canvas.hpp"
 #include "core_bridge.hpp"
 #include "freedv_reporter.h"
+#include "muse.hpp"
 #include "ptt.hpp"
 #include "settings.hpp"
 #include "sources.hpp"
@@ -117,6 +118,7 @@ public:
     bool selecting_video_frames = false;
     std::set<std::uint64_t> video_frame_ids;
     WaterfallStore waterfall;
+    MuseNotifier muse;
     bool exporting_video = false;
 
     // ---- 發射

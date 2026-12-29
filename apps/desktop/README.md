@@ -51,6 +51,28 @@
 設定存在系統給這個 app 的目錄裡：Windows 是 `%APPDATA%\NBeeTv\nbtv-gui\settings.txt`，Linux 是 `~/.local/share/NBeeTv/nbtv-gui/settings.txt`。
 接上電台之前要注意的事（濾波器、ALC、頻率差）和 macOS 版相同，見 [macOS 版的說明](../macos/README.md#接上電台之前)。
 
+### Muse 主動通知
+
+在「設定 → Muse 主動通知」按「設定」。初次使用請閱讀[官方 SDK 權杖條款](https://gadgets.muse.ai/sdk-terms)及畫面上的資料使用說明。同意後，用自己的 Muse 帳號[申請個人權杖](https://gadgets.muse.ai/settings/sdk-tokens)，僅限個人非商業用途。NBeeTV 沒有附共用權杖。通知預設關閉，每次啟動都要手動開啟。
+
+1. 在可信任的環境下輸入權杖並按「透過藍牙配對」。手機 Muse 開啟 Settings → Devices → Developer mode → Allow community devices，按 Add Device，等至少 5 秒再選裝置。
+2. 確認是自己的手機發起，再於電腦按「允許傳送權杖」。若手機詢問 Wi-Fi，請選 Use current connection。程式沿用目前的網路連線，不儲存 Wi-Fi 名稱或密碼。
+3. 配對完成後，勾選「收到新圖時通知 Muse」。按「傳送 TEST 到 Muse」會送出實際訊息到 Muse 雲端，可能消耗額度，不會從電台發射。若已在代理設定舊的收圖輪詢排程，請另行停用。
+
+**配對條件**
+
+- **Windows** 需要支援 [BLE 周邊模式](https://learn.microsoft.com/en-us/uwp/api/windows.devices.bluetooth.bluetoothadapter.isperipheralrolesupported)的藍牙介面與驅動。配對期間 Windows 會廣播系統藍牙名稱，附近的裝置可能看到。若手機找不到電腦，請確認名稱符合 [Muse 裝置名稱規則](https://github.com/meta/muse-gadget-sdk/blob/decedeb4bfef030e7a7cfdef6bbefaf470697944/linux/tests/test_identity.py)，例如 `MG-RADIO`。NBeeTV 不會更改電腦或藍牙名稱。
+- **Linux** 需要可用的 BlueZ、支援 BLE 廣播與 GATT 服務的藍牙介面，以及桌面工作階段中的 Secret Service（例如 GNOME Keyring）。請選取畫面上相符的 `MuseGadget…` 裝置。若憑證儲存服務不可用，請先啟動或解鎖鑰匙圈，再按「重試」。NBeeTV 不需要系統管理員權限，也不會修改 BlueZ 設定。
+
+**分享與儲存**
+
+- 經確認後透過藍牙加密傳送權杖給手機，連線到 Muse 驗證並在必要時更新憑證。Windows 用目前帳號的 DPAPI 保護本機配對資料，Linux 存入目前使用者的 Secret Service。權杖不寫入設定檔或日誌。
+- 僅即時解出的新圖觸發自動通知。錄音回放不觸發，閒置時不輪詢 Muse。預設回報張數、模式與訊雜比。呼號和圖片分開授權，圖片可能含個資。HQ 預設等最後一組收齊才通知，同一張只回報一次。
+- 第一張立即通知，後續預設每 30 秒合併回報，若允許附圖只附最新一張。可選不限、10 秒、30 秒、1 分鐘或 5 分鐘。若訊息送出後收不到確認，不自動重送。
+- 停用通知會取消待傳內容。解除本機配對會刪除憑證和同意紀錄，手機上需另行移除裝置。已送到 Muse 的內容無法藉此撤回。
+
+用 `nbtv-gui --selftest --only rx-muse` 可離線檢查同意流程、權限、通知與合併。測試使用模擬配對與訊息，不會連上真實帳號。實機配對和雲端送達仍需在有相容藍牙介面的電腦與手機確認。
+
 ### 開不起來、不能用的時候
 
 - **模式的鈕是灰的、按不開，上面寫「沒有可以用的模式」**（v0.5.3 有人回報「不能開啟、選擇模式」，重現得出來的就是這個狀況）：
@@ -205,8 +227,7 @@ Windows 上這是視窗程式，從檔案總管啟動時沒有地方印字；`--
 
 ## 建置
 
-需要 CMake 3.20 以上、支援 C++20 的編譯器。設定（configure）時要連得上網路：SDL 3.4.20、Dear ImGui 1.93.0、stb 的兩個標頭檔會在這一步下載，
-版本固定，並核對 SHA-256；之後都是靜態連結進執行檔。
+需要 CMake 3.20 以上、支援 C++20 的編譯器、Python 3 與 Rust 工具鏈（含 Cargo，CI 使用 1.96.1）。Windows 請安裝與 Visual Studio 目標相符的 MSVC Rust target。設定時會下載 SDL 3.4.20、Dear ImGui 1.93.0 和兩個 stb 標頭檔，版本固定並核對 SHA-256。建置時 Cargo 依 [Cargo.lock](muse/Cargo.lock) 下載和核對相依套件，Python 彙整授權到 `MUSE-LICENSES.txt`。Muse 通知程式靜態連結進桌面 app，使用者無須安裝 Rust、Python 或額外常駐程式。
 
 ```sh
 cmake -S . -B build-desktop -DNBTV_BUILD_DESKTOP_APP=ON -DNBTV_BUILD_TESTS=OFF

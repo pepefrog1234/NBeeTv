@@ -33,6 +33,7 @@
 #include "imgui.h"
 #include "log.hpp"
 #include "model_file.hpp"
+#include "muse_ffi.h"
 #include "net.hpp"
 #include "nbtv/voice.h"
 #include "offscreen.hpp"
@@ -1649,6 +1650,210 @@ void test_received_soundtrack(Check& c, App& app, const App::ReceivedFrame& orig
     void* contents = SDL_LoadFile(previous.c_str(), &bytes);
     c.expect(contents && bytes == 8 && std::memcmp(contents, "original", 8) == 0, "匯出失敗必須完整保留原檔");
     SDL_free(contents);
+}
+
+// 不打開憑證庫、網路或藍牙。模擬後端只在操作後回傳事件，方便檢查閒置、取消與未確認送達。
+void test_muse(Check& c) {
+    struct Mock final : MuseNotifier::Client {
+        int stored = MUSE_UNPAIRED;
+        bool accepted = false;
+        int reads = 0, polls = 0, cancels = 0, attempts = 0;
+        int reply = MUSE_SENT;
+        std::deque<int> events;
+        std::vector<std::string> messages;
+        std::vector<std::uint8_t> last_png;
+        void inspect() override { ++reads; accepted = stored == MUSE_PAIRED; events.push_back(stored); }
+        void accept() override { accepted = true; events.push_back(MUSE_ACCEPTED); }
+        void pair(const char*) override {
+            ++attempts;
+            if (!accepted) return events.push_back(MUSE_ERR_CANCELLED);
+            events = {MUSE_ADVERTISING, MUSE_CONNECTED, MUSE_DEVICE_INFO, MUSE_HANDSHAKE, MUSE_APPROVAL};
+        }
+        void approve() override { stored = MUSE_PAIRED; events = {MUSE_ALLOWED, MUSE_VERIFYING, stored}; }
+        void cancel() override { ++cancels; events.clear(); }
+        void unpair() override { stored = MUSE_UNPAIRED; events.push_back(stored); }
+        void send(const std::string& message, const std::vector<std::uint8_t>& png) override {
+            messages.push_back(message);
+            last_png = png;
+            if (reply) events.push_back(reply);
+        }
+        int poll(std::string& device) override {
+            ++polls;
+            if (events.empty()) return MUSE_NONE;
+            device = "MuseGadgetABCDEF";
+            const int code = events.front();
+            events.pop_front();
+            return code;
+        }
+    };
+    App app(Settings::load(""), false);
+    auto& muse = app.muse;
+    auto simulated = std::make_unique<Mock>();
+    auto& service = *simulated;
+    muse.start(std::move(simulated));
+    muse.enable(true);
+    muse.pair("test");
+    muse.send_test();
+    c.expect(!muse.enabled() && !muse.paired() && !muse.accepted() && !service.attempts && service.messages.empty(),
+             "未檢視條款前不可配對、啟用或傳送 TEST");
+    OffscreenUI screen(app, 1280, 840, 1);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    screen.frames();
+    screen.click("##settings");
+    screen.frames();
+    screen.move_mouse(640, 520);
+    screen.scroll(-30);
+    c.expect(!service.reads, "一般設定不應讀取 Muse 憑證");
+    if (!screen.click("##muse") || !screen.ui().rect_of("##museaccept"))
+        return c.expect(false, "首次使用應先說明條款與資料傳送");
+    screen.frames();
+    keep_screen(screen, "muse-terms");
+    c.expect(!screen.ui().rect_of("##musetoken") && screen.click("##museclose") && !muse.accepted(), "取消不得顯示或啟用權杖輸入");
+    screen.frames();
+    screen.click("##muse");
+    screen.frames();
+    c.expect(screen.click("##museaccept") && muse.accepted() && !muse.enabled() && !muse.paired(), "同意後仍須另行配對");
+    screen.frames();
+    keep_screen(screen, "muse-setup");
+    if (!screen.click("##musetoken")) return c.expect(false, "找不到安全權杖欄位");
+    screen.type_text("offline-test");
+    c.expect(screen.click("##musepair") && muse.confirming() && !muse.paired(), "傳給手機前須經確認");
+    screen.frames();
+    keep_screen(screen, "muse-approval");
+    c.expect(screen.click("##musereject") && !muse.pairing() && !muse.paired() && service.cancels == 1, "可拒絕陌生手機");
+    screen.frames();
+    c.expect(muse.accepted() && service.accepted, "拒絕手機後保留本次條款同意");
+    screen.frames();
+    screen.click("##musetoken");
+    screen.type_text("offline-test");
+    screen.click("##musepair");
+    screen.frames();
+    if (!screen.click("##museapprove") || !muse.paired()) return c.expect(false, "確認後完成模擬配對");
+    screen.frames();
+    c.expect(!muse.enabled() && !muse.images() && !muse.callsigns() && muse.signal() && muse.wait_for_hq && muse.interval() == 30,
+             "首次配對後仍應關閉，附圖與呼號各自預設關閉");
+    c.expect(screen.click("##museenabled") && muse.enabled(), "手動勾選才開始通知");
+    screen.frames();
+    keep_screen(screen, "muse-enabled");
+    const int before = service.polls;
+    for (int i = 0; i <= 65; ++i) muse.tick(i);
+    c.expect(service.polls == before && service.messages.empty(), "模擬閒置 65 秒，不輪詢或傳送");
+    c.expect(screen.click("##musetest") && service.messages.size() == 1 && contains(service.messages.back(), "NBeeTV TEST") &&
+             service.last_png.empty() && app.tx_phase == App::TxPhase::idle, "TEST 不附圖、不發射");
+    screen.click("##museclose");
+
+    RxUpdate update;
+    update.has_status = true;
+    update.frames.resize(1);
+    auto& frame = update.frames.front();
+    frame.picture = std::make_shared<Picture>(kStandardPicture, 117);
+    frame.mode_id = 10;
+    frame.snr_db = -6.25;
+    frame.header_ok = true;
+    frame.callsign = "bx4acp";
+    app.apply(update); // 未解出
+    frame.decoded = true;
+    update.recording = true;
+    app.apply(update);
+    update.recording = false;
+    frame.skipped = true;
+    app.apply(update);
+    frame.skipped = false;
+    frame.hq_id.reception_id = 42;
+    frame.hq_groups = 4;
+    frame.hq_received = 1;
+    app.apply(update);
+    c.expect(service.messages.size() == 1, "未解出、錄音回放、略過與 HQ 中途更新不通知");
+    frame.hq_received = 4;
+    app.apply(update);
+    app.apply(update);
+    muse.tick(uptime_seconds());
+    c.expect(service.messages.size() == 2 && contains(service.messages.back(), "RX ×1") &&
+             contains(service.messages.back(), "Mode 10") && contains(service.messages.back(), "SNR -6.") &&
+             !contains(service.messages.back(), "Call") && service.last_png.empty(), "HQ 完成只送一次，預設只含張數、模式與訊雜比");
+
+    frame.hq_id = {};
+    frame.hq_groups = frame.hq_received = 0;
+    app.apply(update);
+    muse.share(true, true, true);
+    app.apply(update);
+    const auto second = app.history.front().id;
+    frame.mode_id = 14;
+    app.apply(update);
+    app.clear_recent({second});
+    c.expect(service.messages.size() == 2, "30 秒內合併連續收圖");
+    const double later = uptime_seconds() + 31;
+    muse.tick(later);
+    const auto wait = [&] { return demo::wait_until(&app, 3, [&] { return !muse.busy(); }); };
+    c.expect(wait() && service.messages.size() == 3 && contains(service.messages.back(), "RX ×2") &&
+             contains(service.messages.back(), "Mode 14") && contains(service.messages.back(), "Call BX4ACP") &&
+             service.last_png == encode_png(frame.picture->rgb.data(), frame.picture->width(), frame.picture->height()),
+             "已清除圖片不列入合併數量，只附最新圖片與大寫呼號");
+    muse.send_test();
+    c.expect(wait() && service.last_png.size() > 24 && service.last_png[19] == 192 && service.last_png[23] == 144,
+             "附圖 TEST 只產生 192×144 測試色條");
+    app.apply(update);
+    muse.share(false, true, false);
+    muse.tick(later + 60);
+    c.expect(service.messages.size() == 4, "撤銷權限清除尚未送出的附圖");
+    muse.set_interval(0);
+    frame.callsign = "IGNORE ME";
+    frame.hq_id.reception_id = 77;
+    std::copy(frame.callsign.begin(), frame.callsign.end(), frame.hq_id.callsign);
+    frame.hq_received = 1;
+    frame.hq_groups = 4;
+    muse.wait_for_hq = false;
+    app.apply(update);
+    frame.hq_received = 4;
+    app.apply(update);
+    muse.tick(later + 60);
+    c.expect(service.messages.size() == 5 && !contains(service.messages.back(), "IGNORE") && !contains(service.messages.back(), "Mode") &&
+             !contains(service.messages.back(), "SNR") && service.last_png.empty(), "HQ 首張通知與去重，拒絕夾雜指令的呼號");
+    service.reply = MUSE_ERR_UNCERTAIN;
+    muse.send_test();
+    muse.tick(later + 61);
+    muse.tick(later + 600);
+    c.expect(muse.failed() && !muse.busy() && service.messages.size() == 6, "未確認送達不可自動重送");
+    service.reply = MUSE_NONE;
+    frame.hq_id = {};
+    app.apply(update);
+    const int cancels = service.cancels;
+    app.clear_recent({app.history.front().id});
+    c.expect(service.cancels == cancels + 1 && !muse.busy(), "清除正在送出的圖片時也要取消傳送");
+    app.apply(update);
+    screen.ui().suspend_muse();
+    c.expect(!muse.enabled() && !muse.busy() && !muse.images() && !muse.callsigns(), "切換使用者時停用並清除分享權限");
+    muse.stop();
+    auto saved = std::make_unique<Mock>();
+    saved->stored = MUSE_PAIRED;
+    muse.start(std::move(saved));
+    muse.inspect();
+    muse.tick(later);
+    c.expect(muse.paired() && muse.accepted() && !muse.enabled(), "重啟保留配對，通知預設關閉");
+    muse.unpair();
+    muse.tick(later);
+    c.expect(!muse.accepted() && !muse.paired() && !muse.enabled(), "解除配對時一併清除同意紀錄");
+    muse.stop();
+    auto old = std::make_unique<Mock>();
+    auto& vault = *old;
+    vault.stored = MUSE_ERR_STORAGE;
+    muse.start(std::move(old));
+    muse.inspect();
+    muse.tick(later);
+    muse.accept();
+    muse.tick(later + 10);
+    c.expect(!muse.inspected() && !muse.accepted() && muse.failed() && vault.reads == 1,
+             "本機憑證庫失敗時不可開始配對，也不自行重試");
+    vault.stored = MUSE_REVIEW;
+    muse.inspect();
+    muse.tick(later);
+    muse.enable(true);
+    c.expect(!muse.enabled() && !muse.accepted() && muse.paired(), "有舊配對但未審閱新條款時不可啟用");
+    muse.accept();
+    muse.tick(later);
+    muse.enable(true);
+    c.expect(muse.enabled() && vault.reads == 2, "手動重試後，可再次審閱並啟用已有的配對");
+    if (c.failures().empty()) c.info("Muse：通過　首次使用、確認與拒絕、閒置、TEST、即時收圖、錄音隔離、HQ 去重、合併、分享與解除配對");
 }
 
 void test_history(Check& c, const std::string& work) {
@@ -8291,6 +8496,7 @@ int run(const Options& options) {
         {"transmit-abort", "立刻停止與取消", test_transmit_abort},
         {"transmit-failures", "PTT 失敗、輸出裝置不回應", test_transmit_failures},
         {"file-sources", "圖片與影片檔來源", [&work](Check& c) { test_file_sources(c, work); }},
+        {"rx-muse", "Muse 收圖通知", test_muse},
         {"history", "最近收到、存圖片、存影片", [&work](Check& c) { test_history(c, work); }},
         {"sequence-stamp", "存成影片時在每一張的左上角印上訊雜比", [&work](Check& c) { test_video_stamp(c, work); }},
         {"schedule-run", "定時發射實際跑一次", [&work](Check& c) { test_schedule_run(c, work); }},

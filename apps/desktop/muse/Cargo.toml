@@ -1,0 +1,39 @@
+[package]
+name = "nbtv-muse"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+license = "GPL-3.0-only"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+futures-util = { version = "0.3", features = ["sink"] }
+hkdf = "0.12"
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+snow = { version = "0.10", default-features = false, features = ["std", "use-aes-gcm", "use-sha2", "use-curve25519", "use-getrandom"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "io-util"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61.3", features = ["Devices_Bluetooth_GenericAttributeProfile", "Foundation_Collections", "Storage_Streams", "Win32_System_WinRT"] }
+windows-future = "0.2.1"
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+zbus = { version = "6.10", default-features = false, features = ["tokio", "proxy", "object-manager"] }
+
+[profile.release]
+opt-level = 2

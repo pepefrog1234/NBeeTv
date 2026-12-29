@@ -391,7 +391,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build g++-12 pkg-config binutils \
-            libssl-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            dbus libssl-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
             libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
             libdbus-1-dev libudev-dev libibus-1.0-dev \
@@ -412,6 +412,20 @@ jobs:
         with:
           name: voice-sources
           path: ${{ runner.temp }}/voice-sources
+
+      # Muse 與桌面 app 靜態連結，使用者不需另裝 Rust。
+      - name: 安裝 Muse 通知的建置工具
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal --no-self-update
+          rustup override set 1.96.1
+          if [ "$RUNNER_OS" = Windows ]; then
+            if [ "$RUNNER_ARCH" = ARM64 ]; then
+              rustup target add aarch64-pc-windows-msvc
+            else
+              rustup target add x86_64-pc-windows-msvc
+            fi
+          fi
+          cargo --version
 
       # Linux：命令列工具整個靜態連結，不挑發行版與 glibc 的版本；桌面 app 只把 C++ 的執行階段連進去（見 apps/desktop/CMakeLists.txt）。
       # Windows：C 執行階段靜態連結，使用者不必另外裝 Visual C++ 的可轉散發套件。
@@ -495,6 +509,8 @@ jobs:
           fi
           gui="./$PACKAGE/nbtv-gui$exe"
           test -s "./$PACKAGE/THIRD-PARTY-LICENSES.txt"
+          grep -q "Muse Gadget" "./$PACKAGE/MUSE-LICENSES.txt"
+          grep -q "tokio-tungstenite" "./$PACKAGE/MUSE-LICENSES.txt"
           grep -q "rade_c" "./$PACKAGE/THIRD-PARTY-LICENSES.txt"
           file "$gui"
           file "$gui" | grep -i -E -q "${{ matrix.gui_says }}"
@@ -529,6 +545,7 @@ jobs:
           export NBTV_VIDEO_VOICE_FIXTURE="$GITHUB_WORKSPACE/apps/desktop/ffmpeg/samples/voice-track.mp4"
           test -s "$NBTV_VIDEO_VOICE_FIXTURE"
           NBTV_SELFTEST_REQUIRE=$require,video-voice-fixture run selftest "$gui" --selftest --work "$work/selftest"
+          grep -q "Muse：通過" selftest.log
           NBTV_SNAPSHOT_FM=1 run snapshot "$gui" --snapshot "$GITHUB_WORKSPACE/screens" --lang all
           test -s "$GITHUB_WORKSPACE/screens/en/1-receiving.png"
           test -s "$GITHUB_WORKSPACE/screens/en/extra-fm-receiving.png"
