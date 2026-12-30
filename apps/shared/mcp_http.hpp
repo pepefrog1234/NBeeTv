@@ -24,6 +24,7 @@ std::string publish_claude(Listener& listener, const std::string& origin);
 std::string claude_code(Listener& listener);
 bool claude_connected(Listener& listener);
 void set_claude_days(Listener& listener, int days);
+void set_claude_cache_minutes(Listener& listener, int minutes);
 int64_t claude_remaining_seconds(Listener& listener);
 int claude_last_response(Listener& listener);
 bool renew_claude(Listener& listener);

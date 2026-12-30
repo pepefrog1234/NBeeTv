@@ -1,5 +1,5 @@
-// 影像模式的 RADE V2 接收端。兩個數據機持續跟著同一個電台輸入時鐘，
-// 切換時只改語音的選路，保留另一個數據機的同步、圖片接收機和錄音時間軸。
+// 影像模式的兩路 V2 與自動接收的三路 RADE 共用輸入時鐘。
+// 只切換播放的語音，不重啟圖片接收機或中斷錄音時間軸。
 #include "nbtv/voice.h"
 #include "nbtv/nbtv.h"
 
@@ -19,26 +19,33 @@ constexpr int kAfterEnd = 60; // 結束標記後 1.2 秒內優先採信新鎖定
 constexpr int kIdle = 120;    // 兩段無關的發射不能沿用前一次的切換資格
 constexpr int kConfirm = 5;   // 未收到結束標記時，至少 100 ms 且有兩批語音
 constexpr int kSilence = NBTV_VOICE_SPEECH_RATE / 10; // 電台輸入連續 100 ms 為數位零
+// V1 的輸出佇列若欠一幀會補 120 ms 靜音，容許該幀及兩個輸入分塊的相位差。
+constexpr int kV1Window = 8;
+constexpr int kSilenceV1 = kV1Window * kQuantum;
 constexpr int kResume = 100;  // 2 秒，涵蓋 V2 保留同步的 75 個符號及偵測延遲
 constexpr float kMarginDb = 3.0f;
+constexpr int kSplit = 0, kStandard = 1, kV1 = 2;
 
 struct Band {
     const bool narrow;
+    const bool v1;
     double dot = 0, cross = 0;
     std::unique_ptr<nbtv_duplex_rx, decltype(&nbtv_duplex_rx_destroy)> splitter;
     std::unique_ptr<nbtv_voice_rx, decltype(&nbtv_voice_rx_destroy)> decoder;
     nbtv_voice_rx_status status{};
     std::int64_t acquired = -1;
+    std::int64_t last_signal = -1;
     std::int64_t first_block = -1;
     std::int64_t last_block = -1;
     bool interrupted = false;
     bool ended = false;
     bool speech = false;
+    std::vector<float> pending;
 
     explicit Band(int layout)
-        : narrow(layout == NBTV_DUPLEX_NARROW),
+        : narrow(layout == NBTV_DUPLEX_NARROW), v1(layout == NBTV_DUPLEX_OVERLAY),
           splitter(nbtv_duplex_rx_create(layout), nbtv_duplex_rx_destroy),
-          decoder(nbtv_voice_rx_create(NBTV_VOICE_RADE_V2), nbtv_voice_rx_destroy) {
+          decoder(nbtv_voice_rx_create(v1 ? NBTV_VOICE_RADE_V1 : NBTV_VOICE_RADE_V2), nbtv_voice_rx_destroy) {
         if (splitter) nbtv_duplex_rx_enable(splitter.get(), 0, 1);
     }
 
@@ -47,8 +54,9 @@ struct Band {
         nbtv_voice_rx_reset(decoder.get());
         status = {};
         dot = cross = 0;
-        acquired = first_block = last_block = -1;
+        acquired = last_signal = first_block = last_block = -1;
         interrupted = ended = speech = false;
+        pending.clear();
     }
 
     void process(const float* radio, std::int64_t tick, bool silent) {
@@ -60,7 +68,7 @@ struct Band {
         dot *= 0.9;
         cross *= 0.9;
         while (int n = nbtv_duplex_rx_read_voice(splitter.get(), iq, 160)) {
-            for (int i = 2; i < 2 * n; i += 2) {
+            for (int i = 2; !v1 && i < 2 * n; i += 2) {
                 dot += iq[i] * iq[i - 2] + iq[i + 1] * iq[i - 1];
                 cross += iq[i + 1] * iq[i - 2] - iq[i] * iq[i - 1];
             }
@@ -69,13 +77,14 @@ struct Band {
         nbtv_voice_rx_get_status(decoder.get(), &status);
         if (!before.synced && status.synced) {
             const double center = std::atan2(cross, dot) * NBTV_VOICE_SIGNAL_RATE / (2 * std::numbers::pi);
-            if (narrow ? center > 1715 : center < 1160) {
+            if (!v1 && (narrow ? center > 1715 : center < 1160)) {
                 nbtv_voice_rx_reset(decoder.get());
                 status = {};
             } else acquired = tick;
         }
         ended = status.overs_ended > before.overs_ended;
         speech = nbtv_voice_rx_available(decoder.get()) > 0;
+        if (status.synced && nbtv_voice_rx_tracking(decoder.get())) last_signal = tick;
 
         // 依解碼器實際送出的新語音累積證據，不能用 UI 查詢次數或喇叭佇列長度。
         // 靜噪後若未失鎖，必須持續解出語音超過數據機的保留時間，才可恢復通報。
@@ -86,12 +95,17 @@ struct Band {
             first_block = last_block = -1;
             return;
         }
-        if (tick - last_block > kConfirm) first_block = last_block = -1;
+        // V1 每 120 ms 才解出一批，另留兩個符號給時脈調整。
+        if (tick - last_block > (v1 ? kV1Window : kConfirm)) first_block = last_block = -1;
         if (speech) {
             if (first_block < 0) first_block = tick;
             last_block = tick;
             if (tick - first_block >= kResume) interrupted = false;
         }
+    }
+
+    bool confirmed(std::int64_t tick) const {
+        return !interrupted && first_block >= 0 && first_block != last_block && tick - acquired >= kConfirm;
     }
 };
 
@@ -152,26 +166,104 @@ struct Selection {
 } // namespace
 
 struct nbtv_voice_follow_rx {
-    Band bands[2]{Band(NBTV_DUPLEX_NARROW), Band(NBTV_DUPLEX_OVERLAY_V2)};
+    std::vector<Band> bands;
     Selection select;
+    int automatic_band = -1;
+    std::int64_t last_output = -1;
     std::array<float, kQuantum> input{};
     int used = 0;
     int silent_samples = 0;
     std::vector<float> output;
     std::size_t read = 0;
 
+    explicit nbtv_voice_follow_rx(bool automatic) {
+        bands.reserve(automatic ? 3 : 2);
+        bands.emplace_back(NBTV_DUPLEX_NARROW);
+        bands.emplace_back(NBTV_DUPLEX_OVERLAY_V2);
+        if (automatic) bands.emplace_back(NBTV_DUPLEX_OVERLAY);
+    }
+
+    bool automatic() const { return bands.size() == 3; }
+    int playing() const { return automatic() ? automatic_band : (select.muted ? -1 : select.active); }
+
+    void route_auto() {
+        const auto now = select.tick;
+        int next = automatic_band;
+        if (next >= 0 && !bands[next].confirmed(now)) {
+            if (bands[next].ended) {
+                ++select.ends;
+                // 結束標記到達前就鎖住的背景路徑可能只是同一段發射的假鎖。
+                // 下一次發射須重新取得同步，不得續播該路殘留的語音。
+                for (int i : {kSplit, kStandard, kV1})
+                    if (i != next) bands[i].reset();
+            }
+            next = -1;
+        }
+        for (int i : {kStandard, kSplit, kV1}) {
+            auto& candidate = bands[i];
+            if (i == next || !candidate.confirmed(now)) continue;
+            // V1 導頻每 120 ms 才更新一次。初次選路時若恰遇發射端補靜音幀，
+            // 仍保留最初兩批語音。搶占現有通話時採用較嚴格的訊號確認。
+            const int freshness = next < 0 && candidate.v1 ? kV1Window : kConfirm;
+            if (now - candidate.last_signal >= freshness) continue;
+            if (next >= 0) {
+                const auto& current = bands[next];
+                // 兩路 V2 可能同時鎖到同一個訊號。保留目前語音，除非另一路明顯較強。
+                // V1 與 V2 的 SNR 不直接比較。標準 V2 在講話前的安靜段可能觸發
+                // V1 假鎖。跨版本切換需新鎖定且原路已連續 100 ms 缺少訊號證據。
+                if (candidate.v1 == current.v1) {
+                    if (candidate.status.snr_db < current.status.snr_db + kMarginDb) continue;
+                } else if (candidate.acquired <= current.acquired + kConfirm || now - current.last_signal < kConfirm) continue;
+            }
+            next = i;
+        }
+        const bool changed = next != automatic_band;
+        if (changed && automatic_band >= 0 && bands[automatic_band].status.synced)
+            bands[automatic_band].reset(); // 避免舊鎖定又被當成新通話。
+        automatic_band = next;
+        for (int i : {kSplit, kStandard, kV1}) {
+            auto& band = bands[i];
+            auto& pending = band.pending;
+            if (band.first_block < 0 || band.first_block == now) pending.clear();
+            float block[kQuantum];
+            // 只暫存等待確認的開頭。未選中的持續語音不能在之後補播。
+            while (int n = nbtv_voice_rx_read(band.decoder.get(), block, kQuantum)) {
+                if (band.first_block >= 0) pending.insert(pending.end(), block, block + n);
+            }
+            if (i == next && !pending.empty()) {
+                // 若先前的語音晚失鎖，兩個解碼器會對同一段時間輸出 PCM。避免重複播放。
+                auto count = pending.size();
+                if (changed && last_output >= 0)
+                    count = std::min(count, static_cast<std::size_t>((now - last_output) * kQuantum));
+                output.insert(output.end(), pending.end() - static_cast<std::ptrdiff_t>(count), pending.end());
+                last_output = now;
+            }
+            if (band.confirmed(now) || band.interrupted || pending.size() > 12 * kQuantum) pending.clear();
+        }
+    }
+
     void step() {
         ++select.tick;
         // 靜噪或輸入被切斷時，解碼器可能仍在同步狀態並吐出舊語音。
-        // 保留跨符號邊界的尾端靜音長度，判斷只影響通報。
+        // 保留跨符號邊界的尾端靜音長度。手動影像只影響通報，自動接收同時停止播放。
         const auto nonzero = [](float x) { return x != 0; };
         const auto first = std::find_if(input.begin(), input.end(), nonzero);
-        silent_samples = std::min(kSilence, silent_samples + static_cast<int>(first - input.begin()));
-        const bool silent = silent_samples == kSilence;
+        const int silence = std::min(kSilenceV1, silent_samples + static_cast<int>(first - input.begin()));
+        silent_samples = silence;
         if (first != input.end())
             silent_samples = static_cast<int>(std::find_if(input.rbegin(), input.rend(), nonzero) - input.rbegin());
         const bool standard_locked = bands[1].status.synced;
-        for (auto& band : bands) band.process(input.data(), select.tick, silent);
+        for (auto& band : bands) {
+            const bool silent = silence >= (band.v1 ? kSilenceV1 : kSilence);
+            band.process(input.data(), select.tick, silent);
+            // 自動接收尚未確認的頻帶也可能保留舊同步。長靜音後讓每一路重新捕獲，
+            // 不讓新通話因上一段中斷而被靜音兩秒。
+            if (automatic() && band.interrupted) band.reset();
+        }
+        if (automatic()) {
+            route_auto();
+            return;
+        }
         // 標準 V2 若漏收結束標記，保留同步期間鎖住的低頻可能已是下一台的分頻語音。
         // 標準路失鎖時請低頻重新捕獲，避免一直靜音，也不直接播放可能假鎖的舊資料。
         if (standard_locked && !bands[1].status.synced && select.active == 0 && !select.evidence) {
@@ -193,12 +285,15 @@ struct nbtv_voice_follow_rx {
     }
 };
 
-nbtv_voice_follow_rx* nbtv_voice_follow_rx_create() {
+static nbtv_voice_follow_rx* create_follower(bool automatic) {
     if (!nbtv_voice_available()) return nullptr;
-    auto rx = std::make_unique<nbtv_voice_follow_rx>();
+    auto rx = std::make_unique<nbtv_voice_follow_rx>(automatic);
     for (const auto& band : rx->bands) if (!band.splitter || !band.decoder) return nullptr;
     return rx.release();
 }
+
+nbtv_voice_follow_rx* nbtv_voice_follow_rx_create() { return create_follower(false); }
+nbtv_voice_follow_rx* nbtv_voice_follow_rx_create_auto() { return create_follower(true); }
 
 void nbtv_voice_follow_rx_destroy(nbtv_voice_follow_rx* rx) { delete rx; }
 
@@ -206,6 +301,8 @@ void nbtv_voice_follow_rx_reset(nbtv_voice_follow_rx* rx) {
     if (!rx) return;
     for (auto& band : rx->bands) band.reset();
     rx->select = {};
+    rx->automatic_band = -1;
+    rx->last_output = -1;
     rx->used = 0;
     rx->silent_samples = 0;
     rx->output.clear();
@@ -245,18 +342,24 @@ int nbtv_voice_follow_rx_read(nbtv_voice_follow_rx* rx, float* speech, int capac
     return n;
 }
 
-int nbtv_voice_follow_rx_standard(const nbtv_voice_follow_rx* rx) { return rx ? rx->select.active : 0; }
+int nbtv_voice_follow_rx_standard(const nbtv_voice_follow_rx* rx) { return rx && rx->playing() == kStandard; }
 
 int nbtv_voice_follow_rx_report(const nbtv_voice_follow_rx* rx, float* snr_db) {
     if (snr_db) *snr_db = 0;
     if (!rx) return NBTV_VOICE_REPORT_NONE;
+    if (rx->automatic()) {
+        const int index = rx->playing();
+        if (index < 0) return NBTV_VOICE_REPORT_NONE;
+        if (snr_db) *snr_db = rx->bands[index].status.snr_db;
+        if (index == kV1) return NBTV_VOICE_REPORT_V1;
+        return index == kStandard ? NBTV_VOICE_REPORT_STANDARD : NBTV_VOICE_REPORT_SPLIT;
+    }
     const auto& s = rx->select;
     // 收到分頻通話後沿用既有的選路與防假鎖機制。尚未建立分頻通話時，
     // 允許通報單獨收到的標準 V2，即使該路不會播放。
     const int index = !s.evidence && rx->bands[1].status.synced ? 1 : s.active;
     const auto& band = rx->bands[index];
-    if ((s.muted && index == s.active) || band.interrupted ||
-        band.first_block == band.last_block || s.tick - band.acquired < kConfirm)
+    if ((s.muted && index == s.active) || !band.confirmed(s.tick))
         return NBTV_VOICE_REPORT_NONE;
     if (snr_db) *snr_db = band.status.snr_db;
     return index ? NBTV_VOICE_REPORT_STANDARD : NBTV_VOICE_REPORT_SPLIT;
@@ -264,11 +367,11 @@ int nbtv_voice_follow_rx_report(const nbtv_voice_follow_rx* rx, float* snr_db) {
 
 void nbtv_voice_follow_rx_get_status(const nbtv_voice_follow_rx* rx, nbtv_voice_rx_status* out) {
     if (!out) return;
-    *out = rx && !rx->select.muted ? rx->bands[rx->select.active].status : nbtv_voice_rx_status{};
+    *out = rx && rx->playing() >= 0 ? rx->bands[rx->playing()].status : nbtv_voice_rx_status{};
     if (rx) out->overs_ended = rx->select.ends;
 }
 
 nbtv_voice_tuning nbtv_voice_follow_rx_get_tuning(const nbtv_voice_follow_rx* rx) {
-    if (!rx || rx->select.muted) return {};
-    return nbtv_voice_rx_get_tuning(rx->bands[rx->select.active].decoder.get());
+    if (!rx || rx->playing() < 0) return {};
+    return nbtv_voice_rx_get_tuning(rx->bands[rx->playing()].decoder.get());
 }

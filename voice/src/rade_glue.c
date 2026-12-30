@@ -194,6 +194,7 @@ int nbtv_rade_rx_push(nbtv_rade_rx *rx, const float *iq, float *speech, int *end
 }
 
 int nbtv_rade_rx_synced(nbtv_rade_rx *rx) { return rade_sync(rx->rade) != 0; }
+int nbtv_rade_rx_tracking(nbtv_rade_rx *rx) { return nbtv_modem_tracking(rx->rade); }
 
 float nbtv_rade_rx_snr_db(nbtv_rade_rx *rx) { return rade_snrdB_3k_est(rx->rade); }
 

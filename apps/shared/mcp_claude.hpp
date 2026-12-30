@@ -24,6 +24,12 @@ struct WebRequest {
 class ClaudeAuthorization {
 public:
     static constexpr int default_days = 90;
+    static constexpr int default_cache_minutes = 10;
+    static constexpr bool valid_cache_minutes(int minutes) {
+        return minutes == 10 || minutes == 30 || minutes == 60 || minutes == 360 ||
+               minutes == 720 || minutes == 1440;
+    }
+    void set_cache_minutes(int minutes) { if (valid_cache_minutes(minutes)) cache_minutes_ = minutes; }
     static constexpr bool valid_days(int days) {
         return days == 7 || days == 30 || days == 90 || days == 365;
     }
@@ -51,6 +57,7 @@ private:
         int days = default_days; // bound to the duration shown on this consent page
     };
     int next_days_ = default_days;
+    int cache_minutes_ = default_cache_minutes;
     std::string base_, pin_, grant_code_, access_, refresh_;
     int remaining_ = 0;
     Deadline pin_until_{}, access_until_{}, refresh_until_{};

@@ -155,8 +155,9 @@ bool has_cookie(View cookies, View expected) {
     return found;
 }
 
-WebReply page(const std::string& request, const std::string& cookie, const std::string& status = {}, int days = 0) {
-    // Only server-generated random hex, validated days and static text are inserted into HTML.
+WebReply page(const std::string& request, const std::string& cookie, const std::string& status,
+              int days = 0, int minutes = 0) {
+    // Only server-generated random hex, validated durations and static text are inserted into HTML.
     std::string html = R"(<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>NBeeTV · Claude</title><style>
@@ -164,10 +165,13 @@ body{font:17px/1.55 system-ui;background:#10181e;color:#f2f6f8;margin:7vh auto;p
 strong{color:#63e1e0}small{color:#bfccd5}input,button{font:inherit;border-radius:10px;padding:12px;width:100%;box-sizing:border-box;margin:.4em auto;border:1px solid #506370}
 input{color:inherit;background:#1c2b35;letter-spacing:.24em}button{background:#63e1e0;color:#102127;font-weight:650}
 </style><main><strong>NBeeTV &nbsp;·&nbsp; Claude</strong><h2>授權 Claude 唯讀查詢</h2>
-<p>Claude 可查詢接收狀態與最近 10 分鐘的收圖。圖片與呼號依 NBeeTV 的 MCP 分享設定提供。無法發射或控制電台。</p>
+<p>Claude 可查詢接收狀態與收圖。圖片與呼號依 NBeeTV 的 MCP 分享設定提供。無法發射或控制電台。</p>
 <p><small>只在自己從 Claude 開始連線時輸入代碼。核對網址與 NBeeTV 顯示的網域，請勿將代碼貼到聊天。授權後會返回 claude.ai。</small></p>)";
     html += status;
     if (!request.empty()) {
+        const auto duration = minutes < 60 ? std::to_string(minutes) + " 分鐘" : std::to_string(minutes / 60) + " 小時";
+        html += "<p>目前收圖範圍為最近 <strong>" + duration +
+                "</strong>，最多 1,024 張。可在 NBeeTV 隨時調整，最長 24 小時。</p>";
         html += "<p>本次授權最長 <strong>" + std::to_string(days) +
                 " 天</strong>。可隨時在 NBeeTV 撤銷。<br><small>Read-only access for up to " +
                 std::to_string(days) + " days. Revoke at any time in NBeeTV.</small></p>";
@@ -373,7 +377,7 @@ WebReply ClaudeAuthorization::authorize(Fields& params) {
     std::erase_if(pending_, [now](const auto& p) { return now >= p.second.expires; });
     if (pending_.size() >= 32) pending_.erase(pending_.begin());
     pending_.emplace(request, Grant{params["client_id"], params["code_challenge"], params["state"], cookie, pin_until_, next_days_});
-    return page(request, cookie, {}, next_days_);
+    return page(request, cookie, {}, next_days_, cache_minutes_);
 }
 
 WebReply ClaudeAuthorization::confirm(Fields& params, const WebRequest& request) {
@@ -388,7 +392,7 @@ WebReply ClaudeAuthorization::confirm(Fields& params, const WebRequest& request)
             pending_.clear();
             return page({}, {}, "<p>請在 NBeeTV 重新產生代碼，再從 Claude 連線。</p>");
         }
-        return page(it->first, it->second.cookie, "<p role=\"alert\">代碼不符，請核對 NBeeTV 顯示的代碼。</p>", it->second.days);
+        return page(it->first, it->second.cookie, "<p role=\"alert\">代碼不符，請核對 NBeeTV 顯示的代碼。</p>", it->second.days, cache_minutes_);
     }
     grant_code_ = new_http_token();
     if (grant_code_.empty()) return error("server_error", "503 Service Unavailable");

@@ -262,7 +262,7 @@ struct SettingsView: View {
                          title: L("允許讀取圖片"))
                 CheckBox(isOn: Binding(get: { settings.mcpCallsigns }, set: { settings.mcpCallsigns = $0 }),
                          title: L("允許讀取呼號"))
-                Text(L("MCP 最多保留最近 10 分鐘的收圖。"))
+                Text(L("本機 MCP 與一般 HTTP 只提供最近 10 分鐘的收圖。"))
                     .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button(L("複製 MCP 設定")) {
@@ -624,6 +624,30 @@ private struct MCPClaudeSettings: View {
         }
     }
 
+    private func cacheTitle(_ minutes: Int) -> String {
+        minutes < 60 ? L("%d 分鐘", minutes) : L("%d 小時", minutes / 60)
+    }
+
+    private var cachePicker: some View {
+        let title = cacheTitle(settings.mcpClaudeCacheMinutes)
+        return HStack(spacing: 10) {
+            Text(L("Claude 收圖範圍")).font(Theme.ui(13))
+            Spacer(minLength: 0)
+            Button {
+                showPopupMenu(AppSettings.claudeCacheMinuteOptions.map { minutes in
+                    PopupItem(title: cacheTitle(minutes), selected: minutes == settings.mcpClaudeCacheMinutes) {
+                        settings.mcpClaudeCacheMinutes = minutes
+                    }
+                })
+            } label: {
+                PopupButtonLabel(title: title).frame(width: 138)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("Claude 收圖範圍"))
+            .accessibilityValue(title)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
@@ -636,7 +660,9 @@ private struct MCPClaudeSettings: View {
                         .accessibilityLabel(L("連接埠"))
                 }
             }
-            detail(L("Claude 和 Duet 可查詢最近 10 分鐘的收圖，或單次等待新圖最多 60 秒。連接器無法喚醒 Duet。圖片與呼號沿用上方 MCP 權限，獲准資料會經代理伺服器傳給 Claude。"))
+            detail(L("Claude 和 Duet 可單次等待新圖最多 60 秒。連接器無法喚醒 Duet。獲准資料會經代理伺服器傳給 Claude。"))
+            cachePicker
+            detail(L("Claude 和 Duet 最多可讀取最近 1,024 張收圖。僅在連接器開啟時延長保留時間，縮短範圍立即生效。圖片與呼號沿用 MCP 權限。"))
             HStack(spacing: 10) {
                 Text(L("授權期限")).font(Theme.ui(13))
                 Spacer(minLength: 0)

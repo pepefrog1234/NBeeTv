@@ -88,7 +88,7 @@
 
 // Claude
 "Claude 網頁連接器（本次執行）" = "Claude web connector (this session)";
-"Claude 透過公開 HTTPS 代理，依上方 MCP 權限唯讀查詢最近 10 分鐘的收圖。沒有自動通知或定時輪詢。" = "Claude can read the last 10 minutes of reception through a public HTTPS proxy, subject to the MCP permissions above. No automatic notifications or polling.";
+"Claude 經由公開 HTTPS 代理唯讀查詢收圖。沒有自動通知或定時輪詢。" = "Claude has read-only access to received images through a public HTTPS proxy. No automatic notifications or scheduled polling.";
 "在 Claude 新增自訂連接器，貼上網址並命名為 NBeeTV。只在相同網域的 NBeeTV 授權頁輸入一次性碼，請勿貼到對話中。" = "In Claude, add a custom connector named NBeeTV and paste this URL. Enter the one-time code only on the NBeeTV approval page at the same domain. Never paste it into chat.";
 "將專用 HTTPS 網域的所有路徑轉送至下方位址，保留 Host。也可在終端機執行 cloudflared 指令建立臨時公開網址。" = "Forward every path on a dedicated HTTPS domain to the address below, preserving Host. For a temporary public URL, run the cloudflared command in a terminal.";
 "結束前請先停止外部轉送。取消勾選會撤銷授權。" = "Stop the external proxy before quitting. Uncheck to revoke access.";

@@ -13,6 +13,18 @@ bool available() { return nbtv_voice_available() != 0; }
 
 std::string codec_name() { return nbtv_voice_description(); }
 
+const char* receive_key(ReceiveMode mode) {
+    if (mode == ReceiveMode::automatic) return "auto";
+    if (mode == ReceiveMode::image) return "image";
+    return layout_key(receive_layout(mode));
+}
+
+std::string receive_title(ReceiveMode mode) {
+    if (mode == ReceiveMode::automatic) return L("自動");
+    if (mode == ReceiveMode::image) return L("影像");
+    return layout_title(receive_layout(mode));
+}
+
 const char* layout_key(VoiceLayout layout) {
     switch (layout) {
         case VoiceLayout::standard: return "standard";
@@ -194,6 +206,13 @@ std::vector<float> VoiceSender::take() {
 
 // ---------------------------------------------------------------- 接收端
 
+std::unique_ptr<VoiceReceiver> VoiceReceiver::create(ReceiveMode mode) {
+    if (mode != ReceiveMode::automatic) return create(voice::receive_layout(mode), true);
+    auto* follower = nbtv_voice_follow_rx_create_auto();
+    if (!follower) return nullptr;
+    return std::unique_ptr<VoiceReceiver>(new VoiceReceiver(VoiceLayout::standard, nullptr, nullptr, follower));
+}
+
 std::unique_ptr<VoiceReceiver> VoiceReceiver::create(VoiceLayout layout, bool follow_pause) {
     if (follow_pause && !voice_only(layout) && nbtv_duplex_voice_codec(duplex_code(layout)) == NBTV_VOICE_RADE_V2) {
         auto* follower = nbtv_voice_follow_rx_create();
@@ -259,23 +278,26 @@ nbtv_voice_tuning VoiceReceiver::tuning() const {
     return follower_ ? nbtv_voice_follow_rx_get_tuning(follower_) : nbtv_voice_rx_get_tuning(decoder_);
 }
 
-std::optional<VoiceReceiver::V2Report> VoiceReceiver::v2_report() const {
+std::optional<VoiceReceiver::Report> VoiceReceiver::report() const {
     if (!follower_) return std::nullopt;
     float db = 0;
     const int band = nbtv_voice_follow_rx_report(follower_, &db);
     if (band == NBTV_VOICE_REPORT_NONE || !std::isfinite(db)) return std::nullopt;
-    return V2Report{band == NBTV_VOICE_REPORT_STANDARD, db};
+    const auto layout = band == NBTV_VOICE_REPORT_V1 ? VoiceLayout::voice_only_v1 :
+                        band == NBTV_VOICE_REPORT_STANDARD ? VoiceLayout::voice_only_v2 : VoiceLayout::standard;
+    return Report{layout, db};
 }
 
-void VoiceSnrHistory::append(int samples, VoiceReceiver::Status status) {
+void VoiceSnrHistory::append(int samples, VoiceReceiver::Status status, bool split) {
     const std::int64_t first = input_;
     input_ += samples;
-    if (status.synced && std::isfinite(status.snr_db)) intervals_.push_back({first, input_, status.snr_db});
+    if (status.synced && std::isfinite(status.snr_db)) intervals_.push_back({first, input_, status.snr_db, split});
 }
 
-VoiceSnrHistory::Observation VoiceSnrHistory::observe(std::int64_t first, std::int64_t end) const {
+VoiceSnrHistory::Observation VoiceSnrHistory::observe(std::int64_t first, std::int64_t end, bool split_only) const {
     Observation result;
     for (auto it = intervals_.rbegin(); it != intervals_.rend() && it->end > first; ++it) {
+        if (split_only && !it->split) continue;
         const auto overlap = std::min(end, it->end) - std::max(first, it->first);
         if (overlap > 0) {
             result.sum += it->db * static_cast<double>(overlap);
@@ -286,13 +308,13 @@ VoiceSnrHistory::Observation VoiceSnrHistory::observe(std::int64_t first, std::i
 }
 
 std::optional<double> VoiceSnrHistory::average(std::int64_t first, std::int64_t end) const {
-    const auto result = observe(first, end);
+    const auto result = observe(first, end, true);
     if (!result.samples) return std::nullopt;
     return result.sum / static_cast<double>(result.samples);
 }
 
 bool VoiceSnrHistory::mostly_synced(std::int64_t first, std::int64_t end) const {
-    return first < end && observe(first, end).samples > (end - first) / 2;
+    return first < end && observe(first, end, false).samples > (end - first) / 2;
 }
 
 void VoiceSnrHistory::trim() {

@@ -98,6 +98,8 @@ typedef struct nbtv_voice_rx_status {
 } nbtv_voice_rx_status;
 
 void nbtv_voice_rx_get_status(const nbtv_voice_rx *rx, nbtv_voice_rx_status *out);
+/* 最近一個符號（V2）或幀（V1）仍偵測到訊號。僅靠保留計時器維持同步時為 0。 */
+int nbtv_voice_rx_tracking(const nbtv_voice_rx *rx);
 
 /* V2 接收端的調諧狀態。只補償語音 I/Q，不改動電台或圖片頻率。V1、未編入語音、NULL 均回傳全零。 */
 typedef struct nbtv_voice_tuning {
@@ -110,27 +112,31 @@ nbtv_voice_tuning nbtv_voice_rx_get_tuning(const nbtv_voice_rx *rx);
 /* 影像模式的 V2 接收器。直接推入 48 kHz 單聲道電台音訊。從分頻語音（790 Hz）開始，
  * 收過一段分頻語音後才會跟隨暫停影像時的標準 V2（1500 Hz），恢復送圖時再切回分頻。
  * 每 20 ms 處理一次，兩路共用同一個輸入時鐘，同時只輸出其中一路的 48 kHz 語音。
- * 純語音模式仍使用一般的 nbtv_voice_rx，不會自動切換。 */
+ * 手動指定純語音時仍使用一般的 nbtv_voice_rx，不會自動切換。 */
 typedef struct nbtv_voice_follow_rx nbtv_voice_follow_rx;
 nbtv_voice_follow_rx *nbtv_voice_follow_rx_create(void);
+/* 自動接收：分頻 V2、標準 V2、V1 同時搜尋，可從任一路開始通話。
+ * 輸入及讀取介面與影像接收器相同。只輸出已確認的單一路徑，圖片接收另行處理。 */
+nbtv_voice_follow_rx *nbtv_voice_follow_rx_create_auto(void);
 void nbtv_voice_follow_rx_destroy(nbtv_voice_follow_rx *rx);
 void nbtv_voice_follow_rx_reset(nbtv_voice_follow_rx *rx);
 void nbtv_voice_follow_rx_push(nbtv_voice_follow_rx *rx, const float *radio, int count);
 int nbtv_voice_follow_rx_available(const nbtv_voice_follow_rx *rx);
 int nbtv_voice_follow_rx_read(nbtv_voice_follow_rx *rx, float *speech, int capacity);
-/* 目前選取的頻帶（標準 V2 回傳 1）與其同步、訊雜比。overs_ended 累計兩路被選取時收到的結束標記。 */
+/* 目前選取的頻帶（僅標準 V2 回傳 1）與其同步、訊雜比。overs_ended 累計選取時收到的結束標記。 */
 int nbtv_voice_follow_rx_standard(const nbtv_voice_follow_rx *rx);
 void nbtv_voice_follow_rx_get_status(const nbtv_voice_follow_rx *rx, nbtv_voice_rx_status *out);
 /* 與喇叭選用同一路。只在背景監看的標準 V2 不影響此狀態。 */
 nbtv_voice_tuning nbtv_voice_follow_rx_get_tuning(const nbtv_voice_follow_rx *rx);
 
-/* 供通報使用的即時收訊證據。包含尚未播放的標準 V2，不切換喇叭或改動接收狀態。
+/* 供通報使用的即時收訊證據。自動模式只通報選中的語音，手動影像模式亦通報未播放的標準 V2。
  * 已同步且持續解出語音時回傳頻帶，將該路的訊雜比寫入 snr_db（可為 NULL）。
  * 無有效收訊時回傳 NONE 並將 snr_db 歸零。 */
 enum {
     NBTV_VOICE_REPORT_NONE = 0,
     NBTV_VOICE_REPORT_SPLIT = 1,
-    NBTV_VOICE_REPORT_STANDARD = 2
+    NBTV_VOICE_REPORT_STANDARD = 2,
+    NBTV_VOICE_REPORT_V1 = 3
 };
 int nbtv_voice_follow_rx_report(const nbtv_voice_follow_rx *rx, float *snr_db);
 

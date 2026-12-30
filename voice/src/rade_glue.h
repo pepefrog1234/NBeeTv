@@ -51,6 +51,7 @@ int nbtv_rade_rx_max_speech(const nbtv_rade_rx *rx);
 /* 給剛好 nbtv_rade_rx_need() 個複數。回傳寫到 speech 的語音取樣數（沒有同步時是 0）；收到「結束」的標記時 *ended 設成 1。 */
 int nbtv_rade_rx_push(nbtv_rade_rx *rx, const float *iq, float *speech, int *ended);
 int nbtv_rade_rx_synced(nbtv_rade_rx *rx);
+int nbtv_rade_rx_tracking(nbtv_rade_rx *rx);
 float nbtv_rade_rx_snr_db(nbtv_rade_rx *rx);
 float nbtv_rade_rx_offset_hz(nbtv_rade_rx *rx);
 int nbtv_rade_rx_mistune(nbtv_rade_rx *rx);

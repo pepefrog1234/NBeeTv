@@ -93,8 +93,8 @@ struct PictureSection: View {
                 .overlay(alignment: .topLeading) {
                     if model.settings.showFrameSNR { SNRBadge(frame: frame) }
                 }
-        } else if model.pureVoiceSelected {
-            PureVoiceWaterfallView(image: model.waterfall, layout: model.settings.voiceOnlyLayout,
+        } else if let layout = model.receivedPureVoice {
+            PureVoiceWaterfallView(image: model.waterfall, layout: layout,
                                    synced: model.voiceRxSynced, tuning: model.voiceRxTuning)
         } else {
             placeholder(L("等待訊號"), L("偵測到同步訊號後會自動解碼並顯示畫面"))
@@ -128,7 +128,7 @@ struct PictureSection: View {
                     received(frame, sequence: count, level: .compact)
                     received(frame, sequence: count, level: .iconsOnly)
                 }
-            } else if model.pureVoiceSelected {
+            } else if model.receivedPureVoice != nil {
                 HStack(spacing: 8) {
                     if let snr = model.voiceRxSnrDb {
                         Text(L("訊雜比") + "  " + AppModel.dbText(snr)).font(Theme.mono(13, .medium)).foregroundColor(Theme.text)
@@ -293,7 +293,7 @@ struct StatusPanel: View {
     private var dash: some View { Text("—").foregroundColor(Theme.tertiary) }
 
     @ViewBuilder private var receiving: some View {
-        let voice = model.pureVoiceSelected && model.voiceRxSynced
+        let voice = model.voiceRxSynced && (model.receivedPureVoice != nil || !model.synced)
         header(L("訊號")) {
             if model.synced || voice {
                 Circle().fill(Theme.rx).frame(width: 6, height: 6)
@@ -317,7 +317,7 @@ struct StatusPanel: View {
             }
         }
         row(voice ? L("語音模式") : L("模式（自動偵測）")) {
-            if voice { Text(model.settings.voiceOnlyLayout.title) }
+            if voice { Text(model.receivedPureVoice?.title ?? L("影像＋語音")) }
             else if let id = model.rxModeID { Text(Modes.find(id)?.label ?? L("模式 %d", id)) } else { dash }
         }
         row(L("上一張")) {

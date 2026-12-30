@@ -12,16 +12,22 @@ struct SidePanel: View {
     var body: some View {
         VStack(spacing: 0) {
             if Voice.available {
-                modeSwitcher
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 10)
+                VStack(alignment: .leading, spacing: 8) {
+                    receiveSelector
+                    HStack(spacing: 8) {
+                        Text("TX").font(Theme.mono(12, .semibold)).foregroundColor(Theme.secondary)
+                            .accessibilityLabel(L("發射模式"))
+                        modeSwitcher
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
                 Rectangle().fill(Theme.separator).frame(height: 1)
             }
             GeometryReader { viewport in
                 ScrollView(.vertical) {
                     SidebarSettingsLayout(viewportHeight: viewport.size.height) {
-                        sourceAndModeControls.padding(16)
+                        sourceAndModeControls.padding(.horizontal, 16).padding(.vertical, 12)
                     }
                 }
             }
@@ -34,7 +40,8 @@ struct SidePanel: View {
     }
 
     private var sourceAndModeControls: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // 預留上方接收選單的高度，保持預覽與各按鈕的最小尺寸。
+        VStack(alignment: .leading, spacing: 10) {
             if model.activeTransmitMode != .picture {
                 SectionTitle(L("發射來源"))
                 Label(L("語音用的麥克風：%@", model.microphoneName), systemImage: "mic")
@@ -152,7 +159,29 @@ struct SidePanel: View {
         model.txMode?.progressive == true ? L("送完目前這一組後暫停影像") : L("送完這張後暫停影像")
     }
 
-    /// 頂部三段式收發方式快切：影像、語音 V1、語音 V2。待機時直接切換；發射中可不斷開 PTT 熱切換。
+    /// 發射中或解錄音時不更換接收機。
+    private var receiveSelector: some View {
+        let selected = model.settings.receiveMode
+        return HStack(spacing: 10) {
+            SectionTitle(L("接收模式")).fixedSize()
+            Button {
+                showPopupMenu(ReceiveMode.allCases.map { mode in
+                    PopupItem(title: mode.title, selected: mode == selected) {
+                        model.selectReceiveMode(mode)
+                    }
+                })
+            } label: {
+                PopupButtonLabel(title: selected.title, locked: !model.canSelectReceiveMode)
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.canSelectReceiveMode)
+            .accessibilityLabel(L("接收模式"))
+            .accessibilityValue(selected.title)
+            .help(L("自動辨識影像、影像＋語音及純語音 V1／V2。接收模式不影響發射。"))
+        }
+    }
+
+    /// 頂部三段式發射方式快切：影像、語音 V1、語音 V2。待機時直接切換；發射中可不斷開 PTT 熱切換。
     private var modeSwitcher: some View {
         let onAir = model.txPhase != .idle
         let interactive = onAir ? model.canHotSwitch : model.canSwitchVoice
@@ -467,7 +496,6 @@ struct SidePanel: View {
                                   singleGroup: model.settings.hfSplitSingleModes.contains(mode.id),
                                   generation: model.settings.modelGeneration))
             }
-            Text(L("接收範圍：自動偵測全部模式"))
         }
         .font(Theme.ui(12))
         .foregroundColor(Theme.secondary)
@@ -590,7 +618,7 @@ struct SidePanel: View {
         if model.voiceRxSynced {
             return model.voiceRxSnrDb.map { L("收到語音 · 訊雜比 %@", AppModel.snrText($0)) } ?? L("收到語音")
         }
-        if model.activeTransmitMode != .picture { return L("用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。") }
+        if model.activeTransmitMode != .picture { return settings.voiceOnlyLayout.title + " · " + settings.voiceOnlyLayout.voiceBandText }
         if let problem = model.movieVoiceProblem { return problem }
         guard let mode = Modes.find(settings.txModeID) else { return "" }
         let layout = model.compatiblePictureVoiceLayout(for: mode)

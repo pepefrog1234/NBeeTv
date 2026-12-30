@@ -35,6 +35,9 @@ struct Settings {
     // 只記住下次核准的期限。連接器、公開網址和授權本身仍限本次執行。
     static constexpr std::array<int, 4> claude_day_options{7, 30, 90, 365};
     int claude_days = 90;
+    // 只延長 Claude 連接器的收圖範圍，與授權期限無關。
+    static constexpr std::array<int, 6> claude_cache_options{10, 30, 60, 360, 720, 1440};
+    int claude_cache_minutes = 10;
     /// 上回在精靈選的型號（Hamlib ID）。0 是其他型號，-1 表示還沒選過。
     int setup_model = -1;
     std::string setup_model_name;
@@ -105,8 +108,9 @@ struct Settings {
     bool canvas_enabled = false;
     std::string canvas_text;
     CanvasPosition canvas_position = CanvasPosition::top;
-    /// 同時送語音（程式裡有語音的編解碼器才有，而且只對配得上版面的模式有作用）：發射時把麥克風的語音和畫面一起送，
-    /// 接收時也收對方這樣送的訊號，語音從喇叭播出來。預設關著。
+    /// 即時收聽與匯入錄音共用的接收設定，獨立於下面的發射選項。
+    ReceiveMode receive_mode = ReceiveMode::automatic;
+    /// 發射時把麥克風或影片的語音和畫面一起送。預設關閉。
     bool voice_enabled = false;
     /// 和語音一起送時的版面：FM 分頻（標準或窄）或短波分頻 V2
     VoiceLayout voice_layout = VoiceLayout::standard;

@@ -44,6 +44,9 @@ final class AppSettings: ObservableObject {
     @Published var mcpNotify: Bool { didSet { store?.set(mcpNotify, forKey: "mcpNotify") } }
     static let claudeDayOptions = [7, 30, 90, 365]
     @Published var mcpClaudeDays: Int { didSet { store?.set(mcpClaudeDays, forKey: "mcpClaudeDays") } }
+    /// 只調整 Claude 可讀的收圖時間，與 OAuth 授權期限及其他 MCP 連線分開。
+    static let claudeCacheMinuteOptions = [10, 30, 60, 360, 720, 1440]
+    @Published var mcpClaudeCacheMinutes: Int { didSet { store?.set(mcpClaudeCacheMinutes, forKey: "mcpClaudeCacheMinutes") } }
     /// 音訊裝置的 UID；空字串表示用系統預設
     @Published var inputDeviceUID: String { didSet { store?.set(inputDeviceUID, forKey: "inputDeviceUID") } }
     @Published var outputDeviceUID: String { didSet { store?.set(outputDeviceUID, forKey: "outputDeviceUID") } }
@@ -90,7 +93,9 @@ final class AppSettings: ObservableObject {
     @Published var canvasEnabled: Bool { didSet { store?.set(canvasEnabled, forKey: "canvasEnabled") } }
     @Published var canvasText: String { didSet { store?.set(canvasText, forKey: "canvasText") } }
     @Published var canvasPosition: CanvasPosition { didSet { store?.set(canvasPosition.rawValue, forKey: "canvasPosition") } }
-    /// 純語音與影像疊加分開記憶。切換時不改影像的版面、語音來源或組數。
+    /// 舊版的純語音偏好只沿用到發射。首次啟動與無法辨認的值一律自動接收。
+    @Published var receiveMode: ReceiveMode { didSet { store?.set(receiveMode.rawValue, forKey: "receiveMode") } }
+    /// 發射用的純語音與影像疊加分開記憶。切換時不改影像的版面、語音來源或組數。
     @Published var voiceOnly: Bool { didSet { store?.set(voiceOnly, forKey: "voiceOnly") } }
     @Published var voiceOnlyLayout: VoiceLayout { didSet { store?.set(voiceOnlyLayout.rawValue, forKey: "voiceOnlyLayout") } }
     /// 影像發射時疊加語音，預設關閉。
@@ -151,6 +156,8 @@ final class AppSettings: ObservableObject {
         mcpNotify = (store?.object(forKey: "mcpNotify") as? Bool) ?? true
         let days = store?.integer(forKey: "mcpClaudeDays") ?? 0
         mcpClaudeDays = Self.claudeDayOptions.contains(days) ? days : 90
+        let minutes = store?.integer(forKey: "mcpClaudeCacheMinutes") ?? 0
+        mcpClaudeCacheMinutes = Self.claudeCacheMinuteOptions.contains(minutes) ? minutes : 10
         inputDeviceUID = store?.string(forKey: "inputDeviceUID") ?? ""
         outputDeviceUID = store?.string(forKey: "outputDeviceUID") ?? ""
         // 存著的值不在滑桿的範圍裡（被別的程式或 defaults 指令改過）：夾回範圍；不是數字的不用。
@@ -190,6 +197,7 @@ final class AppSettings: ObservableObject {
         canvasEnabled = (store?.object(forKey: "canvasEnabled") as? Bool) ?? false
         canvasText = store?.string(forKey: "canvasText") ?? ""
         canvasPosition = CanvasPosition(rawValue: store?.string(forKey: "canvasPosition") ?? "") ?? .top
+        receiveMode = ReceiveMode(rawValue: store?.string(forKey: "receiveMode") ?? "") ?? .automatic
         let enabled = store?.bool(forKey: "voiceEnabled") ?? false
         let layout = VoiceLayout.stored(store?.string(forKey: "voiceLayout")) ?? .standard
         if layout.voiceOnly {

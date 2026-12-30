@@ -354,6 +354,7 @@ nbtv_voice_tuning nbtv_voice_rx_get_tuning(const nbtv_voice_rx* rx) {
 }
 
 int nbtv_voice_rx_available(const nbtv_voice_rx* rx) { return rx != nullptr ? static_cast<int>(rx->speech.size() - rx->speech_read) : 0; }
+int nbtv_voice_rx_tracking(const nbtv_voice_rx* rx) { return rx && nbtv_rade_rx_tracking(rx->active()); }
 
 int nbtv_voice_rx_read(nbtv_voice_rx* rx, float* speech, int capacity) {
     if (rx == nullptr || speech == nullptr || capacity <= 0) return 0;
@@ -396,6 +397,7 @@ void nbtv_voice_rx_destroy(nbtv_voice_rx*) {}
 void nbtv_voice_rx_reset(nbtv_voice_rx*) {}
 void nbtv_voice_rx_push(nbtv_voice_rx*, const float*, int) {}
 int nbtv_voice_rx_available(const nbtv_voice_rx*) { return 0; }
+int nbtv_voice_rx_tracking(const nbtv_voice_rx*) { return 0; }
 int nbtv_voice_rx_read(nbtv_voice_rx*, float*, int) { return 0; }
 nbtv_voice_tuning nbtv_voice_rx_get_tuning(const nbtv_voice_rx*) { return {}; }
 void nbtv_voice_rx_get_status(const nbtv_voice_rx*, nbtv_voice_rx_status* out) {

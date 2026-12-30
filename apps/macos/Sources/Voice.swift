@@ -16,6 +16,24 @@ enum VoiceSource: String, CaseIterable {
     var title: String { self == .video ? L("影片音軌") : L("麥克風") }
 }
 
+/// 接收的搜尋範圍獨立保存。只有固定純語音會停掉圖片接收機。
+enum ReceiveMode: String, CaseIterable {
+    case automatic = "auto", image
+    case voiceV1 = "voice-only-v1", voiceV2 = "voice-only-v2"
+
+    var fixedVoice: VoiceLayout? {
+        switch self {
+        case .automatic, .image: return nil
+        case .voiceV1: return .voiceOnlyV1
+        case .voiceV2: return .voiceOnlyV2
+        }
+    }
+
+    var title: String {
+        fixedVoice?.title ?? (self == .automatic ? L("自動") : L("影像"))
+    }
+}
+
 /// 版面：語音與畫面怎麼放在同一個音訊通道裡。
 enum VoiceLayout: String, CaseIterable {
     case standard   // 畫面放慢 1.5 倍，佔到 2866 Hz
@@ -178,6 +196,14 @@ enum VoiceReport: Equatable {
     case nbeeTV(String, Double)
     case radeV2(Double)
     case radeV1(Double)
+
+    var pureLayout: VoiceLayout? {
+        switch self {
+        case .nbeeTV: return nil
+        case .radeV1: return .voiceOnlyV1
+        case .radeV2: return .voiceOnlyV2
+        }
+    }
 }
 
 /// 語音和影像分開估計頻偏。未鎖定時只有方向，不能拿嘗試中的校正量當測量值。
@@ -219,14 +245,19 @@ final class VoiceReceiver {
     private var iq = [Float](repeating: 0, count: 2 * 2048)
     private var speech = [Float](repeating: 0, count: 9600)
 
-    init?(layout: VoiceLayout, followPause: Bool = false) {
-        if followPause, !layout.voiceOnly, layout.codec == NBTV_VOICE_RADE_V2 {
-            guard let follower = nbtv_voice_follow_rx_create() else { return nil }
-            self.follower = follower
-            self.splitter = nil
-            self.decoder = nil
-            return
-        }
+    convenience init?(mode: ReceiveMode) {
+        if let fixed = mode.fixedVoice { self.init(layout: fixed) }
+        else { self.init(follower: mode == .automatic ? nbtv_voice_follow_rx_create_auto() : nbtv_voice_follow_rx_create()) }
+    }
+
+    private init?(follower: OpaquePointer?) {
+        guard let follower else { return nil }
+        self.follower = follower
+        self.splitter = nil
+        self.decoder = nil
+    }
+
+    init?(layout: VoiceLayout) {
         self.follower = nil
         guard let decoder = nbtv_voice_rx_create(layout.codec) else { return nil }
         guard let splitter = nbtv_duplex_rx_create(layout.code) else {
@@ -284,11 +315,12 @@ final class VoiceReceiver {
         return nbtv_voice_rx_get_tuning(decoder)
     }
 
-    /// 影像模式下獨立偵測兩個頻帶，維持原有的喇叭與錄音選路。
-    var monitoredV2: VoiceReport? {
+    /// 自動模式通報選中的一路。固定影像時仍可偵測未播放的標準 V2。
+    var monitoredVoice: VoiceReport? {
         guard let follower else { return nil }
         var snr: Float = 0
         switch Int(nbtv_voice_follow_rx_report(follower, &snr)) {
+        case NBTV_VOICE_REPORT_V1: return .radeV1(Double(snr))
         case NBTV_VOICE_REPORT_STANDARD: return .radeV2(Double(snr))
         case NBTV_VOICE_REPORT_SPLIT: return .nbeeTV("", Double(snr))
         default: return nil

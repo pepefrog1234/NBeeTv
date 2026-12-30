@@ -59,6 +59,7 @@ std::string Settings::serialized() const {
     put("mcpCallsigns", mcp_callsigns ? "1" : "0");
     put("mcpNotify", mcp_notify ? "1" : "0");
     put("mcpClaudeDays", std::to_string(claude_days));
+    put("mcpClaudeCacheMinutes", std::to_string(claude_cache_minutes));
     put("setupModel", std::to_string(setup_model));
     put("setupModelName", setup_model_name);
     put("setupOtherBuiltin", setup_other_builtin ? "1" : "0");
@@ -109,6 +110,7 @@ std::string Settings::serialized() const {
     put("canvasText", canvas_text);
     put("canvasPosition", canvas_position == CanvasPosition::top ? "top" : "bottom");
     put("voiceEnabled", voice_enabled ? "1" : "0");
+    put("receiveMode", voice::receive_key(receive_mode));
     put("voiceLayout", voice::layout_key(voice_layout));
     put("voiceSource", voice_source == VoiceSource::video ? "video" : "microphone");
     put("standardV2OnPause", standard_v2_on_pause ? "1" : "0");
@@ -185,6 +187,10 @@ Settings Settings::load(const std::string& path) {
     for (int days : claude_day_options) {
         if (saved_days == std::to_string(days)) s.claude_days = days;
     }
+    const auto saved_minutes = text("mcpClaudeCacheMinutes", "");
+    for (int minutes : claude_cache_options) {
+        if (saved_minutes == std::to_string(minutes)) s.claude_cache_minutes = minutes;
+    }
     s.setup_model = whole("setupModel", -1, -1, 99999999);
     s.setup_model_name = text("setupModelName", "");
     s.setup_other_builtin = flag("setupOtherBuiltin", false);
@@ -243,6 +249,10 @@ Settings Settings::load(const std::string& path) {
     s.canvas_text = text("canvasText", "");
     s.canvas_position = text("canvasPosition", "top") == "bottom" ? CanvasPosition::bottom : CanvasPosition::top;
     s.voice_enabled = flag("voiceEnabled", false);
+    const auto receive_mode = text("receiveMode", "auto");
+    for (auto choice : voice::kReceiveModes) {
+        if (receive_mode == voice::receive_key(choice)) s.receive_mode = choice;
+    }
     s.voice_layout = voice::layout_from_key(text("voiceLayout", "standard"));
     if (voice_only(s.voice_layout)) {
         // 舊版共用一個選單。即使當時沒勾「啟用語音」，也保留選過的版本。

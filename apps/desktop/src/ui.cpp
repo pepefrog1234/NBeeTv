@@ -748,7 +748,7 @@ void UI::draw(float width, float height) {
     if (lsb_warning) draw_lsb_warning(lsb_bar, *lsb_warning);
     draw_bottom_bar(bottom_bar);
     float banner_y = main.y + S(10);
-    if (modes::all().empty() && !app_.pure_voice_selected()) banner_y += draw_models_missing(Rect{main.x + pad, banner_y, content_w, 0}) + S(8);
+    if (modes::all().empty() && !app_.receiving_voice_only()) banner_y += draw_models_missing(Rect{main.x + pad, banner_y, content_w, 0}) + S(8);
     if (app_.ptt_warning) banner_y += draw_ptt_warning(Rect{main.x + pad, banner_y, content_w, 0}) + S(8);
     if (app_.show_legacy_model_notice) draw_legacy_model_notice(Rect{main.x + pad, banner_y, content_w, 0});
 
@@ -835,7 +835,7 @@ void UI::draw_top_bar(const Rect& rect) {
         ring = kTx;
         ink = kTxInk;
         dot = kTxInk;
-    } else if (modes::all().empty() && !app_.pure_voice_selected()) {
+    } else if (modes::all().empty() && !app_.receiving_voice_only()) {
         // 一個模式的權重檔都找不到：收不了也發不了，不要寫「接收中」。原因與做法在主視窗上方那一條（draw_models_missing）
         state = L("缺少模型");
         dot = kTx;
@@ -847,9 +847,11 @@ void UI::draw_top_bar(const Rect& rect) {
         detail = std::to_string(static_cast<int>(std::floor(app_.recording_decode->progress * 100))) + "%";
     } else {
         state = L("接收中");
-        if (app_.pure_voice_selected()) {
-            const std::string layout = voice::layout_title(app_.settings.voice_only_layout);
+        if (app_.receiving_voice_only()) {
+            const std::string layout = voice::layout_title(app_.reception_layout());
             detail = app_.voice_rx_synced ? layout + " · " + L("收到語音") : layout;
+        } else if (app_.voice_rx_synced) {
+            detail = L("影像＋語音") + (app_.sync_callsign.empty() ? "" : " · " + app_.sync_callsign);
         } else {
             detail = !app_.synced ? L("等待訊號") : app_.sync_callsign.empty() ? L("已同步") : LF("已同步 %@", {app_.sync_callsign});
         }
@@ -1233,7 +1235,7 @@ void UI::draw_picture_panel(const Rect& rect) {
     if (frame != nullptr) {
         picture(dl, frame->picture, image, radius, ImDrawFlags_RoundTop);
         if (app_.settings.show_frame_snr) draw_snr_badge(dl, image.x + S(10), image.y + S(10), *frame, 13, false);
-    } else if (app_.pure_voice_selected()) {
+    } else if (app_.receiving_voice_only()) {
         draw_voice_waterfall(dl, image, radius);
         const float info_y = caption_y + (caption - S(12.5f)) / 2 - S(1.5f);
         if (app_.voice_rx_snr_db) {
@@ -1301,14 +1303,14 @@ void UI::draw_picture_panel(const Rect& rect) {
         if (frame->sequence >= 0) info += " · " + LF("第 %d 張", {frame->sequence + 1});
         info += " · " + schedule::time_text(frame->time);
         text(dl, regular_, 12, x, caption_y + (caption - S(12)) / 2 - S(1.5f), kSecondary, fitted(regular_, 12, info, limit - x));
-    } else if (!app_.pure_voice_selected()) {
+    } else if (!app_.receiving_voice_only()) {
         text(dl, regular_, 12.5f, rect.x + S(14), caption_y + (caption - S(12.5f)) / 2 - S(1.5f), kSecondary,
              fitted(regular_, 12.5f, L("尚未收到畫面"), limit - rect.x - S(14)));
     }
 }
 
 void UI::draw_voice_waterfall(ImDrawList* dl, const Rect& image, float radius) const {
-    const auto layout = app_.settings.voice_only_layout;
+    const auto layout = app_.reception_layout();
     const bool synced = app_.voice_rx_synced;
     const float axis_h = S(22);
     const float fall_bottom = std::max(image.y, image.bottom() - axis_h);
@@ -1551,8 +1553,8 @@ void UI::draw_signal_panel(const Rect& rect) {
         row(4, L("接收"), L("暫停，停止發射後自動恢復"), false, false, kSecondary);
         return;
     }
-    const bool voice = app_.pure_voice_selected() && app_.voice_rx_synced;
-    const bool synced = voice || app_.synced;
+    const bool voice = app_.receiving_voice_only() && app_.voice_rx_synced;
+    const bool synced = app_.voice_rx_synced || app_.synced;
     row(0, L("訊號"), "", false);
     status(synced ? L("已同步") : L("搜尋同步訊號中"), synced ? kRx : kSecondary, synced);
     const auto snr = voice ? app_.voice_rx_snr_db : app_.snr_db;
@@ -1561,7 +1563,7 @@ void UI::draw_signal_panel(const Rect& rect) {
     if (voice) offset_hz = app_.voice_rx_tuning ? std::optional<double>(app_.voice_rx_tuning->offset_hz) : std::nullopt;
     row(2, L("頻率偏移"), offset_hz ? App::offset_text(*offset_hz) : std::string("—"), true);
     if (voice) {
-        row(3, L("語音模式"), voice::layout_title(app_.settings.voice_only_layout), false);
+        row(3, L("語音模式"), voice::layout_title(app_.reception_layout()), false);
     } else {
         const std::string mode = app_.rx_mode_id ? mode_text(L("模式（自動偵測）"), modes::find(*app_.rx_mode_id), *app_.rx_mode_id) : std::string("—");
         row(3, L("模式（自動偵測）"), mode, false);
@@ -1865,15 +1867,46 @@ void UI::draw_voice_switch(const Rect& rect) {
         icon(dl, symbol, x, cell.y + (cell.h - icon_sz) / 2, icon_sz, icon_sz, ink);
         text(dl, font, size, x + icon_sz + icon_gap, cell.y + (cell.h - S(size)) / 2 - S(1.5f), ink, label);
     };
-    const std::string pic_tip = on_air ? (can_picture ? L("影像") + " · " + tx_tip : L("等來源有畫面後才能發射")) : L("影像");
-    const std::string v1_tip = on_air ? L("純語音 V1") + " · " + tx_tip : L("純語音 V1");
-    const std::string v2_tip = on_air ? L("純語音 V2") + " · " + tx_tip : L("純語音 V2");
+    const std::string prefix = L("發射模式") + " · ";
+    const std::string pic_tip = on_air ? (can_picture ? L("影像") + " · " + tx_tip : L("等來源有畫面後才能發射")) : prefix + L("影像");
+    const std::string v1_tip = on_air ? L("純語音 V1") + " · " + tx_tip : prefix + L("純語音 V1");
+    const std::string v2_tip = on_air ? L("純語音 V2") + " · " + tx_tip : prefix + L("純語音 V2");
     choice(0, "##picturemode", active_mode == App::TransmitMode::picture, interactive && can_picture, Icon::image_file, L("影像"), pic_tip,
            [&] { app_.select_transmit_mode(App::TransmitMode::picture); });
     choice(1, "##purevoice/v1", active_mode == App::TransmitMode::voice_v1, interactive, Icon::microphone, L("語音 V1"), v1_tip,
            [&] { app_.select_transmit_mode(App::TransmitMode::voice_v1); });
     choice(2, "##purevoice/v2", active_mode == App::TransmitMode::voice_v2, interactive, Icon::microphone, L("語音 V2"), v2_tip,
            [&] { app_.select_transmit_mode(App::TransmitMode::voice_v2); });
+}
+
+void UI::draw_receive_menu(const Rect& anchor) {
+    const bool enabled = app_.can_select_receive_mode();
+    const auto mode = app_.settings.receive_mode;
+    if (popup_button("##receivemode", anchor, voice::receive_title(mode), enabled)) ImGui::OpenPopup("##receivemenu");
+    tooltip(L("自動辨識影像、影像＋語音及純語音 V1／V2。接收模式不影響發射。"));
+    ImGui::SetNextWindowPos({anchor.x, anchor.bottom() + S(4)});
+    ImGui::SetNextWindowSize({anchor.w, 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(8), S(8)));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, S(8));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, kMenu);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, kMenuSelected);
+    ImGui::PushStyleColor(ImGuiCol_Header, kMenuSelected);
+    ImGui::PushStyleColor(ImGuiCol_Text, kText);
+    if (ImGui::BeginPopup("##receivemenu")) {
+        close_popup_on_escape();
+        if (!enabled) ImGui::CloseCurrentPopup();
+        ImGui::PushFont(regular_, 12.5f * scale_);
+        for (const auto choice : voice::kReceiveModes) {
+            if (ImGui::Selectable(voice::receive_title(choice).c_str(), choice == mode, ImGuiSelectableFlags_None, {0, S(23)}))
+                app_.select_receive_mode(choice);
+            const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            note_hit(std::string("##receivemode/") + voice::receive_key(choice), Rect{a.x, a.y, b.x - a.x, b.y - a.y});
+        }
+        ImGui::PopFont();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar(2);
 }
 
 /// 影像疊加語音的版面選單（僅 FM 模式提供標準／窄版面）。
@@ -1923,7 +1956,7 @@ void UI::draw_side_panel(const Rect& rect) {
     const bool paused = app_.picture_pause() == App::PicturePause::paused && app_.tx_has_picture_session();
     const bool switching = app_.switching_pause_voice();
     const bool pending = app_.picture_pause() == App::PicturePause::pending;
-    const std::string pure_hint = L("用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。");
+    const std::string pure_hint = L("發射模式") + " · " + voice::layout_title(settings.voice_only_layout);
     const bool is_video = settings.source_kind == SourceKind::video && app_.video_name && !app_.video_is_image;
     const bool is_images = settings.source_kind == SourceKind::images && !app_.image_files.empty();
 
@@ -1938,10 +1971,6 @@ void UI::draw_side_panel(const Rect& rect) {
     const int groups = settings.picture_groups(settings.tx_mode_id, split_tx);
     const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(groups, slow, app_.tx_model_generation()) : L("找不到模型的權重檔");
     const std::string mode_heading = L("發射模式");
-    const std::string scope = L("接收範圍：自動偵測全部模式");
-    const float scope_w = text_width(regular_, 12, scope);
-    const bool scope_below = !scope.empty() && text_width(bold_, 12, mode_heading) + S(12) + scope_w > width;
-    const float scope_extra = scope_below ? paragraph_height(regular_, 12, scope, width) + S(3) : 0;
     const float summary_h = pure ? 0 : paragraph_height(regular_, 12, summary, width);
     std::string hint;
     if (app_.tx_phase == App::TxPhase::stopping) hint = pure || paused || switching ? L("語音收尾中") : L("正在送完這張；再按一次立刻停止（這張不完整）");
@@ -2003,22 +2032,27 @@ void UI::draw_side_panel(const Rect& rect) {
     const float voice_input_h = voice_row && !pure && settings.voice_enabled ? S(32) : 0;
     const float voice_h = voice_row ? S(10) + S(30) + voice_input_h + (voice_note.empty() ? 0 : S(4) + voice_note_h) : 0;
     // 影像／語音 V1／語音 V2 快切固定在側欄頂部（待機切換、發射中熱切換）；通聯標記、音量和發射按鈕固定在底部，只有來源區可以捲動。
-    const float top_switch_h = voice_row ? S(55) : 0;
+    const float top_switch_h = voice_row ? S(92) : 0;
     const float content_top = rect.y + top_switch_h;
     const float bottom_block = (pure ? 0 : S(36)) + S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
     const bool adjustable_groups = (mode && mode->id == 10) || hf_split_hq;
-    const float mode_h = S(24) + scope_extra + S(40) + (adjustable_groups ? S(32) : 0) + summary_h + voice_h + S(14);
+    const float mode_h = S(24) + S(40) + (adjustable_groups ? S(32) : 0) + summary_h + voice_h + S(14);
     const float source_h = std::max(S(1), rect.h - top_switch_h - bottom_block - mode_h);
     const float top_pad = voice_row ? S(14) : S(18);
     const float source_controls_h = top_pad + S(24 + 40 + 40 + 8 + 26 + 38 + 42 + 14) + (is_video || is_images ? S(34) : 0);
     const float min_preview = std::min(S(48), width * 3 / 4);
     const float preview_h = std::clamp(source_h - source_controls_h, min_preview, width * 3 / 4);
     // 圖片序列、HQ 組數與較長的語音說明同時出現時，先縮預覽；仍放不下才捲動來源區。
-    // 頂部快切、接收範圍、模式按鈕和底部發射控制留在原視窗，捲動時也能使用。
+    // 頂部接收與發射選擇、模式按鈕和底部發射控制留在原視窗，捲動時也能使用。
     const bool scroll_source = source_controls_h + min_preview > source_h;
     if (voice_row) {
-        draw_voice_switch({left, rect.y + S(12), width, S(32)});
-        dl->AddLine(ImVec2(rect.x, rect.y + S(54.5f)), ImVec2(rect.right(), rect.y + S(54.5f)), kBarBorder);
+        const auto label = L("接收模式");
+        const float label_w = text_width(bold_, 12, label) + S(14);
+        text(dl, bold_, 12, left, rect.y + S(16), kSecondary, label);
+        draw_receive_menu({left + label_w, rect.y + S(9), width - label_w, S(30)});
+        text(dl, mono_bold_, 12, left, rect.y + S(55), kSecondary, "TX");
+        draw_voice_switch({left + S(26), rect.y + S(48), width - S(26), S(32)});
+        dl->AddLine(ImVec2(rect.x, content_top - S(0.5f)), ImVec2(rect.right(), content_top - S(0.5f)), kBarBorder);
     }
     float y = content_top + top_pad;
     if (pure) {
@@ -2262,13 +2296,7 @@ void UI::draw_side_panel(const Rect& rect) {
 
         // ---- 發射模式
         text(dl, bold_, 12, left, y, kSecondary, mode_heading);
-        if (!scope.empty()) {
-            const float scope_x = scope_below ? left : left + width - scope_w;
-            const float scope_y = scope_below ? y + S(18) : y;
-            const float scope_h = paragraph(dl, regular_, 12, scope_x, scope_y, width, kSecondary, scope);
-            note_hit("##scope/all", Rect{scope_x, scope_y, std::min(width, scope_w), scope_h});
-        }
-        y += S(24) + scope_extra;
+        y += S(24);
         mode_anchor_ = Rect{left, y, width, S(32)};
         if (popup_button("##mode", mode_anchor_, mode_label, mode != nullptr, nullptr, busy)) want_mode_menu_ = true;
         tooltip(busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode_label);
@@ -2480,8 +2508,9 @@ void UI::draw_mode_menu() {
         const float col_name = origin.x + S(34), col_quality = origin.x + S(110), col_time = origin.x + inner - S(120), col_content = origin.x + inner - S(10);
         float y = origin.y;
         const float help_y = y;
-        y += paragraph(dl, regular_, 12, origin.x + S(12), y, inner - S(24), kText, L("發射使用所選模式。接收只搜尋同類模式，以減少運算量。")) + S(3);
-        y += paragraph(dl, regular_, 12, origin.x + S(12), y, inner - S(24), kSecondary, L("同類別內換模式會保留接收同步。切換短波與 FM 時，接收器會重新搜尋。"));
+        const auto help = voice::available() ? L("自動辨識影像、影像＋語音及純語音 V1／V2。接收模式不影響發射。")
+                                             : L("模式（自動偵測）");
+        y += paragraph(dl, regular_, 12, origin.x + S(12), y, inner - S(24), kSecondary, help);
         note_hit("##modehelp", Rect{origin.x, help_y, inner, y - help_y});
         y += S(10);
         text(dl, regular_, 11.5f, col_name, y, kTertiary, L("模式"));
@@ -3121,7 +3150,8 @@ float UI::draw_claude_connector(float left, float top, float width) {
     const int port = app_.mcp_claude_port();
     const auto url = app_.mcp_claude_url();
     const bool published = !url.empty();
-    const std::string privacy = L("Claude 透過公開 HTTPS 代理，依上方 MCP 權限唯讀查詢最近 10 分鐘的收圖。沒有自動通知或定時輪詢。");
+    const std::string privacy = L("Claude 經由公開 HTTPS 代理唯讀查詢收圖。沒有自動通知或定時輪詢。");
+    const std::string cache_hint = L("Claude 和 Duet 最多可讀取最近 1,024 張收圖。僅在連接器開啟時延長保留時間，縮短範圍立即生效。圖片與呼號沿用 MCP 權限。");
     const std::string guide = !port ? "" : published
         ? L("在 Claude 新增自訂連接器，貼上網址並命名為 NBeeTV。只在相同網域的 NBeeTV 授權頁輸入一次性碼，請勿貼到對話中。")
         : L("將專用 HTTPS 網域的所有路徑轉送至下方位址，保留 Host。也可在終端機執行 cloudflared 指令建立臨時公開網址。");
@@ -3136,7 +3166,7 @@ float UI::draw_claude_connector(float left, float top, float width) {
     const std::string notice = error ? claude_error_ : uptime_seconds() < claude_feedback_until_ ? claude_feedback_ : "";
     const float url_height = published ? mono_->CalcTextSizeA(S(12), FLT_MAX, room, url.c_str()).y : 0;
     const auto height_of = [&](const std::string& value) { return paragraph_height(regular_, 12, value, room); };
-    float height = S(102) + height_of(privacy) + height_of(duration_hint);
+    float height = S(146) + height_of(privacy) + height_of(cache_hint) + height_of(duration_hint);
     if (port) height += S(100) + height_of(guide) + url_height + height_of(reminder);
     if (!notice.empty()) height += S(6) + height_of(notice);
     dl->AddRectFilled({left, top}, {left + width, top + height}, kPanel, S(10));
@@ -3167,9 +3197,23 @@ float UI::draw_claude_connector(float left, float top, float width) {
     };
     note(privacy);
     y += S(8);
+    const auto cache_label = L("Claude 收圖範圍");
     const auto duration_label = L("授權期限");
+    const float offset = std::max(text_width(regular_, 12, cache_label), text_width(regular_, 12, duration_label)) + S(14);
+    text(dl, regular_, 12, x, y + S(8), kSecondary, cache_label);
+    const auto& intervals = Settings::claude_cache_options;
+    std::vector<std::string> times;
+    int current = 0;
+    for (int minutes : intervals) {
+        if (minutes == app_.settings.claude_cache_minutes) current = static_cast<int>(times.size());
+        times.push_back(minutes < 60 ? LF("%d 分鐘", {minutes}) : LF("%d 小時", {minutes / 60}));
+    }
+    const int range = segmented("##claudecache", {x + offset, y, room - offset, S(30)}, times, current);
+    if (range != current && app_.set_mcp_claude_cache_minutes(intervals[static_cast<std::size_t>(range)])) app_.settings.save();
+    y += S(36);
+    note(cache_hint);
+    y += S(8);
     text(dl, regular_, 12, x, y + S(8), kSecondary, duration_label);
-    const float offset = text_width(regular_, 12, duration_label) + S(14);
     const auto& options = Settings::claude_day_options;
     std::vector<std::string> labels;
     int selected = 0;
@@ -3790,7 +3834,7 @@ void UI::draw_settings() {
         const bool expanded = settings.mcp_enabled;
         const bool active = app_.mcp_active();
         const std::string privacy = L("同一台電腦上使用相同帳號的程式可讀取即時接收資訊。AI 代理可能將獲准讀取的資料傳送到雲端。")
-                                  + " " + L("MCP 最多保留最近 10 分鐘的收圖。");
+                                  + " " + L("本機 MCP 與一般 HTTP 只提供最近 10 分鐘的收圖。");
         const std::string help = active ? L("將複製的設定貼到支援 stdio 的代理，並保持 NBeeTV 開啟。")
                                         : L("無法啟用 MCP。請確認沒有其他實例正在使用，再重新啟用。");
         const float base_h = S(48) + paragraph_height(regular_, 12, privacy, wrap);

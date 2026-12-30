@@ -504,9 +504,12 @@
 "短波請填 USB 模式下的電台顯示頻率。" = "En HF, indica la frecuencia del dial en USB.";
 "套用" = "Aplicar";
 "每張畫面都會重送選定的標記。再按一次即可取消。" = "Cada imagen repite la etiqueta seleccionada. Haz clic en ella de nuevo para quitarla.";
-"接收範圍：自動偵測全部模式" = "Recepción: detección automática de todos los modos";
 "發射時將所選語音來源與畫面一起送。接收會自動辨識語音。" = "Envía la fuente de voz seleccionada con la imagen. La voz se detecta automáticamente al recibir.";
 "語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。" = "Voz de 360 a 1220 Hz, imagen de 1335 a 2611 Hz, %@ por imagen.";
+"接收模式" = "Modo de recepción";
+"自動" = "Auto";
+"影像＋語音" = "Imagen + voz";
+"自動辨識影像、影像＋語音及純語音 V1／V2。接收模式不影響發射。" = "Detecta automáticamente imagen, imagen con voz y solo voz V1 o V2. El modo de recepción no afecta a la transmisión.";
 "發射模式" = "Modo de transmisión";
 "選擇發射模式：%@" = "Seleccionar modo de transmisión: %@";
 "發射模式：%@，發射中不能更換" = "Modo de transmisión: %@. No se puede cambiar durante la transmisión";
@@ -675,7 +678,6 @@
 "送完目前這一組後暫停影像" = "La imagen se pausará al terminar este grupo";
 "送完這張後暫停影像" = "Se terminará de enviar esta imagen antes de la pausa";
 "影像疊加語音" = "Añadir voz";
-"用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。" = "Transmite solo la voz del micrófono. Para recibir en directo o decodificar una grabación, elige la versión que usó el emisor.";
 "語音模式" = "Modo de voz";
 "純語音發射中" = "Transmitiendo solo voz";
 "語音收尾中" = "Finalizando la transmisión de voz";
@@ -758,7 +760,7 @@
 // Streamable HTTP
 "建立 TEST 測試圖" = "Crear imagen TEST";
 "HTTP 由代理主動查詢收圖。" = "Los agentes HTTP consultan si hay imágenes nuevas.";
-"MCP 最多保留最近 10 分鐘的收圖。" = "MCP conserva las imágenes recibidas durante un máximo de 10 minutos.";
+"本機 MCP 與一般 HTTP 只提供最近 10 分鐘的收圖。" = "MCP local y HTTP estándar solo comparten las imágenes recibidas en los últimos 10 minutos.";
 "啟用 Streamable HTTP（僅限本次執行）" = "Activar Streamable HTTP durante esta sesión";
 "請輸入 1024 到 65535 的連接埠。" = "Introduce un puerto del 1024 al 65535.";
 "無法啟用 HTTP，請改用其他連接埠再試。" = "No se pudo iniciar HTTP. Prueba con otro puerto.";
@@ -862,7 +864,10 @@
 "無法產生新授權碼，已關閉 Claude 連接器。" = "No se pudo generar un código nuevo. Se ha desactivado el conector de Claude.";
 "Cloudflare 通道無法使用，已關閉 Claude 連接器。請檢查 cloudflared 和網路後再試。" = "El túnel de Cloudflare no está disponible. Se ha desactivado el conector de Claude. Comprueba cloudflared y la red antes de volver a intentarlo.";
 "Claude 網頁連接器" = "Conector web de Claude";
-"Claude 和 Duet 可查詢最近 10 分鐘的收圖，或單次等待新圖最多 60 秒。連接器無法喚醒 Duet。圖片與呼號沿用上方 MCP 權限，獲准資料會經代理伺服器傳給 Claude。" = "Claude y Duet pueden consultar las imágenes de los últimos 10 minutos o esperar una nueva hasta 60 segundos por solicitud. El conector no puede activar Duet. Los datos autorizados según los permisos MCP de imagen e indicativo pasan a Claude a través del proxy.";
+"Claude 收圖範圍" = "Historial de imágenes de Claude";
+"%d 小時" = "%d h";
+"Claude 和 Duet 可單次等待新圖最多 60 秒。連接器無法喚醒 Duet。獲准資料會經代理伺服器傳給 Claude。" = "Claude y Duet pueden esperar hasta 60 segundos por solicitud para recibir una nueva imagen. El conector no puede activar Duet. El proxy envía los datos autorizados a Claude.";
+"Claude 和 Duet 最多可讀取最近 1,024 張收圖。僅在連接器開啟時延長保留時間，縮短範圍立即生效。圖片與呼號沿用 MCP 權限。" = "Claude y Duet pueden consultar hasta las 1.024 imágenes más recientes. El plazo ampliado solo se aplica con el conector activo. Al reducirlo, el cambio es inmediato. Se respetan los permisos de MCP para imágenes e indicativos.";
 "測試只需確認 TEST 事件，不必開放圖片或呼號。若先收到真實圖片，Claude 仍會收到這次接收的資訊。" = "La prueba solo comprueba si llega un evento TEST. Puedes dejar desactivado el acceso a imágenes e indicativos. Si llega primero una imagen real, Claude recibirá los datos de esa recepción.";
 "複製 Duet 測試指令" = "Copiar instrucción para Duet";
 "已複製，請貼到 Duet。" = "Copia lista. Pégala en Duet.";

@@ -582,6 +582,12 @@ void set_claude_days(Listener& listener, int days) {
     w.claude->set_days(days);
 }
 
+void set_claude_cache_minutes(Listener& listener, int minutes) {
+    auto& w = *dynamic_cast<HttpListener&>(listener).workers;
+    std::lock_guard lock(w.mutex);
+    w.claude->set_cache_minutes(minutes);
+}
+
 int64_t claude_remaining_seconds(Listener& listener) {
     auto& w = *dynamic_cast<HttpListener&>(listener).workers;
     std::lock_guard lock(w.mutex);

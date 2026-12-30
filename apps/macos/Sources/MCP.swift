@@ -30,6 +30,7 @@ final class ReceiveMCP: ObservableObject {
     private var service: OpaquePointer?
     private var observer: AnyCancellable?
     private var grantObserver: AnyCancellable?
+    private var cacheObserver: AnyCancellable?
     var running: Bool { service != nil }
     var clients: Int { service.map { Int(nbtv_mcp_clients($0)) } ?? 0 }
     var subscribers: Int { service.map { Int(nbtv_mcp_subscribers($0)) } ?? 0 }
@@ -268,6 +269,10 @@ final class ReceiveMCP: ObservableObject {
             guard let service = self?.service else { return }
             nbtv_mcp_claude_set_days(service, Int32(days))
         }
+        cacheObserver = settings.$mcpClaudeCacheMinutes.removeDuplicates().dropFirst().sink { [weak self] minutes in
+            guard let service = self?.service else { return }
+            nbtv_mcp_claude_set_cache_minutes(service, Int32(minutes))
+        }
         observer = Publishers.CombineLatest4(settings.$mcpEnabled, settings.$mcpImages, settings.$mcpCallsigns, settings.$mcpNotify)
             .sink { [weak self] enabled, images, callsigns, notify in
                 guard let self else { return }
@@ -278,6 +283,7 @@ final class ReceiveMCP: ObservableObject {
                 } else {
                     self.service = nbtv_mcp_start(instance, images ? 1 : 0, callsigns ? 1 : 0, notify ? 1 : 0)
                     nbtv_mcp_claude_set_days(self.service, Int32(settings.mcpClaudeDays))
+                    nbtv_mcp_claude_set_cache_minutes(self.service, Int32(settings.mcpClaudeCacheMinutes))
                     self.restoreClaude()
                 }
             }
@@ -293,6 +299,7 @@ final class ReceiveMCP: ObservableObject {
     func stop(quitting: Bool = false) {
         observer = nil
         grantObserver = nil
+        cacheObserver = nil
         if quitting {
             if rememberClaude, let route = fixedRoute, let service {
                 fixedStore?.saveOnQuit(service, route: route)

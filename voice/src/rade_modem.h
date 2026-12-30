@@ -12,6 +12,7 @@ typedef struct {
 
 void nbtv_modem_tx_reset(struct rade *modem);
 void nbtv_modem_rx_reset(struct rade *modem, nbtv_rade_alignment *alignment);
+int nbtv_modem_tracking(const struct rade *modem);
 int nbtv_modem_receive(struct rade *modem, nbtv_rade_alignment *alignment,
                        float *features, int *has_end, float *end_data, RADE_COMP *signal);
 

@@ -504,9 +504,12 @@
 "短波請填 USB 模式下的電台顯示頻率。" = "On HF, enter the USB dial frequency.";
 "套用" = "Apply";
 "每張畫面都會重送選定的標記。再按一次即可取消。" = "Each picture repeats the selected tag. Click it again to clear it.";
-"接收範圍：自動偵測全部模式" = "Receive range: all modes detected automatically";
 "發射時將所選語音來源與畫面一起送。接收會自動辨識語音。" = "Send the selected voice source with the picture. Voice is detected automatically on receive.";
 "語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。" = "Voice 360–1220 Hz, picture 1335–2611 Hz, %@ per picture.";
+"接收模式" = "Receive mode";
+"自動" = "Auto";
+"影像＋語音" = "Image + voice";
+"自動辨識影像、影像＋語音及純語音 V1／V2。接收模式不影響發射。" = "Automatically detect images, images with voice, and voice-only V1 or V2. The receive mode does not affect transmission.";
 "發射模式" = "Transmit mode";
 "選擇發射模式：%@" = "Choose transmit mode: %@";
 "發射模式：%@，發射中不能更換" = "Transmit mode: %@. Cannot change while transmitting";
@@ -675,7 +678,6 @@
 "送完目前這一組後暫停影像" = "Image will pause after this group";
 "送完這張後暫停影像" = "Image will pause after this picture";
 "影像疊加語音" = "Add voice";
-"用麥克風發送語音。即時接收或解碼錄音時，請選擇與發射端相同的版本。" = "Transmit microphone audio only. For live reception or when decoding a recording, choose the version used by the sender.";
 "語音模式" = "Voice mode";
 "純語音發射中" = "Transmitting voice only";
 "語音收尾中" = "Finishing voice transmission";
@@ -758,7 +760,7 @@
 // Streamable HTTP
 "建立 TEST 測試圖" = "Create TEST image";
 "HTTP 由代理主動查詢收圖。" = "HTTP agents poll for images.";
-"MCP 最多保留最近 10 分鐘的收圖。" = "MCP keeps received images for up to 10 minutes.";
+"本機 MCP 與一般 HTTP 只提供最近 10 分鐘的收圖。" = "Local MCP and standard HTTP only share images received in the last 10 minutes.";
 "啟用 Streamable HTTP（僅限本次執行）" = "Enable Streamable HTTP for this session";
 "請輸入 1024 到 65535 的連接埠。" = "Enter a port from 1024 to 65535.";
 "無法啟用 HTTP，請改用其他連接埠再試。" = "Couldn’t start HTTP. Try another port.";
@@ -862,7 +864,10 @@
 "無法產生新授權碼，已關閉 Claude 連接器。" = "Couldn’t generate a new code. The Claude connector is now off.";
 "Cloudflare 通道無法使用，已關閉 Claude 連接器。請檢查 cloudflared 和網路後再試。" = "The Cloudflare tunnel is unavailable. The Claude connector is now off. Check cloudflared and your network, then try again.";
 "Claude 網頁連接器" = "Claude web connector";
-"Claude 和 Duet 可查詢最近 10 分鐘的收圖，或單次等待新圖最多 60 秒。連接器無法喚醒 Duet。圖片與呼號沿用上方 MCP 權限，獲准資料會經代理伺服器傳給 Claude。" = "Claude and Duet can check the last 10 minutes of images or wait up to 60 seconds for one new image. The connector cannot wake Duet. The proxy shares only data allowed by the MCP image and callsign settings above.";
+"Claude 收圖範圍" = "Claude image history";
+"%d 小時" = "%d h";
+"Claude 和 Duet 可單次等待新圖最多 60 秒。連接器無法喚醒 Duet。獲准資料會經代理伺服器傳給 Claude。" = "Claude and Duet can wait up to 60 seconds per request for a new image. The connector cannot wake Duet. The proxy forwards permitted data to Claude.";
+"Claude 和 Duet 最多可讀取最近 1,024 張收圖。僅在連接器開啟時延長保留時間，縮短範圍立即生效。圖片與呼號沿用 MCP 權限。" = "Claude and Duet can access up to 1,024 of the latest images. Longer retention applies only while the connector is on. Shortening the window takes effect immediately. MCP image and callsign permissions apply.";
 "測試只需確認 TEST 事件，不必開放圖片或呼號。若先收到真實圖片，Claude 仍會收到這次接收的資訊。" = "This test only checks for a TEST event. You can leave image and call sign access off. If a real image arrives first, Claude will still receive its reception details.";
 "複製 Duet 測試指令" = "Copy Duet test prompt";
 "已複製，請貼到 Duet。" = "Copied. Paste into Duet.";

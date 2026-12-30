@@ -1,16 +1,24 @@
 // Standalone receiver for claude_connector.py. No GUI, radio or actual account.
 #include "receive_mcp.h"
+#include "mcp_clock.hpp"
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
 #include <string>
 
+namespace {
+std::atomic<int64_t> seconds{0};
+nbtv::mcp::Age cache_time() { return std::chrono::seconds(seconds.load()); }
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--stdio") return nbtv_mcp_stdio(argv[2]);
     if (argc != 4) return 2;
-    std::unique_ptr<nbtv_mcp, decltype(&nbtv_mcp_stop)> service(nbtv_mcp_start(argv[1], 1, 1, 1), nbtv_mcp_stop);
+    std::unique_ptr<nbtv_mcp, decltype(&nbtv_mcp_stop)> service(
+        nbtv::mcp::start_with_cache_clock(argv[1], 1, 1, 1, cache_time), nbtv_mcp_stop);
     auto* rx = service.get();
     if (!rx || !nbtv_mcp_http_start(rx, std::atoi(argv[3])) || !nbtv_mcp_claude_start(rx, std::atoi(argv[2]))) return 1;
     const uint8_t rgb[] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255};
@@ -27,6 +35,8 @@ int main(int argc, char** argv) {
         else if (cmd == "pin") std::cout << value(nbtv_mcp_claude_code(rx));
         else if (cmd == "connected") std::cout << nbtv_mcp_claude_connected(rx);
         else if (cmd.starts_with("days ")) std::cout << nbtv_mcp_claude_set_days(rx, std::atoi(cmd.c_str() + 5));
+        else if (cmd.starts_with("cache ")) std::cout << nbtv_mcp_claude_set_cache_minutes(rx, std::atoi(cmd.c_str() + 6));
+        else if (cmd.starts_with("advance ")) seconds += std::atoi(cmd.c_str() + 8);
         else if (cmd == "remaining") std::cout << nbtv_mcp_claude_remaining_seconds(rx);
         else if (cmd == "last") std::cout << nbtv_mcp_claude_last_response(rx);
         else if (cmd == "renew") std::cout << nbtv_mcp_claude_renew(rx);
@@ -40,9 +50,9 @@ int main(int argc, char** argv) {
             std::cout << id;
         }
         else if (cmd == "restrict") nbtv_mcp_permissions(rx, 0, 0, 1);
-#ifdef __APPLE__
         else if (cmd == "share") nbtv_mcp_permissions(rx, 1, 1, 1);
         else if (cmd == "start") std::cout << nbtv_mcp_claude_start(rx, std::atoi(argv[2]));
+#ifdef __APPLE__
         else if (cmd == "restart") {
             // Simulate a private store in memory. Never send the opaque grant to Python.
             unsigned char state[2048]{};

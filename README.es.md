@@ -40,9 +40,9 @@ En la [página de versiones](https://github.com/pepefrog1234/NBeeTv/releases/lat
 Al abrir una instalación nueva, el **Asistente de radio** te guía para conectar tu equipo (admite USB/puerto serie y equipos en red como Icom LAN nativo o `rigctld`), elegir los dispositivos de audio y comprobar el modo del transceptor; también puedes abrirlo cuando quieras desde **Ajustes**.
 
 1. **Conecta el audio del equipo.** Introduce tu indicativo en **Ajustes → Estación** y asigna por separado en **Ajustes → Audio** los cuatro dispositivos: entrada del equipo, salida hacia el equipo, micrófono de voz y altavoz de recepción (elige **Predeterminado del sistema** solo si debe seguir la configuración del equipo). [Ver los cuatro dispositivos en Ajustes → Audio](docs/images/audio-settings.es.png). En macOS, concede acceso al micrófono al recibir por primera vez. En SSB de HF, [transmite y recibe siempre en banda lateral superior (USB)](docs/HF-SSB.md), incluidas las bandas de 160, 80 y 40 m; en datos usa **USB-D** o **DATA-U**. Abre el filtro para cubrir 352–2648 Hz, desactiva compresión de voz y reducción de ruido, y ajusta el nivel TX sin activar el ALC.
-2. **Empieza recibiendo.** Selecciona la entrada de audio del equipo y pulsa «Imagen» a la derecha. La app detecta automáticamente señales de HF, FM y voz RADE V2, mostrando las imágenes en la vista principal y en «Recibidas».
+2. **Empieza recibiendo.** Selecciona la entrada de audio del equipo y deja «Modo de recepción» en «Auto» en el panel derecho. NBeeTV detecta imágenes, imágenes con voz y voz sola en RADE V1 o V2. Las imágenes aparecen en la vista principal y en «Recibidas».
 3. **Configura el PTT.** Para VOX elige «Sin control (VOX)»; también admite RTS/DTR serie, CAT por Hamlib o un `rigctld` ya activo. «Probar PTT por CAT» pulsa el PTT medio segundo para comprobar el enlace; con CAT o `rigctld`, un proceso vigilante libera el PTT si la app se cierra inesperadamente.
-4. **Transmite una imagen.** Elige cámara, vídeo o secuencia de imágenes, comprueba la vista previa y pulsa «Transmitir» (o tu atajo de teclado). Las secuencias preparan la imagen siguiente por adelantado sin cortar la señal; «Lienzo» imprime texto adaptable y «TX programada» programa emisiones.
+4. **Transmite una imagen.** Selecciona «Imagen» en la fila TX y elige cámara, vídeo o secuencia de imágenes. Comprueba la vista previa y pulsa «Transmitir» (o tu atajo de teclado). Las secuencias preparan la imagen siguiente por adelantado sin cortar la señal. «Lienzo» imprime texto adaptable y «TX programada» programa emisiones.
 
 ### Atajos de teclado, etiquetas de contacto y exportación
 
@@ -59,9 +59,11 @@ Al abrir una instalación nueva, el **Asistente de radio** te guía para conecta
 
 **¿Quieres que tu IA te guíe paso a paso?** En **Ajustes → [Asistente de conexión con IA](docs/ai-setup.md)**, elige las notificaciones de Muse, la consulta de imágenes en Claude u otra conexión MCP de solo lectura. Si tienes dudas, selecciona **No sé qué opción elegir**. Revisa las instrucciones, pulsa **Copiar instrucciones** y pégalas en el chat de tu IA. Copiarlas no activa servicios ni envía datos.
 
+En **Ajustes → Agentes de IA (MCP) → Historial de imágenes de Claude** puedes ampliar el intervalo predeterminado de 10 minutos hasta 24 horas. Mantén abiertos NBeeTV y el conector. Claude puede consultar hasta las 1.024 imágenes más recientes.
+
 ## Modos de imagen y transición de modelos
 
-En «Imagen», «Modo de transmisión» define la emisión saliente mientras el receptor detecta automáticamente todos los modos de HF (8–14) y FM (3–7, 15). Duración por imagen sin voz:
+Si eliges «Imagen» en la fila TX, «Modo de transmisión» determina el formato de las imágenes que envías. Tanto «Auto» como «Imagen» en recepción detectan todos los modos de imagen de HF y FM. La tabla indica la resolución y el tiempo por imagen sin voz.
 
 | Canal | Modo | Imagen | Tiempo por imagen | Uso o diferencia |
 | --- | --- | --- | --- | --- |
@@ -89,7 +91,7 @@ NBeeTV está en transición desde los modelos anteriores hacia los nuevos modelo
 
 ### Voz e imagen a la vez
 
-Pulsa «Imagen», marca «Añadir voz» y elige la disposición de bandas; desmárcalo para enviar solo imágenes.
+En la fila TX, elige «Imagen» y marca «Añadir voz». En HF se usa «Separada HF V2». En FM puedes elegir «Estándar» o «Estrecha». Desmarca «Añadir voz» para enviar solo imágenes.
 
 | Canal | Disposición | Reparto de frecuencias | Tiempo por imagen |
 | --- | --- | --- | --- |
@@ -101,26 +103,27 @@ Pulsa «Imagen», marca «Añadir voz» y elige la disposición de bandas; desm�
 
 ### Pausar las imágenes y seguir hablando
 
-En transmisión manual con «Separada HF V2» y «Micrófono», pulsa «Pausar imagen»: la app termina la imagen actual (o el grupo en curso en HQ 8–10, hasta unos 4,9 s) y pausa el envío de imágenes; pulsa «Reanudar imagen» para continuar o «Detener transmisión» para terminar. No disponible en FM, audio de vídeo ni TX programada.
+Durante una transmisión manual con «Separada HF V2» y «Micrófono», pulsa «Voz V2» en la fila TX para pausar el envío de imágenes. NBeeTV termina primero la imagen en curso, o solo el grupo actual en los modos HQ 8–10 (hasta unos 4,9 s). Pulsa «Imagen» para continuar con la imagen siguiente o «Detener transmisión» para terminar.
 
 Por defecto, al pausar las imágenes la voz pasa de la banda separada (790 Hz) a RADE V2 estándar (centro 1500 Hz) y vuelve a la banda separada antes de reanudar, manteniendo el PTT y la frecuencia del dial. **Habrá una breve interrupción en cada cambio**; espera a que la otra estación resincronice antes de hablar.
 
-- **NBeeTV (v0.8.1 o posterior)** en «Imagen» sigue ambos cambios automáticamente tanto en directo como en grabaciones; si empiezas a escuchar durante la pausa, elige «Solo voz V2».
-- **Otros programas** pueden escuchar la pausa en RADE V2 estándar (**RADEV2** en Horizon); para estaciones solo V1 usa «Solo voz V1».
+- **En recepción**, «Auto» sigue los cambios en directo y al decodificar grabaciones. Detecta V2 estándar aunque empieces a escuchar durante la pausa. «Imagen» solo sigue los cambios si ya ha recibido voz en banda dividida.
+- **Otros programas** pueden recibir la voz durante la pausa en RADE V2 estándar (**RADEV2** en Horizon). Si la otra estación solo admite V1, elige «Voz V1» en la fila TX.
 - **Sin interrupciones o con receptores antiguos de banda separada:** desactiva «Cambiar a RADE V2 estándar al pausar la imagen» en **Ajustes → Audio** antes de transmitir.
 
 ### Llamadas de solo voz (RADE V1/V2)
 
-Encima del botón de transmisión alternas entre «Imagen» y «Solo voz» (no activa el PTT; bloqueado durante TX):
+NBeeTV guarda el «Modo de recepción» del panel derecho por separado. Si la otra estación cambia de modo, tu próxima transmisión seguirá usando el modo que elegiste en TX.
 
-1. Pulsa ▾ junto a «Solo voz» y elige V1 o V2 igual que la otra estación (V2 por defecto, se recuerda al reiniciar).
-2. Pulsa «Solo voz V1» o «Solo voz V2»: el vídeo se pausa y la app decodifica solo voz en directo y en grabaciones, conservando las imágenes en «Recibidas».
-3. Pulsa «Transmitir» para hablar y «Detener transmisión» al terminar (la TX programada sigue enviando solo imágenes).
-4. Pulsa «Imagen» para volver a recibir imágenes conservando fuente, grupos HQ y ajustes de voz.
+- **Auto** (predeterminado) permite empezar a recibir en cualquier modo compatible. Sigue buscando imágenes y reproduce una sola señal de voz a la vez.
+- **Imagen** recibe imágenes con o sin voz en banda dividida. Si sintonizas directamente una transmisión de solo voz V1 o V2 estándar, no oirás la voz.
+- **Solo voz V1** o **Solo voz V2** decodifica únicamente la versión elegida. Se suspende la búsqueda de imágenes para reducir la carga de la CPU y se conservan las imágenes de «Recibidas».
+
+Para responder, elige «Voz V1» o «Voz V2» en la fila TX según lo que pueda recibir la otra estación. Pulsa «Transmitir» para hablar y «Detener transmisión» al terminar. Elegir el modo en reposo no activa el PTT. Al volver a «Imagen» se conservan la fuente, los grupos HQ y los ajustes de voz. La TX programada solo envía imágenes.
 
 ### Si no se oye la voz en V2
 
-- Usa **Solo voz V2** para transmisiones estándar de RADE V2 y **Imagen** para voz e imagen en banda dividida; en HF usa USB en ambos extremos.
+- Comprueba que «Modo de recepción» esté en «Auto». Para elegir el modo manualmente, usa «Solo voz V2» para RADE V2 estándar o «Imagen» para imágenes con voz en banda dividida. En HF usa USB en ambos extremos.
 - El receptor muestra el desvío de frecuencia de la voz y, si está alto o bajo, intenta corregirlo automáticamente en unos dos segundos sin tocar el equipo, CAT ni la imagen.
 - Si sincroniza pero no suena, pulsa el aviso del altavoz o abre **Ajustes → Audio** y asigna dispositivos físicos **distintos** al altavoz y a la salida hacia el equipo (si coinciden, se silencia automáticamente para evitar retransmitir el audio recibido).
 
@@ -152,8 +155,8 @@ Detén la transmisión antes de cambiar ajustes y empareja los modos en el menú
 
 | Contacto | NBeeTV | Horizon FREEDV |
 | --- | --- | --- |
-| Solo voz | «Solo voz V2» en TX y RX | **RADEV2** |
-| Voz e imagen | «Imagen» en TX y RX; TX en modos 8–14 con «Añadir voz» + «Separada HF V2»; RX detecta modo y grupos automáticamente | **Voice + image (NBeeTV)** |
+| Solo voz | «Auto» en recepción y «Voz V2» en TX | **RADEV2** |
+| Voz e imagen | «Auto» en recepción. En TX, elige «Imagen», selecciona un modo del 8 al 14 y marca «Añadir voz» | **Voice + image (NBeeTV)** |
 
 Horizon 3.0 recibe los modos 8–14 (incluido el 10) y transmite con los preajustes **Fast** (modo 12), **High quality** (modo 8, un grupo) y **Max detail** (modo 9, cuatro grupos). Ambas configuraciones se probaron bidireccionalmente sin conexión con las bibliotecas de [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/releases/tag/v3.0); la prueba real al aire entre ambas apps queda pendiente.
 
@@ -161,7 +164,8 @@ Horizon 3.0 recibe los modos 8–14 (incluido el 10) y transmite con los preajus
 
 - **Grabar señal.** En «Grabación de señal» sobre el espectro, elige «Grabar señal de recepción en WAV…» o «Grabar señal de transmisión en WAV…» para guardar un WAV PCM mono de 48 kHz y 16 bits (para capturar toda una TX, elige el archivo antes de transmitir). Arrástralo a la ventana para volver a decodificarlo.
 - **Decodificar grabaciones.** Arrastra grabaciones de la tarjeta SD o de un Web SDR a la ventana principal o pulsa «Decodificar grabación…» (en macOS puedes elegir carpetas completas; en Windows/Linux arrastra la carpeta).
-- En modo «Imagen» busca todos los modos de HF/FM y ambas generaciones de modelos sin necesidad de convertir frecuencias como 8 o 12 kHz. Las imágenes entran en «Recibidas» con la hora del nombre de archivo (p. ej. `20261127_113349.wav` de IC-705 o `…_2026-11-25T12_48_26Z_…` de KiwiSDR) o su fecha de modificación; la voz RADE V2 en banda dividida se decodifica sola y se exporta con «Guardar voz…».
+- Elige el «Modo de recepción» antes de abrir el archivo. Se usa el mismo ajuste que en directo. Para grabaciones con varios modos, elige «Auto». Durante la decodificación no se reproduce el audio. Al terminar, pulsa «Guardar voz…» para exportarlo en WAV.
+- «Auto» e «Imagen» detectan ambas generaciones de modelos de imagen de HF y FM. No hace falta convertir las grabaciones de 8 o 12 kHz. Las imágenes se añaden a «Recibidas» según la hora del nombre del archivo (p. ej. `20261127_113349.wav` en IC-705 o `…_2026-11-25T12_48_26Z_…` en KiwiSDR) o su fecha de modificación.
 - **Formatos.** macOS admite cualquier audio del sistema (WAV, AIFF, M4A, MP3, FLAC…). Windows y Linux leen WAV directamente y pasan el resto a FFmpeg (el FFmpeg compacto incluido en Windows no lee FLAC, MP3 ni AIFF: conviértelos a WAV o usa un FFmpeg completo).
 
 ## Resultados de recepción

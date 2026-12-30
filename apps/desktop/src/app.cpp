@@ -101,7 +101,7 @@ struct App::Engine {
         double last_offset = 0;
     };
     std::array<PicturePath, 3> picture_paths;  // 原速、FM 標準、FM 窄／短波分頻
-    VoiceLayout voice_layout = VoiceLayout::standard;  // receiver worker only
+    ReceiveMode receive_mode = ReceiveMode::automatic;  // receiver worker only
     int reception_revision = 0;
     std::int64_t picture_origin = 0; // RF input samples when the picture receivers were reset
     std::unique_ptr<VoiceReceiver> voice_receiver;
@@ -185,7 +185,7 @@ struct App::Engine {
             const auto* mode = modes::find(frame->mode_id);
             const auto end = mode ? std::llround(static_cast<double>(frame->frame_start_sample + mode->frame_samples) * scale) : rx_input;
             // 分頻影像暫停或恢復時，原速接收機可能把語音誤解為畫面。只排除該幀過半時間
-            // 同步到 RADE V2 的無標頭原速畫面，保留短暫假鎖時的弱訊號與所有分頻畫面。
+            // 同步到 RADE 的無標頭原速畫面，保留短暫假鎖時的弱訊號與所有分頻畫面。
             if (path.factor == 1 && frame->decoded && !frame->header_ok && mode && voice_snr.mostly_synced(start, end)) continue;
             if (frame->header_ok) {
                 if (std::any_of(recent_headers.begin(), recent_headers.end(), [&](const SeenHeader& seen) {
@@ -231,7 +231,7 @@ struct App::Engine {
             rx_input = 0;
             reset_pictures();
             if (voice_receiver) voice_receiver->reset();
-            else if (voice::available()) voice_receiver = VoiceReceiver::create(voice_layout, true);
+            else if (voice::available()) voice_receiver = VoiceReceiver::create(receive_mode);
             voice_snr = {};
             rx_pending = RxUpdate();
             rx_synced.store(false);
@@ -278,7 +278,7 @@ struct App::Engine {
         spectrum_worker.post([this, shared, session] { analyse(*shared, session); });
     }
 
-    /// 開始解一個錄音檔：關掉輸入裝置與喇叭，接收機清成初始狀態、搜尋全部的模式（使用者不必先選對短波或 FM）。
+    /// 開始解一個錄音檔：關掉輸入裝置與喇叭，接收機清成初始狀態並沿用接收模式。
     int begin_recording(std::shared_ptr<SpeechTrack> track) {
         input.stop();
         nbtv_signal_end_stream(rx_recorder.get());
@@ -292,7 +292,7 @@ struct App::Engine {
     void finish_recording(int session, std::function<void()> done) {
         rx_worker.post([this, session, done = std::move(done)] {
             if (recording && session == active.load()) {
-                if (!voice_only(voice_layout)) {
+                if (!voice_only(voice::receive_layout(receive_mode))) {
                     for (auto& path : picture_paths) {
                         path.receiver.finish();
                         collect_frames(path);
@@ -345,7 +345,7 @@ struct App::Engine {
         bool ever_voice_synced = false;
         if (voice_receiver) {
             ever_voice_synced = voice_receiver->status().synced;
-            const bool rade_v2 = nbtv_duplex_voice_codec(duplex_code(voice_receiver->layout())) == NBTV_VOICE_RADE_V2;
+            const auto layout = voice::receive_layout(receive_mode);
             constexpr int kVoiceQuantum = kSampleRate / 50;
             // 編解碼器的延遲（RADE V2 約 80 毫秒）：解出來的語音往前放這麼多，才對得上錄音的時間
             const int delay = kSampleRate * 80 / 1000;
@@ -353,7 +353,13 @@ struct App::Engine {
                 const int count = static_cast<int>(std::min<std::size_t>(kVoiceQuantum, samples.size() - at));
                 const std::vector<float> speech = voice_receiver->process(samples.data() + at, count);
                 const VoiceReceiver::Status status = voice_receiver->status();
-                if (rade_v2) voice_snr.append(count, status);
+                rx_pending.voice_report = voice_receiver->report();
+                // 所有頻帶共用 RF 時鐘。只讓分頻 V2 的 SNR 隨圖保存。
+                if (!voice_only(layout)) {
+                    const bool split = receive_mode == ReceiveMode::image ? !voice_receiver->standard() :
+                                       rx_pending.voice_report && !voice_only(rx_pending.voice_report->layout);
+                    voice_snr.append(count, status, split);
+                }
                 const bool voice_synced = status.synced;
                 ever_voice_synced = ever_voice_synced || voice_synced;
                 if (speech_track) {
@@ -368,17 +374,17 @@ struct App::Engine {
             const VoiceReceiver::Status voice = voice_receiver->status();
             rx_pending.voice_synced = voice.synced;
             rx_pending.voice_snr_db = voice.snr_db;
-            if (!recording && rade_v2) {
-                rx_pending.voice_tuning = voice_receiver->tuning();
-                rx_pending.v2_report = voice_receiver->v2_report();
-            }
+            const bool v1 = layout == VoiceLayout::voice_only_v1 ||
+                            (rx_pending.voice_report && rx_pending.voice_report->layout == VoiceLayout::voice_only_v1);
+            if (!recording && !v1) rx_pending.voice_tuning = voice_receiver->tuning();
+            else rx_pending.voice_tuning.reset();
         }
         rx_pending.received_at = received_at;
         rx_pending.has_status = true;
         rx_pending.synced = false;
         rx_pending.snr_valid = false;
         rx_pending.mode_id = -1;
-        if (voice_only(voice_layout)) {
+        if (voice_only(voice::receive_layout(receive_mode))) {
             double energy = 0;
             for (float sample : samples) {
                 if (std::isfinite(sample)) energy += static_cast<double>(sample) * sample;
@@ -633,6 +639,7 @@ void App::tick() {
         cat_rig_mode = 0;
     }
     const double now = uptime_seconds();
+    if (voice_status_expiry_ && now >= *voice_status_expiry_) clear_voice_state();
     if (mcp_clipboard_until_ && now >= mcp_clipboard_until_) clear_mcp_clipboard();
     // 到時間的延後工作（做的時候可能再排新的，所以先拿出來）
     if (!timers_.empty()) {
@@ -749,8 +756,11 @@ std::vector<RxUpdate::Spot> RxUpdate::voice_spots(VoiceLayout layout, double now
         }
         return {};
     }
-    // 即使喇叭仍在分頻，標準 V2 也可獨立通報。不可借用同批較早解出的畫面呼號。
-    if (v2_report && v2_report->standard) return {{"", v2_report->snr_db, NBTV_REPORTER_MODE_RADEV2}};
+    // 純語音不借用同批較早解出的畫面呼號。手動影像模式也可以獨立通報標準 V2。
+    if (voice_report && voice_only(voice_report->layout)) {
+        const int mode = voice_report->layout == VoiceLayout::voice_only_v1 ? NBTV_REPORTER_MODE_RADEV1 : NBTV_REPORTER_MODE_RADEV2;
+        return {{"", voice_report->snr_db, mode}};
+    }
     // 分頻只採用同一張圖涵蓋期間同步的語音訊雜比。不能把純圖或前一次通聯的呼號當成新收訊。
     std::vector<Spot> spots;
     for (const auto& frame : frames) {
@@ -760,7 +770,7 @@ std::vector<RxUpdate::Spot> RxUpdate::voice_spots(VoiceLayout layout, double now
             frame.voice_snr_db && std::isfinite(*frame.voice_snr_db))
             spots.push_back({call, *frame.voice_snr_db, NBTV_REPORTER_MODE_NBEETV});
     }
-    if (spots.empty() && v2_report) spots.push_back({"", v2_report->snr_db, NBTV_REPORTER_MODE_NBEETV});
+    if (spots.empty() && voice_report) spots.push_back({"", voice_report->snr_db, NBTV_REPORTER_MODE_NBEETV});
     return spots;
 }
 
@@ -1194,14 +1204,13 @@ void App::select_pure_voice(bool enabled) {
     if (!can_switch_voice() || enabled == pure_voice_selected()) return;
     if (enabled) pause_source_video();
     settings.voice_only_enabled = enabled;
-    update_voice_reception();
+    if (started_ && settings.source_kind == SourceKind::camera) restart_source();
     settings.save();
 }
 
 void App::set_pure_voice_layout(VoiceLayout layout) {
     if (!can_switch_voice() || !voice_only(layout) || layout == settings.voice_only_layout) return;
     settings.voice_only_layout = layout;
-    if (pure_voice_selected()) update_voice_reception();
     settings.save();
 }
 
@@ -1212,29 +1221,46 @@ void App::select_pure_voice_layout(VoiceLayout layout) {
     if (entering) pause_source_video();
     settings.voice_only_layout = layout;
     settings.voice_only_enabled = true;
+    if (entering && started_ && settings.source_kind == SourceKind::camera) restart_source();
+    settings.save();
+}
+
+VoiceLayout App::reception_layout() const {
+    if (!voice::available()) return VoiceLayout::standard;
+    if (settings.receive_mode == ReceiveMode::automatic && voice_rx_synced) return detected_layout_;
+    return voice::receive_layout(settings.receive_mode);
+}
+
+bool App::can_select_receive_mode() const {
+    return voice::available() && tx_phase == TxPhase::idle && !decoding_recording();
+}
+
+void App::select_receive_mode(ReceiveMode mode) {
+    if (!can_select_receive_mode() || mode == settings.receive_mode) return;
+    settings.receive_mode = mode;
     update_voice_reception();
     settings.save();
 }
 
 void App::update_voice_reception() {
-    const auto layout = pure_voice_selected() ? settings.voice_only_layout : VoiceLayout::standard;
-    if (!engine_ || receive_voice_layout_ == layout) return;
-    const bool switch_source = voice_only(receive_voice_layout_) != voice_only(layout);
-    receive_voice_layout_ = layout;
+    const auto mode = voice::available() ? settings.receive_mode : ReceiveMode::image;
+    if (receive_mode_ == mode) return;
+    const bool resume_pictures = voice_only(voice::receive_layout(receive_mode_)) && !voice_only(voice::receive_layout(mode));
+    receive_mode_ = mode;
     clear_sync_state();
     clear_voice_state();
-    if (voice_only(layout)) selected_id.reset();
-    engine_->rx_worker.post([e = engine_.get(), layout, revision = ++reception_revision_] {
+    if (receiving_voice_only() && !selecting_video_frames) selected_id.reset();
+    if (!engine_) return;
+    engine_->rx_worker.post([e = engine_.get(), mode, resume_pictures, revision = ++reception_revision_] {
         e->reception_revision = revision;
         e->rx_pending = RxUpdate();
         e->rx_synced.store(false);
-        e->voice_layout = layout;
-        e->voice_receiver = VoiceReceiver::create(layout, true);
+        e->receive_mode = mode;
+        e->voice_receiver = VoiceReceiver::create(mode);
         e->voice_snr.reset(e->rx_input);
-        if (!voice_only(layout)) e->reset_pictures();
+        if (resume_pictures) e->reset_pictures();
         if (e->speech_track) e->speech_track->end_of_speech();
     });
-    if (switch_source && started_ && settings.source_kind == SourceKind::camera) restart_source();
 }
 
 bool App::voice_with_transmit() const {
@@ -1294,7 +1320,7 @@ void App::start_speaker() {
 
 bool App::show_speaker_warning() const {
     return speaker_warning && tx_phase == TxPhase::idle && !decoding_recording() &&
-           (pure_voice_selected() || settings.voice_enabled || heard_voice_);
+           (receiving_voice_only() || settings.voice_enabled || heard_voice_);
 }
 
 /// 這一次發射要和語音一起送：打開麥克風、開始編碼。麥克風開不了的話畫面照送，只是沒有語音。
@@ -1361,6 +1387,8 @@ void App::stop_video_voice(const std::string& problem) {
 
 void App::clear_voice_state() {
     voice_rx_synced = false;
+    voice_status_expiry_.reset();
+    detected_layout_ = VoiceLayout::standard;
     voice_rx_snr_db.reset();
     voice_rx_tuning.reset();
     heard_voice_ = false;
@@ -1406,6 +1434,7 @@ void App::update_mcp() {
         mcp_prefix_ = std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + "-";
         mcp_.reset(nbtv_mcp_start("desktop", settings.mcp_images, settings.mcp_callsigns, settings.mcp_notify));
         set_mcp_claude_days(settings.claude_days);
+        set_mcp_claude_cache_minutes(settings.claude_cache_minutes);
     } else {
         nbtv_mcp_permissions(mcp_.get(), settings.mcp_images, settings.mcp_callsigns, settings.mcp_notify);
     }
@@ -1447,6 +1476,12 @@ void App::clear_mcp_clipboard() {
 bool App::set_mcp_claude_days(int days) {
     if (!mcp_ || !nbtv_mcp_claude_set_days(mcp_.get(), days)) return false;
     settings.claude_days = days;
+    return true;
+}
+
+bool App::set_mcp_claude_cache_minutes(int minutes) {
+    if (!mcp_ || !nbtv_mcp_claude_set_cache_minutes(mcp_.get(), minutes)) return false;
+    settings.claude_cache_minutes = minutes;
     return true;
 }
 
@@ -1540,12 +1575,17 @@ void App::apply(const RxUpdate& update) {
         if (!update.recording && (update.synced || !update.frames.empty())) last_signal_time_ = clock();
         input_level_db = update.input_level_db;
         // 語音那一路的狀態和畫面的同步無關（對方可以只講話）
-        const bool voice = update.voice_synced.value_or(false);
-        if (voice && !voice_rx_synced && pure_voice_selected()) selected_id.reset();
+        if (live && !update.recording && update.received_at > 0) voice_status_expiry_ = update.received_at + 2.0;
+        else voice_status_expiry_.reset();
+        const bool current = !voice_status_expiry_ || uptime_seconds() < *voice_status_expiry_;
+        const bool voice = current && update.voice_synced.value_or(false);
+        const bool listening_to_pure = voice_rx_synced && receiving_voice_only();
+        detected_layout_ = update.voice_report ? update.voice_report->layout : VoiceLayout::standard;
         voice_rx_synced = voice;
+        if (voice && !listening_to_pure && receiving_voice_only() && !selecting_video_frames) selected_id.reset();
         if (voice && !update.recording) heard_voice_ = true;
-        voice_rx_tuning = !update.recording && update.voice_synced.has_value() ? update.voice_tuning : std::nullopt;
-        voice_rx_snr_db = voice_rx_synced ? std::optional<double>(std::round(update.voice_snr_db)) : std::nullopt;
+        voice_rx_tuning = current && !update.recording && update.voice_synced.has_value() ? update.voice_tuning : std::nullopt;
+        voice_rx_snr_db = voice && std::isfinite(update.voice_snr_db) ? std::optional<double>(std::round(update.voice_snr_db)) : std::nullopt;
         for (const DecodedFrame& frame : update.frames) {
             if (update.recording) add(frame, recording_time(frame), recording_tag_, update.generation);
             else {
@@ -1560,7 +1600,7 @@ void App::apply(const RxUpdate& update) {
             }
         }
         if (reporter_ && reporter_status_ == NBTV_REPORTER_ONLINE) {
-            const auto spots = update.voice_spots(receive_voice_layout_, uptime_seconds());
+            const auto spots = update.voice_spots(voice::receive_layout(receive_mode_), uptime_seconds());
             if (!spots.empty()) {
                 update_reporter();
                 if (reporter_status_ == NBTV_REPORTER_ONLINE) {
@@ -1662,16 +1702,16 @@ const App::ReceivedFrame* App::displayed_frame() const {
             if (frame.id == *selected_id) return &frame;
         }
     }
-    return history.empty() || pure_voice_selected() ? nullptr : &history.front();
+    return history.empty() || receiving_voice_only() ? nullptr : &history.front();
 }
 
 void App::select(const ReceivedFrame& frame) {
     // 收圖模式點最新一張會恢復跟隨；純語音模式再點目前這張回到即時瀑布圖。
-    if (pure_voice_selected() && selected_id && *selected_id == frame.id) {
+    if (receiving_voice_only() && selected_id && *selected_id == frame.id) {
         selected_id.reset();
         return;
     }
-    if (!pure_voice_selected() && !history.empty() && frame.id == history.front().id) selected_id.reset();
+    if (!receiving_voice_only() && !history.empty() && frame.id == history.front().id) selected_id.reset();
     else selected_id = frame.id;
 }
 
@@ -2440,7 +2480,7 @@ void App::recording_opened(const std::string& path, std::shared_ptr<RecordingRea
     recording_epoch_ = named ? *named : modified - reader->duration();
     clear_sync_state();
     clear_voice_state();
-    if (pure_voice_selected()) selected_id.reset();
+    if (receiving_voice_only()) selected_id.reset();
     recording_track_ = voice::available() ? std::make_shared<SpeechTrack>() : nullptr;
     active_input_.reset();   // 輸入裝置關掉了：解完之後重新打開
     ++recording_tag_;
@@ -3670,13 +3710,14 @@ void App::hot_switch_transmit(TransmitMode target, bool sync_settings) {
     }
     tx_has_hot_switched_ = true;
     if (sync_settings) {
+        const bool was_pure = pure_voice_selected();
         if (target == TransmitMode::picture) {
             settings.voice_only_enabled = false;
         } else {
             settings.voice_only_layout = target == TransmitMode::voice_v1 ? VoiceLayout::voice_only_v1 : VoiceLayout::voice_only_v2;
             settings.voice_only_enabled = true;
         }
-        update_voice_reception();
+        if (was_pure != pure_voice_selected() && started_ && settings.source_kind == SourceKind::camera) restart_source();
         settings.save();
     }
     if (picture_pause_ == PicturePause::off) {

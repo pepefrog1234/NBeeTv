@@ -131,6 +131,7 @@ private:
     void draw_side_panel(const Rect& rect);
     void draw_voice_switch(const Rect& rect);
     void draw_voice_menu(const Rect& anchor, bool enabled);
+    void draw_receive_menu(const Rect& anchor);
     void draw_mode_menu();
     void draw_schedule_menu();
     void draw_cat_menu();

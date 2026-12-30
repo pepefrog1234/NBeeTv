@@ -289,6 +289,7 @@ enum SelfTest {
         run("reporter-spots") { testReporterSpots() }
         run("reporter-spots-rx") { testSpotIndicators() }
         run("voice-picture") { testVoice(rocket) }
+        run("voice-auto") { testAutomaticVoice() }
         run("voice-toggle") { testVoiceToggle() }
         run("picture-pause") { testPicturePause(rocket, modeID: 14) }
         run("picture-pause-hq") { testPicturePause(rocket, modeID: 10) }
@@ -437,11 +438,13 @@ enum SelfTest {
             window.setContentSize(proposed)
             guard Voice.available else { continue }
             let needsScroll = height == 820
+            var sidebarSize = "找不到捲動區"
             let settled = Demo.wait(timeout: 2) {
                 host.layoutSubtreeIfNeeded()
                 let inSidebar = CGPoint(x: host.bounds.maxX - 32, y: host.bounds.midY)
                 guard let scroll = findScrollView(in: host, matching: { host.convert($0.bounds, from: $0).contains(inSidebar) }),
                       let document = scroll.documentView else { return false }
+                sidebarSize = "內容 \(document.bounds.height) pt，可見 \(scroll.documentVisibleRect.height) pt"
                 let distance = document.bounds.height - scroll.documentVisibleRect.height
                 if !needsScroll { return abs(distance) <= 1 }
                 guard distance > 1 else { return false }
@@ -449,7 +452,7 @@ enum SelfTest {
                 scroll.reflectScrolledClipView(scroll.contentView)
                 return abs(scroll.documentVisibleRect.maxY - document.bounds.maxY) <= 1
             }
-            guard settled else { return report(name, false, "\(width)×\(height) pt 側欄的可捲動範圍與內容不符") }
+            guard settled else { return report(name, false, "\(width)×\(height) pt 側欄的可捲動範圍與內容不符（\(sidebarSize)）") }
         }
         if Voice.available {
             defer { L10n.use(L10n.source) }
@@ -1337,12 +1340,29 @@ enum SelfTest {
         guard settings.mcpClaudeDays == 90, AppSettings.claudeDayOptions == [7, 30, 90, 365] else {
             return report(label, false, "授權期限選項或預設值")
         }
+        guard settings.mcpClaudeCacheMinutes == 10, AppSettings.claudeCacheMinuteOptions == [10, 30, 60, 360, 720, 1440] else {
+            return report(label, false, "收圖範圍選項或預設值")
+        }
         for days in AppSettings.claudeDayOptions {
             settings.mcpClaudeDays = days
             guard AppSettings(store: defaults).mcpClaudeDays == days else { return report(label, false, "未保存授權期限") }
         }
+        for minutes in AppSettings.claudeCacheMinuteOptions {
+            settings.mcpClaudeCacheMinutes = minutes
+            let restored = AppSettings(store: defaults)
+            guard restored.mcpClaudeCacheMinutes == minutes, restored.mcpClaudeDays == 365 else {
+                return report(label, false, "收圖範圍未獨立保存")
+            }
+        }
         defaults.set(180, forKey: "mcpClaudeDays")
-        guard AppSettings(store: defaults).mcpClaudeDays == 90 else { return report(label, false, "無效授權期限") }
+        let restored = AppSettings(store: defaults)
+        guard restored.mcpClaudeDays == 90, restored.mcpClaudeCacheMinutes == 1440 else {
+            return report(label, false, "無效授權期限")
+        }
+        for invalid in [-1, 15, 1441] {
+            defaults.set(invalid, forKey: "mcpClaudeCacheMinutes")
+            guard AppSettings(store: defaults).mcpClaudeCacheMinutes == 10 else { return report(label, false, "無效收圖範圍") }
+        }
         let url = "https://radio.example.com/mcp"
         let port = 8767
         guard store.route == nil, let fixed = ClaudeFixedStore.Route(endpoint: url, port: port),
@@ -1352,13 +1372,14 @@ enum SelfTest {
         store.remember(fixed)
         let ok = store.route?.origin == "https://radio.example.com" && store.route?.port == port &&
                  store.route?.ticket == nil
-        report(label, ok, "預設關閉、固定網域與連接埠、排除臨時網址、7/30/90/365 天設定保存與預設 90 天")
+        report(label, ok, "預設關閉、固定網域與連接埠、排除臨時網址、授權期限與 10 分鐘至 24 小時收圖範圍獨立保存")
     }
 
     private static func testReceiveMCPHTTP() {
         let label = "MCP Streamable HTTP"
         let settings = AppSettings(store: nil), mcp = ReceiveMCP()
         let id = UUID()
+        settings.mcpClaudeCacheMinutes = 1440
         mcp.start(settings: settings, instance: ReceiveMCP.testInstance(id))
         defer { mcp.stop() }
         typealias Object = MCPClient.Object
@@ -1372,6 +1393,9 @@ enum SelfTest {
             for _ in 0..<10 where mcp.httpPort == 0 { mcp.startHTTP(port: Int.random(in: 49152...65535)) }
             guard let url = mcp.httpURL.flatMap(URL.init(string:)), let token = mcp.httpToken, token.count == 64,
                   url.host == "127.0.0.1" && url.path == "/mcp" else { throw MCPClient.Failure("無法啟動 HTTP") }
+            for _ in 0..<10 where mcp.claudePort == 0 { mcp.startClaude(port: Int.random(in: 49152...65535)) }
+            let claudePort = mcp.claudePort
+            try check(claudePort != 0 && mcp.claudeURL == nil, "無法啟動本機 Claude 測試服務")
             let config = URLSessionConfiguration.ephemeral
             config.connectionProxyDictionary = [:]
             config.urlCredentialStorage = nil
@@ -1420,6 +1444,9 @@ enum SelfTest {
             let tail = try post(token, list, ["after_cursor": next])["structuredContent"] as? Object
             try check((tail?["images"] as? [Object])?.count == 6 && tail?["has_more"] as? Bool == false, "清單第二頁")
             let stdio = try MCPClient(testID: id)
+            try check(try stdio.metadata(status)["cache_seconds"] as? Int == 600, "Claude 收圖範圍影響 stdio")
+            settings.mcpClaudeCacheMinutes = 10
+            try check(mcp.claudePort == claudePort && mcp.httpToken == token, "變更 Claude 收圖範圍影響服務")
             let image = try post(token, "get_image", ["image_id": imageID])
             let b64 = (image["content"] as? [Object])?.first?["data"] as? String
             try check(try stdio.image(imageID).base64EncodedString() == b64, "HTTP 與 stdio 圖片不一致")
@@ -2329,12 +2356,17 @@ enum SelfTest {
         frames[2].radeV2SnrDb = 0
         var problems: [String] = []
         // 圖片邊界只涵蓋第一個量測 240 個取樣、最後一個 720 個取樣；中間失鎖不計入。
-        var history = RadeV2SNRHistory()
+        var history = VoiceSNRHistory()
         history.record(synced: true, snrDb: -6, samples: 0..<960)
         history.record(synced: false, snrDb: 40, samples: 960..<1920)
         history.record(synced: true, snrDb: 6, samples: 1920..<2880)
         history.record(synced: true, snrDb: .nan, samples: 2880..<3840)
         history.record(synced: true, snrDb: .infinity, samples: 3840..<4800)
+        history.record(synced: true, snrDb: 20, samples: 4800..<5760, split: false)
+        if history.average(in: 4800..<5760) != nil || history.average(in: 0..<5760) != 0
+            || !history.syncedForMajority(of: 4800..<5760) {
+            problems.append("純語音的訊雜比不應出現在分頻圖片上")
+        }
         if history.average(in: 720..<2640) != 3 || history.average(in: 960..<1920) != nil
             || history.average(in: 2880..<4800) != nil {
             problems.append("語音 SNR 沒有依圖框涵蓋的同步取樣數計算")
@@ -4315,7 +4347,8 @@ enum SelfTest {
         let first = air.take(), elapsed = model.txElapsed, position = model.videoPosition
         Demo.spin(1.7)
         let held = air.take()
-        guard model.picturePaused, model.canPausePicture, model.txFramesSent == 1, model.txElapsed > elapsed + 1,
+        guard model.picturePaused, model.canPausePicture, !model.canSelectReceiveMode, settings.receiveMode == .automatic,
+              model.txFramesSent == 1, model.txElapsed > elapsed + 1,
               model.voiceTxOn, model.reporterActivity(receiving: false) == .transmitting, ptt.take() == [true],
               hq ? (!model.videoPlaying && abs(model.videoPosition - position) < 0.15) : model.imageIndex == 1 else {
             return report(name, false, "暫停時來源、計時、張數、語音或 PTT 異常")
@@ -4379,7 +4412,8 @@ enum SelfTest {
                 if Double(bin) * NBTV.spectrumMaxHz / Double(NBTV.spectrumBins - 1) >= 1335 { high += power }
             }
         }
-        guard let rx = VoiceReceiver(layout: .hfSplitV2, followPause: standard), let pure = VoiceReceiver(layout: .voiceOnlyV2)
+        guard let rx = standard ? VoiceReceiver(mode: .image) : VoiceReceiver(layout: .hfSplitV2),
+              let pure = VoiceReceiver(layout: .voiceOnlyV2)
             else { return report(name, false, "無法建立接收器") }
         var heard = [Float](), pureHeard = [Float](), resumed = [Float]()
         var reportedStandard = false
@@ -4390,7 +4424,7 @@ enum SelfTest {
             if standard {
                 if (first.count ..< first.count + held.count).contains(start) {
                     if rx.standard { heard += pcm }
-                    if case let .radeV2(snr)? = rx.monitoredV2, snr.isFinite { reportedStandard = true }
+                    if case let .radeV2(snr)? = rx.monitoredVoice, snr.isFinite { reportedStandard = true }
                     pureHeard += standardSpeech
                 } else if start >= first.count + held.count, !rx.standard, rx.status.oversEnded >= 2 {
                     resumed += pcm
@@ -4450,6 +4484,74 @@ enum SelfTest {
         Demo.spin(0.3)
         report(safety, stopped && !model.picturePaused && model.notice == L("語音來源中斷，已停止發射並放開 PTT")
                && ptt.take() == [true, false], model.notice ?? "沒有中斷提示")
+    }
+
+    /// 不操作 PTT，不開裝置；連續換三種語音，在同一個接收機上分別驗即時通報與錄音。
+    private static func testAutomaticVoice() {
+        let name = "預設自動接收與發射預選獨立"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        let suite = "nbtv-selftest-voice-auto-\(UUID())"
+        guard let store = UserDefaults(suiteName: suite) else { return report(name, false, "無法建立測試設定") }
+        defer { store.removePersistentDomain(forName: suite) }
+        store.set(true, forKey: "voiceOnly")
+        store.set(VoiceLayout.voiceOnlyV1.rawValue, forKey: "voiceOnlyLayout")
+        let settings = AppSettings(store: store)
+        let model = AppModel(settings: settings, live: true)
+        defer { model.shutdown() }
+        guard settings.receiveMode == .automatic, model.receivedPureVoice == nil,
+              model.activeTransmitMode == .voiceV1 else { return report(name, false, "舊發射設定覆蓋接收預設值") }
+
+        let engine = RadioEngine()
+        defer { engine.stopReceiving() }
+        var observed: [VoiceLayout] = []
+        var tuningOnV1 = false
+        engine.onRxUpdate = { update in
+            guard update.voiceSynced == true, let monitored = update.monitoredVoice else { return }
+            let layout = monitored.pureLayout ?? .hfSplitV2
+            if observed.last != layout { observed.append(layout) }
+            if layout == .voiceOnlyV1 && update.voiceTuning != nil { tuningOnV1 = true }
+            model.apply(update)
+        }
+        do { try engine.startReceiving(deviceID: nil) }
+        catch { return report(name, false, error.localizedDescription) }
+        let segments: [VoiceLayout] = [.voiceOnlyV2, .voiceOnlyV1, .hfSplitV2, .voiceOnlyV2]
+        let speech = speechLike(seconds: 3)
+        var recording = [Float]()
+        for (index, layout) in segments.enumerated() {
+            guard let sender = VoiceSender(layout: layout, modeID: 14) else { return report(name, false, "語音編碼器失敗") }
+            let signal = sender.process(speech, source: .microphone)
+            let tail = sender.finish() + Demo.silence(seconds: 0.4)
+            recording += signal + tail
+            // 每段分兩批，第一批也可能仍未同步。讓更新越過 80 ms 的畫面節流。
+            let midpoint = signal.count / 2
+            engine.debugReceive(Array(signal.prefix(midpoint)))
+            Demo.spin(0.1)
+            engine.debugReceive(Array(signal.dropFirst(midpoint)))
+            guard Demo.wait(timeout: 2, until: { observed.count == index + 1 && observed.last == layout }),
+                  model.voiceRxSynced, model.receivedPureVoice == (layout.voiceOnly ? layout : nil),
+                  model.activeTransmitMode == .voiceV1, model.txPhase == .idle else {
+                return report(name, false, "第 \(index + 1) 段 \(layout.title) 失敗，實際 \(observed)")
+            }
+            engine.debugReceive(tail)
+        }
+        guard !tuningOnV1, observed == segments else { return report(name, false, "V1 誤顯示頻偏或選路錯誤") }
+        engine.onRxUpdate = nil
+        let clip = engine.beginRecording(epoch: Date())
+        _ = engine.pushRecording(recording, generation: clip.generation)
+        engine.finishRecording(generation: clip.generation)
+        let seconds = Double(clip.voice?.spokenSamples ?? 0) / 16000
+        guard seconds > 9 else { return report(name, false, "自動接收錄音只有 \(seconds) 秒語音") }
+        for mode in ReceiveMode.allCases {
+            model.selectReceiveMode(mode)
+            let saved = AppSettings(store: store)
+            guard saved.receiveMode == mode, saved.voiceOnly, saved.voiceOnlyLayout == .voiceOnlyV1,
+                  model.activeTransmitMode == .voiceV1, model.txPhase == .idle else {
+                return report(name, false, "接收選擇未保存或改變發射設定")
+            }
+        }
+        model.selectTransmitMode(.picture)
+        report(name, settings.receiveMode == .voiceV2 && model.receivedPureVoice == .voiceOnlyV2 && model.activeTransmitMode == .picture,
+               String(format: "V2 → V1 → 分頻 V2 → V2，語音 %.2f 秒，四個接收偏好獨立保存", seconds))
     }
 
     private static func testVoiceToggle() {
@@ -4534,6 +4636,10 @@ enum SelfTest {
         if !talkUntil(8, { model.txPhase == .transmitting && model.activeTransmitMode == .voiceV2 && model.canHotSwitch }) {
             problems.append("純語音 V2 起叫逾時")
         }
+        model.selectReceiveMode(.voiceV1)
+        if model.canSelectReceiveMode || settings.receiveMode != .automatic {
+            problems.append("發射中接收選單沒有鎖定")
+        }
         let pttStart1 = ptt.take()
         if pttStart1 != [true] { problems.append("起叫 PTT 應為 [true]，實際 \(pttStart1)") }
         model.selectTransmitMode(.picture)
@@ -4557,6 +4663,9 @@ enum SelfTest {
         model.stopTransmit()
         if !talkUntil(10, { model.txPhase == .idle && !model.hasPendingPTTReleases }) {
             problems.append("第一段停止或放開 PTT 逾時")
+        }
+        if !model.canSelectReceiveMode || settings.receiveMode != .automatic {
+            problems.append("停止發射後接收選擇失效")
         }
         let pttEnd1 = ptt.take()
         if pttEnd1 != [false] || !model.pureVoiceSelected || settings.voiceOnlyLayout != .voiceOnlyV2 {
@@ -4662,7 +4771,7 @@ enum SelfTest {
             let signal = tx.process(speech, source: .microphone)
             let samples = Demo.radioChannel(signal, signalPower: Demo.power(signal), snrDb: nil, shiftHz: Double(shift))
             let engine = RadioEngine()
-            engine.setVoiceReception(layout)
+            engine.setReceiveMode(layout == .voiceOnlyV1 ? .voiceV1 : layout == .voiceOnlyV2 ? .voiceV2 : .image)
             var update: RxUpdate?
             engine.onRxUpdate = { update = $0 }
             do { try engine.startReceiving(deviceID: nil) }
@@ -4686,7 +4795,9 @@ enum SelfTest {
         model.apply(RxUpdate(voiceSynced: false, voiceTuning: low))
         guard model.voiceRxTuning == low else { return report(name, false, "未同步時無方向提示") }
         settings.voiceOnly.toggle()
-        guard model.voiceRxTuning == nil else { return report(name, false, "切換後殘留提示") }
+        guard model.voiceRxTuning == low else { return report(name, false, "切換發射時清掉接收提示") }
+        settings.receiveMode = .voiceV1
+        guard model.voiceRxTuning == nil else { return report(name, false, "切換接收後殘留提示") }
         model.apply(RxUpdate(voiceSynced: true, voiceTuning: .locked(hz: 60, corrected: true), inputTime: .now() - .seconds(3)))
         guard model.voiceRxTuning == nil, !model.voiceRxSynced else { return report(name, false, "誤顯示過時的校正結果") }
         model.apply(RxUpdate(voiceSynced: false, voiceTuning: high, recording: true))
@@ -4764,6 +4875,7 @@ enum SelfTest {
             if layout == .voiceOnlyV2 {
                 // 另一台留在影像模式，經過真實接收佇列與通報判斷，不登入公開網站。
                 let monitor = RadioEngine()
+                monitor.setReceiveMode(.image)
                 var reports: [VoiceReport] = []
                 var routed = false
                 monitor.onRxUpdate = { update in
@@ -4803,8 +4915,7 @@ enum SelfTest {
             }
             let previous = receiver.history.map(\.id)
             receiver.select(receiver.history[1])
-            receiver.setVoiceOnly(true)
-            receiver.setVoiceOnlyLayout(layout)
+            receiverSettings.receiveMode = layout == .voiceOnlyV1 ? .voiceV1 : .voiceV2
             let hidPrevious = receiver.displayedFrame == nil
             receiver.select(receiver.history[0])
             let canBrowse = receiver.displayedFrame?.id == previous[0]
@@ -4820,7 +4931,7 @@ enum SelfTest {
             let seconds = receiver.recordingDecode?.voiceSeconds ?? 0
             let pictures = receiver.recordingDecode?.pictures ?? -1
             let untouched = receiver.history.map(\.id) == previous && receiver.displayedFrame == nil
-            receiver.setVoiceOnly(false)
+            receiverSettings.receiveMode = .automatic
             receiver.decodeRecordings([pictureFile])
             let resumed = Demo.wait(timeout: 15, until: { !receiver.decodingRecording }) && receiver.recordingDecode?.pictures == 2
             let ok = waveformActive && waveformCleared && hidPrevious && canBrowse && untouched && resumed && liveAudible && finished && seconds > 1 && pictures == 0 && model.txFramesSent == 0 &&
@@ -7183,16 +7294,18 @@ enum SelfTest {
         ok = ok && AppModel.reporterSpots(rx, pure: .voiceOnlyV2) == [.radeV2(5.25)]
         rx.voiceSynced = false
         ok = ok && AppModel.reporterSpots(rx, pure: .voiceOnlyV2).isEmpty
-        rx.monitoredV2 = .radeV2(-3.5)
+        rx.monitoredVoice = .radeV1(-4.5)
+        ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.radeV1(-4.5)]
+        rx.monitoredVoice = .radeV2(-3.5)
         ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.radeV2(-3.5)]
-        rx.monitoredV2 = .radeV2(.nan)
+        rx.monitoredVoice = .radeV2(.nan)
         ok = ok && AppModel.reporterSpots(rx, pure: nil).isEmpty
-        rx.monitoredV2 = nil
+        rx.monitoredVoice = nil
         var frame = DecodedFrame(modeID: 10, decoded: true, modelMissing: false, headerOK: true,
                                  callsign: "K1ABC", sequence: 0, snrDb: 12, offsetHz: 0, airtimeFactor: 1.8, rgb: nil)
         rx.frames = [frame]
         ok = ok && AppModel.reporterSpots(rx, pure: nil).isEmpty
-        rx.monitoredV2 = .nbeeTV("", 0)
+        rx.monitoredVoice = .nbeeTV("", 0)
         ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.nbeeTV("", 0)]
         frame.radeV2SnrDb = -2.25
         rx.frames = [frame]
@@ -7221,7 +7334,7 @@ enum SelfTest {
         rx.frames = [missingModelBadHeader]
         ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.nbeeTV("", 0)]
         rx.frames = [frame]
-        rx.monitoredV2 = .radeV2(0)
+        rx.monitoredVoice = .radeV2(0)
         ok = ok && AppModel.reporterSpots(rx, pure: nil) == [.radeV2(0)]
         rx.voiceSynced = true
         rx.inputTime = .now() - .seconds(3)

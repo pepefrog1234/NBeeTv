@@ -55,7 +55,7 @@ struct RxUpdate {
     std::optional<bool> voice_synced;
     double voice_snr_db = 0;
     std::optional<nbtv_voice_tuning> voice_tuning;  // 只跟隨即時 V2 收聽的頻帶，與通報及圖片頻偏各自獨立
-    std::optional<VoiceReceiver::V2Report> v2_report;
+    std::optional<VoiceReceiver::Report> voice_report;
     double received_at = 0;   // 輸入裝置收到這批取樣的單調時鐘，包含解碼和介面佇列的等待時間
     /// 這一份來自錄音檔（App::decode_recordings），不是輸入裝置
     bool recording = false;
@@ -182,7 +182,11 @@ public:
     /// 現在按下發射時，模式、版面與語音來源是否相容。
     /// 定時發射一律不送語音：沒有人在的時候不開麥克風。
     bool voice_with_transmit() const;
-    bool pure_voice_selected() const;
+    bool pure_voice_selected() const;  // 發射來源
+    VoiceLayout reception_layout() const;
+    bool receiving_voice_only() const { return voice_only(reception_layout()); }
+    bool can_select_receive_mode() const;
+    void select_receive_mode(ReceiveMode mode);
     bool can_switch_voice() const;
     enum class TransmitMode { picture, voice_v1, voice_v2 };
     enum class PicturePause { off, pending, entering_standard, paused, resuming };
@@ -336,6 +340,7 @@ public:
     // Claude 使用獨立的本機連接埠與 OAuth，不能沿用一般 HTTP 的 Bearer Token。
     int mcp_claude_port() const { return mcp_claude_port_; }
     bool set_mcp_claude_days(int days);
+    bool set_mcp_claude_cache_minutes(int minutes);
     bool start_mcp_claude(int port);
     bool publish_mcp_claude(const std::string& origin);
     void stop_mcp_claude();
@@ -422,8 +427,7 @@ public:
     };
     /// 解錄音檔的進度與結果；沒有在解、也沒有結果要顯示時是空的
     std::optional<RecordingDecode> recording_decode;
-    /// 解錄音檔：接收照平常的方式，只是搜尋全部的模式（不必先選對短波或 FM），而且盡快解完。畫面進「最近收到」，
-    /// 時間照錄音的時間（檔案最後修改的時刻往前推錄音的長度）；開著「同時送語音」的話也解語音，整段留著，解完可以存成 WAV。
+    /// 解錄音檔沿用接收模式。畫面進「最近收到」，時間照錄音的時間，解出的語音可另存 WAV。
     /// 解的時候輸入裝置暫停、不能發射（定時發射到了時間會先停下來）；解完回到接收。可以給資料夾；正在解的時候再給的排在後面。
     void decode_recordings(const std::vector<std::string>& selection);
     bool decoding_recording() const { return recording_decode && recording_decode->running(); }
@@ -676,6 +680,7 @@ private:
     bool started_ = false;
     bool receive_wanted_ = false;
     bool heard_voice_ = false;
+    std::optional<double> voice_status_expiry_; // 輸入裝置停止送資料時清除過期的同步與頻偏
     SDL_AudioDeviceID speaker_device_ = 0;       // 裝置插回來時可能同名、編號不同
     std::string speaker_route_;   // 上一次決定喇叭能不能播的時候，喇叭與電台的輸出各是系統上的哪一個裝置
     std::optional<std::string> active_input_;   // 目前收音的裝置的名稱；沒有開成功時是空的
@@ -749,7 +754,8 @@ private:
     void resume_pictures();
     bool tx_group_cut_ = false;   // HQ 只送前幾組，不附上原圖最後一組的濾波器尾巴
     bool tx_resume_video_ = false;
-    VoiceLayout receive_voice_layout_ = VoiceLayout::standard;
+    ReceiveMode receive_mode_ = ReceiveMode::automatic;
+    VoiceLayout detected_layout_ = VoiceLayout::standard;
     int reception_revision_ = 0;
     std::int64_t tx_voice_played_ = 0;
     double tx_voice_progress_at_ = 0;

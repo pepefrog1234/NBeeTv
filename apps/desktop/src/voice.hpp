@@ -31,8 +31,18 @@ struct nbtv_duplex_rx;
 namespace nbtvgui {
 
 enum class VoiceSource { microphone, video };
+/// 接收選擇與發射版面分開儲存。影像沿用原有的分頻通話與暫停跟隨。
+enum class ReceiveMode { automatic, image, voice_v1, voice_v2 };
 
 namespace voice {
+inline constexpr std::array kReceiveModes{ReceiveMode::automatic, ReceiveMode::image, ReceiveMode::voice_v1, ReceiveMode::voice_v2};
+constexpr VoiceLayout receive_layout(ReceiveMode mode) {
+    if (mode == ReceiveMode::voice_v1) return VoiceLayout::voice_only_v1;
+    if (mode == ReceiveMode::voice_v2) return VoiceLayout::voice_only_v2;
+    return VoiceLayout::standard;
+}
+const char* receive_key(ReceiveMode mode);
+std::string receive_title(ReceiveMode mode);
 /// 這份程式有沒有把語音的編解碼器編進來
 bool available();
 /// 編解碼器的名稱與版本，例如「FreeDV RADE V1 + V2 (rade_c 28d4483)」
@@ -97,6 +107,7 @@ private:
 /// 接收端：電台收到的音訊（48 kHz）→ 分出語音那一段 → 解出語音（48 kHz）。只能在同一條執行緒上用。
 class VoiceReceiver {
 public:
+    static std::unique_ptr<VoiceReceiver> create(ReceiveMode mode);
     static std::unique_ptr<VoiceReceiver> create(VoiceLayout layout, bool follow_pause = false);
     ~VoiceReceiver();
     VoiceReceiver(const VoiceReceiver&) = delete;
@@ -118,11 +129,11 @@ public:
     Status status() const;
     nbtv_voice_tuning tuning() const;
     /// 影像接收的通報訊號可來自另一個頻帶，和喇叭有沒有播放分開判定。
-    struct V2Report {
-        bool standard;
+    struct Report {
+        VoiceLayout layout;
         double snr_db;
     };
-    std::optional<V2Report> v2_report() const;
+    std::optional<Report> report() const;
 
 private:
     VoiceReceiver(VoiceLayout layout, nbtv_duplex_rx* splitter, nbtv_voice_rx* decoder, nbtv_voice_follow_rx* follower);
@@ -134,18 +145,18 @@ private:
     std::vector<float> speech_;
 };
 
-/// RADE V2 的觀測區間與分頻畫面接收機同時起算，單位是 48 kHz 電台輸入取樣。
+/// 以 48 kHz 電台輸入取樣計時。純語音同步也可用來排除假畫面，但不計入圖片的語音訊雜比。
 class VoiceSnrHistory {
 public:
     void reset(std::int64_t start) { intervals_.clear(); input_ = start; }
-    void append(int samples, VoiceReceiver::Status status);
+    void append(int samples, VoiceReceiver::Status status, bool split = true);
     std::optional<double> average(std::int64_t first, std::int64_t end) const;
     bool mostly_synced(std::int64_t first, std::int64_t end) const;
     void trim();
 private:
-    struct Interval { std::int64_t first, end; double db; };
+    struct Interval { std::int64_t first, end; double db; bool split; };
     struct Observation { std::int64_t samples = 0; double sum = 0; };
-    Observation observe(std::int64_t first, std::int64_t end) const;
+    Observation observe(std::int64_t first, std::int64_t end, bool split_only) const;
     std::deque<Interval> intervals_;
     std::int64_t input_ = 0;
 };

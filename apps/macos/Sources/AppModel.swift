@@ -306,6 +306,7 @@ final class AppModel: ObservableObject {
     @Published var voiceRxSynced = false     // 收到的訊號裡有語音，而且同步到了
     @Published var voiceRxSnrDb: Double?     // 那時候語音的訊雜比
     @Published private(set) var voiceRxTuning: VoiceTuning?
+    @Published private(set) var detectedPureVoice: VoiceLayout?
     @Published var voiceTxOn = false         // 這一次發射正在送語音（麥克風那一條路開起來了）
     @Published var voiceTxLevelDb: Double?   // 麥克風輸入均方根或影片進編碼器的峰值（dBFS）
     /// 要讓使用者看到的訊息（裝置或 PTT 出錯等），顯示在底列。
@@ -497,15 +498,12 @@ final class AppModel: ObservableObject {
         settings.$scheduleIntervalMinutes.dropFirst().sink { [weak self] value in self?.rescheduleNext(interval: value) }.store(in: &cancellables)
         guard live, let engine else { return }
 
-        settings.$voiceOnly.combineLatest(settings.$voiceOnlyLayout)
-            .map { enabled, layout in Voice.available && enabled ? layout : VoiceLayout.narrow }
-            .removeDuplicates()
-            .sink { [weak self] layout in
-                engine.setVoiceReception(layout)
-                self?.clearSyncState()
-                self?.clearVoiceState()
-                if layout.voiceOnly { self?.selectedID = nil }
-            }.store(in: &cancellables)
+        settings.$receiveMode.removeDuplicates().sink { [weak self] mode in
+            engine.setReceiveMode(Voice.available ? mode : .image)
+            self?.clearSyncState()
+            self?.clearVoiceState()
+            if mode.fixedVoice != nil { self?.selectedID = nil }
+        }.store(in: &cancellables)
         engine.onRxUpdate = { [weak self] update in self?.queuedUpdates.append(update) }
         engine.onMonitorRows = { [weak self] rows in self?.queuedMonitorRows += rows }
         camera.onFrame = { [latestFrame] buffer in latestFrame.setFromCamera(buffer) }
@@ -801,7 +799,20 @@ final class AppModel: ObservableObject {
     var canSwitchVoice: Bool { Voice.available && txPhase == .idle && !scheduledRun }
     var pureVoiceSelected: Bool { Voice.available && settings.voiceOnly }
 
-    /// 只切換收發方式，不按 PTT。切回影像時保留影片位置，等使用者播放或發射。
+    var canSelectReceiveMode: Bool { Voice.available && txPhase == .idle && !decodingRecording }
+
+    func selectReceiveMode(_ mode: ReceiveMode) {
+        guard canSelectReceiveMode, settings.receiveMode != mode else { return }
+        settings.receiveMode = mode
+    }
+
+    /// 接收畫面只看接收選擇與實際選路，和右側的發射預選無關。
+    var receivedPureVoice: VoiceLayout? {
+        guard Voice.available else { return nil }
+        return settings.receiveMode == .automatic ? detectedPureVoice : settings.receiveMode.fixedVoice
+    }
+
+    /// 只切換發射方式，不按 PTT。切回影像時保留影片位置，等使用者播放或發射。
     func setVoiceOnly(_ enabled: Bool) {
         guard canSwitchVoice, enabled != settings.voiceOnly else { return }
         showModeMenu = false
@@ -839,7 +850,7 @@ final class AppModel: ObservableObject {
         if txPhase == .transmitting, settings.voiceEnabled { hotSwitchPictureOverlay() }
     }
 
-    /// 頂部三段式收發快切入口：待機時切換收發模式，發射中則不斷開 PTT 熱切換。
+    /// 頂部三段式發射快切入口：待機時預選發射方式，發射中則不斷開 PTT 熱切換。
     func selectTransmitMode(_ mode: TransmitMode) {
         if txPhase == .idle {
             switch mode {
@@ -926,7 +937,7 @@ final class AppModel: ObservableObject {
 
     /// 只用影像時不打擾。若實際漏聽了語音，訊號消失後仍可查明原因。
     var visibleSpeakerWarning: String? {
-        guard txPhase == .idle, !decodingRecording, pureVoiceSelected || settings.voiceEnabled || missedVoice else { return nil }
+        guard txPhase == .idle, !decodingRecording, receivedPureVoice != nil || settings.voiceEnabled || missedVoice else { return nil }
         return speakerWarning
     }
 
@@ -1004,6 +1015,7 @@ final class AppModel: ObservableObject {
     private func clearVoiceState() {
         voiceStatusExpiry = nil
         if voiceRxSynced { voiceRxSynced = false }
+        if detectedPureVoice != nil { detectedPureVoice = nil }
         if voiceRxSnrDb != nil { voiceRxSnrDb = nil }
         if voiceRxTuning != nil { voiceRxTuning = nil }
     }
@@ -1023,7 +1035,9 @@ final class AppModel: ObservableObject {
         voiceStatusExpiry = update.recording ? nil : update.inputTime + .seconds(2)
         let current = voiceStatusExpiry.map { DispatchTime.now() < $0 } ?? true
         let voice = current && update.voiceSynced == true
-        if voice, !voiceRxSynced, pureVoiceSelected { selectedID = nil }
+        let pure = voice ? (settings.receiveMode.fixedVoice ?? update.monitoredVoice?.pureLayout) : nil
+        if detectedPureVoice != pure { detectedPureVoice = pure }
+        if voice, !voiceRxSynced, receivedPureVoice != nil, !choosingFrames { selectedID = nil }
         if voice != voiceRxSynced { voiceRxSynced = voice }
         if voice, !update.recording, speakerWarning != nil { missedVoice = true }
         let tuning = current && !update.recording ? update.voiceTuning : nil
@@ -1031,8 +1045,7 @@ final class AppModel: ObservableObject {
         let voiceSnr = voice && update.voiceSnrDb.isFinite ? update.voiceSnrDb.rounded() : nil
         if voiceSnr != voiceRxSnrDb { voiceRxSnrDb = voiceSnr }
         if let reporter, reporterStatus == NBTV_REPORTER_ONLINE, reporterActivity(receiving: true) == .receiving {
-            let pureLayout = pureVoiceSelected ? settings.voiceOnlyLayout : nil
-            for spot in Self.reporterSpots(update, pure: pureLayout) {
+            for spot in Self.reporterSpots(update, pure: settings.receiveMode.fixedVoice) {
                 switch spot {
                 case let .nbeeTV(callsign, snr): nbtv_reporter_rx(reporter, callsign, snr)
                 case let .radeV2(snr): nbtv_reporter_rx_radev2(reporter, snr)
@@ -1107,16 +1120,16 @@ final class AppModel: ObservableObject {
     /// 主畫面優先顯示手選的圖。自動顯示時，收圖模式跟隨最新一張，純語音模式顯示語音狀態。
     var displayedFrame: ReceivedFrame? {
         if let selectedID, let frame = history.first(where: { $0.id == selectedID }) { return frame }
-        return pureVoiceSelected ? nil : history.first
+        return receivedPureVoice != nil ? nil : history.first
     }
 
     func select(_ frame: ReceivedFrame) {
         // 收圖模式點最新一張會恢復跟隨；純語音模式再點目前這張回到即時瀑布圖。
-        if pureVoiceSelected && selectedID == frame.id {
+        if receivedPureVoice != nil && selectedID == frame.id {
             selectedID = nil
             return
         }
-        selectedID = !pureVoiceSelected && frame.id == history.first?.id ? nil : frame.id
+        selectedID = receivedPureVoice == nil && frame.id == history.first?.id ? nil : frame.id
     }
 
     func isDisplayed(_ frame: ReceivedFrame) -> Bool { displayedFrame?.id == frame.id }
@@ -1315,7 +1328,7 @@ final class AppModel: ObservableObject {
         applyQueuedUpdates()   // 先前收到的先套完：下面開始新的一次之後，舊的那一次晚到的更新會被丟掉
         clearSyncState()
         clearVoiceState()
-        if pureVoiceSelected { selectedID = nil }
+        if receivedPureVoice != nil { selectedID = nil }
         let started = engine.beginRecording(epoch: epoch)
         activeInputID = nil   // 輸入裝置關掉了：解完之後重新打開
         recordingSession = (started.generation, started.session)
@@ -3789,14 +3802,15 @@ extension AppModel {
         }
     }
 
-    /// 標準 V2 獨立通報。分頻圖只用與該圖重疊、且語音已同步的樣本。
+    /// 依實際接收的 V1／V2 通報。分頻圖只用與該圖重疊、且語音已同步的樣本。
     static func reporterSpots(_ update: RxUpdate, pure: VoiceLayout?) -> [VoiceReport] {
         guard !update.recording, DispatchTime.now() < update.inputTime + .seconds(2) else { return [] }
         if let pure {
             guard update.voiceSynced == true, update.voiceSnrDb.isFinite else { return [] }
             return [pure == .voiceOnlyV2 ? .radeV2(update.voiceSnrDb) : .radeV1(update.voiceSnrDb)]
         }
-        if case let .radeV2(snr)? = update.monitoredV2, snr.isFinite { return [.radeV2(snr)] }
+        if case let .radeV1(snr)? = update.monitoredVoice, snr.isFinite { return [.radeV1(snr)] }
+        if case let .radeV2(snr)? = update.monitoredVoice, snr.isFinite { return [.radeV2(snr)] }
         let frames: [VoiceReport] = update.frames.compactMap { frame in
             let hqCall = frame.decoded ? (frame.hqIdentity?.callsign ?? "") : ""
             let callsign = !hqCall.isEmpty ? hqCall : (frame.headerOK ? frame.callsign : "")
@@ -3804,7 +3818,7 @@ extension AppModel {
                   let snr = frame.radeV2SnrDb, snr.isFinite else { return nil }
             return .nbeeTV(callsign, snr)
         }
-        if frames.isEmpty, case let .nbeeTV(_, snr)? = update.monitoredV2, snr.isFinite { return [.nbeeTV("", snr)] }
+        if frames.isEmpty, case let .nbeeTV(_, snr)? = update.monitoredVoice, snr.isFinite { return [.nbeeTV("", snr)] }
         return frames
     }
 

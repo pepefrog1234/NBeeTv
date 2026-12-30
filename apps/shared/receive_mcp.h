@@ -26,6 +26,10 @@ int nbtv_mcp_claude_start(nbtv_mcp* service, int port);
 // Days for new consent pages only. Existing grants retain their deadline.
 // 7, 30, 90 (default), or 365. Reject any other value without changing it.
 int nbtv_mcp_claude_set_days(nbtv_mcp* service, int days);
+// Live Claude-only history, in minutes: 10 (default), 30, 60, 360, 720, 1440.
+// Invalid choices leave the setting unchanged. stdio and bearer HTTP always
+// use ten minutes. No history is loaded from disk or restored after expiry.
+int nbtv_mcp_claude_set_cache_minutes(nbtv_mcp* service, int minutes);
 int64_t nbtv_mcp_claude_remaining_seconds(nbtv_mcp* service);
 int nbtv_mcp_claude_publish(nbtv_mcp* service, const char* https_origin);
 const char* nbtv_mcp_claude_url(nbtv_mcp* service);

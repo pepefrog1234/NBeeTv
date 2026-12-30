@@ -1,6 +1,6 @@
 /*
- * 目前的公開 RADE API 沒有免配置的數據機重置和 V2 幀同步分數。
- * 只有本檔需要隨釘選版本檢查這兩處內部實作。不要在語音介面使用私有標頭。
+ * 目前的公開 RADE API 沒有免配置的數據機重置、同步保留計數和 V2 幀同步分數。
+ * 只有本檔需要隨釘選版本檢查內部實作。不要在語音介面使用私有標頭。
  */
 #include "rade_modem.h"
 #include "rade_glue.h"
@@ -17,6 +17,13 @@ int nbtv_rade_gap_samples(int version) {
 }
 
 static int is_v2(const struct rade *rade) { return (rade->flags & RADE_MODE_V2) != 0; }
+
+/* 同步旗標在訊號消失後仍會保留。V2 每個有效符號把 count 歸零，
+ * V1 則在導頻通過時把 valid_count 補到 Nmf_unsync。 */
+int nbtv_modem_tracking(const struct rade *modem) {
+    if (is_v2(modem)) return modem->rx_v2.state == RADE_RX_V2_SYNC && modem->rx_v2.count == 0;
+    return modem->rx.state == RADE_STATE_SYNC && modem->rx.valid_count == modem->rx.Nmf_unsync;
+}
 
 void nbtv_modem_tx_reset(struct rade *modem) {
     /* rade_c 對外沒有「重來」的函式：把發射那一半重新初始化（rade_open 做的就是這件事；裡面不配置記憶體） */

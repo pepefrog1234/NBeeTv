@@ -80,7 +80,7 @@ def exercise(executable, name, driver, port, local):
             assert seconds <= previous, "active grant was extended"
         return seconds
 
-    def authorize(client, pin, *, wrong_pin=False, days=90, after_page=None):
+    def authorize(client, pin, *, wrong_pin=False, days=90, after_page=None, window="10 分鐘"):
         verifier = secrets.token_urlsafe(48)
         digest = hashlib.sha256(verifier.encode()).digest()
         params = dict(response_type="code", redirect_uri=CALLBACK, client_id=client, state=secrets.token_urlsafe(24),
@@ -95,6 +95,7 @@ def exercise(executable, name, driver, port, local):
         last_response(4, 200)
         assert pin.encode() not in html and b"claude.ai" in html
         assert f"{days} 天".encode() in html, f"expected {days} days on consent page"
+        assert f"<strong>{window}</strong>".encode() in html, "wrong history duration on consent page"
         if after_page is not None:
             assert command(f"days {after_page}") == "1"
         page = Consent()
@@ -315,6 +316,72 @@ def exercise(executable, name, driver, port, local):
     request("/mcp", body=INIT, token=access, expected=(401,))
     access = replacement["access_token"]
     assert tool("get_receiver_status")["structuredContent"]["count"] == 4
+
+    # Only the picture clock advances. The same grant stays active throughout.
+    def status_of_cache():
+        return tool("get_receiver_status")["structuredContent"]
+
+    for minutes in (10, 30, 60, 360, 720, 1440):
+        assert command(f"cache {minutes}") == "1"
+        assert status_of_cache()["cache_seconds"] == minutes * 60
+    for invalid in (-1, 0, 1, 11, 1441, 2147483647):
+        assert command(f"cache {invalid}") == "0"
+    assert status_of_cache()["cache_seconds"] == 86400
+    command("share")
+    photo = command("new")
+    command("advance 599")
+    lookup = dict(listing, id=4, method="tools/call", params={"name": "get_image", "arguments": {"image_id": photo}})
+    status_query = dict(listing, id=5, method="tools/call", params={"name": "get_receiver_status", "arguments": {}})
+    recent = dict(listing, id=6, method="resources/read", params={"uri": "nbeetv://rx/recent"})
+    list_query = dict(listing, id=7, method="tools/call", params={"name": "list_received_images", "arguments": {}})
+    plain = command("token")
+    assert document("/mcp", body=lookup, token=plain, plain=True)["result"]["content"][0]["mimeType"] == "image/png"
+    command("advance 1")
+    local_queries = (status_query, list_query, recent, lookup)
+
+    def check_local(replies):
+        state, page, resource, denied = [reply["result"] for reply in replies]
+        assert state["structuredContent"]["cache_seconds"] == 600 and state["structuredContent"]["count"] == 0
+        assert page["structuredContent"]["images"] == []
+        assert json.loads(resource["contents"][0]["text"])["images"] == []
+        assert denied["isError"]
+
+    check_local(document("/mcp", body=query, token=plain, plain=True) for query in local_queries)
+    messages = (INIT, {"jsonrpc": "2.0", "method": "notifications/initialized"}, *local_queries)
+    relay = subprocess.run([executable, "--stdio", name], input="".join(json.dumps(q) + "\n" for q in messages),
+                           text=True, stdout=subprocess.PIPE, timeout=8, check=True)
+    check_local(map(json.loads, relay.stdout.splitlines()[1:]))
+    assert status_of_cache()["count"] == 5
+    images = json.loads(rpc("resources/read", uri="nbeetv://rx/recent")["contents"][0]["text"])["images"]
+    assert len(images) == 5 and images[-1]["image_id"] == photo
+    # A later HQ revision gets its own lifetime, without duplicating the ID.
+    command("revision")
+    command("advance 85799")
+    assert status_of_cache()["count"] == 5
+    assert tool("get_image", image_id=photo)["content"][0]["mimeType"] == "image/png"
+    command("advance 1")
+    assert status_of_cache()["count"] == 1 and tool("get_image", image_id=photo)["isError"]
+    assert tool("get_image", image_id="test-claude")["content"][0]["mimeType"] == "image/png"
+    assert interrupt_wait("cache 10") == "1"
+    assert command("cache 30") == "1" and status_of_cache()["count"] == 0
+    command("new")
+    command("advance 1800")
+    assert command("cache 1440") == "1" and status_of_cache()["count"] == 0
+
+    # Even with eviction, pagination can start before the oldest retained row.
+    ids = [command("new") for _ in range(1025)]
+    state = status_of_cache()
+    assert state["count"] == state["cache_capacity"] == 1024 and tool("get_image", image_id=ids[0])["isError"]
+    cursor = state["oldest_cursor"]
+    seen = []
+    for _ in range(16):
+        page = tool("list_received_images", after_cursor=cursor, limit=64)["structuredContent"]
+        assert not page["truncated"] and page["has_more"] == (len(seen) < 960)
+        seen.extend(row["image_id"] for row in page["images"])
+        cursor = page["next_cursor"]
+    assert seen == ids[1:]
+    print("Claude history: 10 min to 24 h, expiry, live changes, local isolation, HQ and 1,024 images passed")
+
     assert document("/token", form=grant, expected=(400,))["error"] == "invalid_grant"
     assert document("/token", form=refresh, expected=(400,))["error"] == "invalid_grant"
     assert interrupt_wait("renew") == "1" and command("connected") == "0"
@@ -325,7 +392,8 @@ def exercise(executable, name, driver, port, local):
     assert document("/token", form=refresh, expected=(400,))["error"] == "invalid_grant"
     fresh_pin = command("pin")
     assert fresh_pin and fresh_pin != pin
-    grant = authorize(register(), fresh_pin)
+    grant = authorize(register(), fresh_pin, window="24 小時")
+    assert command("cache 10") == "1"
     bad = dict(grant, code_verifier=secrets.token_urlsafe(48))
     assert document("/token", form=bad, expected=(400,))["error"] == "invalid_grant"
     assert document("/token", form=grant, expected=(400,))["error"] == "invalid_grant"
@@ -337,6 +405,21 @@ def exercise(executable, name, driver, port, local):
         assert command("pin") == limited_pin
         authorize(register(), limited_pin, wrong_pin=True)
     assert not command("pin") and command("connected") == "0"
+
+    # Turning off Claude discards extended history but keeps the local window.
+    assert command("cache 1440") == "1"
+    command("advance 601")
+    recent_id = command("new")
+    command("stop")
+    assert command("cache 720") == "1"
+    assert command("start") == "1" and command("publish " + origin) == "1"
+    tokens = document("/token", form=authorize(register(), command("pin"), window="12 小時"))
+    access = tokens["access_token"]
+    state = status_of_cache()
+    assert state["cache_seconds"] == 43200 and state["count"] == 1
+    assert tool("get_image", image_id=recent_id)["content"][0]["mimeType"] == "image/png"
+    assert tool("get_image", image_id=ids[-1])["isError"]
+    assert command("cache 10") == "1"
 
     # The value shown on the consent page is binding, even if it changes before
     # POST and again before the token exchange. Later changes apply to new grants.

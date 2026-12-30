@@ -40,9 +40,9 @@ On the [releases page](https://github.com/pepefrog1234/NBeeTv/releases/latest), 
 On first launch, the **Setup wizard** walks you through connecting your transceiver (USB/serial as well as network radios such as Icom native LAN and `rigctld`), selecting audio devices and confirming the radio mode. You can reopen it anytime from **Settings**.
 
 1. **Connect radio audio.** Enter your callsign under **Settings → Station**, then assign the four audio devices independently under **Settings → Audio**: radio input, radio output, voice microphone and voice speaker (choose **System default** only where you want to follow OS settings). On macOS, grant microphone access on first receive. On HF SSB, [always transmit and receive on USB across every band](docs/HF-SSB.md), including 160, 80 and 40 metres; for data modes select **USB-D** or **DATA-U**. Keep the filter open across 352–2648 Hz, disable speech compression and noise reduction, and adjust TX level so ALC stays inactive.
-2. **Receive first.** Pick the radio audio input and click **Image** on the right. The app automatically recognizes HF, FM, picture-only and RADE V2 split-voice signals, displaying received pictures in the main view and **Recent**.
+2. **Receive first.** Select the radio audio input and leave **Receive mode** on **Auto** in the right sidebar. NBeeTV detects pictures, pictures with voice, and standalone RADE V1 or V2 speech. Pictures appear in the main view and **Recent**.
 3. **Configure PTT.** Choose **None (VOX)** for radio VOX, or use serial RTS/DTR, Hamlib CAT commands or an existing `rigctld` server. **Test CAT PTT** keys the radio for half a second to verify control; with CAT or `rigctld`, a watchdog process releases PTT if the app exits unexpectedly.
-4. **Transmit pictures.** Select Camera, Video file or Images on the right, inspect the preview and click **Start transmitting** (or press your transmit hotkey). Image sequences preload the next image without breaking sync; **Canvas** overlays wrapping text and **Scheduled TX** automates timed broadcasts.
+4. **Transmit pictures.** Select **Image** in the TX row, choose Camera, Video file or Images, inspect the preview and click **Start transmitting** (or press your transmit hotkey). Image sequences preload the next image without breaking sync. **Canvas** overlays wrapping text and **Scheduled TX** automates timed broadcasts.
 
 ### Keyboard shortcuts, contact tags and export
 
@@ -59,9 +59,11 @@ On first launch, the **Setup wizard** walks you through connecting your transcei
 
 **Want your AI to walk you through setup?** Open **Settings → [AI setup assistant](docs/ai-setup.md)** for Muse notifications, image queries in Claude or another read-only MCP connection. Start with **I’m not sure which to choose** if needed. Preview the prompt, select **Copy prompt** and paste it into your AI chat. Copying the prompt does not enable services or send any data.
 
+Under **Settings → AI agents (MCP) → Claude image history**, you can extend the default 10-minute window to 24 hours. Keep NBeeTV and the connector running. Claude can access up to the 1,024 most recent images.
+
 ## Picture modes and model transition
 
-In **Image**, **Transmit mode** selects the outgoing mode while reception automatically scans all HF modes (8–14) and FM modes (3–7, 15). Picture dimensions and timings without voice:
+With **Image** selected in the TX row, **Transmit mode** sets the outgoing picture format. Both **Auto** and **Image** receive modes scan all HF and FM picture modes. The table shows picture dimensions and times without voice.
 
 | Channel | Mode | Picture | Time per picture | Notes |
 | --- | --- | --- | --- | --- |
@@ -89,7 +91,7 @@ NBeeTV is transitioning from its legacy image models to the new clean-room (GPL-
 
 ### Voice and pictures together
 
-Click **Image**, check **Add voice** and choose a split layout; uncheck it to transmit pictures only.
+Select **Image** in the TX row and check **Add voice**. HF uses **HF Split V2**. On FM, choose **Standard** or **Narrow**. Clear **Add voice** to send pictures alone.
 
 | Channel | Layout | Band allocation | Time per picture |
 | --- | --- | --- | --- |
@@ -101,26 +103,27 @@ Click **Image**, check **Add voice** and choose a split layout; uncheck it to tr
 
 ### Pause pictures and keep talking
 
-During manual **HF Split V2** transmission with **Microphone**, click **Pause image** to finish the current picture (or current group in HQ modes 8–10, up to ~4.9 s) and pause picture sending; click **Resume image** to continue or **Stop transmitting** to end. Unavailable with FM, video soundtracks or Scheduled TX.
+During manual **HF Split V2** transmission with **Microphone**, select **Voice V2** in the TX row to pause pictures. NBeeTV finishes the current picture first, or just the current group in HQ modes 8–10 (up to about 4.9 s). Click **Image** to resume with the next picture or **Stop transmitting** to end the call.
 
 By default, pausing pictures shifts speech from the 790 Hz split band to standard RADE V2 (1500 Hz nominal center) and returns before resuming pictures, keeping PTT active and dial frequency unchanged. **Expect a brief speech gap at each transition**—wait for the other station to resync before speaking.
 
-- **NBeeTV receivers (v0.8.1+)** stay on **Image** and follow the switches automatically in live RX and recordings; if tuning in mid-pause, choose **Voice only V2**.
-- **Other software** can copy the paused voice using standard RADE V2 (**RADEV2** in Horizon); for V1-only stations, use **Voice only V1**.
+- **Auto** follows both switches live and when decoding recordings. It can pick up standard V2 even if you join during a pause. **Image** receive mode follows only after it has received split-band speech.
+- **Other software** can receive speech during the picture pause using standard RADE V2 (**RADEV2** in Horizon). For a V1-only station, select **Voice V1** in the TX row.
 - **For uninterrupted split speech or older split receivers**, turn off **Switch to standard RADE V2 when pausing pictures** in **Settings → Audio** before transmitting.
 
 ### Voice-only calls (RADE V1/V2)
 
-Use the **Image** and **Voice only** quick-toggle buttons above Transmit (switching never keys PTT and is locked during TX):
+NBeeTV saves **Receive mode** separately from the TX setting. If the other station switches modes, your next transmission still uses your own TX selection.
 
-1. Click ▾ next to **Voice only** to pick V1 or V2 (defaults to V2 and persists across restarts); match both ends.
-2. Click **Voice only V1** or **Voice only V2** to pause video and decode speech only (live and recordings) while preserving pictures in **Recent**.
-3. Click **Start transmitting** to talk and **Stop transmitting** when done (Scheduled TX still sends pictures only and keeps the mic off).
-4. Click **Image** to resume picture mode with your source, HQ group count and voice settings intact.
+- **Auto** (default) can start with any supported signal. It continues looking for pictures and plays one voice stream at a time.
+- **Image** receives pictures with or without split-band speech. It stays silent if you tune directly into standalone V1 or standard V2.
+- **Voice only V1** or **Voice only V2** decodes only the selected voice version. This stops picture searches to save CPU and keeps pictures already in **Recent**.
+
+To reply, pick **Voice V1** or **Voice V2** in the TX row to suit the other station. Click **Start transmitting** to talk and **Stop transmitting** when done. Selecting a mode while idle does not key PTT. Switching back to **Image** keeps your source, HQ group count and voice settings. Scheduled TX sends pictures only.
 
 ### If you cannot hear V2 speech
 
-- Use **Voice only V2** for standalone standard RADE V2 and **Image** for split voice + pictures; use USB at both ends on HF.
+- Check that **Receive mode** is set to **Auto**. For manual reception, use **Voice only V2** for standard RADE V2 or **Image** for split speech with pictures. Use USB at both ends on HF.
 - The receiver displays voice frequency offset and automatically attempts frequency correction over ~2 seconds when offset is detected (without touching radio frequency, CAT or picture decoding).
 - If voice shows synced with no audio, click the speaker warning or open **Settings → Audio** and assign **different** physical devices for the speaker and radio output (NBeeTV auto-mutes if both point to the same device so received audio cannot loop into the transmitter).
 
@@ -152,8 +155,8 @@ Stop transmitting before changing settings and match modes in Horizon’s **MODE
 
 | Contact | NBeeTV | Horizon FREEDV |
 | --- | --- | --- |
-| Voice only | **Voice only V2** for TX and RX | **RADEV2** |
-| Voice and pictures | **Image** for TX and RX; transmit with modes 8–14, **Add voice** + **HF Split V2**; RX auto-detects mode and groups | **Voice + image (NBeeTV)** |
+| Voice only | Set RX to **Auto** and TX to **Voice V2** | **RADEV2** |
+| Voice and pictures | Set RX to **Auto**. For TX, choose **Image**, select mode 8–14 and check **Add voice** | **Voice + image (NBeeTV)** |
 
 Horizon 3.0 receives modes 8–14 (including mode 10) and transmits **Fast** (mode 12), **High quality** (mode 8, 1 group) and **Max detail** (mode 9, 4 groups). Both setups passed two-way offline codec interoperability tests with [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/releases/tag/v3.0); live over-the-air testing between the two apps has not yet been performed.
 
@@ -161,7 +164,8 @@ Horizon 3.0 receives modes 8–14 (including mode 10) and transmits **Fast** (mo
 
 - **Signal recording.** Under **Signal recording** above the spectrum, choose **Record RX signal to WAV…** or **Record TX signal to WAV…** to capture 48 kHz, 16-bit mono PCM WAV files (pick the destination before transmitting to record a full TX). Drag saved WAV files straight back into the window to decode.
 - **Decode recordings.** Drag radio SD card or web SDR audio files into the main window, or click **Decode Recording…** to pick multiple files (on macOS you can also choose a folder; on Windows/Linux drag the folder in).
-- **Image** mode scans all HF/FM modes and both model generations without needing sample-rate conversion (8 kHz, 12 kHz, etc.). Decoded frames enter **Recent** stamped from the filename (`20261127_113349.wav` on IC-705, `…_2026-11-25T12_48_26Z_…` on KiwiSDR) or file modification time; split-band RADE V2 speech decodes automatically and can be exported via **Save Voice…**.
+- Set **Receive mode** before opening a file. Recordings use the same setting as live reception. Choose **Auto** for mixed signals. Decoding runs silently. Use **Save Voice…** afterward to export the speech as WAV.
+- **Auto** and **Image** scan both generations of HF and FM picture models. No prior sample-rate conversion is needed, even at 8 or 12 kHz. Pictures appear in **Recent** with times based on the filename (`20261127_113349.wav` on IC-705, `…_2026-11-25T12_48_26Z_…` on KiwiSDR) or file modification time.
 - **Formats.** macOS reads any system-supported audio format (WAV, AIFF, M4A, MP3, FLAC…). Windows and Linux decode WAV natively and delegate other formats to FFmpeg (the compact FFmpeg bundled on Windows does not decode FLAC, MP3 or AIFF—convert to WAV first or swap in a full FFmpeg build).
 
 ## How well it receives

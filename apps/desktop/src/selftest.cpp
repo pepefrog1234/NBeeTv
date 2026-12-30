@@ -306,12 +306,23 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(!fresh.mcp_enabled && !fresh.mcp_images && !fresh.mcp_callsigns && fresh.mcp_notify,
              "預設關閉 MCP，啟用時預設只提供接收資訊與通知");
     c.expect(fresh.claude_days == 90, "Claude 新授權預設為 90 天");
+    c.expect(fresh.claude_cache_minutes == 10, "Claude 預設只提供最近 10 分鐘的收圖");
     for (int days : {7, 30, 90, 365}) {
         Settings duration = Settings::load(path);
         duration.claude_days = days;
         c.expect(duration.save(), "寫入 Claude 授權期限");
         const auto saved = Settings::load(path);
         c.expect(saved.claude_days == days && !saved.mcp_enabled, "記住 Claude 授權期限，不啟用 MCP");
+    }
+    for (int minutes : Settings::claude_cache_options) {
+        Settings history = Settings::load(path);
+        history.claude_days = 30;
+        history.claude_cache_minutes = minutes;
+        c.expect(history.save(), "寫入 Claude 收圖範圍");
+        const auto saved = Settings::load(path);
+        c.expect(saved.claude_cache_minutes == minutes && saved.claude_days == 30 &&
+                 !saved.mcp_enabled && !saved.mcp_images && !saved.mcp_callsigns,
+                 "記住 Claude 收圖範圍，保留授權期限與 MCP 權限");
     }
     c.expect(!fresh.voice_only_enabled && fresh.voice_only_layout == VoiceLayout::voice_only_v2, "首次啟動用影像，純語音預選 V2");
     c.expect(fresh.standard_v2_on_pause, "預設暫停影像時切換標準 RADE V2");
@@ -370,6 +381,8 @@ void test_settings(Check& c, const std::string& work) {
     fresh.standard_v2_on_pause = false;
     fresh.voice_only_enabled = true;
     fresh.voice_only_layout = VoiceLayout::voice_only_v1;
+    c.expect(fresh.receive_mode == ReceiveMode::automatic, "接收預設自動辨識");
+    fresh.receive_mode = ReceiveMode::voice_v2;
     fresh.loop_images = true;
     fresh.image_paths = {work + "/相片 photos/IMG_0002.jpg", work + "/相片 photos/IMG_0010.jpg", "C:\\Users\\me\\Pictures\\a=b.png"};
     fresh.stamp_video_snr = true;
@@ -377,6 +390,8 @@ void test_settings(Check& c, const std::string& work) {
     std::uint64_t size = 0;
     c.expect(file_size(path, &size) && size > 100, "設定檔沒有寫出來：" + path);
     const Settings back = Settings::load(path);
+    c.expect(back.receive_mode == ReceiveMode::voice_v2 && back.voice_only_layout == VoiceLayout::voice_only_v1,
+             "接收與發射版本分開保存");
     c.expect(back.mcp_enabled && back.mcp_images && back.mcp_callsigns && !back.mcp_notify, "保留 MCP 的四個獨立設定");
     c.expect(!back.standard_v2_on_pause, "記住暫停影像時維持分頻語音的選擇");
     c.expect(back.setup_icom_network && back.setup_icom_model == 3085 && back.setup_icom_host == "radio-705.local" && back.setup_icom_port == "50001" &&
@@ -421,7 +436,7 @@ void test_settings(Check& c, const std::string& work) {
     // 不合理的值改回預設
     if (std::FILE* file = std::fopen(path.c_str(), "wb")) {
         std::fprintf(file, "museNotifyPairing=%s\nmuseSignal=1\nmuseWaitForHQ=1\nmuseInterval=oops\n", std::string(64, 'a').c_str());
-        std::fputs("mcpEnabled=2\nmcpImages=unknown\nmcpCallsigns=-1\nmcpClaudeDays=365oops\n", file);
+        std::fputs("mcpEnabled=2\nmcpImages=unknown\nmcpCallsigns=-1\nmcpClaudeDays=365oops\nmcpClaudeCacheMinutes=1440oops\n", file);
         std::fputs("callsign=bx4acp/p!!\noutputLevelDb=99\nserialBaud=12345\nvoiceLayout=overlay\noverlayV2VoiceGainDb=-6\ntxModeID=999\nscheduleIntervalMinutes=7\nlanguage=xx\n", file);
         std::fclose(file);
     }
@@ -429,6 +444,7 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(fixed.muse.pairing.empty(), "損毀的通知設定不得在啟動時自動傳送");
     c.expect(!fixed.mcp_enabled && !fixed.mcp_images && !fixed.mcp_callsigns, "錯誤的 MCP 設定不能授權存取");
     c.expect(fixed.claude_days == 90, "無效的 Claude 授權期限改用 90 天");
+    c.expect(fixed.claude_cache_minutes == 10, "無效的 Claude 收圖範圍改用 10 分鐘");
     c.expect(fixed.setup_prompt_handled && fixed.setup_model == -1 && !fixed.setup_network &&
              fixed.setup_network_host.empty() && fixed.setup_network_port.empty(), "舊版設定應沿用，仍可從設定開啟網路電台精靈");
     c.expect(fixed.voice_layout == VoiceLayout::hf_split_v2, "舊設定檔的短波疊加（overlay）要換成短波分頻 V2");
@@ -453,12 +469,18 @@ void test_settings(Check& c, const std::string& work) {
         }
         return Settings::load(path);
     };
+    const auto old_claude = corrupt("mcpEnabled=1\nmcpClaudeDays=365\n");
+    c.expect(old_claude.mcp_enabled && old_claude.claude_days == 365 && old_claude.claude_cache_minutes == 10,
+             "升級時保留原有授權期限，不延長收圖範圍");
+    c.expect(corrupt("mcpClaudeCacheMinutes=1441\n").claude_cache_minutes == 10, "超過一天的收圖範圍改用 10 分鐘");
     for (int enabled : {0, 1}) {
         const auto legacy = corrupt("voiceLayout=voice-only-v1\ntxModeID=10\nvoiceEnabled=" + std::to_string(enabled) + "\n");
+        c.expect(legacy.receive_mode == ReceiveMode::automatic, "舊版的純語音選擇不限制自動接收");
         c.expect(legacy.voice_only_enabled == (enabled != 0) && legacy.voice_only_layout == VoiceLayout::voice_only_v1 &&
                      !legacy.voice_enabled && !voice_only(legacy.voice_layout), "升級沿用純語音版本和開關，切回影像時預設不疊加語音");
     }
-    const auto invalid = corrupt("voiceOnly=xxx\nvoiceOnlyLayout=narrow\n");
+    const auto invalid = corrupt("voiceOnly=xxx\nvoiceOnlyLayout=narrow\nreceiveMode=xxx\n");
+    c.expect(invalid.receive_mode == ReceiveMode::automatic, "接收模式設定無效時使用自動辨識");
     c.expect(!invalid.voice_only_enabled && invalid.voice_only_layout == VoiceLayout::voice_only_v2, "純語音選項無效時回到預設值");
     const Settings wild = corrupt("outputLevelDb=nan\nrigModel=1e300\nserialBaud=-1e300\ntxModeID=1e99\nhqGroups=inf\nscheduleIntervalMinutes=nan\n"
                                   "windowWidth=1e300\nwindowHeight=-1e300\nhfSplitGroups=nan\n");
@@ -3704,9 +3726,9 @@ void test_ui_render(Check& c, const std::string& work) {
                             c.expect(pic_tab && pic_tab->y + pic_tab->h <= source->y, where + "：頂部三段快切位於來源捲動區上方");
                             side.move_mouse(source->x + source->w / 2, source->y + source->h / 2);
                             side.scroll(-5);
-                            const auto canvas = side.ui().rect_of("##canvas"), scope = side.ui().rect_of("##scope/all");
-                            c.expect(canvas && scope && canvas->y >= source->y && canvas->y + canvas->h <= source->y + source->h && source->y + source->h <= scope->y,
-                                     where + "：來源區捲到底可以調畫布，接收範圍仍在原位");
+                            const auto canvas = side.ui().rect_of("##canvas"), picker = side.ui().rect_of("##receivemode");
+                            c.expect(canvas && picker && canvas->y >= source->y && canvas->y + canvas->h <= source->y + source->h &&
+                                         picker->y + picker->h <= source->y, where + "：來源區捲到底可以調畫布，接收選單仍在頂部");
                         }
                         keep_screen(side, "hq-voice-" + language + "-1040x700");
                         images->speaker_warning = L("喇叭和送去電台的輸出裝置是同一個，收到的語音不會播出來：請到設定裡另外選喇叭");
@@ -3777,10 +3799,10 @@ void test_ui_render(Check& c, const std::string& work) {
             c.expect(screen.ok() && screen.distinct_colors() > 20, std::to_string(size.width) + "×" + std::to_string(size.height) + " 畫不出來");
             c.expect(button && level && button->y + button->h < static_cast<float>(size.height) && level->y + level->h <= button->y + 1 && level->y > 0,
                      std::to_string(size.width) + "×" + std::to_string(size.height) + "：右側欄的東西疊在一起或跑出視窗");
-            const auto scope = screen.ui().rect_of("##scope/all");
+            const auto scope = screen.ui().rect_of("##receivemode");
             const auto picker = screen.ui().rect_of("##mode");
-            c.expect(scope && picker && scope->x + scope->w <= size.width && scope->y + scope->h <= picker->y,
-                     "接收範圍應顯示全模式，發射中也能讀到");
+            c.expect(picker && (!voice::available() || (scope && scope->x + scope->w <= size.width && scope->y + scope->h <= picker->y)),
+                     "接收選單應在發射模式上方，發射中也能讀到");
         }
     }
     // 很多張：只畫看得到的那幾列，其餘的捲動時才畫
@@ -4595,6 +4617,7 @@ void test_mcp_settings(Check& c) {
              "離屏測試不可建立 HTTP 服務，也不能產生或複製權杖");
     c.expect(!screen.ui().rect_of("##mcphttp") && !screen.ui().rect_of("##mcptoken"), "MCP 尚未啟動時不提供 HTTP 或權杖");
     c.expect(!screen.ui().rect_of("##claude") && !app.start_mcp_claude(8767) && !app.mcp_claude_port() &&
+             !app.set_mcp_claude_cache_minutes(1440) && app.settings.claude_cache_minutes == 10 &&
              !app.publish_mcp_claude("https://mcp.example.com") && app.mcp_claude_url().empty() &&
              app.mcp_claude_code().empty() && !app.mcp_claude_connected() && !app.renew_mcp_claude(),
              "離屏測試不得開放 Claude 連接器或產生授權碼");
@@ -5145,6 +5168,9 @@ void test_voice(Check& c) {
     c.expect(snr.mostly_synced(0, 239) && !snr.mostly_synced(0, 240) && !snr.mostly_synced(110, 440) &&
              !snr.mostly_synced(120, 390) && !snr.mostly_synced(390, 390) && snr.mostly_synced(391, 490),
              "只計算幀內有效的同步取樣，須嚴格超過半幀，剛好一半或短暫同步仍保留無標頭原速畫面");
+    snr.append(120, {true, 14}, false);
+    c.expect(snr.average(390, 610) == 4 && !snr.average(490, 610) && snr.mostly_synced(490, 610),
+             "純語音同步可排除假畫面但不可混入圖片的分頻語音 SNR");
     if (!voice::available()) return c.skip("這份程式沒有把語音的編解碼器編進來（建置時要加 -DNBTV_VOICE=ON）", "voice");
     const ModeInfo* mode = modes::find(3);
     if (mode == nullptr) return c.expect(false, "app 裡沒有模式 3");
@@ -6214,7 +6240,7 @@ void test_freedv_reporter(Check& c) {
     c.expect(update.voice_spots(v1, 10.1) == Spots{{"", 4.5, NBTV_REPORTER_MODE_RADEV1}} &&
              update.voice_spots(v2, 10.1) == Spots{{"", 4.5, NBTV_REPORTER_MODE_RADEV2}},
              "純語音 V1 回報 RADEV1、V2 回報 RADEV2（皆不帶 containing_mode），兩者都不借用圖片呼號");
-    update.v2_report = VoiceReceiver::V2Report{false, -5.0};
+    update.voice_report = VoiceReceiver::Report{image, -5.0};
     c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, NBTV_REPORTER_MODE_NBEETV}}, "有分頻畫面時優先回報畫面的呼號及語音 SNR");
     frame.header_ok = false;
     c.expect(update.voice_spots(image, 10.1) == Spots{{"", -5.0, NBTV_REPORTER_MODE_NBEETV}}, "無有效呼號時仍回報已確認的分頻語音");
@@ -6230,11 +6256,13 @@ void test_freedv_reporter(Check& c) {
     c.expect(update.voice_spots(image, 10.1) == Spots{{"", -5.0, NBTV_REPORTER_MODE_NBEETV}}, "模型缺檔且標頭未過時不回報假呼號");
     frame.decoded = true;
     frame.model_missing = false;
-    update.v2_report.reset();
+    update.voice_report.reset();
     update.voice_synced = false;
     c.expect(update.voice_spots(v2, 10.1).empty() && update.voice_spots(image, 10.1).empty(), "未確認語音也沒有有效畫面時不回報");
     frame.header_ok = true;
-    update.v2_report = VoiceReceiver::V2Report{true, 0.0};
+    update.voice_report = VoiceReceiver::Report{v1, 3.0};
+    c.expect(update.voice_spots(image, 10.1) == Spots{{"", 3.0, NBTV_REPORTER_MODE_RADEV1}}, "自動辨識純語音 V1 不借用先前圖片的呼號");
+    update.voice_report = VoiceReceiver::Report{v2, 0.0};
     c.expect(update.voice_spots(image, 10.1) == Spots{{"", 0.0, NBTV_REPORTER_MODE_RADEV2}}, "標準 V2 獨立於喇叭播放狀態，也不沿用前一幀呼號");
     update.voice_synced = true;
     c.expect(update.voice_spots(v2, 12.0).empty() && update.voice_spots(image, 12.0).empty(), "排隊過久的收訊不當成即時回報");
@@ -6258,7 +6286,7 @@ void test_freedv_reporter(Check& c) {
         for (std::size_t at = 0; at + 960 <= air.size(); at += 960) {
             const auto pcm = receiver->process(air.data() + at, 960);
             emitted |= !pcm.empty();
-            live.v2_report = receiver->v2_report();
+            live.voice_report = receiver->report();
             const auto spots = live.voice_spots(image, 0.1);
             if (spots.empty()) continue;
             ++reports;
@@ -6274,7 +6302,7 @@ void test_freedv_reporter(Check& c) {
     for (int frame_id = 0; frame_id < 100; ++frame_id) {
         for (auto& x : noise) x = static_cast<float>(random.gauss() * 0.01);
         receiver->process(noise.data(), 960);
-        c.expect(!receiver->v2_report(), "重設後只有雜訊，不回報前一次語音");
+        c.expect(!receiver->report(), "重設後只有雜訊，不回報前一次語音");
     }
 }
 
@@ -6288,7 +6316,7 @@ void test_voice_switch(Check& c) {
     if (!voice::available()) {
         app.select_pure_voice(true);
         c.expect(!screen.ui().rect_of("##picturemode") && !screen.ui().rect_of("##purevoice/v1") && !screen.ui().rect_of("##purevoice/v2") &&
-                     !screen.ui().rect_of("##voice") && !app.pure_voice_selected(),
+                     !screen.ui().rect_of("##voice") && !screen.ui().rect_of("##receivemode") && !app.pure_voice_selected(),
                  "沒編入語音時只提供影像模式");
         return;
     }
@@ -6297,6 +6325,15 @@ void test_voice_switch(Check& c) {
     c.expect(pic_tab && v1_tab && v2_tab && src0 && pic_tab->y + pic_tab->h <= src0->y &&
                  pic_tab->x + pic_tab->w <= v1_tab->x + 1 && v1_tab->x + v1_tab->w <= v2_tab->x + 1,
              "頂部三段快切應位於發射來源上方且三格並排");
+    const auto rx_picker = screen.ui().rect_of("##receivemode");
+    c.expect(rx_picker && pic_tab && rx_picker->y + rx_picker->h <= pic_tab->y &&
+                 prefs.receive_mode == ReceiveMode::automatic, "自動接收選單與發射快切分列");
+    for (const auto mode : {ReceiveMode::voice_v1, ReceiveMode::voice_v2, ReceiveMode::image, ReceiveMode::automatic}) {
+        c.expect(screen.click("##receivemode") && screen.click(std::string("##receivemode/") + voice::receive_key(mode)) &&
+                     prefs.receive_mode == mode && app.receiving_voice_only() == voice_only(voice::receive_layout(mode)) &&
+                     app.active_transmit_mode() == App::TransmitMode::picture && rig.ptt->keys().empty(),
+                 "切換接收模式不改變發射選擇或按下 PTT");
+    }
     c.expect(screen.click("##voice") && prefs.voice_enabled && prefs.voice_layout == VoiceLayout::hf_split_v2, "啟用疊加時依短波模式選擇相容版面");
     prefs.hq_groups = 7;
     prefs.hf_split_mode10_single = true;
@@ -6323,6 +6360,7 @@ void test_voice_switch(Check& c) {
     app.apply(voice);
     c.expect(app.voice_tuning_text() == L("語音頻率偏低，嘗試自動校正"), "訊號偏低時應提示正在嘗試校正");
     voice.voice_synced = true;
+    voice.voice_report = VoiceReceiver::Report{VoiceLayout::voice_only_v2, 4.5};
     voice.voice_tuning = nbtv_voice_tuning{-84, 1, 0};
     app.speaker_warning = L("找不到播放語音的喇叭");
     app.notice = "保留原有訊息";
@@ -6344,7 +6382,11 @@ void test_voice_switch(Check& c) {
     c.expect(screen.click("##picturemode") && !app.pure_voice_selected() && screen.ui().rect_of("##tagcq") &&
                  prefs.voice_enabled && prefs.voice_layout == VoiceLayout::hf_split_v2 && prefs.voice_source == VoiceSource::video &&
                  prefs.tx_mode_id == 10 && prefs.hq_groups == 7 && prefs.hf_split_mode10_single, "切回影像保留短波分頻、影片音軌與 HQ 組數");
-    c.expect(app.voice_tuning_text().empty() && !screen.ui().rect_of("##speakerwarning"), "切換模式應清除舊頻偏，喇叭恢復應移除警告");
+    c.expect(app.voice_tuning_text() == LF("語音頻偏 %@", {std::string("+8 Hz")}) &&
+                 prefs.receive_mode == ReceiveMode::automatic && app.receiving_voice_only() && !screen.ui().rect_of("##speakerwarning"),
+             "切換發射模式應保留自動接收中的語音與頻偏，喇叭恢復應移除警告");
+    app.select_receive_mode(ReceiveMode::image);
+    c.expect(app.voice_tuning_text().empty() && !app.receiving_voice_only(), "切換手動接收模式才清除舊語音與頻偏");
     app.choose_mode(3);
     screen.frames();
     c.expect(screen.click("##voicelayout") && !screen.ui().rect_of("##voicelayout/hf-split-v2") &&
@@ -6693,6 +6735,69 @@ void test_picture_pause(Check& c, const std::string& work) {
     }
 }
 
+// 獨立的發射台依序送 V1、標準 V2、分頻語音加圖。接收端從頭到尾只有一次 begin。
+void test_voice_auto(Check& c) {
+    if (!voice::available()) return c.skip("這份程式沒有編入語音", "voice-auto");
+    Rig rig(10);
+    auto& app = *rig.app;
+    const auto speaker = std::make_shared<Sink>();
+    app.debug_use_simulated_speaker([speaker](const std::vector<float>& block) {
+        std::lock_guard<std::mutex> lock(speaker->mutex);
+        speaker->samples.insert(speaker->samples.end(), block.begin(), block.end());
+    });
+    const auto* mode = modes::find(14);
+    if (!mode) return c.expect(false, "需要模式 14 產生分頻測試圖");
+    app.debug_begin_receiving();
+    const auto speech = speech_like(2.6);
+    for (const auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2, VoiceLayout::hf_split_v2}) {
+        auto sender = VoiceSender::create(layout, 14, VoiceSource::microphone);
+        if (!sender) return c.expect(false, "無法建立測試發射器");
+        double level = 0;
+        auto signal = sender->process(speech.data(), static_cast<int>(speech.size()), level);
+        const auto end = sender->finish();
+        signal.insert(signal.end(), end.begin(), end.end());
+        if (!voice_only(layout)) {
+            CoreTransmitter tx;
+            tx.set_callsign("N0CALL");
+            if (!tx.set_mode(14) || !tx.set_duplex(layout)) return c.expect(false, "無法設定分頻發射");
+            const auto frame = tx.encode(picture_or_gray("coffee", mode->picture));
+            if (!frame) return c.expect(false, "無法編碼分頻測試圖");
+            auto image = frame->samples;
+            const auto tail = tx.finish();
+            image.insert(image.end(), tail.begin(), tail.end());
+            if (signal.size() < image.size()) signal.resize(image.size());
+            for (std::size_t i = 0; i < image.size(); ++i) signal[i] += image[i];
+        }
+        signal.resize(signal.size() + kSampleRate / 2);
+        const auto chosen = app.active_transmit_mode();
+        bool heard = false;
+        constexpr std::size_t block = kSampleRate / 4;
+        for (std::size_t i = 0; i < signal.size(); i += block) {
+            app.debug_feed_input({signal.begin() + i, signal.begin() + std::min(i + block, signal.size())});
+            if (!rig.wait(4, [&] { return app.debug_receive_backlog() < 0.001; })) return c.expect(false, "接收佇列塞住");
+            demo::spin(&app, 0.1);
+            if (!app.voice_rx_synced) continue;
+            const bool v1 = layout == VoiceLayout::voice_only_v1;
+            const auto expected = voice_only(layout) ? layout : VoiceLayout::standard;
+            heard |= app.reception_layout() == expected && app.voice_rx_snr_db && app.voice_rx_tuning.has_value() != v1;
+        }
+        c.expect(heard && demo::power(speaker->drain()) > 1e-7, voice::layout_title(layout) + " 自動接收應顯示正確頻帶且播出語音");
+        c.expect(app.active_transmit_mode() == chosen && app.settings.tx_mode_id == 10 &&
+                     app.settings.receive_mode == ReceiveMode::automatic && rig.ptt->keys().empty(), "收訊不影響發射模式或 PTT");
+    }
+    c.expect(app.history.size() == 1 && app.history.front().mode_id == 14 && app.history.front().voice_snr_db &&
+                 app.displayed_frame() == &app.history.front(), "連續收訊僅分頻訊號帶來圖片和語音 SNR");
+    app.debug_stop_receiving();
+    RxUpdate stale;
+    stale.has_status = true;
+    stale.voice_synced = true;
+    stale.voice_report = VoiceReceiver::Report{VoiceLayout::voice_only_v2, 2};
+    stale.voice_tuning = nbtv_voice_tuning{50, 1, 0};
+    stale.received_at = uptime_seconds() - 2.1;
+    app.apply(stale);
+    c.expect(!app.voice_rx_synced && !app.voice_rx_tuning && !app.receiving_voice_only(), "過期的語音更新不應切換到語音畫面");
+}
+
 void test_voice_only(Check& c, const std::string& work) {
     if (!voice::available()) return c.skip("這份程式沒有編入語音", "voice-only");
     const auto* mode = modes::find(12);
@@ -6771,9 +6876,8 @@ void test_voice_only(Check& c, const std::string& work) {
         }
         const auto previous = rx.history.front().id;
         rx.select(rx.history.back());
-        rx.set_pure_voice_layout(layout);
-        rx.select_pure_voice(true);
-        c.expect(!rx.displayed_frame(), label + " 應清除原先選取的圖片");
+        rx.select_receive_mode(layout == VoiceLayout::voice_only_v1 ? ReceiveMode::voice_v1 : ReceiveMode::voice_v2);
+        c.expect(!rx.displayed_frame() && !rx.pure_voice_selected(), label + " 手動接收應清除原先選取的圖片，不改變影像發射");
         rx.select(rx.history.front());
         c.expect(rx.displayed_frame() && rx.displayed_frame()->id == previous, label + " 仍可手動查看歷史");
         rx.debug_use_simulated_speaker([&](const std::vector<float>& pcm) {
@@ -6805,10 +6909,20 @@ void test_voice_only(Check& c, const std::string& work) {
                  label + " 接收或匯入有效圖像訊號時仍應只解語音、保留歷史、不自動顯圖");
         c.info(label + "：錄音解出 " + number(seconds, 2) + " 秒語音，" + std::to_string(pictures) +
                " 張圖片，" + std::to_string(decoder->status().overs_ended) + " 次結束標記");
-        rx.select_pure_voice(false);
-        rx.decode_recordings({picture_path});
-        c.expect(receiving.wait(15, [&] { return !rx.decoding_recording(); }) && rx.recording_decode && rx.recording_decode->pictures() == 2,
-                 label + " 切回圖像後應重新解出兩張");
+        rx.select_receive_mode(ReceiveMode::automatic);
+        rx.decode_recordings({path, picture_path});
+        const bool complete = receiving.wait(15, [&] { return !rx.decoding_recording(); });
+        if (rx.recording_decode) for (const auto& item : rx.recording_decode->results) {
+            c.info(label + " 自動接收 " + item.name + "：" + std::to_string(item.pictures) +
+                   " 張圖片，" + number(item.voice_seconds(), 2) + " 秒語音");
+        }
+        c.expect(complete && rx.recording_decode && rx.recording_decode->results.size() == 2 &&
+                     rx.recording_decode->pictures() == 2 && rx.recording_decode->voice_seconds() > 1 && !rx.pure_voice_selected() &&
+                     std::all_of(rx.recording_decode->results.begin(), rx.recording_decode->results.end(), [](const auto& item) {
+                         return item.name == "voice-only-picture.wav" ? item.pictures == 2 && !item.voice :
+                                                                        item.pictures == 0 && item.voice_seconds() > 1;
+                     }),
+                 label + " 切回自動接收可以解出純語音及兩張圖片，且發射仍選影像");
     }
 }
 
@@ -8663,6 +8777,7 @@ int run(const Options& options) {
         {"ux-transition", "快捷鍵、Spots QRZ 右鍵、鏡頭鎖麥、LSB 提醒與新舊模型過渡期", [&work](Check& c) { test_ux_transition(c, work); }},
         {"picture-pause", "短波分頻 V2 發射中暫停與恢復影像", [&work](Check& c) { test_picture_pause(c, work); }},
         {"picture-pause-standard", "暫停影像切換標準 RADE V2 與自動跟隨接收", test_standard_picture_pause},
+        {"voice-auto", "同一個接收工作階段連續辨識純語音 V1、V2 與影像＋語音", test_voice_auto},
         {"voice-only", "純語音 V1/V2 收發與錄音", [&work](Check& c) { test_voice_only(c, work); }},
         {"voice-source", "切到鏡頭或圖片序列時，語音來源換成麥克風", test_voice_source_switch},
         {"recordings", "解錄音檔：各種格式、畫面與語音、停止、解的時候不能發射", [&work](Check& c) { test_recordings(c, work); }},

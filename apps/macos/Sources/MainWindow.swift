@@ -400,9 +400,11 @@ struct StatusPill: View {
 
     private var detail: String {
         if model.decodingRecording, let decode = model.recordingDecode { return "\(Int((decode.progress * 100).rounded(.down)))%" }
-        if model.pureVoiceSelected {
-            let layout = model.settings.voiceOnlyLayout.title
+        if let layout = model.receivedPureVoice?.title {
             return model.voiceRxSynced ? "\(layout) · \(L("收到語音"))" : layout
+        }
+        if model.voiceRxSynced {
+            return model.syncCallsign.isEmpty ? L("影像＋語音") : "\(L("影像＋語音")) · \(model.syncCallsign)"
         }
         guard model.synced else { return L("等待訊號") }
         return model.syncCallsign.isEmpty ? L("已同步") : L("已同步 %@", model.syncCallsign)
