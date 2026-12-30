@@ -23,6 +23,7 @@
 #include "freedv_reporter.h"
 #include "muse.hpp"
 #include "ptt.hpp"
+#include "receive_mcp.h"
 #include "settings.hpp"
 #include "sources.hpp"
 #include "tasks.hpp"
@@ -323,6 +324,29 @@ public:
     bool is_displayed(const ReceivedFrame& frame) const;
     bool can_clear_recent() const { return !history.empty() && tx_phase == TxPhase::idle && !decoding_recording() && !exporting_video; }
     void clear_recent(const std::set<std::uint64_t>& ids);
+    void update_mcp();
+    bool mcp_active() const { return mcp_ != nullptr; }
+    int mcp_clients() const { return mcp_ ? nbtv_mcp_clients(mcp_.get()) : 0; }
+    int mcp_subscribers() const { return mcp_ ? nbtv_mcp_subscribers(mcp_.get()) : 0; }
+    int mcp_http_port() const { return mcp_ ? nbtv_mcp_http_port(mcp_.get()) : 0; }
+    bool start_mcp_http(int port);
+    void stop_mcp_http();
+    bool rotate_mcp_http_token();
+    bool copy_mcp_http_token();
+    // Claude 使用獨立的本機連接埠與 OAuth，不能沿用一般 HTTP 的 Bearer Token。
+    int mcp_claude_port() const { return mcp_claude_port_; }
+    bool set_mcp_claude_days(int days);
+    bool start_mcp_claude(int port);
+    bool publish_mcp_claude(const std::string& origin);
+    void stop_mcp_claude();
+    bool renew_mcp_claude();
+    bool mcp_claude_connected() const;
+    std::int64_t mcp_claude_remaining_seconds() const {
+        return mcp_claude_port_ ? nbtv_mcp_claude_remaining_seconds(mcp_.get()) : 0;
+    }
+    std::string mcp_claude_url() const;
+    std::string mcp_claude_code() const;
+    void test_mcp_notification();
     /// 一張收到的畫面存檔時預設的檔名
     static std::string export_file_name(const ReceivedFrame& frame);
     /// 把主畫面顯示的那一張存成 PNG：和收到的畫面一樣大（96×72，模式 4–7 與 15 是 192×144），像素完全相同。
@@ -615,6 +639,12 @@ private:
     std::optional<ImagePreviewKey> image_preview_key_;
     bool image_preview_loading_ = false;
     std::uint64_t next_frame_id_ = 1;
+    std::unique_ptr<nbtv_mcp, decltype(&nbtv_mcp_stop)> mcp_{nullptr, nbtv_mcp_stop};
+    int mcp_claude_port_ = 0;
+    std::string mcp_prefix_;
+    double mcp_clipboard_until_ = 0;
+    void clear_mcp_clipboard();
+    void publish_mcp_status();
 
     // 來源目前的那一格
     SourceFramePtr latest_frame_;

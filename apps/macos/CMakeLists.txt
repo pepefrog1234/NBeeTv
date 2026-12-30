@@ -11,6 +11,10 @@ set(NBTV_APP_SOURCES
   Sources/MuseNotifier.swift
   Sources/MuseSettingsView.swift
   Sources/MuseSelfTest.swift
+  Sources/MCP.swift
+  Sources/ClaudeEndpointCheck.swift
+  Sources/ClaudeFixedStore.swift
+  Sources/MCPClient.swift
   Sources/NBTVApp.swift
   Sources/AppUpdater.swift
   Sources/UpdateInstaller.swift
@@ -41,6 +45,7 @@ set(NBTV_APP_SOURCES
   Sources/ReceivePanels.swift
   Sources/SidePanel.swift
   Sources/SettingsWindow.swift
+  Sources/AISetupGuide.swift
   Sources/SetupRadio.swift
   Sources/SetupWizard.swift
   Sources/ModeMenu.swift
@@ -108,9 +113,9 @@ list(APPEND NBTV_APP_RESOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/MuseNotices/Apache-2.0.txt"
   "${CMAKE_CURRENT_SOURCE_DIR}/MuseNotices/Muse-NOTICE.txt")
 # 語音編解碼器與 FreeDV Reporter 使用的第三方程式授權
+list(APPEND NBTV_APP_RESOURCES ${NBTV_YYJSON_LICENSE})
 if(NBTV_VOICE)
   list(APPEND NBTV_APP_RESOURCES
-    ${NBTV_YYJSON_LICENSE}
     ${PROJECT_SOURCE_DIR}/voice/LICENSES/rade_c-LICENSE.txt
     ${PROJECT_SOURCE_DIR}/voice/LICENSES/rade_c-source-notice.txt
     ${PROJECT_SOURCE_DIR}/voice/LICENSES/opus-COPYING.txt)
@@ -144,6 +149,8 @@ set(NBTV_APP_HEADERS
   ${PROJECT_SOURCE_DIR}/apps/shared/freedv_reporter.h
   ${PROJECT_SOURCE_DIR}/apps/shared/signal_recorder.h
   CNBTV/nbtv_shim.h
+  ${PROJECT_SOURCE_DIR}/apps/shared/receive_mcp.h
+  ${PROJECT_SOURCE_DIR}/apps/shared/ai_setup.h
   CNBTV/module.modulemap
   ${PROJECT_SOURCE_DIR}/core/include/nbtv/nbtv.h
   ${PROJECT_SOURCE_DIR}/core/include/nbtv/icom_lan.h
@@ -201,7 +208,7 @@ endif()
 target_include_directories(nbtv_mac PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/CNBTV")
 # 核心是 C++ 靜態函式庫；CMake 看到它的連結語言是 C++，會自動帶上 -lc++。
 # 語音的編解碼器（voice/）是選用的：沒有打開 -DNBTV_VOICE=ON 時連結到的是空殼，介面上不會出現「同時送語音」。
-target_link_libraries(nbtv_mac PRIVATE nbtv_reporter nbtv_cat_control nbtv_signal_recorder nbtvcore nbtvvoice nbtv_icom_lan)
+target_link_libraries(nbtv_mac PRIVATE nbtv_mcp nbtv_reporter nbtv_cat_control nbtv_signal_recorder nbtvcore nbtvvoice nbtv_icom_lan)
 
 # ad-hoc 簽章：系統的相機／麥克風權限需要 bundle 有簽章才認得。
 # swiftc 會把相依檔（NBTV.d）寫在執行檔旁邊，也就是 bundle 的 Contents/MacOS 裡；簽章前要先拿掉。

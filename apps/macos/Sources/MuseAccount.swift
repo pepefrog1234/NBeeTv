@@ -3,12 +3,13 @@
 import Foundation
 import Security
 
-enum MuseError: Error {
+enum MuseError: Error, Equatable {
     case bluetooth, pairing, timeout, token, credentials, network, server, rejected
     case uncertain, storage, cancelled, sleeping
+    case pictureEncoding, invalidNotification, chatRejected(Int), destinationChanged
 }
 
-struct MuseCredentials: Codable, Sendable {
+struct MuseCredentials: Codable, Sendable, Equatable {
     var accessToken: String
     var refreshToken: String
     var deviceID: String
@@ -17,28 +18,43 @@ struct MuseCredentials: Codable, Sendable {
     var preferredVMID: String?
     var savedAt: TimeInterval
     var sdkToken: String = ""
+    // Dedicated chat, independent of the paired device and its VM. The first
+    // message creates it. A deleted chat cannot be reused (Muse SDK #898).
     var sessionID = UUID().uuidString.lowercased()
     var refreshHoldUntil: TimeInterval = 0
 }
 
-// Public attributes only. Consent belongs to this particular Keychain item,
-// so removing the pairing also removes consent, even on a shared Mac.
+// A saved value means opted in. Image and callsign permissions are always
+// session-only and deliberately absent from this type.
+struct MuseNotificationSettings: Codable, Equatable {
+    let includeSignal: Bool
+    let waitForHQ: Bool
+    let interval: Int
+}
+
+// Public attributes only. Consent and opt-in belong to one Keychain item.
+// Removing the pairing removes both, even on a shared Mac.
 struct MusePairingInfo {
     static let currentDisclosure = "NBeeTV Muse disclosure v1"
     let deviceID: String
     let disclosure: String?
+    let notifications: MuseNotificationSettings?
 }
 
 protocol MuseVault {
     func pairingInfo() throws -> MusePairingInfo?
     func recordConsent() throws
+    func setNotifications(_ settings: MuseNotificationSettings?, deviceID: String) throws
     func load() throws -> MuseCredentials
-    func store(_ credentials: MuseCredentials, new: Bool) throws
+    func store(_ credentials: MuseCredentials, replacing previous: MuseCredentials?) throws
     func remove() throws
 }
 
 struct MuseKeychain: MuseVault {
     private let service = (Bundle.main.bundleIdentifier ?? "tw.hf-nbtv.mac") + ".muse.personal.v1"
+    // If a locked Keychain refuses a change, never resume the old opt-in
+    // on a later launch. This local flag can only suppress notifications.
+    private let preventRestore = "museSuppressRestoreAfterWriteFailure"
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service, kSecAttrAccount as String: "device"]
@@ -52,14 +68,33 @@ struct MuseKeychain: MuseVault {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let attributes = value as? [String: Any],
               let id = attributes[kSecAttrLabel as String] as? String, !id.isEmpty else { throw MuseError.storage }
-        return MusePairingInfo(deviceID: id, disclosure: attributes[kSecAttrComment as String] as? String)
+        let options = (attributes[kSecAttrGeneric as String] as? Data).flatMap {
+            try? JSONDecoder().decode(MuseNotificationSettings.self, from: $0)
+        }
+        return MusePairingInfo(deviceID: id, disclosure: attributes[kSecAttrComment as String] as? String,
+                               notifications: UserDefaults.standard.bool(forKey: preventRestore) ? nil : options)
     }
 
     func recordConsent() throws {
-        let update = [kSecAttrComment as String: MusePairingInfo.currentDisclosure]
+        // A new disclosure requires a fresh opt-in. Old items without the
+        // generic attribute are also off until the user enables notifications.
+        let update: [String: Any] = [kSecAttrComment as String: MusePairingInfo.currentDisclosure,
+                                     kSecAttrGeneric as String: Data()]
         guard SecItemUpdate(query as CFDictionary, update as CFDictionary) == errSecSuccess else {
             throw MuseError.storage
         }
+    }
+
+    func setNotifications(_ settings: MuseNotificationSettings?, deviceID: String) throws {
+        var request = query
+        request[kSecAttrLabel as String] = deviceID
+        request[kSecAttrComment as String] = MusePairingInfo.currentDisclosure
+        let update = [kSecAttrGeneric as String: try settings.map { try JSONEncoder().encode($0) } ?? Data()]
+        guard SecItemUpdate(request as CFDictionary, update as CFDictionary) == errSecSuccess else {
+            UserDefaults.standard.set(true, forKey: preventRestore)
+            throw MuseError.storage
+        }
+        UserDefaults.standard.removeObject(forKey: preventRestore)
     }
 
     func load() throws -> MuseCredentials {
@@ -71,25 +106,32 @@ struct MuseKeychain: MuseVault {
         return saved
     }
 
-    func store(_ credentials: MuseCredentials, new: Bool) throws {
+    func store(_ credentials: MuseCredentials, replacing previous: MuseCredentials?) throws {
         let data = try JSONEncoder().encode(credentials)
         let result: OSStatus
-        if new {
+        if let previous {
+            // A refresh or chat change may only update the pairing it started
+            // with. Never recreate a deleted item or overwrite a newer chat.
+            guard previous.deviceID == credentials.deviceID, try load() == previous else {
+                throw MuseError.destinationChanged
+            }
+            result = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        } else {
             let values: [String: Any] = [kSecAttrLabel as String: credentials.deviceID,
                                          kSecAttrComment as String: MusePairingInfo.currentDisclosure,
                                          kSecValueData as String: data]
             result = SecItemAdd(query.merging(values, uniquingKeysWith: { _, v in v }) as CFDictionary, nil)
-        } else {
-            // Never recreate a pairing that has been removed during a send.
-            guard try load().sessionID == credentials.sessionID else { throw MuseError.cancelled }
-            result = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         }
         guard result == errSecSuccess else { throw MuseError.storage }
     }
 
     func remove() throws {
         let result = SecItemDelete(query as CFDictionary)
-        guard result == errSecSuccess || result == errSecItemNotFound else { throw MuseError.storage }
+        guard result == errSecSuccess || result == errSecItemNotFound else {
+            UserDefaults.standard.set(true, forKey: preventRestore)
+            throw MuseError.storage
+        }
+        UserDefaults.standard.removeObject(forKey: preventRestore)
     }
 }
 

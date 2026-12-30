@@ -146,6 +146,7 @@ final class AppModel: ObservableObject {
     /// false 時不碰任何裝置（算示範圖用）。
     let live: Bool
     private let allowReporting: Bool
+    let mcp = ReceiveMCP()
     let muse = MuseNotifier()
     private var reporter: OpaquePointer?
     private var reporterSleeping = false
@@ -556,6 +557,7 @@ final class AppModel: ObservableObject {
     /// 開始接收、打開發射來源。app 啟動後呼叫一次。
     func start() {
         guard live else { return }
+        if allowReporting { mcp.start(settings: settings, fixed: ClaudeFixedStore()) }
         if allowReporting { muse.start() }
         refreshDevices()
         DebugTap.log("啟動：輸入「\(inputDeviceName)」、輸出「\(outputDeviceName)」、來源 \(settings.sourceKind.rawValue)、模式 \(settings.txModeID)、PTT \(settings.pttMode.rawValue)、輸出音量 \(settings.outputLevelDb) dB")
@@ -576,9 +578,9 @@ final class AppModel: ObservableObject {
 
     /// app 結束前呼叫：停止輸出並放開 PTT（同步做完才回來）。
     func shutdown() {
-        muse.stop()
         uiTimer?.invalidate()
         uiTimer = nil
+        muse.stop()
         cancelReporterRead()
         cancelCATModeRead()
         disconnectReporter()
@@ -597,6 +599,8 @@ final class AppModel: ObservableObject {
         recordingStop?.set()   // 正在解錄音檔：讀檔的那條佇列不再交（接收機下面就停了）
         recordingOpenGeneration += 1   // 還在開檔的那一個：晚一點回來也不接手
         engine?.stopReceiving()
+        // 固定網址的授權會寫入鑰匙圈，先確保 PTT 已放開。
+        mcp.stop(quitting: true)
         if let reporter {
             nbtv_reporter_destroy(reporter)
             self.reporter = nil
@@ -987,6 +991,7 @@ final class AppModel: ObservableObject {
     // MARK: - 接收
 
     private func clearSyncState() {
+        mcp.status(synced: false)
         synced = false
         syncCallsign = ""
         snrDb = nil
@@ -1035,6 +1040,9 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+        if !update.recording {
+            mcp.status(synced: update.synced, mode: update.modeID, snr: update.snrValid ? update.snrDb : .nan)
+        }
         for frame in update.frames {
             add(frame, time: update.recording ? recordingTime(of: frame) : Date(), liveReception: !update.recording)
         }
@@ -1079,10 +1087,12 @@ final class AppModel: ObservableObject {
         if history.count > AppModel.historyLimit {
             for frame in history.suffix(history.count - AppModel.historyLimit) {
                 chosenFrameIDs.remove(frame.id)
+                mcp.forget(frame.id)
                 muse.forget(frame.id)
             }
             history.removeLast(history.count - AppModel.historyLimit)
         }
+        if liveReception { mcp.receive(received, rgb: rgb) }
         if liveReception { muse.receive(received, rgb: rgb) }
         // 有新的畫面進來：主畫面一律換成它。先前點選來看的那一張還在「最近收到」裡，要看可以再點
         if !choosingFrames { selectedID = nil }
@@ -1131,6 +1141,7 @@ final class AppModel: ObservableObject {
         guard canClearRecent, !ids.isEmpty else { return }
         setChoosingFrames(false)
         selectedID = nil
+        if mcp.running { for id in ids { mcp.forget(id) } }
         for id in ids { muse.forget(id) }
         history.removeAll { ids.contains($0.id) }
     }

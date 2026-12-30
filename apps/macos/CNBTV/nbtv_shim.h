@@ -12,6 +12,8 @@
 #include "../../shared/cat_control.h"
 #include "../../shared/freedv_reporter.h"
 #include "../../shared/signal_recorder.h"
+#include "../../shared/receive_mcp.h"
+#include "../../shared/ai_setup.h"
 #include <sys/ioctl.h>
 
 #include "../../../core/include/nbtv/nbtv.h"

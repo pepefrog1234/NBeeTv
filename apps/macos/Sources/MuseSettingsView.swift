@@ -1,10 +1,11 @@
-// 配對資料與條款同意紀錄由 MuseNotifier 管理，通知與分享選項僅限本次執行。
+// 配對資料與條款同意紀錄由 MuseNotifier 管理，通知設定隨配對保存，圖片與呼號的授權僅限本次執行。
 import SwiftUI
 
 struct MuseSettingsView: View {
     @ObservedObject var muse: MuseNotifier
     @State private var sdkToken = ""
     @State private var confirmUnpair = false
+    @State private var confirmChatChange = false
     @State private var showingTerms = false
 
     var body: some View {
@@ -35,6 +36,13 @@ struct MuseSettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14).padding(.vertical, 12)
         .sheet(isPresented: $showingTerms) { MuseTermsView(muse: muse) }
+        .alert(L("更換 Muse 通知對話？"), isPresented: $confirmChatChange) {
+            Button(L("取消"), role: .cancel) {}
+            Button(L("更換通知對話")) { muse.replaceNotificationChat() }
+                .disabled(muse.busy || !muse.enabled)
+        } message: {
+            Text(L("更換後會清除待傳通知，下一次傳送時才會建立新的專用對話。原有對話和裝置配對會保留。"))
+        }
         .onDisappear {
             sdkToken = ""
             if muse.pairing { muse.cancelPairing() }
@@ -136,8 +144,8 @@ struct MuseSettingsView: View {
     }
 
     @ViewBuilder private var notificationSettings: some View {
-        CheckBox(isOn: $muse.enabled, title: L("收到新圖時通知 Muse（僅限本次執行）"))
-        detail(L("資料會送到 Muse 雲端，請只勾選必要項目。圖片可能含呼號或個資。"))
+        CheckBox(isOn: $muse.enabled, title: L("收到新圖時通知 Muse"))
+        detail(L("重啟後會沿用通知設定。傳送圖片或呼號到 Muse 雲端須每次另行勾選。圖片可能含個資。"))
         Rectangle().fill(Theme.separator).frame(height: 1)
         CheckBox(isOn: $muse.shareImages, title: L("附上收到的圖片"))
         CheckBox(isOn: $muse.includeCallsign, title: L("附上對方呼號"))
@@ -160,8 +168,10 @@ struct MuseSettingsView: View {
             HStack(spacing: 10) {
                 Button(L("傳送 TEST 到 Muse")) { muse.sendTest() }
                     .buttonStyle(SmallButtonStyle(enabled: !muse.busy)).disabled(muse.busy).fixedSize()
-                detail(L("會傳送實際通知，不會從電台發射。"))
+                Button(L("更換通知對話")) { confirmChatChange = true }
+                    .buttonStyle(SmallButtonStyle(enabled: !muse.busy)).disabled(muse.busy)
             }
+            detail(L("會傳送實際通知，不會從電台發射。"))
         }
     }
 }

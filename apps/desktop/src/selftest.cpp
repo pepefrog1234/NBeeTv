@@ -24,6 +24,7 @@
 #include <thread>
 #include <vector>
 
+#include "ai_setup.h"
 #include "app.hpp"
 #include "audio.hpp"
 #include "canvas.hpp"
@@ -242,6 +243,20 @@ void test_i18n(Check& c) {
     for (const std::string& language : i18n::languages()) {
         i18n::use(language);
         c.expect(!L("設定").empty() && !L("開始發射").empty(), language + "：句子是空的");
+        c.expect(contains(UI::ai_setup_prompt(NBTV_AI_CLAUDE_FIXED, 0, 0, 90), "127.0.0.1:8767") &&
+                 contains(UI::ai_setup_prompt(NBTV_AI_HTTP, 0, 0, 90), "127.0.0.1:8765/mcp"),
+                 language + "：尚未啟用服務時，提示詞應分別顯示預設連接埠");
+        for (int i = 0; i < NBTV_AI_GUIDE_COUNT; ++i) {
+            const auto prompt = UI::ai_setup_prompt(i, 18767, 18765, 365);
+            c.expect(contains(prompt, "NBeeTV") && !contains(prompt, "{OS}") && !contains(prompt, "{CLAUDE_PORT}") &&
+                     !contains(prompt, "{HTTP_PORT}") && !contains(prompt, "{DAYS}"), language + "：AI 提示詞有未代入的欄位");
+            if (i == NBTV_AI_CLAUDE_FIXED)
+                c.expect(contains(prompt, "127.0.0.1:18767") && contains(prompt, "365") && !contains(prompt, "18765"),
+                         language + "：Claude 必須使用專用連接埠與所選授權天數");
+            if (i == NBTV_AI_HTTP)
+                c.expect(contains(prompt, "127.0.0.1:18765/mcp") && !contains(prompt, "18767"),
+                         language + "：HTTP 提示詞必須使用目前的 HTTP 連接埠");
+        }
         c.expect(contains(LF("已同步 %@", {"BX4ACP"}), "BX4ACP"), language + "：%@ 沒有填進去");
         c.expect(contains(LF("來源 %d×%d → 送出 %@", {1920, 1080, "96×72"}), "1920") && contains(LF("來源 %d×%d → 送出 %@", {1920, 1080, "96×72"}), "1080") &&
                      contains(LF("來源 %d×%d → 送出 %@", {1920, 1080, "96×72"}), "96×72"),
@@ -288,10 +303,24 @@ void test_settings(Check& c, const std::string& work) {
     SDL_RemovePath(path.c_str());
     Settings fresh = Settings::load(path);
     c.expect(!fresh.setup_prompt_handled && fresh.setup_model == -1, "首次啟動要邀請使用者設定無線電");
+    c.expect(!fresh.mcp_enabled && !fresh.mcp_images && !fresh.mcp_callsigns && fresh.mcp_notify,
+             "預設關閉 MCP，啟用時預設只提供接收資訊與通知");
+    c.expect(fresh.claude_days == 90, "Claude 新授權預設為 90 天");
+    for (int days : {7, 30, 90, 365}) {
+        Settings duration = Settings::load(path);
+        duration.claude_days = days;
+        c.expect(duration.save(), "寫入 Claude 授權期限");
+        const auto saved = Settings::load(path);
+        c.expect(saved.claude_days == days && !saved.mcp_enabled, "記住 Claude 授權期限，不啟用 MCP");
+    }
     c.expect(!fresh.voice_only_enabled && fresh.voice_only_layout == VoiceLayout::voice_only_v2, "首次啟動用影像，純語音預選 V2");
     c.expect(fresh.standard_v2_on_pause, "預設暫停影像時切換標準 RADE V2");
     c.expect(!fresh.reporter_enabled && fresh.reporter_grid.empty() && fresh.reporter_khz.empty(), "首次啟動不公開回報電台");
     fresh.setup_prompt_handled = true;
+    fresh.mcp_enabled = true;
+    fresh.mcp_images = true;
+    fresh.mcp_callsigns = true;
+    fresh.mcp_notify = false;
     fresh.setup_model = 3073;
     fresh.setup_network = true;
     fresh.setup_network_host = "wfview.local";
@@ -348,6 +377,7 @@ void test_settings(Check& c, const std::string& work) {
     std::uint64_t size = 0;
     c.expect(file_size(path, &size) && size > 100, "設定檔沒有寫出來：" + path);
     const Settings back = Settings::load(path);
+    c.expect(back.mcp_enabled && back.mcp_images && back.mcp_callsigns && !back.mcp_notify, "保留 MCP 的四個獨立設定");
     c.expect(!back.standard_v2_on_pause, "記住暫停影像時維持分頻語音的選擇");
     c.expect(back.setup_icom_network && back.setup_icom_model == 3085 && back.setup_icom_host == "radio-705.local" && back.setup_icom_port == "50001" &&
              back.setup_icom_user == "station", "記住 Icom 電台地址及帳號，與轉接服務的設定分開");
@@ -390,10 +420,15 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(back.ptt_summary() != fresh.callsign && !back.ptt_summary().empty() && back.rig_model_title() == "Icom IC-7300", "PTT 的說明");
     // 不合理的值改回預設
     if (std::FILE* file = std::fopen(path.c_str(), "wb")) {
+        std::fprintf(file, "museNotifyPairing=%s\nmuseSignal=1\nmuseWaitForHQ=1\nmuseInterval=oops\n", std::string(64, 'a').c_str());
+        std::fputs("mcpEnabled=2\nmcpImages=unknown\nmcpCallsigns=-1\nmcpClaudeDays=365oops\n", file);
         std::fputs("callsign=bx4acp/p!!\noutputLevelDb=99\nserialBaud=12345\nvoiceLayout=overlay\noverlayV2VoiceGainDb=-6\ntxModeID=999\nscheduleIntervalMinutes=7\nlanguage=xx\n", file);
         std::fclose(file);
     }
     Settings fixed = Settings::load(path);
+    c.expect(fixed.muse.pairing.empty(), "損毀的通知設定不得在啟動時自動傳送");
+    c.expect(!fixed.mcp_enabled && !fixed.mcp_images && !fixed.mcp_callsigns, "錯誤的 MCP 設定不能授權存取");
+    c.expect(fixed.claude_days == 90, "無效的 Claude 授權期限改用 90 天");
     c.expect(fixed.setup_prompt_handled && fixed.setup_model == -1 && !fixed.setup_network &&
              fixed.setup_network_host.empty() && fixed.setup_network_port.empty(), "舊版設定應沿用，仍可從設定開啟網路電台精靈");
     c.expect(fixed.voice_layout == VoiceLayout::hf_split_v2, "舊設定檔的短波疊加（overlay）要換成短波分頻 V2");
@@ -1653,9 +1688,10 @@ void test_received_soundtrack(Check& c, App& app, const App::ReceivedFrame& orig
 }
 
 // 不打開憑證庫、網路或藍牙。模擬後端只在操作後回傳事件，方便檢查閒置、取消與未確認送達。
-void test_muse(Check& c) {
+void test_muse(Check& c, const std::string& work) {
     struct Mock final : MuseNotifier::Client {
         int stored = MUSE_UNPAIRED;
+        std::string tag = std::string(64, 'a');
         bool accepted = false;
         int reads = 0, polls = 0, cancels = 0, attempts = 0;
         int reply = MUSE_SENT;
@@ -1677,20 +1713,23 @@ void test_muse(Check& c) {
             last_png = png;
             if (reply) events.push_back(reply);
         }
-        int poll(std::string& device) override {
+        int poll(std::string& device, std::string& pairing_tag) override {
             ++polls;
             if (events.empty()) return MUSE_NONE;
             device = "MuseGadgetABCDEF";
             const int code = events.front();
             events.pop_front();
+            if (code == MUSE_PAIRED || code == MUSE_REVIEW) pairing_tag = tag;
             return code;
         }
     };
-    App app(Settings::load(""), false);
+    const std::string path = work + "/muse-settings.txt";
+    SDL_RemovePath(path.c_str());
+    App app(Settings::load(path), false);
     auto& muse = app.muse;
     auto simulated = std::make_unique<Mock>();
     auto& service = *simulated;
-    muse.start(std::move(simulated));
+    muse.start(app.settings, std::move(simulated));
     muse.enable(true);
     muse.pair("test");
     muse.send_test();
@@ -1730,9 +1769,10 @@ void test_muse(Check& c) {
     screen.frames();
     if (!screen.click("##museapprove") || !muse.paired()) return c.expect(false, "確認後完成模擬配對");
     screen.frames();
-    c.expect(!muse.enabled() && !muse.images() && !muse.callsigns() && muse.signal() && muse.wait_for_hq && muse.interval() == 30,
+    c.expect(!muse.enabled() && !muse.images() && !muse.callsigns() && muse.signal() && muse.wait_for_hq() && muse.interval() == 30,
              "首次配對後仍應關閉，附圖與呼號各自預設關閉");
     c.expect(screen.click("##museenabled") && muse.enabled(), "手動勾選才開始通知");
+    c.expect(Settings::load(path).muse.pairing == service.tag, "勾選立即保存這次配對的通知設定");
     screen.frames();
     keep_screen(screen, "muse-enabled");
     const int before = service.polls;
@@ -1806,7 +1846,7 @@ void test_muse(Check& c) {
     std::copy(frame.callsign.begin(), frame.callsign.end(), frame.hq_id.callsign);
     frame.hq_received = 1;
     frame.hq_groups = 4;
-    muse.wait_for_hq = false;
+    muse.set_wait_for_hq(false);
     app.apply(update);
     frame.hq_received = 4;
     app.apply(update);
@@ -1822,7 +1862,7 @@ void test_muse(Check& c) {
     // uses four bytes per dimension (288 cannot fit into a single byte).
     service.reply = MUSE_SENT;
     muse.share(true, false, true);
-    muse.wait_for_hq = true;
+    muse.set_wait_for_hq(true);
     for (const auto& mode : modes::menu_order()) {
         if (mode.id != 8 && mode.id != 9 && mode.id != 10) continue;
         frame.mode_id = mode.id;
@@ -1847,24 +1887,55 @@ void test_muse(Check& c) {
     app.clear_recent({app.history.front().id});
     c.expect(service.cancels == cancels + 1 && !muse.busy(), "清除正在送出的圖片時也要取消傳送");
     app.apply(update);
+    muse.share(true, true, false);
+    muse.set_wait_for_hq(false);
+    muse.set_interval(300);
     screen.ui().suspend_muse();
     c.expect(!muse.enabled() && !muse.busy() && !muse.images() && !muse.callsigns(), "切換使用者時停用並清除分享權限");
-    muse.stop();
-    auto saved = std::make_unique<Mock>();
-    saved->stored = MUSE_PAIRED;
-    muse.start(std::move(saved));
+    const auto restart = [&](int stored, char tag = 'a') -> Mock& {
+        muse.stop();
+        app.settings = Settings::load(path);
+        auto saved = std::make_unique<Mock>();
+        auto& backend = *saved;
+        backend.stored = stored;
+        backend.tag.assign(64, tag);
+        muse.start(app.settings, std::move(saved));
+        return backend;
+    };
+    auto& restored = restart(MUSE_PAIRED);
+    c.expect(!muse.enabled() && restored.reads == 1, "啟動時只讀本機配對，確認之前不啟用");
+    muse.tick(later);
+    c.expect(muse.paired() && muse.accepted() && muse.enabled() && !muse.images() && !muse.callsigns() &&
+             !muse.signal() && !muse.wait_for_hq() && muse.interval() == 300, "同一配對重啟沿用通知設定，圖片和呼號另行授權");
+    const int polls = restored.polls;
+    muse.tick(later + 600);
+    c.expect(restored.messages.empty() && restored.polls == polls, "自動恢復不傳送、不輪詢");
+    app.apply(update);
+    muse.tick(later + 601);
+    c.expect(restored.messages.size() == 1 && restored.last_png.empty() && !contains(restored.messages.back(), "Mode") &&
+             !contains(restored.messages.back(), "SNR") && !contains(restored.messages.back(), "Call"), "重啟後無須開設定，首張新圖只送已授權資訊");
+    muse.enable(false);
+    auto& off = restart(MUSE_PAIRED);
+    c.expect(!off.reads && !muse.enabled() && app.settings.muse.pairing.empty(), "手動停用重啟後不再讀憑證或發送通知");
     muse.inspect();
     muse.tick(later);
-    c.expect(muse.paired() && muse.accepted() && !muse.enabled(), "重啟保留配對，通知預設關閉");
+    c.expect(muse.paired() && muse.accepted() && !muse.enabled(), "手動停用保留配對");
+    muse.enable(true);
+    restart(MUSE_PAIRED);
+    muse.suspend();
+    muse.tick(later);
+    c.expect(!muse.enabled(), "切換使用者後遲到的配對回覆不能啟用通知");
+    restart(MUSE_PAIRED, 'b');
+    muse.tick(later);
+    c.expect(muse.paired() && !muse.enabled() && Settings::load(path).muse.pairing.empty(), "新配對不得沿用同名裝置的通知授權");
+    muse.enable(true);
     muse.unpair();
     muse.tick(later);
-    c.expect(!muse.accepted() && !muse.paired() && !muse.enabled(), "解除配對時一併清除同意紀錄");
-    muse.stop();
-    auto old = std::make_unique<Mock>();
-    auto& vault = *old;
-    vault.stored = MUSE_ERR_STORAGE;
-    muse.start(std::move(old));
-    muse.inspect();
+    c.expect(!muse.accepted() && !muse.paired() && !muse.enabled() && Settings::load(path).muse.pairing.empty(),
+             "解除配對時一併清除同意紀錄及通知設定");
+    app.settings.muse.pairing.assign(64, 'a');
+    app.settings.save();
+    auto& vault = restart(MUSE_ERR_STORAGE);
     muse.tick(later);
     muse.accept();
     muse.tick(later + 10);
@@ -1877,9 +1948,10 @@ void test_muse(Check& c) {
     c.expect(!muse.enabled() && !muse.accepted() && muse.paired(), "有舊配對但未審閱新條款時不可啟用");
     muse.accept();
     muse.tick(later);
+    c.expect(!muse.enabled() && Settings::load(path).muse.pairing.empty(), "新條款同意後仍須再勾選一次通知");
     muse.enable(true);
     c.expect(muse.enabled() && vault.reads == 2, "手動重試後，可再次審閱並啟用已有的配對");
-    if (c.failures().empty()) c.info("Muse：通過　首次使用、確認與拒絕、閒置、TEST、即時收圖、錄音隔離、HQ 去重、合併、分享與解除配對");
+    if (c.failures().empty()) c.info("Muse：通過　首次使用、確認與拒絕、閒置、TEST、即時收圖、錄音隔離、HQ 去重、合併、重啟保留通知選項、分享權限重設與解除配對");
 }
 
 void test_history(Check& c, const std::string& work) {
@@ -4493,6 +4565,46 @@ void test_cat_control(Check& c) {
              "切回 rigctld 不沿用舊讀值，也不在開啟面板前連線");
     c.expect(screen.click("##cat") && finish() && screen.ui().rect_of("##catkhz") &&
              analog.received().size() == before.size() + one_read.size(), "重新開啟面板後自動讀取一次");
+}
+
+void test_mcp_settings(Check& c) {
+    App app(Settings::load(""), false);
+    OffscreenUI screen(app, 1280, 840, 1.0f);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    screen.ui().show_settings = true;
+    const auto bottom = [&] {
+        screen.frames(3);
+        screen.move_mouse(640, 520);
+        screen.scroll(-40);
+    };
+    bottom();
+    c.expect(screen.ui().rect_of("##aicopy") && screen.click("##aigoal"), "未啟用 MCP 時也可選擇 AI 設定提示詞");
+    screen.frames(2);
+    c.expect(screen.click("##aigoal/" + std::to_string(NBTV_AI_CLAUDE_FIXED)), "選擇固定網址的提示詞");
+    const auto before = screen.ui().rect_of("##muse");
+    c.expect(screen.click("##aipreview"), "可預覽 AI 設定提示詞");
+    const auto after = screen.ui().rect_of("##muse");
+    c.expect(before && after && after->y > before->y && !app.mcp_active() && !app.settings.mcp_enabled &&
+             !app.muse.enabled(), "預覽提示詞應展開內容且不啟動服務");
+    keep_screen(screen, "ai-setup-preview");
+    c.expect(screen.click("##aipreview"), "收起 AI 設定提示詞");
+    bottom();
+    c.expect(screen.click("##mcp") && app.settings.mcp_enabled && !app.mcp_active(), "設定可開啟 MCP，但離屏介面不可建立服務");
+    bottom();
+    c.expect(!app.start_mcp_http(8765) && !app.mcp_http_port() && !app.rotate_mcp_http_token() && !app.copy_mcp_http_token(),
+             "離屏測試不可建立 HTTP 服務，也不能產生或複製權杖");
+    c.expect(!screen.ui().rect_of("##mcphttp") && !screen.ui().rect_of("##mcptoken"), "MCP 尚未啟動時不提供 HTTP 或權杖");
+    c.expect(!screen.ui().rect_of("##claude") && !app.start_mcp_claude(8767) && !app.mcp_claude_port() &&
+             !app.publish_mcp_claude("https://mcp.example.com") && app.mcp_claude_url().empty() &&
+             app.mcp_claude_code().empty() && !app.mcp_claude_connected() && !app.renew_mcp_claude(),
+             "離屏測試不得開放 Claude 連接器或產生授權碼");
+    app.stop_mcp_claude();
+    c.expect(screen.click("##mcpimages") && app.settings.mcp_images && !app.settings.mcp_callsigns, "允許圖片不連帶允許呼號");
+    c.expect(screen.click("##mcpcallsigns") && app.settings.mcp_callsigns, "可獨立授權呼號");
+    c.expect(screen.click("##mcpnotify") && !app.settings.mcp_notify && !app.mcp_active(), "可停用通知，離屏介面仍未連線");
+    c.expect(screen.click("##mcp") && !app.settings.mcp_enabled, "可以關閉 MCP");
+    screen.frames(2);
+    c.expect(!screen.ui().rect_of("##mcpimages") && !screen.ui().rect_of("##mcptest"), "關閉 MCP 時收起選項");
 }
 
 void test_ui_click(Check& c) {
@@ -8522,7 +8634,7 @@ int run(const Options& options) {
         {"transmit-abort", "立刻停止與取消", test_transmit_abort},
         {"transmit-failures", "PTT 失敗、輸出裝置不回應", test_transmit_failures},
         {"file-sources", "圖片與影片檔來源", [&work](Check& c) { test_file_sources(c, work); }},
-        {"rx-muse", "Muse 收圖通知", test_muse},
+        {"rx-muse", "Muse 收圖通知", [&work](Check& c) { test_muse(c, work); }},
         {"history", "最近收到、存圖片、存影片", [&work](Check& c) { test_history(c, work); }},
         {"sequence-stamp", "存成影片時在每一張的左上角印上訊雜比", [&work](Check& c) { test_video_stamp(c, work); }},
         {"schedule-run", "定時發射實際跑一次", [&work](Check& c) { test_schedule_run(c, work); }},
@@ -8532,6 +8644,7 @@ int run(const Options& options) {
         {"ui-render", "介面：各語言、各面板、各種視窗大小", [&work](Check& c) { test_ui_render(c, work); }},
         {"ui-pictures", "介面：主畫面與預覽照原樣放大（96×72 與 192×144）", test_ui_pictures},
         {"ui-click", "介面：按鈕、選單、輸入框", test_ui_click},
+        {"mcp-settings", "本機唯讀 MCP：圖片、呼號與通知設定", test_mcp_settings},
         {"setup-direct", "Icom 原生連線：登入、CI-V 與密碼保存", [&work](Check& c) { test_setup_direct(c, work); }},
         {"setup-network", "網路電台：連線、選擇音效與確認 CAT 模式", test_setup_network},
         {"setup-other", "其他型號：搜尋、拔插比對與部分裝置", test_setup_other},

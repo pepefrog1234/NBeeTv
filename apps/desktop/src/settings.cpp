@@ -47,7 +47,18 @@ std::string Settings::serialized() const {
     std::string out;
     const auto put = [&out](const char* key, const std::string& value) { out += std::string(key) + "=" + one_line(value) + "\n"; };
     char number[64];
+    if (!muse.pairing.empty()) {
+        put("museSignal", muse.signal ? "1" : "0");
+        put("museWaitForHQ", muse.wait_for_hq ? "1" : "0");
+        put("museInterval", std::to_string(muse.interval));
+        put("museNotifyPairing", muse.pairing);
+    }
     put("setupPromptHandled", setup_prompt_handled ? "1" : "0");
+    put("mcpEnabled", mcp_enabled ? "1" : "0");
+    put("mcpImages", mcp_images ? "1" : "0");
+    put("mcpCallsigns", mcp_callsigns ? "1" : "0");
+    put("mcpNotify", mcp_notify ? "1" : "0");
+    put("mcpClaudeDays", std::to_string(claude_days));
     put("setupModel", std::to_string(setup_model));
     put("setupModelName", setup_model_name);
     put("setupOtherBuiltin", setup_other_builtin ? "1" : "0");
@@ -152,8 +163,28 @@ Settings Settings::load(const std::string& path) {
         const auto found = values.find(key);
         return found == values.end() || found->second.empty() ? fallback : found->second != "0";
     };
+    // 舊版、殘缺或無效的設定一律不啟用。重新啟用前還須比對憑證庫內的配對和條款。
+    const auto pairing = text("museNotifyPairing", "");
+    const auto signal = text("museSignal", "");
+    const auto hq = text("museWaitForHQ", "");
+    const auto muse_interval = text("museInterval", "");
+    if (pairing.size() == 64 && pairing.find_first_not_of("0123456789abcdef") == std::string::npos &&
+        (signal == "0" || signal == "1") && (hq == "0" || hq == "1")) {
+        for (int seconds : {0, 10, 30, 60, 300}) {
+            if (muse_interval == std::to_string(seconds)) s.muse = {pairing, signal == "1", hq == "1", seconds};
+        }
+    }
     // 舊版每次存檔都有 callsign，即使呼號是空的。升級後仍可從設定開啟精靈。
     s.setup_prompt_handled = flag("setupPromptHandled", values.contains("callsign"));
+    // 只有明確的 1 才授權，讀到損毀的設定不能開放接收資料。
+    s.mcp_enabled = text("mcpEnabled", "") == "1";
+    s.mcp_images = text("mcpImages", "") == "1";
+    s.mcp_callsigns = text("mcpCallsigns", "") == "1";
+    s.mcp_notify = text("mcpNotify", "1") == "1";
+    const auto saved_days = text("mcpClaudeDays", "");
+    for (int days : claude_day_options) {
+        if (saved_days == std::to_string(days)) s.claude_days = days;
+    }
     s.setup_model = whole("setupModel", -1, -1, 99999999);
     s.setup_model_name = text("setupModelName", "");
     s.setup_other_builtin = flag("setupOtherBuiltin", false);
@@ -249,15 +280,19 @@ Settings Settings::load(const std::string& path) {
     return s;
 }
 
-void Settings::save() {
-    if (path_.empty()) return;
+bool Settings::save() {
+    if (path_.empty()) return false;
     const std::string text = serialized();
-    if (text == saved_) return;
+    if (text == saved_) return true;
     if (std::FILE* f = std::fopen(path_.c_str(), "wb")) {
         const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
-        std::fclose(f);
-        if (ok) saved_ = text;
+        if (std::fclose(f) == 0 && ok) {
+            saved_ = text;
+            return true;
+        }
+        saved_.clear();
     }
+    return false;
 }
 
 std::string Settings::ptt_summary() const {

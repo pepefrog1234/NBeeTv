@@ -46,7 +46,9 @@ void muse_cancel(MuseBackend*);
 void muse_unpair(MuseBackend*);
 void muse_send(MuseBackend*, const char* message, const uint8_t* png, size_t png_size);
 // Drain local events only. Device text is set on PAIRED, REVIEW, ADVERTISING.
-int muse_poll(MuseBackend*, char* out_device, size_t capacity);
+// out_tag is null or a 65-byte buffer. PAIRED and REVIEW identify the same
+// pairing across credential refreshes without disclosing the session UUID.
+int muse_poll(MuseBackend*, char* out_device, size_t capacity, char out_tag[65]);
 
 #ifdef __cplusplus
 }

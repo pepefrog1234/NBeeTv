@@ -57,6 +57,8 @@ On first launch, the **Setup wizard** walks you through connecting your transcei
 - **FLEX-6600 with [SmartSDR for Mac](https://documents.roskosch.de/smartsdr-mac/).** Enable the Hamlib (`rigctld`) server, choose the target slice under VFO A, and point NBeeTV on the same Mac to `127.0.0.1` and the server’s port (e.g. `4532`). Set **Programs may** to **Read and tune** for tuning, or **Read, tune and transmit** if also using it for PTT. Click **Read radio** after switching slices in SmartSDR.
 - **External `rigctld` PTT safety.** NBeeTV holds one connection from key-down to key-up; if an older server closes the socket after replying, it opens a fresh connection to release PTT on stop and never re-keys automatically after a disconnect.
 
+**Want your AI to walk you through setup?** Open **Settings → [AI setup assistant](docs/ai-setup.md)** for Muse notifications, image queries in Claude or another read-only MCP connection. Start with **I’m not sure which to choose** if needed. Preview the prompt, select **Copy prompt** and paste it into your AI chat. Copying the prompt does not enable services or send any data.
+
 ## Picture modes and model transition
 
 In **Image**, **Transmit mode** selects the outgoing mode while reception automatically scans all HF modes (8–14) and FM modes (3–7, 15). Picture dimensions and timings without voice:

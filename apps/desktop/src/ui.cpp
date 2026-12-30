@@ -2,19 +2,47 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string_view>
 
+#include "ai_setup.h"
 #include "i18n.hpp"
 #include "recording.hpp"
 #include "voice.hpp"
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
+#include "startup.hpp"
+#include "yyjson.h"
 
 namespace nbtvgui {
 
 namespace {
+
+bool copy_mcp_config() {
+    const auto path = nbtv::tools::executable_path();
+    if (path.empty()) return false;
+    auto* doc = yyjson_mut_doc_new(nullptr);
+    if (!doc) return false;
+    // Windows 的反斜線與 Linux 檔名裡可能出現的引號等都要依照 JSON 規則編碼。
+    char* escaped = yyjson_mut_val_write(yyjson_mut_str(doc, path.c_str()), YYJSON_WRITE_NOFLAG, nullptr);
+    yyjson_mut_doc_free(doc);
+    if (!escaped) return false;
+    const std::string config = std::string(R"({"mcpServers":{"nbeetv":{"command":)") + escaped + R"(,"args":["--mcp"]}}})";
+    std::free(escaped);
+    return SDL_SetClipboardText(config.c_str());
+}
+
+int mcp_port_number(const std::string& value) {
+    if (value.empty() || value.size() > 5) return 0;
+    int port = 0;
+    const auto end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, port);
+    return parsed.ec == std::errc{} && parsed.ptr == end && port >= 1024 && port <= 65535 ? port : 0;
+}
 
 constexpr ImU32 rgb(unsigned hex, unsigned alpha = 255) { return IM_COL32((hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF, alpha); }
 
@@ -2986,12 +3014,12 @@ void UI::draw_muse() {
             heading(L("停止通知"));
             info(L("你可以隨時停用通知，或解除配對以刪除本機的配對資料。這些操作無法撤回已送達 Muse 的資料。"));
         } else if (muse.paired()) {
-            if (row("##museenabled", L("收到新圖時通知 Muse（僅限本次執行）"), muse.enabled())) muse.enable(!muse.enabled());
-            info(L("資料會送到 Muse 雲端，請只勾選必要項目。圖片可能含呼號或個資。"));
+            if (row("##museenabled", L("收到新圖時通知 Muse"), muse.enabled())) muse.enable(!muse.enabled());
+            info(L("重啟後會沿用通知設定。傳送圖片或呼號到 Muse 雲端須每次另行勾選。圖片可能含個資。"));
             if (row("##museimages", L("附上收到的圖片"), muse.images())) muse.share(!muse.images(), muse.callsigns(), muse.signal());
             if (row("##musecalls", L("附上對方呼號"), muse.callsigns())) muse.share(muse.images(), !muse.callsigns(), muse.signal());
             if (row("##musesignal", L("附上模式與訊雜比（SNR）"), muse.signal())) muse.share(muse.images(), muse.callsigns(), !muse.signal());
-            if (row("##musehq", L("HQ 模式等收到最終畫面再通知"), muse.wait_for_hq)) muse.wait_for_hq = !muse.wait_for_hq;
+            if (row("##musehq", L("HQ 模式等收到最終畫面再通知"), muse.wait_for_hq())) muse.set_wait_for_hq(!muse.wait_for_hq());
             heading(L("最短通知間隔"));
             constexpr std::array<int, 5> intervals{0, 10, 30, 60, 300};
             const auto current = std::find(intervals.begin(), intervals.end(), muse.interval()) - intervals.begin();
@@ -3086,6 +3114,164 @@ void UI::draw_muse() {
     ImGui::EndPopup();
 }
 
+// 這個連接器不開放一般 HTTP 服務。保留本機埠後，由使用者自行設定及管理 HTTPS 轉送。
+float UI::draw_claude_connector(float left, float top, float width) {
+    auto* dl = ImGui::GetWindowDrawList();
+    const float x = left + S(14), room = width - S(28), half = (room - S(10)) / 2;
+    const int port = app_.mcp_claude_port();
+    const auto url = app_.mcp_claude_url();
+    const bool published = !url.empty();
+    const std::string privacy = L("Claude 透過公開 HTTPS 代理，依上方 MCP 權限唯讀查詢最近 10 分鐘的收圖。沒有自動通知或定時輪詢。");
+    const std::string guide = !port ? "" : published
+        ? L("在 Claude 新增自訂連接器，貼上網址並命名為 NBeeTV。只在相同網域的 NBeeTV 授權頁輸入一次性碼，請勿貼到對話中。")
+        : L("將專用 HTTPS 網域的所有路徑轉送至下方位址，保留 Host。也可在終端機執行 cloudflared 指令建立臨時公開網址。");
+    const std::string reminder = L("結束前請先停止外部轉送。取消勾選會撤銷授權。");
+    std::string duration_hint = L("適用於新授權。若要立即變更，請撤銷現有授權，再從 Claude 重新連接。");
+    if (const auto remaining = app_.mcp_claude_remaining_seconds(); remaining > 0) {
+        const double expires = schedule::now() + static_cast<double>(remaining);
+        duration_hint = LF("目前授權到期時間為 %@。", {schedule::date_text(expires) + " " + schedule::clock_text(expires)}) +
+                        " " + duration_hint;
+    }
+    const bool error = !claude_error_.empty();
+    const std::string notice = error ? claude_error_ : uptime_seconds() < claude_feedback_until_ ? claude_feedback_ : "";
+    const float url_height = published ? mono_->CalcTextSizeA(S(12), FLT_MAX, room, url.c_str()).y : 0;
+    const auto height_of = [&](const std::string& value) { return paragraph_height(regular_, 12, value, room); };
+    float height = S(102) + height_of(privacy) + height_of(duration_hint);
+    if (port) height += S(100) + height_of(guide) + url_height + height_of(reminder);
+    if (!notice.empty()) height += S(6) + height_of(notice);
+    dl->AddRectFilled({left, top}, {left + width, top + height}, kPanel, S(10));
+    const float right_x = x + room - S(78);
+    const auto port_label = L("連接埠");
+    text(dl, regular_, 12, right_x - S(8) - text_width(regular_, 12, port_label), top + S(18), kSecondary, port_label);
+    ImGui::BeginDisabled(port != 0);
+    if (input_text("##claudeport", {right_x, top + S(10), S(78), S(30)}, claude_port_, "8767", true, false, std::string::npos))
+        claude_error_.clear();
+    ImGui::EndDisabled();
+    if (checkbox("##claude", x, top + S(16), L("Claude 網頁連接器（本次執行）"), port != 0)) {
+        claude_error_.clear();
+        claude_feedback_until_ = 0;
+        claude_origin_.clear();
+        if (port) {
+            app_.stop_mcp_claude();
+        } else if (const auto requested = mcp_port_number(claude_port_)) {
+            if (app_.start_mcp_claude(requested)) claude_port_ = std::to_string(requested);
+            else claude_error_ = L("無法保留 Claude 連接埠，請改用其他連接埠。");
+        } else {
+            claude_error_ = L("請輸入 1024 到 65535 的連接埠。");
+        }
+        return height;
+    }
+    float y = top + S(46);
+    const auto note = [&](const std::string& value, ImU32 color = kSecondary) {
+        y += paragraph(dl, regular_, 12, x, y, room, color, value);
+    };
+    note(privacy);
+    y += S(8);
+    const auto duration_label = L("授權期限");
+    text(dl, regular_, 12, x, y + S(8), kSecondary, duration_label);
+    const float offset = text_width(regular_, 12, duration_label) + S(14);
+    const auto& options = Settings::claude_day_options;
+    std::vector<std::string> labels;
+    int selected = 0;
+    for (int days : options) {
+        if (days == app_.settings.claude_days) selected = static_cast<int>(labels.size());
+        labels.push_back(LF("%d 天", {days}));
+    }
+    const int choice = segmented("##claudedays", {x + offset, y, room - offset, S(30)}, labels, selected);
+    if (choice != selected && app_.set_mcp_claude_days(options[static_cast<std::size_t>(choice)])) app_.settings.save();
+    y += S(36);
+    note(duration_hint);
+    if (port) {
+        y += S(8);
+        dl->AddLine({x, y}, {x + room, y}, kSeparator);
+        y += S(8);
+        note(guide);
+        y += S(4);
+        const auto copied = [&](const std::string& value, const std::string& message) {
+            claude_error_.clear();
+            if (SDL_SetClipboardText(value.c_str())) {
+                claude_feedback_ = message;
+                claude_feedback_until_ = uptime_seconds() + 4;
+            } else claude_error_ = L("無法複製到剪貼簿。");
+        };
+        if (!published) {
+            const std::string local = "http://127.0.0.1:" + std::to_string(port);
+            text(dl, mono_, 12, x, y + S(8), kRx, local);
+            if (button("##claudetunnel", {x + half + S(10), y, half, S(30)}, L("複製 cloudflared 指令")))
+                copied("cloudflared tunnel --no-autoupdate --no-chunked-encoding --url " + local, L("已複製指令，執行後請貼上產生的 HTTPS 網址。"));
+            y += S(40);
+            const auto label = L("開啟 Claude 授權");
+            const float bw = text_width(regular_, 12.5f, label) + S(24);
+            if (input_text("##claudeorigin", {x, y, room - bw - S(10), S(30)}, claude_origin_, "https://mcp.example.com",
+                           true, false, std::string::npos)) {
+                claude_error_.clear();
+                claude_feedback_until_ = 0;
+            }
+            if (button("##claudepublish", {x + room - bw, y, bw, S(30)}, label, !claude_origin_.empty())) {
+                claude_feedback_until_ = 0;
+                claude_error_.clear();
+                if (!app_.publish_mcp_claude(claude_origin_))
+                    claude_error_ = L("請輸入公開 HTTPS 網址，只保留網域或 /mcp，不要附加帳密、權杖或參數。");
+                else claude_origin_.clear();
+            }
+            y += S(40);
+        } else {
+            // 顯示完整目的網域，方便在輸入一次性碼前比對。剪貼簿只能取得公開網址。
+            dl->AddText(mono_, S(12), {x, y + S(3)}, kRx, url.c_str(), nullptr, room);
+            y += url_height + S(10);
+            const auto code = app_.mcp_claude_code();
+            const bool connected = app_.mcp_claude_connected();
+            if (connected) text(dl, bold_, 13, x, y, kRx, L("Claude 已取得授權"));
+            else if (code.empty()) text(dl, regular_, 12, x, y, kTx, L("授權碼已使用或失效。若連線失敗，請產生新碼。"));
+            else {
+                text(dl, regular_, 12, x, y, kSecondary, L("一次性授權碼（10 分鐘內有效）"));
+                text(dl, mono_bold_, 16, x + room - text_width(mono_bold_, 16, code), y - S(2), kText, code);
+            }
+            y += S(30);
+            if (button("##claudeurl", {x, y, half, S(30)}, L("複製 Claude 網址")))
+                copied(url, L("已複製 Claude 連接器網址。"));
+            if (button("##clauderenew", {x + half + S(10), y, half, S(30)}, L("撤銷並產生新碼"))) {
+                claude_feedback_until_ = 0;
+                claude_error_.clear();
+                if (!app_.renew_mcp_claude()) claude_error_ = L("無法產生新碼，Claude 連接器已關閉。");
+            }
+            y += S(40);
+        }
+        note(reminder);
+    }
+    if (!notice.empty()) {
+        y += S(6);
+        note(notice, error ? kTx : kRx);
+    }
+    return height;
+}
+
+std::string UI::ai_setup_prompt(int topic, int claude_port, int http_port, int days) {
+    std::string prompt;
+    for (int i = 0; const auto* line = nbtv_ai_guide_line(topic, i); ++i) {
+        if (i) prompt += '\n';
+        prompt += L(line);
+    }
+    const auto fill = [&](std::string_view key, const std::string& value) {
+        std::size_t pos = 0;
+        while ((pos = prompt.find(key, pos)) != std::string::npos) {
+            prompt.replace(pos, key.size(), value);
+            pos += value.size();
+        }
+    };
+#ifdef _WIN32
+    fill("{OS}", "Windows");
+#elif defined(__APPLE__)
+    fill("{OS}", "macOS");
+#else
+    fill("{OS}", "Linux");
+#endif
+    fill("{CLAUDE_PORT}", std::to_string(claude_port > 0 ? claude_port : 8767));
+    fill("{HTTP_PORT}", std::to_string(http_port > 0 ? http_port : 8765));
+    fill("{DAYS}", std::to_string(days));
+    return prompt;
+}
+
 void UI::draw_settings() {
     ImGuiIO& io = ImGui::GetIO();
     Settings& settings = app_.settings;
@@ -3172,8 +3358,8 @@ void UI::draw_settings() {
     };
     const auto divider = [&](float row_y) { dl->AddLine(ImVec2(left + S(14), row_y), ImVec2(left + inner, row_y), kSeparator); };
     /// 跳出來的選單（裝置、序列埠、速率）
-    const auto menu = [&](const char* id, const Rect& anchor, const std::function<void()>& items) {
-        ImGui::SetNextWindowPos(ImVec2(anchor.x, anchor.bottom() + S(4)));
+    const auto menu = [&](const char* id, const Rect& anchor, const std::function<void()>& items, bool above = false) {
+        ImGui::SetNextWindowPos(ImVec2(anchor.x, above ? anchor.y - S(4) : anchor.bottom() + S(4)), 0, ImVec2(0, above ? 1 : 0));
         ImGui::SetNextWindowSizeConstraints(ImVec2(anchor.w, 0), ImVec2(std::max(anchor.w, S(420)), S(360)));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(6), S(6)));
         ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, S(8));
@@ -3468,11 +3654,55 @@ void UI::draw_settings() {
         y += row_h + note_h + S(16);
     }
 
+    section(L("AI 串接小幫手"));
+    {
+        const float x = left + S(14), width = inner - S(28), half = (width - S(10)) / 2;
+        const auto hint = L(nbtv_ai_guide_hint(ai_topic_));
+        const auto help = L("選擇想做的事，複製後貼到自己的 AI 對話。提示詞不含密碼、權杖或配對碼。");
+        const auto prompt = [&] {
+            return ai_setup_prompt(ai_topic_, app_.mcp_claude_port(), app_.mcp_http_port(), settings.claude_days);
+        };
+        const auto preview = ai_preview_ ? prompt() : std::string{};
+        const float hint_h = paragraph_height(regular_, 12, hint, width);
+        const float help_h = paragraph_height(regular_, 12, help, width);
+        const float preview_h = preview.empty() ? 0 : S(18) + paragraph_height(regular_, 12, preview, width);
+        const float height = S(108) + hint_h + help_h + preview_h;
+        const float top = card(height);
+        const Rect anchor{x, top + S(12), width, S(30)};
+        if (popup_button("##aigoal", anchor, L(nbtv_ai_guide_title(ai_topic_)))) ImGui::OpenPopup("##aigoals");
+        menu("##aigoals", anchor, [&] {
+            for (int i = 0; i < NBTV_AI_GUIDE_COUNT; ++i) {
+                if (ImGui::Selectable(L(nbtv_ai_guide_title(i)).c_str(), i == ai_topic_)) {
+                    ai_topic_ = i;
+                    ai_feedback_until_ = 0;
+                }
+                const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                note_hit("##aigoal/" + std::to_string(i), {a.x, a.y, b.x - a.x, b.y - a.y});
+            }
+        }, anchor.bottom() + S(20 * NBTV_AI_GUIDE_COUNT + 20) > io.DisplaySize.y);
+        paragraph(dl, regular_, 12, x, anchor.bottom() + S(7), width, kSecondary, hint);
+        const float by = anchor.bottom() + S(16) + hint_h;
+        if (button("##aicopy", {x, by, half, S(30)}, L("複製提示詞"))) {
+            ai_copied_ = SDL_SetClipboardText(preview.empty() ? prompt().c_str() : preview.c_str());
+            ai_feedback_until_ = uptime_seconds() + 3;
+        }
+        if (button("##aipreview", {x + half + S(10), by, half, S(30)}, ai_preview_ ? L("收起預覽") : L("預覽提示詞")))
+            ai_preview_ = !ai_preview_;
+        const bool feedback = uptime_seconds() < ai_feedback_until_;
+        const auto note = !feedback ? help : ai_copied_ ? L("已複製，請貼到你的 AI 對話。") : L("無法複製到剪貼簿。");
+        paragraph(dl, regular_, 12, x, by + S(38), width, !feedback ? kSecondary : ai_copied_ ? kRx : kTx, note);
+        if (!preview.empty()) {
+            divider(top + height - preview_h - S(3));
+            paragraph(dl, regular_, 12, x, top + height - preview_h + S(6), width, kText, preview);
+        }
+        y += height + S(16);
+    }
+
     section(L("Muse 主動通知"));
     {
         const auto& muse = app_.muse;
         const std::string summary = muse.failed() ? muse.notice() :
-            muse.enabled() ? L("收到新圖時通知 Muse（僅限本次執行）") :
+            muse.enabled() ? L("收到新圖時通知 Muse") :
             muse.paired() ? L("已配對。請勾選通知，再傳送 TEST。") :
             L("收到新圖時，可直接通知 Muse。通知預設關閉，首次使用前請先閱讀條款與資料使用說明。");
         const float bw = S(104), note_w = inner - S(40) - bw;
@@ -3551,7 +3781,126 @@ void UI::draw_settings() {
             divider(top + row_h);
             paragraph(dl, regular_, 11.5f, left + S(14), top + row_h + S(6), note_w, kTx, rejected_msg);
         }
-        y += row_h + rejected_h + S(24);
+        y += row_h + rejected_h + S(16);
+    }
+
+    section(L("AI 代理（MCP）"));
+    {
+        const float x = left + S(14), wrap = inner - S(28);
+        const bool expanded = settings.mcp_enabled;
+        const bool active = app_.mcp_active();
+        const std::string privacy = L("同一台電腦上使用相同帳號的程式可讀取即時接收資訊。AI 代理可能將獲准讀取的資料傳送到雲端。")
+                                  + " " + L("MCP 最多保留最近 10 分鐘的收圖。");
+        const std::string help = active ? L("將複製的設定貼到支援 stdio 的代理，並保持 NBeeTV 開啟。")
+                                        : L("無法啟用 MCP。請確認沒有其他實例正在使用，再重新啟用。");
+        const float base_h = S(48) + paragraph_height(regular_, 12, privacy, wrap);
+        const float step = S(28);
+        const float extra_h = expanded ? S(69) + (active ? 4 : 3) * step + paragraph_height(regular_, 12, help, wrap) : 0;
+        const float top = card(base_h + extra_h);
+        const auto toggle = [&](const char* id, float row_y, const std::string& label, bool& value) {
+            if (!checkbox(id, x, row_y, label, value)) return;
+            value = !value;
+            app_.update_mcp();
+            settings.save();
+            mcp_feedback_until_ = 0;
+            if (!settings.mcp_enabled) {
+                mcp_http_error_.clear();
+                mcp_http_feedback_until_ = 0;
+                claude_origin_.clear();
+                claude_error_.clear();
+                claude_feedback_until_ = 0;
+            }
+        };
+        toggle("##mcp", top + S(10), L("啟用本機唯讀 MCP"), settings.mcp_enabled);
+        paragraph(dl, regular_, 12, x, top + S(36), wrap, kSecondary, privacy);
+        if (expanded && settings.mcp_enabled) {
+            divider(top + base_h);
+            float first = top + base_h + S(10);
+            if (active) {
+                const int clients = app_.mcp_clients();
+                const std::string status = clients > 0 ? LF("連線 %d，訂閱 %d", {clients, app_.mcp_subscribers()}) : L("等待代理連線");
+                const ImU32 ink = clients ? kRx : kSecondary;
+                dl->AddCircleFilled({x + S(7), first + S(9)}, S(4), ink);
+                text(dl, regular_, 12, x + S(23), first + S(3), ink, "stdio · " + status);
+                first += step;
+            }
+            toggle("##mcpnotify", first, L("收到新圖時通知代理") + " (stdio)", settings.mcp_notify);
+            toggle("##mcpimages", first + step, L("允許讀取圖片"), settings.mcp_images);
+            toggle("##mcpcallsigns", first + 2 * step, L("允許讀取呼號"), settings.mcp_callsigns);
+            const float by = first + 3 * step + S(2), bw = (wrap - S(10)) / 2;
+            if (button("##mcpcopy", {x, by, bw, S(30)}, L("複製 MCP 設定"), active)) {
+                mcp_feedback_ = copy_mcp_config() ? L("已複製 MCP 設定") : L("無法複製 MCP 設定");
+                mcp_feedback_until_ = uptime_seconds() + 3;
+            }
+            if (button("##mcptest", {x + bw + S(10), by, bw, S(30)}, settings.mcp_notify ? L("送出測試通知") : L("建立 TEST 測試圖"), active)) {
+                app_.test_mcp_notification();
+                mcp_feedback_ = L("已建立測試圖，未發射訊號。");
+                mcp_feedback_until_ = uptime_seconds() + 3;
+            }
+            paragraph(dl, regular_, 12, x, by + S(39), wrap, active ? kSecondary : kTx,
+                      uptime_seconds() < mcp_feedback_until_ ? mcp_feedback_ : help);
+        }
+        y += base_h + extra_h;
+        // HTTP 與 stdio 共用權限。是否啟用由目前的監聽埠決定，不隨設定存檔。
+        if (active && settings.mcp_enabled) {
+            const int port = app_.mcp_http_port();
+            const bool running = port != 0;
+            const bool error = !mcp_http_error_.empty();
+            const std::string hint = error ? mcp_http_error_ : uptime_seconds() < mcp_http_feedback_until_ ? mcp_http_feedback_
+                                        : L("僅限本機。關閉 HTTP 即撤銷權杖。") + " " + L("HTTP 由代理主動查詢收圖。");
+            const float height = S(running ? 134 : 54) + paragraph_height(regular_, 12, hint, wrap);
+            y += S(8);
+            const float row = card(height) + S(10);
+            const float port_x = x + wrap - S(78);
+            const std::string port_label = L("連接埠");
+            text(dl, regular_, 12, port_x - S(8) - text_width(regular_, 12, port_label), row + S(8), kSecondary, port_label);
+            ImGui::BeginDisabled(running);
+            if (input_text("##mcpport", {port_x, row, S(78), S(30)}, mcp_http_port_, "8765", true, false, std::string::npos))
+                mcp_http_error_.clear();
+            ImGui::EndDisabled();
+            if (checkbox("##mcphttp", x, row + S(6), L("啟用 Streamable HTTP（僅限本次執行）"), running)) {
+                mcp_http_feedback_until_ = 0;
+                mcp_http_error_.clear();
+                if (running) {
+                    app_.stop_mcp_http();
+                } else {
+                    const auto requested = mcp_port_number(mcp_http_port_);
+                    if (!requested) {
+                        mcp_http_error_ = L("請輸入 1024 到 65535 的連接埠。");
+                    } else if (!app_.start_mcp_http(requested)) {
+                        mcp_http_error_ = L("無法啟用 HTTP，請改用其他連接埠再試。");
+                    } else {
+                        mcp_http_port_ = std::to_string(requested);
+                    }
+                }
+            }
+            if (running && app_.mcp_http_port()) {
+                const auto feedback = [&](bool copied, const std::string& message) {
+                    mcp_http_feedback_ = copied ? message : L("無法複製到剪貼簿。");
+                    mcp_http_feedback_until_ = uptime_seconds() + 4;
+                };
+                const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/mcp";
+                const float bw = (wrap - S(10)) / 2;
+                dl->AddCircleFilled({x + S(7), row + S(55)}, S(4), kRx);
+                text(dl, mono_, 12, x + S(23), row + S(48), kRx, url);
+                if (button("##mcpurl", {x + bw + S(10), row + S(40), bw, S(30)}, L("複製網址")))
+                    feedback(SDL_SetClipboardText(url.c_str()), L("已複製本機網址"));
+                if (button("##mcptoken", {x, row + S(80), bw, S(30)}, L("複製 Bearer Token")))
+                    feedback(app_.copy_mcp_http_token(), L("已複製權杖，60 秒後自動從剪貼簿清除。"));
+                if (button("##mcprotate", {x + bw + S(10), row + S(80), bw, S(30)}, L("更換權杖"))) {
+                    if (app_.rotate_mcp_http_token()) {
+                        feedback(true, L("已更換權杖，請更新代理設定。"));
+                    } else {
+                        mcp_http_error_ = L("無法更換權杖，HTTP 已關閉。");
+                    }
+                }
+            }
+            paragraph(dl, regular_, 12, x, row + S(running ? 118 : 38), wrap, error ? kTx : kSecondary, hint);
+            y += height;
+            y += S(8);
+            y += draw_claude_connector(left, y, inner);
+        }
+        y += S(24);
     }
 
     ImGui::SetCursorScreenPos(origin);

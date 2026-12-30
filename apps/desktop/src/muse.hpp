@@ -1,4 +1,4 @@
-// Muse 收圖通知。僅在使用者打開 Muse 面板時查詢本機配對，所有選項只限本次執行。
+// Muse 收圖通知。只有上次啟用通知或開啟設定才查詢本機配對。
 #pragma once
 
 #include <cstdint>
@@ -13,6 +13,8 @@
 
 namespace nbtvgui {
 
+struct Settings;
+
 class MuseNotifier {
 public:
     // 測試時以記憶體中的事件取代系統憑證庫、藍牙與網路，仍走相同的收圖和排程流程。
@@ -25,9 +27,9 @@ public:
         virtual void cancel() = 0;
         virtual void unpair() = 0;
         virtual void send(const std::string& message, const std::vector<std::uint8_t>& png) = 0;
-        virtual int poll(std::string& device) = 0;
+        virtual int poll(std::string& device, std::string& pairing_tag) = 0;
     };
-    void start(std::unique_ptr<Client> simulated = {});
+    void start(Settings& settings, std::unique_ptr<Client> simulated = {});
     void stop();
     void suspend();
     void inspect();
@@ -38,6 +40,7 @@ public:
     void unpair();
     void enable(bool on);
     void share(bool images, bool callsigns, bool signal);
+    void set_wait_for_hq(bool on);
     void set_interval(int seconds);
     void send_test();
     void tick(double now);
@@ -58,7 +61,7 @@ public:
     bool callsigns() const { return callsigns_; }
     bool signal() const { return signal_; }
     int interval() const { return interval_; }
-    bool wait_for_hq = true;
+    bool wait_for_hq() const { return wait_for_hq_; }
     const std::string& device() const { return device_; }
     const std::string& notice() const { return notice_; }
     bool failed() const { return failed_; }
@@ -75,12 +78,16 @@ private:
     };
 
     void show(std::string text = {}, bool failed = false);
-    void on_event(int code, const std::string& device);
+    void on_event(int code, const std::string& device, const std::string& tag = {});
+    void remember();
     void merge();
     void transmit(Item item, int count);
     void cancel_send();
     void discard_pending();
     std::unique_ptr<Client> client_;
+    Settings* settings_ = nullptr;
+    std::string pairing_tag_;
+    bool restoring_ = false, wait_for_hq_ = true;
     Task task_ = Task::idle;
     bool started_ = false, inspected_ = false, accepted_ = false, paired_ = false, approval_ = false;
     bool enabled_ = false, images_ = false, callsigns_ = false, signal_ = true;

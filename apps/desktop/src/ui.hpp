@@ -38,6 +38,8 @@ public:
     /// 畫整個視窗。width、height 是 ImGui 的顯示大小。
     void draw(float width, float height);
     void suspend_muse();
+    /// 預覽和複製共用。只代入系統名稱、連接埠和授權天數，不從設定或剪貼簿讀取帳號資料。
+    static std::string ai_setup_prompt(int topic, int claude_port, int http_port, int days);
     /// 處理快捷鍵錄製與發射快捷鍵；回傳 true 表示事件已消耗。
     bool handle_key_event(const SDL_KeyboardEvent& event);
     bool recording_hotkey() const { return recording_hotkey_; }
@@ -134,6 +136,7 @@ private:
     void draw_cat_menu();
     void draw_save_video_menu();
     void draw_settings();
+    float draw_claude_connector(float left, float top, float width);
     void draw_muse();
     void forget_muse_token();
     bool muse_terms_ = false, muse_remove_ = false, muse_close_ = false;
@@ -203,6 +206,19 @@ private:
     std::string canvas_buffer_;
     bool recording_hotkey_ = false;
     bool hotkey_rejected_ = false;
+    int ai_topic_ = 0;
+    bool ai_preview_ = false;
+    bool ai_copied_ = false;
+    double ai_feedback_until_ = 0;
+    std::string mcp_feedback_;
+    double mcp_feedback_until_ = 0;
+    std::string mcp_http_port_ = "8765";
+    std::string mcp_http_error_;
+    std::string mcp_http_feedback_;
+    double mcp_http_feedback_until_ = 0;
+    std::string claude_port_ = "8767", claude_origin_;
+    std::string claude_error_, claude_feedback_;
+    double claude_feedback_until_ = 0;
     bool modal_open_ = false;
     bool hamlib_checked_ = false;
     bool hamlib_installed_ = false;

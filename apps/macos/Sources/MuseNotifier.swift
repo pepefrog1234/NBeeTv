@@ -32,9 +32,9 @@ private struct MusePicture: Sendable {
         let data = NSMutableData()
         guard let image = NBTV.image(fromRGB: rgb),
               let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
-        else { throw MuseError.rejected }
+        else { throw MuseError.pictureEncoding }
         CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw MuseError.rejected }
+        guard CGImageDestinationFinalize(destination) else { throw MuseError.pictureEncoding }
         return data as Data
     }
 }
@@ -50,37 +50,37 @@ final class MuseNotifier: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var notice = ""
     @Published private(set) var failed = false
-    @Published var enabled = false {
-        didSet {
-            guard enabled != oldValue else { return }
-            if !enabled {
-                discardPending()
-                credentials = nil
-                show(L("通知已停止，待傳資料已清除。"))
-                return
-            }
-            guard hasAcceptedTerms, paired, started, !pairing else {
-                enabled = false
-                return
-            }
+    // Only an explicit change from the settings view updates the Keychain.
+    // Suspending the session or quitting merely stops the running notifier.
+    @Published private var active = false
+    var enabled: Bool {
+        get { active }
+        set {
+            guard newValue != active, hasAcceptedTerms, paired, started, !pairing else { return }
             do {
-                let saved = try vault.load()
-                guard deviceName == saved.deviceID else { throw MuseError.credentials }
-                credentials = saved
-                show("")
-            } catch {
-                enabled = false
-                fail(error)
-            }
+                if newValue {
+                    try activate(remember: true)
+                } else {
+                    deactivate()
+                    try vault.setNotifications(nil, deviceID: deviceName)
+                }
+            } catch { fail(error) }
         }
     }
     @Published var shareImages = false { didSet { if oldValue && !shareImages { discardPending() } } }
     @Published var includeCallsign = false { didSet { if oldValue && !includeCallsign { discardPending() } } }
-    @Published var includeSignal = true { didSet { if oldValue && !includeSignal { discardPending() } } }
-    @Published var waitForHQ = true
+    @Published var includeSignal = true {
+        didSet {
+            guard oldValue != includeSignal else { return }
+            if !includeSignal { discardPending() }
+            rememberOptions()
+        }
+    }
+    @Published var waitForHQ = true { didSet { if oldValue != waitForHQ { rememberOptions() } } }
     @Published var interval = 30 {
         didSet {
             guard oldValue != interval else { return }
+            rememberOptions()
             delay?.cancel()
             delay = nil
             if interval > 0, queue.count > 1 {
@@ -119,7 +119,49 @@ final class MuseNotifier: ObservableObject {
             deviceName = info?.deviceID ?? ""
             paired = info != nil
             hasAcceptedTerms = info?.disclosure == MusePairingInfo.currentDisclosure
+            if hasAcceptedTerms, let settings = info?.notifications {
+                guard [0, 10, 30, 60, 300].contains(settings.interval) else { throw MuseError.storage }
+                includeSignal = settings.includeSignal
+                waitForHQ = settings.waitForHQ
+                interval = settings.interval
+                try activate(remember: false)
+            }
         } catch { fail(error) }
+    }
+
+    private var options: MuseNotificationSettings {
+        MuseNotificationSettings(includeSignal: includeSignal, waitForHQ: waitForHQ, interval: interval)
+    }
+
+    private func rememberOptions() {
+        guard active else { return }
+        do { try vault.setNotifications(options, deviceID: deviceName) }
+        catch {
+            deactivate()
+            fail(error)
+        }
+    }
+
+    private func resetOptions() {
+        includeSignal = true
+        waitForHQ = true
+        interval = 30
+    }
+
+    private func activate(remember: Bool) throws {
+        let saved = try vault.load()
+        guard deviceName == saved.deviceID else { throw MuseError.credentials }
+        if remember { try vault.setNotifications(options, deviceID: deviceName) }
+        credentials = saved
+        active = true
+        show("")
+    }
+
+    private func deactivate() {
+        if active { show(L("通知已停止，待傳資料已清除。")) }
+        active = false
+        discardPending()
+        credentials = nil
     }
 
     func acceptTerms() {
@@ -134,8 +176,7 @@ final class MuseNotifier: ObservableObject {
     }
 
     func suspend() {
-        enabled = false
-        discardPending()
+        deactivate()
         cancelPairing()
         shareImages = false
         includeCallsign = false
@@ -144,6 +185,7 @@ final class MuseNotifier: ObservableObject {
 
     func stop() {
         suspend()
+        resetOptions()
         paired = false
         deviceName = ""
         hasAcceptedTerms = false
@@ -165,6 +207,11 @@ final class MuseNotifier: ObservableObject {
         case .credentials: notice = L("Muse 裝置憑證失效，請解除配對後重新配對。")
         case .network: notice = L("無法連線至 Muse，請確認網路。")
         case .rejected: notice = L("Muse 未接受通知。")
+        case .pictureEncoding: notice = L("無法製作通知圖片，未傳送到 Muse。")
+        case .invalidNotification: notice = L("通知內容無效或過大，未傳送到 Muse。")
+        case .chatRejected(404): notice = L("Muse 找不到通知對話（HTTP 404）。請按「更換通知對話」，再傳送 TEST。")
+        case .chatRejected(let code): notice = L("Muse 未接受通知（HTTP %d）。", code)
+        case .destinationChanged: notice = L("通知對話或配對已變更，請重新開啟 NBeeTV。")
         case .uncertain: notice = L("無法確認 Muse 是否收到，為免重複不會自動重送。")
         case .storage: notice = L("無法存取 Mac 鑰匙圈，請確認權限。")
         case .sleeping: notice = L("Muse 尚未就緒，請先在手機開啟 Muse。")
@@ -199,7 +246,7 @@ final class MuseNotifier: ObservableObject {
                 do {
                     let verified = try await self.account.verify(saved)
                     guard self.attempt == ticket, !Task.isCancelled else { return }
-                    try self.vault.store(verified, new: true)
+                    try self.vault.store(verified, replacing: nil)
                     self.provisioned = true
                     done(.success(()))
                 } catch {
@@ -267,7 +314,8 @@ final class MuseNotifier: ObservableObject {
 
     func unpair() {
         guard paired else { return }
-        enabled = false
+        deactivate()
+        resetOptions()
         shareImages = false
         includeCallsign = false
         do {
@@ -332,6 +380,20 @@ final class MuseNotifier: ObservableObject {
         cancelFlight()
     }
 
+    // Local only. The next explicit TEST or new RX creates the new side chat.
+    // Never forward a previous event or fall back to the user's main chat.
+    func replaceNotificationChat() {
+        guard started, hasAcceptedTerms, enabled, paired, !busy, let current = credentials else { return }
+        do {
+            var replacement = current
+            replacement.sessionID = UUID().uuidString.lowercased()
+            try vault.store(replacement, replacing: current)
+            discardPending()
+            credentials = replacement
+            show(L("已更換通知對話。下次傳送時會建立新對話。"))
+        } catch { fail(error) }
+    }
+
     func sendTest() {
         guard hasAcceptedTerms, enabled, paired, !busy, credentials != nil else { return }
         let item = MusePicture(id: UUID(), test: true, mode: includeSignal ? 2 : nil,
@@ -373,10 +435,14 @@ final class MuseNotifier: ObservableObject {
                 try Task.checkCancellation()
                 guard let self, self.generation == ticket, self.enabled else { return }
                 let saved = try self.vault.load()
-                guard saved.sessionID == current.sessionID else { throw MuseError.credentials }
+                guard saved.sessionID == current.sessionID, saved.deviceID == current.deviceID else {
+                    throw MuseError.destinationChanged
+                }
+                self.credentials = saved
                 try await api.deliver(saved, text: item.message(count: count), image: image) { [weak self] rotated in
-                    guard let self, self.generation == ticket, self.enabled else { throw MuseError.cancelled }
-                    try self.vault.store(rotated, new: false)
+                    guard let self, self.generation == ticket, self.enabled,
+                          let previous = self.credentials else { throw MuseError.cancelled }
+                    try self.vault.store(rotated, replacing: previous)
                     self.credentials = rotated
                 }
                 guard self.generation == ticket else { return }

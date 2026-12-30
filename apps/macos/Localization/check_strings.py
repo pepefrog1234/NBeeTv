@@ -42,9 +42,10 @@ def source_keys():
     """原始碼裡每一個 L("…") 的原文，以及它出現在哪裡。"""
     keys = {}
     pattern = re.compile(r'(?<![A-Za-z0-9_.])L\("((?:\\.|[^"\\])*)"')
-    for name in sorted(os.listdir(SOURCES)):
-        if not name.endswith('.swift'):
-            continue
+    files = sorted(name for name in os.listdir(SOURCES) if name.endswith('.swift'))
+    # Shared setup prompts use the same L("…") keys on all three systems.
+    files.append('../../shared/ai_setup.cpp')
+    for name in files:
         with open(os.path.join(SOURCES, name), encoding='utf-8') as handle:
             for number, line in enumerate(handle, 1):
                 if line.lstrip().startswith('//'):
@@ -117,6 +118,8 @@ def main():
                 problems.append('翻譯是空的：%s' % key[:70])
             elif placeholders(value) != placeholders(base):
                 problems.append('要填的值對不上（原文 %s，翻譯 %s）：%s' % (placeholders(base), placeholders(value), key[:60]))
+            elif sorted(re.findall(r'\{[A-Z_]+\}', base)) != sorted(re.findall(r'\{[A-Z_]+\}', value)):
+                problems.append('提示詞的變數對不上：%s' % key[:60])
         for problem in problems:
             print('%s：%s' % (language, problem))
         failures += len(problems)

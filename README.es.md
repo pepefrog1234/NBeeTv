@@ -57,6 +57,8 @@ Al abrir una instalación nueva, el **Asistente de radio** te guía para conecta
 - **FLEX-6600 con [SmartSDR for Mac](https://documents.roskosch.de/smartsdr-mac/).** Activa el servidor Hamlib (`rigctld`), selecciona el Slice en VFO A y usa `127.0.0.1` con el puerto mostrado (p. ej. `4532`). En «Programs may», elige «Read and tune» para sintonizar o «Read, tune and transmit» si también controla el PTT. Si cambias de Slice en SmartSDR, pulsa «Leer equipo».
 - **Protección de PTT con `rigctld` externo.** Mantiene la misma conexión desde que pulsa hasta que suelta el PTT; si un servidor antiguo cierra la conexión tras responder, abre otra para soltarlo al terminar y nunca vuelve a activar el PTT automáticamente tras desconexiones.
 
+**¿Quieres que tu IA te guíe paso a paso?** En **Ajustes → [Asistente de conexión con IA](docs/ai-setup.md)**, elige las notificaciones de Muse, la consulta de imágenes en Claude u otra conexión MCP de solo lectura. Si tienes dudas, selecciona **No sé qué opción elegir**. Revisa las instrucciones, pulsa **Copiar instrucciones** y pégalas en el chat de tu IA. Copiarlas no activa servicios ni envía datos.
+
 ## Modos de imagen y transición de modelos
 
 En «Imagen», «Modo de transmisión» define la emisión saliente mientras el receptor detecta automáticamente todos los modos de HF (8–14) y FM (3–7, 15). Duración por imagen sin voz:

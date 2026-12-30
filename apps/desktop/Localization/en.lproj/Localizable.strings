@@ -71,6 +71,7 @@
 "請搭配 Ctrl、Alt 或使用功能鍵（F1–F12），並避開系統快捷鍵。" = "Use Ctrl or Alt with a key, or a function key (F1–F12), avoiding reserved system shortcuts.";
 
 // Muse
+"無法儲存通知設定，請檢查設定檔的寫入權限。" = "Unable to save notification settings. Check that you can write to the settings file.";
 "Windows 會廣播系統藍牙名稱。若找不到裝置，請確認藍牙名稱以 MG- 開頭（例如 MG-RADIO）。NBeeTV 不會變更電腦名稱。" = "Windows advertises the system Bluetooth name. If your device doesn’t appear, check that its Bluetooth name starts with MG- (for example, MG-RADIO). NBeeTV won’t change your computer name.";
 "你可以隨時停用通知，或解除配對以刪除本機的配對資料。這些操作無法撤回已送達 Muse 的資料。" = "You can turn off notifications at any time. Unpairing deletes local pairing data. Neither action recalls data already delivered to Muse.";
 "在手機的裝置搜尋頁等至少 5 秒，再選取這台電腦的藍牙名稱。若詢問 Wi-Fi，請選 Use current connection。" = "Wait at least 5 seconds on your phone’s device search screen, then select this computer’s Bluetooth name. If asked about Wi-Fi, choose Use current connection.";
@@ -81,3 +82,25 @@
 "通知會停止，這台電腦中的配對資料也會刪除。請另在手機的 Muse 中移除裝置。" = "Notifications will stop and the pairing data will be deleted from this computer. Also remove the device in Muse on your phone.";
 "配對期間，附近的裝置可能會看到這台電腦的藍牙名稱。" = "Nearby devices may see this computer’s Bluetooth name during pairing.";
 "重試" = "Retry";
+
+// MCP
+"無法複製 MCP 設定" = "Unable to copy MCP configuration";
+
+// Claude
+"Claude 網頁連接器（本次執行）" = "Claude web connector (this session)";
+"Claude 透過公開 HTTPS 代理，依上方 MCP 權限唯讀查詢最近 10 分鐘的收圖。沒有自動通知或定時輪詢。" = "Claude can read the last 10 minutes of reception through a public HTTPS proxy, subject to the MCP permissions above. No automatic notifications or polling.";
+"在 Claude 新增自訂連接器，貼上網址並命名為 NBeeTV。只在相同網域的 NBeeTV 授權頁輸入一次性碼，請勿貼到對話中。" = "In Claude, add a custom connector named NBeeTV and paste this URL. Enter the one-time code only on the NBeeTV approval page at the same domain. Never paste it into chat.";
+"將專用 HTTPS 網域的所有路徑轉送至下方位址，保留 Host。也可在終端機執行 cloudflared 指令建立臨時公開網址。" = "Forward every path on a dedicated HTTPS domain to the address below, preserving Host. For a temporary public URL, run the cloudflared command in a terminal.";
+"結束前請先停止外部轉送。取消勾選會撤銷授權。" = "Stop the external proxy before quitting. Uncheck to revoke access.";
+"無法保留 Claude 連接埠，請改用其他連接埠。" = "Could not reserve the Claude port. Try another port.";
+"複製 cloudflared 指令" = "Copy cloudflared command";
+"已複製指令，執行後請貼上產生的 HTTPS 網址。" = "Command copied. Run it and paste the resulting HTTPS URL.";
+"開啟 Claude 授權" = "Enable Claude authorization";
+"請輸入公開 HTTPS 網址，只保留網域或 /mcp，不要附加帳密、權杖或參數。" = "Enter a public HTTPS URL with just the domain and optional /mcp. Omit credentials, tokens and parameters.";
+"Claude 已取得授權" = "Claude is authorized";
+"授權碼已使用或失效。若連線失敗，請產生新碼。" = "Code used or expired. If connection fails, generate a new code.";
+"一次性授權碼（10 分鐘內有效）" = "One-time code (valid for 10 minutes)";
+"複製 Claude 網址" = "Copy Claude URL";
+"已複製 Claude 連接器網址。" = "Claude connector URL copied.";
+"撤銷並產生新碼" = "Revoke and issue a new code";
+"無法產生新碼，Claude 連接器已關閉。" = "Could not issue a new code. The Claude connector is off.";

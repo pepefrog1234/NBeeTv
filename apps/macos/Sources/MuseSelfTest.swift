@@ -17,24 +17,39 @@ enum MuseSelfTest {
         var expire = false
         var wake = false
         var uncertain = false
+        var refusal: Int?
         var disclosure: String?
+        var notifications: MuseNotificationSettings?
         var reads = 0
         var failConsent = false
+        var locked = false
 
         func pairingInfo() throws -> MusePairingInfo? {
-            saved.map { MusePairingInfo(deviceID: $0.deviceID, disclosure: disclosure) }
+            saved.map { MusePairingInfo(deviceID: $0.deviceID, disclosure: disclosure, notifications: notifications) }
         }
         func recordConsent() throws {
             guard !failConsent, saved != nil else { throw MuseError.storage }
             disclosure = MusePairingInfo.currentDisclosure
+            notifications = nil
+        }
+        func setNotifications(_ settings: MuseNotificationSettings?, deviceID: String) throws {
+            guard !locked, saved?.deviceID == deviceID, disclosure == MusePairingInfo.currentDisclosure else {
+                throw MuseError.storage
+            }
+            notifications = settings
         }
         func load() throws -> MuseCredentials {
             reads += 1
-            guard let saved else { throw MuseError.storage }
+            guard !locked, let saved else { throw MuseError.storage }
             return saved
         }
-        func store(_ credentials: MuseCredentials, new: Bool) throws { saved = credentials }
-        func remove() throws { saved = nil; disclosure = nil }
+        func store(_ credentials: MuseCredentials, replacing previous: MuseCredentials?) throws {
+            guard !locked else { throw MuseError.storage }
+            guard previous == saved else { throw MuseError.destinationChanged }
+            saved = credentials
+            if previous == nil { try recordConsent() }
+        }
+        func remove() throws { saved = nil; disclosure = nil; notifications = nil }
         func request(_ req: URLRequest) throws -> (Int, Data) {
             guard req.url?.host == "api.muse.ai", let path = req.url?.path else { throw MuseError.server }
             paths.append(path)
@@ -60,6 +75,7 @@ enum MuseSelfTest {
             }
             if wake { throw MuseError.sleeping }
             messages.append((text, image))
+            if let refusal { throw MuseError.chatRejected(refusal) }
             if uncertain { throw MuseError.uncertain }
         }
     }
@@ -102,9 +118,33 @@ enum MuseSelfTest {
         muse.stop()
         muse.start(vault: service, account: api)
         try check(muse.hasAcceptedTerms && !muse.enabled && !muse.shareImages && service.reads == 0,
-                  "同一配對只需同意一次，重啟後通知仍須關閉")
+                  "尚未啟用的配對在重啟後應保持關閉")
         emit(ordinary)
         muse.enabled = true
+        muse.shareImages = true
+        muse.includeCallsign = true
+        muse.includeSignal = false
+        muse.waitForHQ = false
+        muse.interval = 300
+        muse.stop()
+        let savedOptions = MuseNotificationSettings(includeSignal: false, waitForHQ: false, interval: 300)
+        try check(service.notifications == savedOptions, "結束程式改寫通知選項")
+        service.locked = true
+        muse.start(vault: service, account: api)
+        try check(!muse.enabled && muse.failed && service.notifications == savedOptions, "鑰匙圈鎖定仍啟用或重設通知")
+        muse.stop()
+        service.locked = false
+        muse.start(vault: service, account: api)
+        try check(muse.enabled && !muse.shareImages && !muse.includeCallsign &&
+                  !muse.includeSignal && !muse.waitForHQ && muse.interval == 300, "重啟未還原通知選項或保留圖片與呼號")
+        muse.enabled = false
+        muse.stop()
+        muse.start(vault: service, account: api)
+        try check(!muse.enabled && service.notifications == nil, "手動停用後重啟仍通知")
+        muse.enabled = true
+        muse.stop()
+        muse.start(vault: service, account: api)
+        try check(muse.enabled && muse.includeSignal && muse.waitForHQ && muse.interval == 30, "重啟未自動啟用")
         emit(ordinary, replay: true)
         let invalid = DecodedFrame(modeID: 11, decoded: false, modelMissing: false, headerOK: false,
                                   callsign: "", sequence: -1, snrDb: .nan, offsetHz: 0, rgb: nil)
@@ -181,16 +221,25 @@ enum MuseSelfTest {
         muse.interval = 30
         emit(ordinary)
         muse.suspend()
-        try check(!muse.enabled && !muse.shareImages && !muse.includeCallsign, "切換使用者仍在分享")
+        try check(!muse.enabled && !muse.shareImages && !muse.includeCallsign && service.notifications != nil,
+                  "切換使用者仍在分享或錯誤清除啟用設定")
         muse.interval = 0
         emit(ordinary)
         service.disclosure = "earlier"
         muse.stop()
+        let reads = service.reads
         muse.start(vault: service, account: api)
-        try check(muse.paired && !muse.hasAcceptedTerms, "說明變更後應再次詢問")
+        try check(muse.paired && !muse.hasAcceptedTerms && !muse.enabled && service.reads == reads, "說明變更後應再次詢問")
+        muse.acceptTerms()
+        muse.stop()
+        muse.start(vault: service, account: api)
+        try check(muse.hasAcceptedTerms && !muse.enabled && service.notifications == nil, "重新同意不應沿用之前的啟用設定")
+        muse.enabled = true
+        var replacement = try service.load()
+        replacement.sessionID = UUID().uuidString.lowercased()
         muse.unpair()
         wait(0.1)
-        try check(!muse.paired && !muse.enabled && service.saved == nil && service.messages.count == 8,
+        try check(!muse.paired && !muse.enabled && service.saved == nil && service.notifications == nil && service.messages.count == 8,
                   "停用或解除配對後傳送")
         let before = service.paths
         muse.pair(sdkToken: "invalid")
@@ -202,6 +251,51 @@ enum MuseSelfTest {
         muse.stop()
         muse.start(vault: service, account: api)
         try check(!muse.hasAcceptedTerms && !muse.paired, "配對未完成仍保留同意紀錄")
-        return "首次使用同意、重啟和解除配對、藍牙交替廣播、離線配對協定、訊息回執、閒置零請求、錄音隔離、HQ 去重、分享權限、合併、取圖、更新憑證及休眠喚醒模擬"
+        muse.stop()
+        try service.store(replacement, replacing: nil)
+        muse.start(vault: service, account: api)
+        try check(muse.hasAcceptedTerms && muse.paired && !muse.enabled, "新的配對沿用上次的啟用設定")
+        muse.enabled = true
+        muse.shareImages = true
+        muse.interval = 300
+        service.refusal = 404
+        let oldOptions = service.notifications
+        muse.sendTest()
+        muse.replaceNotificationChat()
+        try finish(9)
+        try check(muse.failed && muse.notice.contains("404") && service.saved == replacement &&
+                  service.messages.last?.image != nil, "404 應保留配對和對話，傳送中不可更換")
+        service.refusal = 429
+        emit(ordinary)
+        try finish(10)
+        try check(muse.failed && muse.notice.contains("429") && service.saved == replacement,
+                  "未區分其他 Muse 回應")
+        emit(ordinary) // queued behind the 5-minute interval
+        let paths = service.paths
+        service.locked = true
+        muse.replaceNotificationChat()
+        try check(muse.failed && service.saved == replacement, "寫入失敗卻改變對話")
+        service.locked = false
+        muse.replaceNotificationChat()
+        let updated = try service.load()
+        try check(!muse.failed && muse.enabled && muse.paired && updated.sessionID != replacement.sessionID &&
+                  UUID(uuidString: updated.sessionID) != nil && service.notifications == oldOptions, "更換對話影響通知設定")
+        replacement.sessionID = updated.sessionID
+        try check(updated == replacement, "更換對話不應改寫其他配對資料")
+        muse.interval = 0
+        wait(0.1)
+        try check(service.paths == paths && service.messages.count == 10, "更換對話傳出了訊息或清除待傳通知失敗")
+        muse.stop()
+        muse.start(vault: service, account: api)
+        service.refusal = nil
+        muse.sendTest()
+        try finish(11)
+        try check(!muse.failed && service.saved == updated && service.messages.last?.image == nil,
+                  "重啟未使用新對話或沿用上次的附圖權限")
+        service.saved?.sessionID = UUID().uuidString.lowercased()
+        let newer = service.saved
+        muse.replaceNotificationChat()
+        try check(muse.failed && service.saved == newer, "不應覆蓋已更換的對話")
+        return "首次使用同意、重啟保留通知選項、分享權限重設、解除配對、藍牙交替廣播、離線配對協定、訊息回執、404 與 429、更換通知對話、閒置零請求、錄音隔離、HQ 去重、合併、取圖、更新憑證及休眠喚醒模擬"
     }
 }

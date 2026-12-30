@@ -57,6 +57,8 @@ NBeeTV 是给业余无线电用的窄带电视（NBTV）软件：通过电台音
 - **FLEX-6600 搭配 [SmartSDR for Mac](https://documents.roskosch.de/smartsdr-mac/)。** 启用 Hamlib（rigctld）服务并在 VFO A 选择目标 Slice，在同一台 Mac 上使用 `127.0.0.1` 与服务显示的端口（如 `4532`）。“Programs may”仅调频选“Read and tune”，同时控制 PTT 选“Read, tune and transmit”。若在 SmartSDR 中切换了 Slice，请点“读取电台”刷新。
 - **外部 `rigctld` PTT 连接保护。** 从按下到松开 PTT 会维持同一条连接；若旧版服务在回复后断开连接，停发时会另建连接释放 PTT，且断线时绝不自动重新按下 PTT。
 
+**想让自己的 AI 带你设置？** 在“设置 → [AI 连接助手](docs/ai-setup.md)”中选择 Muse 收图通知、Claude 查图或其他只读 MCP 连接。不确定时选“我还不知道怎么选”。预览后点“复制提示词”，粘贴到自己的 AI 对话中。复制不会启用服务或发送数据。
+
 ## 图像模式与新旧模型过渡期
 
 在右侧选择“图像”后，“发射模式”决定下次发射使用的模式；接收端会自动同时检测所有短波模式（8–14）与 FM 模式（3–7、15）。下表为仅发图像时的分辨率与单张时间：

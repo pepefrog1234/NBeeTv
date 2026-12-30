@@ -2,6 +2,7 @@
 // 另外還有定時發射的時刻怎麼算（macOS 版的 Schedule.swift）。
 #pragma once
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -16,8 +17,24 @@
 
 namespace nbtvgui {
 
+// 非空的配對識別碼表示已勾選通知。圖片、呼號授權不寫入設定檔。
+struct MusePreferences {
+    std::string pairing;
+    bool signal = true;
+    bool wait_for_hq = true;
+    int interval = 30;
+};
+
 struct Settings {
+    MusePreferences muse;
     bool setup_prompt_handled = false;
+    bool mcp_enabled = false;
+    bool mcp_images = false;
+    bool mcp_callsigns = false;
+    bool mcp_notify = true;
+    // 只記住下次核准的期限。連接器、公開網址和授權本身仍限本次執行。
+    static constexpr std::array<int, 4> claude_day_options{7, 30, 90, 365};
+    int claude_days = 90;
     /// 上回在精靈選的型號（Hamlib ID）。0 是其他型號，-1 表示還沒選過。
     int setup_model = -1;
     std::string setup_model_name;
@@ -119,7 +136,7 @@ struct Settings {
     /// 從檔案讀。path 是空字串時只存在記憶體裡（示範與測試用）。讀完會把不合理的值改回預設。
     static Settings load(const std::string& path);
     /// 和上次存的不一樣才寫檔。
-    void save();
+    bool save();
 
     bool uses_cat() const { return ptt_mode == PTTMode::cat || ptt_mode == PTTMode::rigctld; }
     /// 底列與設定視窗顯示的 PTT 說明

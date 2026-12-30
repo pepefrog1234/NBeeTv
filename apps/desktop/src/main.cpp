@@ -47,6 +47,7 @@
 #include "net.hpp"
 #include "png.hpp"
 #include "ptt.hpp"
+#include "receive_mcp.h"
 #include "selftest.hpp"
 #include "snapshot.hpp"
 #include "startup.hpp"
@@ -137,6 +138,7 @@ void print_help() {
     log::line("nbtv-gui：短波 NBTV 的桌面 app（Windows、Linux）");
     log::line("  nbtv-gui                             開視窗");
     log::line("  nbtv-gui --demo                      開視窗，裡面是示範資料，不碰任何裝置");
+    log::line("  nbtv-gui --mcp                       透過標準輸入輸出連線到已開啟 MCP 的本機桌面程式");
     log::line("  nbtv-gui --selftest [--only 名稱]      不開視窗、不碰任何裝置，逐項檢查");
     log::line("  nbtv-gui --snapshot 目錄 [--lang 語言]   把幾張版面各算成一張 PNG（語言：zh-Hant、zh-Hans、ja、es、en、all）");
     log::line("  nbtv-gui --version");
@@ -154,7 +156,7 @@ float window_scale(SDL_Window* window) {
 /// 這個語言要中文、日文的字型才顯示得出來
 bool needs_cjk(const std::string& language) { return language == "zh-Hant" || language == "zh-Hans" || language == "ja"; }
 
-// 只在使用者開過 Muse 設定後才監聽本機工作階段。原生回呼只立旗標，主執行緒處理取消。
+// 開啟設定或還原通知時開始監聽本機工作階段。原生回呼只立旗標，主執行緒處理取消。
 struct MuseSession {
     std::atomic<bool> interrupted{false};
 #if defined(_WIN32)
@@ -753,6 +755,8 @@ void init_headless() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // MCP 的標準輸出只允許傳輸 JSON-RPC。也不啟動第二個桌面程式或打開任何裝置。
+    if (argc >= 2 && std::strcmp(argv[1], "--mcp") == 0) return argc == 2 ? nbtv_mcp_stdio("desktop") : 2;
 #if defined(_WIN32)
     attach_parent_console();
 #endif

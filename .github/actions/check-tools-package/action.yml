@@ -43,9 +43,12 @@ runs:
         # 可攜包的自動更新器只接受頂層檔案與 models/ 內的檔案。
         test -z "$(find "$tools" -mindepth 1 -type d ! -path "$tools/models" -print)"
         test -s "$tools/HF-SSB.md"
+        test -s "$tools/ai-setup.md"
+        test -s "$tools/claude-connector.md"
         test -s "$tools/audio-settings.es.png"
         for readme in "$tools"/README*.md; do
           grep -Fq '](HF-SSB.md)' "$readme"
+          grep -Fq '](ai-setup.md)' "$readme"
         done
         grep -Fq '](audio-settings.es.png)' "$tools/README.es.md"
         file "$tools/nbtv-rx$exe"

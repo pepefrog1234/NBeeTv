@@ -54,9 +54,10 @@ runs:
         FILE_SAYS: ${{ inputs.file_says }}
       run: |
         cmake -S . -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DNBTV_BUILD_MACOS_APP=ON \
-          -DNBTV_BUILD_TESTS=OFF -DNBTV_BUILD_TOOLS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+          -DNBTV_BUILD_TESTS=ON -DNBTV_BUILD_TOOLS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
           -DNBTV_VOICE=ON -DNBTV_VOICE_SOURCES="$RUNNER_TEMP/voice-sources"
-        cmake --build build-app
+        cmake --build build-app --target nbtv_mac nbtv_claude_fixture
+        ctest --test-dir build-app -R '^claude_connector$' --no-tests=error --output-on-failure
         app=build-app/apps/macos/NBTV.app
         codesign --verify --deep --strict --verbose=2 "$app"
         file "$app/Contents/MacOS/NBTV"

@@ -37,6 +37,13 @@ final class AppSettings: ObservableObject {
     @Published var reporterEnabled: Bool { didSet { store?.set(reporterEnabled, forKey: "reporterEnabled") } }
     @Published var reporterGrid: String { didSet { store?.set(reporterGrid, forKey: "reporterGrid") } }
     @Published var reporterKHz: String { didSet { store?.set(reporterKHz, forKey: "reporterKHz") } }
+    /// 本機的 AI 代理。圖片與呼號分開授權，預設只在啟用服務後通知收圖。
+    @Published var mcpEnabled: Bool { didSet { store?.set(mcpEnabled, forKey: "mcpEnabled") } }
+    @Published var mcpImages: Bool { didSet { store?.set(mcpImages, forKey: "mcpImages") } }
+    @Published var mcpCallsigns: Bool { didSet { store?.set(mcpCallsigns, forKey: "mcpCallsigns") } }
+    @Published var mcpNotify: Bool { didSet { store?.set(mcpNotify, forKey: "mcpNotify") } }
+    static let claudeDayOptions = [7, 30, 90, 365]
+    @Published var mcpClaudeDays: Int { didSet { store?.set(mcpClaudeDays, forKey: "mcpClaudeDays") } }
     /// 音訊裝置的 UID；空字串表示用系統預設
     @Published var inputDeviceUID: String { didSet { store?.set(inputDeviceUID, forKey: "inputDeviceUID") } }
     @Published var outputDeviceUID: String { didSet { store?.set(outputDeviceUID, forKey: "outputDeviceUID") } }
@@ -138,6 +145,12 @@ final class AppSettings: ObservableObject {
         reporterEnabled = store?.bool(forKey: "reporterEnabled") ?? false
         reporterGrid = store?.string(forKey: "reporterGrid") ?? ""
         reporterKHz = store?.string(forKey: "reporterKHz") ?? ""
+        mcpEnabled = store?.bool(forKey: "mcpEnabled") ?? false
+        mcpImages = store?.bool(forKey: "mcpImages") ?? false
+        mcpCallsigns = store?.bool(forKey: "mcpCallsigns") ?? false
+        mcpNotify = (store?.object(forKey: "mcpNotify") as? Bool) ?? true
+        let days = store?.integer(forKey: "mcpClaudeDays") ?? 0
+        mcpClaudeDays = Self.claudeDayOptions.contains(days) ? days : 90
         inputDeviceUID = store?.string(forKey: "inputDeviceUID") ?? ""
         outputDeviceUID = store?.string(forKey: "outputDeviceUID") ?? ""
         // 存著的值不在滑桿的範圍裡（被別的程式或 defaults 指令改過）：夾回範圍；不是數字的不用。

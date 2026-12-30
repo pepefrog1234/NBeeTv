@@ -6,6 +6,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var showSetup = false
+    @State private var mcpNotice = ""
     @State private var editResumeWork: DispatchWorkItem?
     private enum ReporterField { case callsign, grid, frequency, host, port }
     @FocusState private var reporterField: ReporterField?
@@ -26,6 +27,8 @@ struct SettingsView: View {
                     if LearnedModel.hasCleanRoomModels {
                         section(L("影像模型")) { modelsSection }
                     }
+                    section(L("AI 串接小幫手")) { AISetupGuide(service: model.mcp, settings: model.settings) }
+                    section(L("AI 代理（MCP）")) { mcpSection }
                     section(L("Muse 主動通知")) { MuseSettingsView(muse: model.muse) }
                     section(L("快捷鍵")) { hotkeysSection }
                     section(L("音訊")) { audio }
@@ -222,6 +225,77 @@ struct SettingsView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14).padding(.bottom, 10)
+        }
+    }
+
+    @ViewBuilder private var mcpSection: some View {
+        let settings = model.settings
+        let service = model.mcp
+        VStack(alignment: .leading, spacing: 6) {
+            CheckBox(isOn: Binding(get: { settings.mcpEnabled }, set: {
+                mcpNotice = ""
+                settings.mcpEnabled = $0
+            }), title: L("啟用本機唯讀 MCP"))
+            Text(L("同一台電腦上使用相同帳號的程式可讀取即時接收資訊。AI 代理可能將獲准讀取的資料傳送到雲端。"))
+                .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        if settings.mcpEnabled {
+            VStack(alignment: .leading, spacing: 10) {
+                if service.running {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        let clients = service.clients, subscriptions = service.subscribers
+                        HStack(spacing: 7) {
+                            Circle().fill(clients > 0 ? Theme.rx : Theme.secondary).frame(width: 7, height: 7)
+                            Text("stdio · " + (clients > 0 ? L("連線 %d，訂閱 %d", clients, subscriptions) : L("等待代理連線")))
+                                .font(Theme.ui(12, .semibold))
+                        }
+                    }
+                } else {
+                    Text(L("無法啟用 MCP。請確認沒有其他實例正在使用，再重新啟用。"))
+                        .font(Theme.ui(12)).foregroundColor(Theme.tx).fixedSize(horizontal: false, vertical: true)
+                }
+                CheckBox(isOn: Binding(get: { settings.mcpNotify }, set: { settings.mcpNotify = $0 }),
+                         title: L("收到新圖時通知代理") + " (stdio)")
+                CheckBox(isOn: Binding(get: { settings.mcpImages }, set: { settings.mcpImages = $0 }),
+                         title: L("允許讀取圖片"))
+                CheckBox(isOn: Binding(get: { settings.mcpCallsigns }, set: { settings.mcpCallsigns = $0 }),
+                         title: L("允許讀取呼號"))
+                Text(L("MCP 最多保留最近 10 分鐘的收圖。"))
+                    .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button(L("複製 MCP 設定")) {
+                        let config = ReceiveMCP.configuration
+                        guard !config.isEmpty else { return }
+                        NSPasteboard.general.clearContents()
+                        if NSPasteboard.general.setString(config, forType: .string) {
+                            mcpNotice = L("已複製 MCP 設定")
+                        }
+                    }
+                    .buttonStyle(SmallButtonStyle())
+                    Button(settings.mcpNotify ? L("送出測試通知") : L("建立 TEST 測試圖")) {
+                        service.sendTest()
+                        mcpNotice = L("已建立測試圖，未發射訊號。")
+                    }
+                    .buttonStyle(SmallButtonStyle(enabled: service.running)).disabled(!service.running)
+                }
+                Text(mcpNotice.isEmpty ? L("將複製的設定貼到支援 stdio 的代理，並保持 NBeeTV 開啟。") : mcpNotice)
+                    .font(Theme.ui(12)).foregroundColor(mcpNotice.isEmpty ? Theme.secondary : Theme.rx)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .task(id: mcpNotice) {
+                        guard !mcpNotice.isEmpty else { return }
+                        try? await Task.sleep(for: .seconds(4))
+                        if !Task.isCancelled { mcpNotice = "" }
+                    }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .overlay(alignment: .top) { Rectangle().fill(Theme.separator).frame(height: 1) }
+            if service.running {
+                MCPClaudeSettings(service: service, settings: settings)
+                MCPHTTPSettings(service: service)
+            }
         }
     }
 
@@ -440,6 +514,302 @@ struct SettingsView: View {
                       children: group.models.map { rig in
                           PopupItem(title: rig.name, selected: rig.id == selected) { select(rig) }
                       })
+        }
+    }
+}
+
+private struct MCPHTTPSettings: View {
+    @ObservedObject var service: ReceiveMCP
+    @State private var port = String(ReceiveMCP.defaultHTTPPort)
+    @State private var notice = ""
+    @State private var error = ""
+
+    private func enable(_ enabled: Bool) {
+        notice = ""
+        error = ""
+        if !enabled {
+            port = String(service.httpPort)
+            service.stopHTTP()
+            return
+        }
+        guard let number = Int(port), ReceiveMCP.httpPortRange.contains(number) else {
+            error = L("請輸入 1024 到 65535 的連接埠。")
+            return
+        }
+        if !service.startHTTP(port: number) { error = L("無法啟用 HTTP，請改用其他連接埠再試。") }
+    }
+
+    private func report(_ success: Bool, _ message: String, failure: String = L("無法複製到剪貼簿。")) {
+        notice = success ? message : ""
+        error = success ? "" : failure
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                CheckBox(isOn: Binding(get: { service.httpPort != 0 }, set: enable),
+                         title: L("啟用 Streamable HTTP（僅限本次執行）"))
+                Spacer(minLength: 0)
+                if service.httpPort == 0 {
+                    Text(L("連接埠")).font(Theme.ui(12)).foregroundColor(Theme.secondary)
+                    TextField("", text: $port)
+                        .font(Theme.mono(12)).frame(width: 64)
+                        .accessibilityLabel(L("連接埠"))
+                        .onChange(of: port) { _, _ in error = "" }
+                }
+            }
+            if let url = service.httpURL {
+                HStack(spacing: 8) {
+                    Circle().fill(Theme.rx).frame(width: 7, height: 7)
+                    Text(verbatim: url).font(Theme.mono(12)).textSelection(.enabled)
+                    Spacer(minLength: 0)
+                    Button(L("複製網址")) {
+                        NSPasteboard.general.clearContents()
+                        report(NSPasteboard.general.setString(url, forType: .string), L("已複製本機網址"))
+                    }
+                    .buttonStyle(SmallButtonStyle())
+                }
+                HStack(spacing: 10) {
+                    Button(L("複製 Bearer Token")) {
+                        report(service.copyHTTPToken(), L("已複製權杖，60 秒後自動從剪貼簿清除。"))
+                    }
+                    Button(L("更換權杖")) {
+                        report(service.rotateHTTPToken(), L("已更換權杖，請更新代理設定。"), failure: L("無法更換權杖，HTTP 已關閉。"))
+                    }
+                }
+                .buttonStyle(SmallButtonStyle())
+            }
+            if !error.isEmpty {
+                Text(error).font(Theme.ui(12)).foregroundColor(Theme.tx).fixedSize(horizontal: false, vertical: true)
+            } else if !notice.isEmpty {
+                Text(notice).font(Theme.ui(12)).foregroundColor(Theme.rx).fixedSize(horizontal: false, vertical: true)
+                    .task(id: notice) {
+                        try? await Task.sleep(for: .seconds(5))
+                        if !Task.isCancelled { notice = "" }
+                    }
+            }
+            Text(L("僅限本機。關閉 HTTP 即撤銷權杖。") + " " + L("HTTP 由代理主動查詢收圖。"))
+                .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(L("Muse 主動通知不需要 HTTP。若要讓其他裝置上的代理查圖，可用 Tailscale Serve 轉送，在代理中填入以 /mcp 結尾的 HTTPS 網址和 Bearer Token。"))
+                .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.separator).frame(height: 1) }
+    }
+}
+
+private struct MCPClaudeSettings: View {
+    @ObservedObject var service: ReceiveMCP
+    @ObservedObject var settings: AppSettings
+    @State private var port = String(ReceiveMCP.defaultClaudePort)
+    @State private var origin = ""
+    @State private var confirmTunnel = false
+    @State private var confirmRevoke = false
+    @State private var notice = ""
+    @State private var useProxy = false
+
+    private func detail(_ text: String, color: Color = Theme.secondary) -> some View {
+        Text(text).font(Theme.ui(12)).foregroundColor(color).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func enable(_ on: Bool) {
+        notice = ""
+        origin = ""
+        if on {
+            service.startClaude(port: Int(port) ?? 0)
+        } else {
+            port = String(service.claudePort)
+            service.stopClaude()
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                CheckBox(isOn: Binding(get: { service.claudePort != 0 }, set: enable),
+                         title: L("Claude 網頁連接器"))
+                Spacer(minLength: 0)
+                if service.claudePort == 0 {
+                    Text(L("連接埠")).font(Theme.ui(12)).foregroundColor(Theme.secondary)
+                    TextField("", text: $port).font(Theme.mono(12)).frame(width: 64)
+                        .accessibilityLabel(L("連接埠"))
+                }
+            }
+            detail(L("Claude 和 Duet 可查詢最近 10 分鐘的收圖，或單次等待新圖最多 60 秒。連接器無法喚醒 Duet。圖片與呼號沿用上方 MCP 權限，獲准資料會經代理伺服器傳給 Claude。"))
+            HStack(spacing: 10) {
+                Text(L("授權期限")).font(Theme.ui(13))
+                Spacer(minLength: 0)
+                SegmentedControl(options: AppSettings.claudeDayOptions.map { ($0, L("%d 天", $0)) },
+                                 selection: $settings.mcpClaudeDays, horizontalPadding: 8, fillWidth: false)
+                    .accessibilityLabel(L("授權期限"))
+            }
+            detail(L("適用於新授權。若要立即變更，請撤銷現有授權，再從 Claude 重新連接。"))
+            if let url = service.claudeURL {
+                connection(url)
+            } else if service.claudeOpeningTunnel {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    detail(L("正在建立臨時 HTTPS 網址…"))
+                    Spacer(minLength: 0)
+                    Button(L("取消")) { enable(false) }.buttonStyle(SmallButtonStyle())
+                }
+            } else if service.claudePort != 0 {
+                setup
+            }
+            if service.claudeURL == nil && !service.claudeError.isEmpty { detail(service.claudeError, color: Theme.tx) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.separator).frame(height: 1) }
+        .alert(L("透過 Cloudflare 建立公開網址？"), isPresented: $confirmTunnel) {
+            Button(L("取消"), role: .cancel) {}
+            Button(L("建立臨時 HTTPS 網址")) { service.startClaudeTunnel() }
+        } message: {
+            Text(L("NBeeTV 將啟動這台 Mac 上的 cloudflared，讓網際網路可連到 Claude 專用入口。讀取資料須先授權，連線內容會經過 Cloudflare。關閉連接器或結束 NBeeTV 後，網址與授權都會失效。"))
+        }
+        .alert(L("撤銷 Claude 現有的授權？"), isPresented: $confirmRevoke) {
+            Button(L("取消"), role: .cancel) {}
+            Button(L("撤銷並產生新碼"), role: .destructive) { service.renewClaude() }
+        } message: {
+            Text(L("舊的授權碼和連線將失效，請回到 Claude 重新連接。"))
+        }
+    }
+
+    @ViewBuilder private var setup: some View {
+        if service.hasCloudflared {
+            DisclosureGroup(L("固定 HTTPS 網址與具名通道"), isExpanded: $useProxy) {
+                proxy.padding(.top, 6)
+            }
+            HStack(spacing: 10) {
+                Button(L("建立臨時 HTTPS 網址")) { confirmTunnel = true }.buttonStyle(SmallButtonStyle())
+                detail("Cloudflare Quick Tunnel")
+            }
+        } else {
+            detail(L("若要自動建立臨時 HTTPS 網址，請先安裝 cloudflared。也可以設定自己的反向代理。"))
+            proxy
+        }
+    }
+
+    private var proxy: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            detail(L("使用 Cloudflare 具名通道時，請在控制台新增專用主機名稱，目標選擇 HTTP，並填入下方位址。"))
+            HStack {
+                Button(L("複製本機位址")) {
+                    NSPasteboard.general.clearContents()
+                    notice = NSPasteboard.general.setString("127.0.0.1:\(service.claudePort)", forType: .string)
+                        ? L("已複製本機位址") : L("無法複製到剪貼簿。")
+                }.buttonStyle(SmallButtonStyle())
+                if !notice.isEmpty { detail(notice) }
+            }
+            detail(L("將專用公開網域的所有路徑轉送至 %@，保留原始 Host 標頭。", "http://127.0.0.1:\(service.claudePort)"))
+            HStack(spacing: 8) {
+                TextField("https://mcp.example.com", text: $origin)
+                    .accessibilityLabel(L("使用自己的 HTTPS 網址"))
+                    .font(Theme.mono(12))
+                Button(L("開啟 Claude 授權")) {
+                    notice = ""
+                    service.publishClaude(origin: origin)
+                    if service.claudeURL != nil { origin = "" }
+                }
+                .buttonStyle(SmallButtonStyle(enabled: !origin.isEmpty)).disabled(origin.isEmpty)
+            }
+        }
+    }
+
+    @ViewBuilder private func diagnostic(_ value: Int) -> some View {
+        let paths = ["", "/mcp", "/.well-known", "/register", "/authorize", "/token"]
+        let phase = value / 1000
+        if phase > 0 && phase < paths.count {
+            detail(L("最近一次請求為 %@，回應 HTTP %d。", paths[phase], value % 1000))
+            if value == 1401 {
+                detail(L("已收到連線請求，正在等待授權。"))
+            } else if value == 3201 || value == 4200 {
+                detail(L("已收到註冊請求，請在瀏覽器完成授權。"))
+            }
+        } else if service.claudeCheck != .checking {
+            detail(L("尚未收到其他連線請求。"))
+        }
+    }
+
+    @ViewBuilder private func connection(_ url: String) -> some View {
+        if service.fixedRoute != nil {
+            CheckBox(isOn: Binding(get: { service.rememberClaude }, set: service.setRememberClaude),
+                     title: L("下次啟動時自動開啟固定網址"))
+            detail(L("僅限固定網域。正常結束 App 時，將尚未到期的授權存入這台 Mac 的鑰匙圈。停用連接器或 MCP 即清除。"))
+        }
+        switch service.claudeCheck {
+        case .checking:
+            HStack {
+                ProgressView().controlSize(.small)
+                detail(L("正在確認 HTTPS 網址與 OAuth 設定…"))
+            }
+        case .ready:
+            detail(L("這台 Mac 已確認 HTTPS 網址可用。若已新增 NBeeTV，請直接按「連接」。"), color: Theme.rx)
+        case .failed(let reason):
+            detail(L("無法連上公開網址（%@）。請稍後再檢查，無須重建通道。", reason), color: Theme.tx)
+        case .untested:
+            EmptyView()
+        }
+        let canCopy = service.claudeCheck == .ready || service.claudeCheck == .untested
+        if canCopy {
+            detail(L("在 Claude 新增自訂連接器，網址填下方完整網址，名稱填 NBeeTV。"))
+            Text(verbatim: url).font(Theme.mono(12)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        HStack(spacing: 8) {
+            if canCopy {
+                Button(L("複製 Claude 網址")) {
+                    NSPasteboard.general.clearContents()
+                    notice = NSPasteboard.general.setString(url, forType: .string) ? L("已複製 Claude 網址") : L("無法複製到剪貼簿。")
+                }
+                .buttonStyle(SmallButtonStyle())
+            }
+            if service.claudeCheck != .checking {
+                Button(L("檢查連線")) { notice = ""; service.checkClaude() }
+                    .buttonStyle(SmallButtonStyle())
+            }
+            if !notice.isEmpty {
+                detail(notice).task(id: notice) {
+                    try? await Task.sleep(for: .seconds(4))
+                    if !Task.isCancelled { notice = "" }
+                }
+            }
+        }
+        // 只在畫面顯示時查詢本機授權狀態，不向 Claude 或代理伺服器發出請求。
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            VStack(alignment: .leading, spacing: 7) {
+                if service.claudeConnected {
+                    Label(service.claudeRestored ? L("已恢復固定網址與授權。") : L("Claude 已取得授權"),
+                          systemImage: "checkmark.circle.fill").foregroundColor(Theme.rx)
+                    if let expiration = service.claudeExpiration {
+                        detail(L("目前授權到期時間為 %@。", expiration.formatted(date: .abbreviated, time: .shortened)))
+                    }
+                    if service.claudeWaiting {
+                        detail(L("連接器正在等下一張圖，可按上方測試按鈕。"), color: Theme.rx)
+                    } else {
+                        detail(L("測試只需確認 TEST 事件，不必開放圖片或呼號。若先收到真實圖片，Claude 仍會收到這次接收的資訊。"))
+                        Button(L("複製 Duet 測試指令")) {
+                            let prompt = L("請只呼叫一次 NBeeTV 的 wait_for_next_image，最多等 60 秒。只有 images[0].test 為 true 時才回報「收到 TEST」。若先收到其他圖片、逾時或發生錯誤，只回報「未確認 TEST」並結束。不要讀取圖片、轉述接收資訊、呼叫其他工具、輪詢或重試。")
+                            NSPasteboard.general.clearContents()
+                            notice = NSPasteboard.general.setString(prompt, forType: .string) ? L("已複製，請貼到 Duet。") : L("無法複製到剪貼簿。")
+                        }.buttonStyle(SmallButtonStyle())
+                    }
+                } else if let code = service.claudeCode {
+                    if !service.claudeError.isEmpty { detail(service.claudeError) }
+                    diagnostic(service.claudeLastResponse)
+                    if canCopy {
+                        HStack(spacing: 10) {
+                            Text(L("一次性授權碼（10 分鐘內有效）"))
+                            Text(verbatim: code).font(Theme.mono(17)).foregroundColor(Theme.rx).privacySensitive()
+                        }
+                        detail(L("請核對網域，只在上述網域的 NBeeTV 授權頁輸入此碼。請勿貼到聊天或網址中。"))
+                    }
+                } else {
+                    detail(L("授權碼已使用或失效。若 Claude 無法連接，請重新產生授權碼。"))
+                }
+                Button(L("撤銷並產生新碼")) { confirmRevoke = true }.buttonStyle(SmallButtonStyle())
+            }
         }
     }
 }

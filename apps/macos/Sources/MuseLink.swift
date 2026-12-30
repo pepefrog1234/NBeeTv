@@ -62,8 +62,9 @@ enum MuseLink {
                         if try reply.accept(frame) { return }
                     }
                 }
-            } catch MuseError.rejected {
-                throw MuseError.rejected
+            } catch let failure as MuseError {
+                if case .chatRejected = failure { throw failure }
+                throw MuseError.uncertain
             } catch {
                 // The request may have reached Muse. Never retry a missing or partial ACK.
                 throw MuseError.uncertain
@@ -95,11 +96,11 @@ enum MuseLink {
             throw MuseError.credentials
         }
         let hasText = !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard hasText || png != nil else { throw MuseError.rejected }
+        guard hasText || png != nil else { throw MuseError.invalidNotification }
         var body: [String: Any] = ["device_id": deviceID, "session_id": sessionID,
                                    "message": message, "output_modality": "text"]
         if let png {
-            guard !png.isEmpty, png.count <= 2 * 1024 * 1024 else { throw MuseError.rejected }
+            guard !png.isEmpty, png.count <= 2 * 1024 * 1024 else { throw MuseError.invalidNotification }
             // Muse reads only items when present. Keep the caption and picture in one turn.
             var items: [[String: String]] = []
             if hasText { items.append(["type": "text", "text": message]) }
@@ -108,7 +109,7 @@ enum MuseLink {
             body["items"] = items
         }
         guard let data = try? JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes),
-              data.count <= 4 * 1024 * 1024 else { throw MuseError.rejected }
+              data.count <= 4 * 1024 * 1024 else { throw MuseError.invalidNotification }
         return data
     }
 
@@ -181,7 +182,9 @@ enum MuseLink {
                 guard let status = response.numbers[1], (100...599).contains(status) else {
                     throw MuseError.uncertain
                 }
-                guard (200..<300).contains(status) else { throw MuseError.rejected }
+                // Keep only the status of POST /chat/stream, never the server's
+                // response text. Upgrade and VM errors have different meanings.
+                guard (200..<300).contains(status) else { throw MuseError.chatRejected(Int(status)) }
                 hasStatus = true
                 body = response.blobs[3] ?? Data()
                 ended = response.numbers[4] ?? 0
@@ -286,6 +289,17 @@ enum MuseLink {
         do {
             _ = try refused.accept(denial)
             throw MuseError.server
-        } catch MuseError.rejected {}
+        } catch MuseError.chatRejected(409) {}
+        var missingChat = Reply()
+        let notFound = Proto.int(1, 404) + Proto.int(4, 1)
+        let stream = Proto.int(1, 1) + Proto.bytes(3, notFound)
+        do {
+            _ = try missingChat.accept(Proto.bytes(4, Proto.bytes(1, stream)))
+            throw MuseError.server
+        } catch MuseError.chatRejected(404) {}
+        do {
+            _ = try chat(deviceID: "test", sessionID: "side", message: "TEST", png: Data())
+            throw MuseError.server
+        } catch MuseError.invalidNotification {}
     }
 }

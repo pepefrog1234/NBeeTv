@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -494,6 +495,7 @@ App::App(Settings initial, bool live_) : settings(std::move(initial)), live(live
 }
 
 App::~App() {
+    clear_mcp_clipboard();
     cancel_ptt_test();
     cancel_reporter_read();
     cancel_cat_mode_read();
@@ -520,11 +522,12 @@ void App::after(double seconds, std::function<void()> job) { timers_.emplace_bac
 
 void App::start(bool allow_reporting) {
     if (!live) return;
-    if (allow_reporting) muse.start();
+    if (allow_reporting) muse.start(settings);
     refresh_devices();
     reopen_last_images();   // 先帶回來：下面打開來源時，圖片序列才有東西
     if (std::getenv("NBTV_NO_DEVICES") == nullptr) {
         reporting_allowed_ = allow_reporting;
+        update_mcp();
         receive_wanted_ = true;
         start_receiving();
         restart_source();
@@ -551,6 +554,7 @@ void App::release_radio() {
     // 等 PTT 那條執行緒把排著的都做完：上面這個放開、測試 PTT 的放開、剛按停止時排進去的放開
     ptt_worker_->sync([] {});
     reporting_allowed_ = false;
+    update_mcp();
     if (reporter_) nbtv_reporter_update(reporter_.get(), 0, "", "", 0, 0, 0);
 }
 
@@ -629,6 +633,7 @@ void App::tick() {
         cat_rig_mode = 0;
     }
     const double now = uptime_seconds();
+    if (mcp_clipboard_until_ && now >= mcp_clipboard_until_) clear_mcp_clipboard();
     // 到時間的延後工作（做的時候可能再排新的，所以先拿出來）
     if (!timers_.empty()) {
         std::vector<std::function<void()>> due;
@@ -1386,6 +1391,129 @@ void App::debug_use_simulated_speaker(std::function<void(const std::vector<float
     engine_->speaker.simulated_sink = std::move(sink);
 }
 
+// ---------------------------------------------------------------- 本機唯讀 MCP
+
+void App::update_mcp() {
+    // reporting_allowed_ 只在正常啟動時成立。示範、快照、自測及限時啟動不公開任何資料。
+    if (!reporting_allowed_ || !settings.mcp_enabled) {
+        clear_mcp_clipboard();
+        stop_mcp_claude();
+        mcp_.reset();
+        return;
+    }
+    if (!mcp_) {
+        // 重啟 app 時圖片序號從 1 開始，不能讓代理用上次的 ID 取到不同圖片。
+        mcp_prefix_ = std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + "-";
+        mcp_.reset(nbtv_mcp_start("desktop", settings.mcp_images, settings.mcp_callsigns, settings.mcp_notify));
+        set_mcp_claude_days(settings.claude_days);
+    } else {
+        nbtv_mcp_permissions(mcp_.get(), settings.mcp_images, settings.mcp_callsigns, settings.mcp_notify);
+    }
+    publish_mcp_status();
+}
+
+bool App::start_mcp_http(int port) {
+    return mcp_ && !mcp_http_port() && port != mcp_claude_port_ && port >= 1024 && port <= 65535 && nbtv_mcp_http_start(mcp_.get(), port);
+}
+
+void App::stop_mcp_http() {
+    clear_mcp_clipboard();
+    if (mcp_) nbtv_mcp_http_stop(mcp_.get());
+}
+
+bool App::rotate_mcp_http_token() {
+    clear_mcp_clipboard();
+    return mcp_http_port() && nbtv_mcp_http_rotate(mcp_.get());
+}
+
+bool App::copy_mcp_http_token() {
+    const char* token = mcp_ ? nbtv_mcp_http_token(mcp_.get()) : nullptr;
+    if (!token || !*token || !SDL_SetClipboardText(token)) return false;
+    mcp_clipboard_until_ = uptime_seconds() + 60;
+    return true;
+}
+
+void App::clear_mcp_clipboard() {
+    // 只在使用者按過複製時檢查。權杖留在服務內，不另存副本，也不清掉後來複製的資料。
+    if (!mcp_clipboard_until_) return;
+    mcp_clipboard_until_ = 0;
+    const char* token = mcp_ ? nbtv_mcp_http_token(mcp_.get()) : nullptr;
+    if (!token || !*token) return;
+    char* content = SDL_GetClipboardText();
+    if (content && SDL_strcmp(content, token) == 0) SDL_ClearClipboardData();
+    SDL_free(content);
+}
+
+bool App::set_mcp_claude_days(int days) {
+    if (!mcp_ || !nbtv_mcp_claude_set_days(mcp_.get(), days)) return false;
+    settings.claude_days = days;
+    return true;
+}
+
+bool App::start_mcp_claude(int port) {
+    if (!mcp_ || mcp_claude_port_ || port == mcp_http_port() || port < 1024 || port > 65535) return false;
+    if (!nbtv_mcp_claude_start(mcp_.get(), port)) return false;
+    mcp_claude_port_ = port;
+    return true;
+}
+
+bool App::publish_mcp_claude(const std::string& origin) {
+    return mcp_claude_port_ && origin.find('\0') == std::string::npos && nbtv_mcp_claude_publish(mcp_.get(), origin.c_str());
+}
+
+void App::stop_mcp_claude() {
+    if (mcp_claude_port_) nbtv_mcp_claude_stop(mcp_.get());
+    mcp_claude_port_ = 0;
+}
+
+bool App::renew_mcp_claude() {
+    if (mcp_claude_url().empty()) return false;
+    if (nbtv_mcp_claude_renew(mcp_.get())) return true;
+    stop_mcp_claude();
+    return false;
+}
+
+bool App::mcp_claude_connected() const {
+    return mcp_claude_port_ && nbtv_mcp_claude_connected(mcp_.get());
+}
+
+std::string App::mcp_claude_url() const {
+    const char* url = mcp_claude_port_ ? nbtv_mcp_claude_url(mcp_.get()) : nullptr;
+    return url ? url : "";
+}
+
+std::string App::mcp_claude_code() const {
+    const char* code = mcp_claude_port_ ? nbtv_mcp_claude_code(mcp_.get()) : nullptr;
+    return code ? code : "";
+}
+
+void App::publish_mcp_status() {
+    if (!mcp_) return;
+    const bool locked = synced && !decoding_recording() && tx_phase == TxPhase::idle;
+    nbtv_mcp_status(mcp_.get(), locked, locked ? rx_mode_id.value_or(0) : 0, locked ? snr_db.value_or(NAN) : NAN);
+}
+
+void App::test_mcp_notification() {
+    // 沒有開啟通知時，代理仍可輪詢取得測試圖。
+    if (!mcp_) return;
+    // 直接交給 MCP，不經過發射機、電台或「最近收到」。
+    constexpr int w = 192, h = 144;
+    std::vector<std::uint8_t> rgb;
+    if (settings.mcp_images) {
+        rgb.reserve(w * h * 3);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                rgb.push_back(static_cast<std::uint8_t>(x * 255 / (w - 1)));
+                rgb.push_back(static_cast<std::uint8_t>(y * 255 / (h - 1)));
+                rgb.push_back(128);
+            }
+        }
+    }
+    const auto id = "test-" + mcp_prefix_ + std::to_string(next_frame_id_++);
+    nbtv_mcp_receive(mcp_.get(), id.c_str(), 2, schedule::now(), 0, "", 0, 0, w, h,
+                     rgb.empty() ? nullptr : rgb.data(), rgb.size());
+}
+
 // ---------------------------------------------------------------- 接收
 
 void App::clear_sync_state() {
@@ -1395,6 +1523,7 @@ void App::clear_sync_state() {
     offset_hz.reset();
     rx_mode_id.reset();
     last_result = LastResult::none;
+    publish_mcp_status();
 }
 
 // 一份更新裡有接收機的狀態與解出來的幀（has_status），或是瀑布圖的頻譜列，或是兩樣都有：
@@ -1448,6 +1577,7 @@ void App::apply(const RxUpdate& update) {
             rx_mode_id = update.mode_id;
             snr_db = update.snr_valid ? std::optional<double>(update.snr_db) : std::nullopt;
             offset_hz = update.offset_hz;
+            if (!update.recording) publish_mcp_status();
         } else if (synced || update.frames.empty()) {
             clear_sync_state();
         }
@@ -1503,8 +1633,17 @@ void App::add(const DecodedFrame& frame, double time, int recording, int rx_sess
     }
     if (!received.id) received.id = next_frame_id_++;
     history.push_front(std::move(received));
+    if (mcp_ && recording == 0 && !decoding_recording() && tx_phase == TxPhase::idle) {
+        const auto& item = history.front();
+        const auto& picture = *item.picture;
+        nbtv_mcp_receive(mcp_.get(), (mcp_prefix_ + std::to_string(item.id)).c_str(), item.mode_id, item.time, item.snr_db,
+                         settings.mcp_callsigns ? item.callsign.c_str() : "", item.hq_groups, item.hq_received,
+                         picture.width(), picture.height(), settings.mcp_images ? picture.rgb.data() : nullptr,
+                         settings.mcp_images ? picture.rgb.size() : 0);
+    }
     while (history.size() > kHistoryLimit) {
         muse.forget(history.back().id);
+        if (mcp_) nbtv_mcp_forget(mcp_.get(), (mcp_prefix_ + std::to_string(history.back().id)).c_str());
         video_frame_ids.erase(history.back().id);
         history.pop_back();
     }
@@ -1548,7 +1687,11 @@ void App::clear_recent(const std::set<std::uint64_t>& ids) {
     selected_id.reset();
     for (const auto id : ids) muse.forget(id);
     // 等待確認時仍在接收，保留開啟對話框後收到的新圖。
-    std::erase_if(history, [&](const ReceivedFrame& frame) { return ids.count(frame.id) != 0; });
+    std::erase_if(history, [&](const ReceivedFrame& frame) {
+        if (!ids.count(frame.id)) return false;
+        if (mcp_) nbtv_mcp_forget(mcp_.get(), (mcp_prefix_ + std::to_string(frame.id)).c_str());
+        return true;
+    });
 }
 
 std::string App::export_file_name(const ReceivedFrame& frame) {

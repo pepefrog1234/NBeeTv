@@ -71,6 +71,7 @@
 "請搭配 Ctrl、Alt 或使用功能鍵（F1–F12），並避開系統快捷鍵。" = "Usa Ctrl o Alt junto con una tecla, o una tecla de función (F1–F12), evitando atajos reservados del sistema.";
 
 // Muse
+"無法儲存通知設定，請檢查設定檔的寫入權限。" = "No se han podido guardar los ajustes de notificación. Comprueba los permisos de escritura del archivo de configuración.";
 "Windows 會廣播系統藍牙名稱。若找不到裝置，請確認藍牙名稱以 MG- 開頭（例如 MG-RADIO）。NBeeTV 不會變更電腦名稱。" = "Windows anuncia el nombre Bluetooth del sistema. Si no encuentras el dispositivo, comprueba que el nombre comience por MG- (por ejemplo, MG-RADIO). NBeeTV no cambia el nombre del equipo.";
 "你可以隨時停用通知，或解除配對以刪除本機的配對資料。這些操作無法撤回已送達 Muse 的資料。" = "Puedes desactivar las notificaciones en cualquier momento. Desvincular el equipo elimina los datos locales de vinculación. Los datos que ya llegaron a Muse no se pueden retirar.";
 "在手機的裝置搜尋頁等至少 5 秒，再選取這台電腦的藍牙名稱。若詢問 Wi-Fi，請選 Use current connection。" = "Espera al menos 5 segundos en la pantalla de búsqueda del teléfono y elige el nombre Bluetooth del equipo. Si te pregunta por la Wi-Fi, elige Use current connection.";
@@ -81,3 +82,25 @@
 "通知會停止，這台電腦中的配對資料也會刪除。請另在手機的 Muse 中移除裝置。" = "Se detendrán las notificaciones y se eliminarán los datos de vinculación de este equipo. Elimina también el dispositivo en Muse en tu teléfono.";
 "配對期間，附近的裝置可能會看到這台電腦的藍牙名稱。" = "Durante la vinculación, los dispositivos cercanos podrían ver el nombre Bluetooth de este equipo.";
 "重試" = "Reintentar";
+
+// MCP
+"無法複製 MCP 設定" = "No se pudo copiar la configuración de MCP";
+
+// Claude
+"Claude 網頁連接器（本次執行）" = "Conector web de Claude (esta sesión)";
+"Claude 透過公開 HTTPS 代理，依上方 MCP 權限唯讀查詢最近 10 分鐘的收圖。沒有自動通知或定時輪詢。" = "Claude puede consultar los últimos 10 minutos de recepción a través de un proxy HTTPS público, según los permisos MCP anteriores. Solo lectura, sin notificaciones automáticas ni consultas periódicas.";
+"在 Claude 新增自訂連接器，貼上網址並命名為 NBeeTV。只在相同網域的 NBeeTV 授權頁輸入一次性碼，請勿貼到對話中。" = "Añade un conector personalizado en Claude con el nombre NBeeTV y pega esta URL. Introduce el código solo en la página de autorización de NBeeTV del mismo dominio. No lo pegues en el chat.";
+"將專用 HTTPS 網域的所有路徑轉送至下方位址，保留 Host。也可在終端機執行 cloudflared 指令建立臨時公開網址。" = "Reenvía todas las rutas de un dominio HTTPS dedicado a esta dirección conservando Host. Para obtener una URL pública temporal, ejecuta el comando de cloudflared en un terminal.";
+"結束前請先停止外部轉送。取消勾選會撤銷授權。" = "Detén el proxy externo antes de salir. Desmarca la casilla para revocar el acceso.";
+"無法保留 Claude 連接埠，請改用其他連接埠。" = "No se pudo reservar el puerto de Claude. Prueba con otro puerto.";
+"複製 cloudflared 指令" = "Copiar comando de cloudflared";
+"已複製指令，執行後請貼上產生的 HTTPS 網址。" = "Comando copiado. Ejecútalo y pega la URL HTTPS resultante.";
+"開啟 Claude 授權" = "Autorizar a Claude";
+"請輸入公開 HTTPS 網址，只保留網域或 /mcp，不要附加帳密、權杖或參數。" = "Introduce una URL HTTPS pública con el dominio y, si lo deseas, /mcp. Omite credenciales, tokens y parámetros.";
+"Claude 已取得授權" = "Claude tiene acceso";
+"授權碼已使用或失效。若連線失敗，請產生新碼。" = "Código usado o caducado. Si falla la conexión, genera otro.";
+"一次性授權碼（10 分鐘內有效）" = "Código de un solo uso (válido 10 minutos)";
+"複製 Claude 網址" = "Copiar URL de Claude";
+"已複製 Claude 連接器網址。" = "URL del conector de Claude copiada.";
+"撤銷並產生新碼" = "Revocar y generar otro código";
+"無法產生新碼，Claude 連接器已關閉。" = "No se pudo crear otro código. Se desactivó el conector de Claude.";

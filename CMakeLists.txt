@@ -26,7 +26,7 @@ option(NBTV_VOICE "Build the real-time voice codec for voice-only (RADE V1/V2) a
 
 # 語音的編解碼器（rade_c 與 Opus）是 C 寫的。命令列工具、測試與兩個 app 都會連結它，所以 C 在這裡（它們共同的最上層）開，
 # 不在 voice/ 裡開。
-if(NBTV_VOICE)
+if(NBTV_VOICE OR NBTV_BUILD_DESKTOP_APP OR NBTV_BUILD_MACOS_APP)
   enable_language(C)
 endif()
 
@@ -125,19 +125,21 @@ if(NBTV_BUILD_TOOLS OR NBTV_BUILD_DESKTOP_APP)
   set(readmes README.md README.zh-CN.md README.ja.md README.es.md README.en.md)
   install(FILES LICENSE DESTINATION "${NBTV_INSTALL_DOCDIR}")
   if(NBTV_INSTALL_FLAT)
-    # 已發佈的桌面更新器只接受頂層檔案和 models/。只改下載包內兩份隨附文件的連結。
+    # 已發佈的桌面更新器只接受頂層檔案和 models/。調整下載包內隨附文件的連結。
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${readmes})
     foreach(readme IN LISTS readmes)
       file(READ "${readme}" contents)
       string(REPLACE "](docs/HF-SSB.md)" "](HF-SSB.md)" contents "${contents}")
+      string(REPLACE "](docs/ai-setup.md)" "](ai-setup.md)" contents "${contents}")
       string(REPLACE "](docs/images/audio-settings.es.png)" "](audio-settings.es.png)" contents "${contents}")
       file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/flat-docs/${readme}" "${contents}")
       install(FILES "${CMAKE_CURRENT_BINARY_DIR}/flat-docs/${readme}" DESTINATION "${NBTV_INSTALL_DOCDIR}")
     endforeach()
-    install(FILES docs/HF-SSB.md docs/images/audio-settings.es.png DESTINATION "${NBTV_INSTALL_DOCDIR}")
+    install(FILES docs/HF-SSB.md docs/images/audio-settings.es.png docs/ai-setup.md docs/claude-connector.md
+            DESTINATION "${NBTV_INSTALL_DOCDIR}")
   else()
     install(FILES ${readmes} DESTINATION "${NBTV_INSTALL_DOCDIR}")
-    install(FILES docs/HF-SSB.md DESTINATION "${NBTV_INSTALL_DOCDIR}/docs")
+    install(FILES docs/HF-SSB.md docs/ai-setup.md docs/claude-connector.md DESTINATION "${NBTV_INSTALL_DOCDIR}/docs")
     install(FILES docs/images/audio-settings.es.png DESTINATION "${NBTV_INSTALL_DOCDIR}/docs/images")
   endif()
 endif()
@@ -158,24 +160,37 @@ if(NBTV_BUILD_MACOS_APP OR NBTV_BUILD_DESKTOP_APP OR (NBTV_BUILD_TESTS AND NOT E
     target_include_directories(nbtv_reporter PUBLIC apps/shared)
     target_compile_definitions(nbtv_reporter PRIVATE NBTV_REPORTER_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nbtv_reporter PRIVATE Threads::Threads)
+    # Local MCP also needs JSON in image-only builds. Share the pinned reporter dependency.
+    include(FetchContent)
+    if(POLICY CMP0135)
+      cmake_policy(SET CMP0135 NEW)
+    endif()
+    FetchContent_Declare(nbtv_yyjson
+      URL https://codeload.github.com/ibireme/yyjson/tar.gz/refs/tags/0.12.0
+      URL_HASH SHA256=b16246f617b2a136c78d73e5e2647c6f1de1313e46678062985bdcf1f40bb75d
+      SOURCE_SUBDIR src)
+    FetchContent_MakeAvailable(nbtv_yyjson)
+    add_library(nbtv_yyjson STATIC "${nbtv_yyjson_SOURCE_DIR}/src/yyjson.c")
+    target_include_directories(nbtv_yyjson PUBLIC "${nbtv_yyjson_SOURCE_DIR}/src")
+    set(NBTV_YYJSON_LICENSE "${CMAKE_CURRENT_BINARY_DIR}/yyjson-LICENSE.txt")
+    configure_file("${nbtv_yyjson_SOURCE_DIR}/LICENSE" "${NBTV_YYJSON_LICENSE}" COPYONLY)
+    add_library(nbtv_mcp STATIC apps/shared/ai_setup.cpp apps/shared/receive_mcp.cpp apps/shared/mcp_transport.cpp
+                              apps/shared/mcp_http.cpp apps/shared/mcp_claude.cpp)
+    target_include_directories(nbtv_mcp PUBLIC apps/shared)
+    target_compile_definitions(nbtv_mcp PRIVATE NBTV_MCP_VERSION="${PROJECT_VERSION}")
+    target_link_libraries(nbtv_mcp PRIVATE nbtv_yyjson Threads::Threads)
+    if(WIN32)
+      target_link_libraries(nbtv_mcp PRIVATE advapi32 bcrypt ws2_32)
+    elseif(APPLE)
+      target_link_libraries(nbtv_mcp PRIVATE "-framework CoreGraphics" "-framework ImageIO" "-framework CoreFoundation")
+    else()
+      # S256 PKCE. Keep the desktop build independent of a specific libcrypto ABI.
+      set(OPENSSL_USE_STATIC_LIBS TRUE)
+      find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+      target_link_libraries(nbtv_mcp PRIVATE OpenSSL::Crypto)
+    endif()
     if(NBTV_VOICE)
-      # The view feed contains nested bulk updates and arbitrary UTF-8 messages.
-      # Use the standalone JSON reader, without the upstream example/install targets.
-      include(FetchContent)
-      if(POLICY CMP0135)
-        cmake_policy(SET CMP0135 NEW)
-      endif()
-      FetchContent_Declare(nbtv_yyjson
-        URL https://codeload.github.com/ibireme/yyjson/tar.gz/refs/tags/0.12.0
-        URL_HASH SHA256=b16246f617b2a136c78d73e5e2647c6f1de1313e46678062985bdcf1f40bb75d
-        SOURCE_SUBDIR src)
-      FetchContent_MakeAvailable(nbtv_yyjson)
-      add_library(nbtv_yyjson STATIC "${nbtv_yyjson_SOURCE_DIR}/src/yyjson.c")
-      target_include_directories(nbtv_yyjson PUBLIC "${nbtv_yyjson_SOURCE_DIR}/src")
-      target_compile_definitions(nbtv_yyjson PUBLIC YYJSON_DISABLE_WRITER=1)
       target_link_libraries(nbtv_reporter PRIVATE nbtv_yyjson)
-      set(NBTV_YYJSON_LICENSE "${CMAKE_CURRENT_BINARY_DIR}/yyjson-LICENSE.txt")
-      configure_file("${nbtv_yyjson_SOURCE_DIR}/LICENSE" "${NBTV_YYJSON_LICENSE}" COPYONLY)
     endif()
     if(NOT NBTV_VOICE)
       target_compile_definitions(nbtv_reporter PRIVATE NBTV_REPORTER_DISABLED)
@@ -204,6 +219,18 @@ if(NBTV_BUILD_MACOS_APP OR NBTV_BUILD_DESKTOP_APP OR (NBTV_BUILD_TESTS AND NOT E
     target_link_libraries(nbtv_test_reporter PRIVATE Threads::Threads)
     add_test(NAME freedv_reporter COMMAND nbtv_test_reporter)
     if(TARGET nbtv_yyjson)
+      find_package(Python3 COMPONENTS Interpreter)
+      if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+        add_executable(nbtv_claude_fixture apps/shared/tests/claude_fixture.cpp)
+        target_link_libraries(nbtv_claude_fixture PRIVATE nbtv_mcp)
+        if(NOT APPLE)
+          target_sources(nbtv_claude_fixture PRIVATE apps/desktop/src/png.cpp)
+          target_include_directories(nbtv_claude_fixture PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/apps/desktop/stb")
+        endif()
+        add_test(NAME claude_connector COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/apps/shared/tests/claude_connector.py" "$<TARGET_FILE:nbtv_claude_fixture>")
+        set_tests_properties(claude_connector PROPERTIES TIMEOUT 60)
+      endif()
       add_executable(nbtv_test_spots apps/shared/freedv_spots_test.cpp apps/shared/freedv_spots.cpp)
       target_link_libraries(nbtv_test_spots PRIVATE Threads::Threads nbtv_yyjson)
       add_test(NAME freedv_spots COMMAND nbtv_test_spots)

@@ -243,6 +243,11 @@ enum SelfTest {
         run("hq9") { testHQ(coffee, rocket, modeID: 9) }
         run("hq8") { testHQ(coffee, rocket, modeID: 8) }
         run("rx-family") { testReceiveFamily(coffee) }
+        run("rx-mcp") { testReceiveMCP(coffee) }
+        run("rx-mcp-http") { testReceiveMCPHTTP() }
+        run("rx-mcp-claude") { testClaudeEndpoint() }
+        run("rx-mcp-fixed") { testClaudeFixedRoute() }
+        run("rx-mcp-guide") { testAISetupGuide() }
         run("rx-muse") {
             do { report("Muse", true, try MuseSelfTest.run(coffee)) }
             catch { report("Muse", false, String(describing: error)) }
@@ -1166,6 +1171,273 @@ enum SelfTest {
         if !Demo.wait(timeout: 5, until: { bytes(of: model.sourcePreview)?.count == NBTV.rgbBytes }) { problems.append("換回模式 11 之後預覽沒有變回 96×72") }
         if model.txPictureSize != .standard { problems.append("換回模式 11 之後送出的大小是 \(model.txPictureSize.text)") }
         report(name, problems.isEmpty, problems.isEmpty ? details.joined(separator: "；") : problems.joined(separator: "；"))
+    }
+
+    /// 真正以 --mcp 啟動第二個行程，連到這次測試專用的本機端點，不使用日常接收紀錄。
+    private static func testReceiveMCP(_ coffee: Data) {
+        let label = "MCP 本機唯讀收圖"
+        let testID = UUID()
+        let settings = AppSettings(store: nil)
+        let model = AppModel(settings: settings, live: false)
+        model.mcp.start(settings: settings, instance: ReceiveMCP.testInstance(testID))
+        defer { model.mcp.stop() }
+        typealias Object = MCPClient.Object
+        func check(_ ok: Bool, _ reason: String) throws {
+            if !ok { throw MCPClient.Failure(reason) }
+        }
+        do {
+            try check(!model.mcp.running && !settings.mcpImages && !settings.mcpCallsigns && settings.mcpNotify, "初始權限")
+            settings.mcpEnabled = true
+            try check(model.mcp.running, "無法啟動")
+            let client = try MCPClient(testID: testID)
+            let tools = try client.request("tools/list")["tools"] as? [Object] ?? []
+            try check(Set(tools.compactMap { $0["name"] as? String }) ==
+                      ["get_receiver_status", "list_received_images", "get_image"], "工具清單")
+            for uri in [MCPClient.recent, MCPClient.updates] {
+                _ = try client.request("resources/subscribe", ["uri": uri])
+            }
+            try check(model.mcp.clients == 1 && model.mcp.subscribers == 1, "應只有一名訂閱者")
+            func images(_ cursor: String = "") throws -> [Object] {
+                let result = try client.metadata("list_received_images", ["after_cursor": cursor])
+                guard let rows = result["images"] as? [Object] else { throw MCPClient.Failure("缺少清單") }
+                return rows
+            }
+            func denied(_ id: String) throws -> Bool {
+                try client.tool("get_image", ["image_id": id])["isError"] as? Bool == true
+            }
+            model.mcp.sendTest()
+            try client.waitForUpdate(MCPClient.recent)
+            let test = try images().first
+            try check(model.history.isEmpty && test?["test"] as? Bool == true, "測試圖或本機紀錄")
+            let testImageID = test?["image_id"] as? String ?? ""
+            try check(try denied(testImageID), "未授權就取到測試圖")
+            let tx = CoreTransmitter()
+            tx.setCallsign("N0CALL")
+            guard tx.setMode(10), tx.setHQGroups(4), let mode = Modes.find(10),
+                  let rgb = Demo.enlarge(coffee, to: mode.pictureSize), let encoded = tx.encode(rgb: rgb) else {
+                throw MCPClient.Failure("無法建立 HQ 訊號")
+            }
+            let samples = Demo.silence(seconds: 0.3) + encoded.samples + tx.finish() + Demo.silence(seconds: 0.5)
+            var frames = Demo.receive(samples).flatMap(\.frames)
+            try check(frames.count == 4 && frames.allSatisfy(\.decoded), "HQ 解碼失敗")
+            model.apply(RxUpdate(frames: frames, recording: true))
+            try check(try images().count == 1, "錄音的畫面外流")
+            let session = UUID()
+            for i in frames.indices { frames[i].rxSession = session }
+            model.apply(RxUpdate(synced: true, modeID: 10, snrValid: true, snrDb: -2, frames: [frames[0]]))
+            try client.waitForUpdate(MCPClient.recent)
+            let status = try client.metadata("get_receiver_status")
+            guard let row = try images().last, let id = row["image_id"] as? String, let cursor = status["next_cursor"] as? String else {
+                throw MCPClient.Failure("無法取得新圖識別碼")
+            }
+            try check(row["callsign"] == nil && row["hq_received"] as? Int == 1 && status["mode"] as? Int == 10, "呼號或進度")
+            settings.mcpImages = true
+            settings.mcpCallsigns = true
+            try check(try denied(id), "先前未授權的畫面可讀")
+            model.apply(RxUpdate(frames: Array(frames.dropFirst())))
+            try client.waitForUpdate(MCPClient.updates)
+            let changed = try images(cursor)
+            try check(changed.count == 1 && changed.first?["image_id"] as? String == id &&
+                      changed.first?["event"] as? String == "image.updated" && changed.first?["hq_received"] as? Int == 4 &&
+                      changed.first?["callsign"] as? String == "N0CALL" && !client.pending.contains(MCPClient.recent), "HQ 重複或漏掉更新")
+            let data = try client.image(id)
+            guard let png = NSBitmapImageRep(data: data) else { throw MCPClient.Failure("PNG 無法讀取") }
+            try check(png.pixelsWide == 288 && png.pixelsHigh == 216, "圖片大小")
+            settings.mcpImages = false
+            settings.mcpCallsigns = false
+            try check(try denied(id), "撤銷圖片未生效")
+            try check(try images().last?["callsign"] == nil, "撤銷呼號未生效")
+            model.clearRecent(Set(model.history.map(\.id)))
+            try check(try images().count == 1, "已清除的真實圖片仍可見")
+            _ = try client.request("resources/unsubscribe", ["uri": MCPClient.recent])
+            _ = try client.request("resources/unsubscribe", ["uri": MCPClient.updates])
+            try check(model.mcp.subscribers == 0, "取消訂閱失敗")
+            settings.mcpEnabled = false
+            try check(!model.mcp.running, "服務未結束")
+            report(label, true, "stdio、測試圖、錄音隔離、HQ 四組一張、PNG、權限撤銷、清除與取消訂閱")
+        } catch { report(label, false, String(describing: error)) }
+    }
+
+    private static func testAISetupGuide() {
+        let name = "AI 串接小幫手"
+        let language = L10n.language
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            L10n.use(language)
+        }
+        let sample = AISetupPrompt(claudePort: 18767, httpPort: 18765, days: 365)
+        let fallback = AISetupPrompt(claudePort: 0, httpPort: -1, days: 1)
+        for locale in L10n.languages {
+            L10n.use(locale)
+            var titles = Set<String>()
+            for topic in AISetupPrompt.topics {
+                let text = sample.text(topic)
+                let title = AISetupPrompt.title(topic)
+                guard !title.isEmpty, titles.insert(title).inserted, !AISetupPrompt.hint(topic).isEmpty,
+                      text.contains("macOS"), !text.contains("{"), !text.contains("}"),
+                      !text.contains("/Users/"), !text.contains("mcpServers"),
+                      AISetupPrompt.copy(text, to: board), board.string(forType: .string) == text else {
+                    return report(name, false, "\(locale) / \(topic)")
+                }
+            }
+            let fixed = sample.text(Int32(NBTV_AI_CLAUDE_FIXED))
+            let local = sample.text(Int32(NBTV_AI_LOCAL))
+            let http = sample.text(Int32(NBTV_AI_HTTP))
+            let muse = sample.text(Int32(NBTV_AI_MUSE))
+            let defaults = fallback.text(Int32(NBTV_AI_TROUBLESHOOT))
+            guard fixed.contains("127.0.0.1:18767"), !fixed.contains("18765"), fixed.contains("365"),
+                  fixed.contains(".cfargotunnel.com"), fixed.contains("/mcp"),
+                  http.contains("127.0.0.1:18765/mcp"), !http.contains("18767"),
+                  local.contains("--mcp"), local.contains("nbeetv://rx/recent"),
+                  !muse.contains("127.0.0.1"), muse.contains("404"),
+                  defaults.contains(String(ReceiveMCP.defaultHTTPPort)),
+                  defaults.contains(String(ReceiveMCP.defaultClaudePort)),
+                  fallback.text(Int32(NBTV_AI_CLAUDE_TRIAL)).contains("90"),
+                  sample.text(-1).isEmpty, sample.text(Int32(NBTV_AI_GUIDE_COUNT)).isEmpty else {
+                return report(name, false, locale)
+            }
+        }
+        report(name, true, "七種用途、五種語言、連接埠、授權天數與獨立剪貼簿")
+    }
+
+    /// 只使用隔離的本機服務、暫存設定和測試色條，不連代理或讀寫系統剪貼簿。
+    private static func testClaudeEndpoint() {
+        let origin = "https://radio.example.org"
+        func accepts(_ step: ClaudeEndpointCheck.Step, _ status: Int, _ json: [String: Any] = [:],
+                     challenge: String = "") -> Bool {
+            guard let url = URL(string: origin + step.rawValue),
+                  let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+                                                 headerFields: ["WWW-Authenticate": challenge]),
+                  let body = try? JSONSerialization.data(withJSONObject: json) else { return false }
+            return step.accepts(origin: origin, response: response, data: body)
+        }
+        let challenge = "Bearer resource_metadata=\"" + origin + "/.well-known/oauth-protected-resource/mcp\""
+        let resource: [String: Any] = ["resource": origin + "/mcp", "authorization_servers": [origin]]
+        var issuer: [String: Any] = ["issuer": origin, "authorization_endpoint": origin + "/authorize",
+                                     "registration_endpoint": origin + "/register", "token_endpoint": origin + "/token",
+                                     "code_challenge_methods_supported": ["S256"]]
+        let ok = accepts(.mcp, 401, challenge: challenge) && !accepts(.mcp, 401) &&
+            !accepts(.mcp, 200, challenge: challenge) && !accepts(.mcp, 302, challenge: challenge) &&
+            accepts(.resource, 200, resource) && !accepts(.resource, 502, resource) &&
+            !accepts(.resource, 200, ["resource": origin + "/mcp", "authorization_servers": ["https://other.example"]]) &&
+            accepts(.issuer, 200, issuer)
+        issuer["token_endpoint"] = "https://other.example/token"
+        report("MCP Claude 公開網址檢查", ok && !accepts(.issuer, 200, issuer),
+               "離線驗證 401、OAuth 探索文件、重新導向、代理錯誤及錯誤網域")
+    }
+
+    private static func testClaudeFixedRoute() {
+        let suite = "tw.hf-nbtv.dev.route." + UUID().uuidString
+        let label = "MCP Claude 固定網址"
+        guard let defaults = UserDefaults(suiteName: suite) else { return report(label, false) }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ClaudeFixedStore(defaults: defaults, service: suite)
+        let settings = AppSettings(store: defaults)
+        guard settings.mcpClaudeDays == 90, AppSettings.claudeDayOptions == [7, 30, 90, 365] else {
+            return report(label, false, "授權期限選項或預設值")
+        }
+        for days in AppSettings.claudeDayOptions {
+            settings.mcpClaudeDays = days
+            guard AppSettings(store: defaults).mcpClaudeDays == days else { return report(label, false, "未保存授權期限") }
+        }
+        defaults.set(180, forKey: "mcpClaudeDays")
+        guard AppSettings(store: defaults).mcpClaudeDays == 90 else { return report(label, false, "無效授權期限") }
+        let url = "https://radio.example.com/mcp"
+        let port = 8767
+        guard store.route == nil, let fixed = ClaudeFixedStore.Route(endpoint: url, port: port),
+              ClaudeFixedStore.Route(endpoint: "https://test.trycloudflare.com/mcp", port: port) == nil,
+              ClaudeFixedStore.Route(endpoint: url + "?invalid", port: port) == nil,
+              ClaudeFixedStore.Route(endpoint: url, port: 0) == nil else { return report(label, false) }
+        store.remember(fixed)
+        let ok = store.route?.origin == "https://radio.example.com" && store.route?.port == port &&
+                 store.route?.ticket == nil
+        report(label, ok, "預設關閉、固定網域與連接埠、排除臨時網址、7/30/90/365 天設定保存與預設 90 天")
+    }
+
+    private static func testReceiveMCPHTTP() {
+        let label = "MCP Streamable HTTP"
+        let settings = AppSettings(store: nil), mcp = ReceiveMCP()
+        let id = UUID()
+        mcp.start(settings: settings, instance: ReceiveMCP.testInstance(id))
+        defer { mcp.stop() }
+        typealias Object = MCPClient.Object
+        func check(_ ok: Bool, _ reason: String) throws {
+            if !ok { throw MCPClient.Failure(reason) }
+        }
+        do {
+            settings.mcpEnabled = true
+            settings.mcpImages = true
+            try check(mcp.running && mcp.httpPort == 0 && mcp.httpToken == nil, "初始狀態")
+            for _ in 0..<10 where mcp.httpPort == 0 { mcp.startHTTP(port: Int.random(in: 49152...65535)) }
+            guard let url = mcp.httpURL.flatMap(URL.init(string:)), let token = mcp.httpToken, token.count == 64,
+                  url.host == "127.0.0.1" && url.path == "/mcp" else { throw MCPClient.Failure("無法啟動 HTTP") }
+            let config = URLSessionConfiguration.ephemeral
+            config.connectionProxyDictionary = [:]
+            config.urlCredentialStorage = nil
+            config.urlCache = nil
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+            func post(_ key: String?, _ name: String, _ args: Object = [:], expect: Int = 200, origin: String? = nil) throws -> Object {
+                var request = URLRequest(url: url, timeoutInterval: 4)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+                request.setValue("2025-11-25", forHTTPHeaderField: "MCP-Protocol-Version")
+                if let key { request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+                if let origin { request.setValue(origin, forHTTPHeaderField: "Origin") }
+                let params: Object = ["name": name, "arguments": args]
+                let rpc: Object = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params]
+                request.httpBody = try JSONSerialization.data(withJSONObject: rpc)
+                final class Reply: @unchecked Sendable {
+                    let ready = DispatchSemaphore(value: 0)
+                    var status = 0, data = Data()
+                }
+                let reply = Reply()
+                session.dataTask(with: request) { data, response, _ in
+                    reply.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    reply.data = data ?? Data()
+                    reply.ready.signal()
+                }.resume()
+                try check(reply.ready.wait(timeout: .now() + 6) == .success, "HTTP 逾時")
+                try check(reply.status == expect, "HTTP \(reply.status)，預期 \(expect)")
+                if expect != 200 { return [:] }
+                guard let result = (try JSONSerialization.jsonObject(with: reply.data) as? Object)?["result"] as? Object
+                else { throw MCPClient.Failure("缺少 MCP 結果") }
+                return result
+            }
+            let status = "get_receiver_status", list = "list_received_images"
+            _ = try post(nil, status, expect: 401)
+            _ = try post(token, status, expect: 403, origin: "https://invalid.example")
+            let initial = try post(token, status)["structuredContent"] as? Object
+            guard let cursor = initial?["next_cursor"] as? String, initial?["cache_seconds"] as? Int == 600,
+                  initial?["notifications_enabled"] as? Bool == false else { throw MCPClient.Failure("輪詢狀態") }
+            for _ in 0..<70 { mcp.sendTest() }
+            let page = try post(token, list, ["after_cursor": cursor])["structuredContent"] as? Object
+            guard let rows = page?["images"] as? [Object], rows.count == 64, let imageID = rows.first?["image_id"] as? String,
+                  let next = page?["next_cursor"] as? String, page?["has_more"] as? Bool == true,
+                  page?["truncated"] as? Bool == false else { throw MCPClient.Failure("清單第一頁") }
+            let tail = try post(token, list, ["after_cursor": next])["structuredContent"] as? Object
+            try check((tail?["images"] as? [Object])?.count == 6 && tail?["has_more"] as? Bool == false, "清單第二頁")
+            let stdio = try MCPClient(testID: id)
+            let image = try post(token, "get_image", ["image_id": imageID])
+            let b64 = (image["content"] as? [Object])?.first?["data"] as? String
+            try check(try stdio.image(imageID).base64EncodedString() == b64, "HTTP 與 stdio 圖片不一致")
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            try check(mcp.copyHTTPToken(to: board) && board.string(forType: .string) == token, "複製權杖")
+            guard mcp.rotateHTTPToken(), let rotated = mcp.httpToken, rotated != token,
+                  board.string(forType: .string) == nil else { throw MCPClient.Failure("更換權杖或剪貼簿清除") }
+            _ = try post(token, status, expect: 401)
+            settings.mcpImages = false
+            try check(try post(rotated, "get_image", ["image_id": imageID])["isError"] as? Bool == true, "撤銷讀圖權限")
+            mcp.stopHTTP()
+            try check(mcp.httpToken == nil && mcp.httpPort == 0, "未停止 HTTP")
+            try check(try stdio.metadata(status)["count"] as? Int == 70, "停止 HTTP 影響 stdio")
+            settings.mcpEnabled = false
+            try check(!mcp.running, "服務未結束")
+            report(label, true, "Bearer、Origin、70 張分頁、雙介面 PNG、權杖更換、撤銷與獨立停用")
+        } catch { report(label, false, String(describing: error)) }
     }
 
     /// 合併最近幾幀：同一張畫面在很弱的訊號下連續送 6 張。打開合併之後，後面幾張要比不合併的接近原圖；

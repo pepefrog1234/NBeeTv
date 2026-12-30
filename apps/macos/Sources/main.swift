@@ -3,14 +3,21 @@
 //   NBTV --selftest [--rig 主機:埠]   檢查外殼自己的零件
 //   NBTV --transmit-test …            把測試圖送到指定的輸出裝置
 //   NBTV --receive-test …             從指定的輸入裝置接收並印出結果
+//   NBTV --mcp                        用標準輸入輸出連接已開啟的 NBeeTV
 import AppKit
+import CNBTV
 import SwiftUI
 
 // 寫到已經關閉的管線或連線時回報錯誤就好，不要整個結束
 signal(SIGPIPE, SIG_IGN)
 
 let arguments = CommandLine.arguments
-if arguments.count == 4, arguments[1] == "--recover-first-update" {
+if arguments.dropFirst().first == "--mcp" {
+    guard arguments.count == 2 else { exit(2) }
+    exit(nbtv_mcp_stdio(ReceiveMCP.instance))
+} else if arguments.count > 1, arguments[1].hasPrefix("--mcp-") {
+    exit(MCPClient.run(Array(arguments.dropFirst())))
+} else if arguments.count == 4, arguments[1] == "--recover-first-update" {
     guard let path = StagedMacUpdate.recoverFirstInstall(URL(fileURLWithPath: arguments[2]), installedObject: arguments[3]) else { exit(1) }
     print(path.path)
     exit(0)

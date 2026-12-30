@@ -59,7 +59,7 @@ enum Event {
     Sent,
     Review,
 }
-type Report = (u64, i32, String);
+type Report = (u64, i32, String, String);
 struct Events {
     generation: u64,
     reports: events::Sender<Report>,
@@ -68,12 +68,24 @@ impl Events {
     fn send(&self, event: Event, device: &str) {
         let _ = self
             .reports
-            .send((self.generation, event as i32, device.into()));
+            .send((self.generation, event as i32, device.into(), String::new()));
     }
-    fn fail(&self, error: Error) {
+    fn paired(&self, event: Event, device: &str, session: &str) {
+        // A new pairing always gets a new session UUID. Never expose that
+        // UUID to the preferences file or rely on a short BLE device name.
+        use sha2::{Digest, Sha256};
+        let tag = format!("{:x}", Sha256::digest(session.as_bytes()));
         let _ = self
             .reports
-            .send((self.generation, -(error as i32), String::new()));
+            .send((self.generation, event as i32, device.into(), tag));
+    }
+    fn fail(&self, error: Error) {
+        let _ = self.reports.send((
+            self.generation,
+            -(error as i32),
+            String::new(),
+            String::new(),
+        ));
     }
 }
 
@@ -106,13 +118,14 @@ impl Account {
                 if let Some(saved) = vault::load().await? {
                     self.accepted = saved.accepted();
                     self.id = Some(saved.credentials.session_id.clone());
-                    events.send(
+                    events.paired(
                         if self.accepted {
                             Event::Paired
                         } else {
                             Event::Review
                         },
                         &saved.credentials.device_id,
+                        &saved.credentials.session_id,
                     );
                 } else {
                     *self = Self::default();
@@ -133,8 +146,9 @@ impl Account {
             }
             Command::Pair(token, approve) if self.accepted && self.id.is_none() => {
                 let node = pairing::pair(token.trim(), approve, events, created).await?;
-                self.id = created.take();
-                events.send(Event::Paired, &node);
+                let id = created.take().ok_or(Error::Pairing)?;
+                events.paired(Event::Paired, &node, &id);
+                self.id = Some(id);
             }
             Command::Unpair if self.inspected => {
                 if let Some(id) = &self.id {
@@ -316,18 +330,30 @@ unsafe extern "C" fn muse_send(
     }
 }
 #[no_mangle]
-unsafe extern "C" fn muse_poll(b: *mut MuseBackend, device: *mut c_char, capacity: usize) -> i32 {
+unsafe extern "C" fn muse_poll(
+    b: *mut MuseBackend,
+    device: *mut c_char,
+    capacity: usize,
+    tag: *mut c_char,
+) -> i32 {
     let Some(b) = b.as_ref() else { return 0 };
     if !device.is_null() && capacity > 0 {
         *device = 0
     }
+    if !tag.is_null() {
+        *tag = 0
+    }
     loop {
         match b.events.try_recv() {
-            Ok((g, code, name)) if g == b.generation => {
+            Ok((g, code, name, pairing)) if g == b.generation => {
                 if !device.is_null() && capacity > 0 {
                     let n = name.len().min(capacity - 1);
                     ptr::copy_nonoverlapping(name.as_ptr(), device.cast::<u8>(), n);
                     *device.add(n) = 0;
+                }
+                if !tag.is_null() && pairing.len() == 64 {
+                    ptr::copy_nonoverlapping(pairing.as_ptr(), tag.cast::<u8>(), 64);
+                    *tag.add(64) = 0;
                 }
                 return code;
             }
@@ -343,12 +369,37 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn pairing_tag_survives_restart_but_not_repairing_the_same_device() {
+        let (reports, rx) = events::channel();
+        let sender = Events {
+            generation: 0,
+            reports,
+        };
+        let session = uuid::Uuid::new_v4().to_string();
+        let tag = |event, id: &str| {
+            sender.paired(event, "gadget-000001", id);
+            rx.recv().unwrap().3
+        };
+        let first = tag(Event::Paired, &session);
+        assert_eq!(first.len(), 64);
+        assert_eq!(first, tag(Event::Paired, &session));
+        assert_eq!(first, tag(Event::Review, &session));
+        assert_ne!(first, tag(Event::Paired, &uuid::Uuid::new_v4().to_string()));
+    }
+
     fn next_event(handle: *mut MuseBackend) -> i32 {
+        next_report(handle).0
+    }
+
+    fn next_report(handle: *mut MuseBackend) -> (i32, String) {
         let start = Instant::now();
+        let mut tag = [0 as c_char; 65];
         loop {
-            let event = unsafe { muse_poll(handle, ptr::null_mut(), 0) };
+            let event = unsafe { muse_poll(handle, ptr::null_mut(), 0, tag.as_mut_ptr()) };
             if event != 0 {
-                return event;
+                let pairing = unsafe { CStr::from_ptr(tag.as_ptr()) };
+                return (event, pairing.to_str().unwrap().to_owned());
             }
             assert!(start.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(2));
@@ -360,7 +411,7 @@ mod tests {
         unsafe {
             let handle = muse_create();
             assert!(!handle.is_null());
-            assert_eq!(muse_poll(handle, ptr::null_mut(), 0), 0);
+            assert_eq!(muse_poll(handle, ptr::null_mut(), 0, ptr::null_mut()), 0);
             muse_accept(handle);
             assert_eq!(next_event(handle), -(Error::Cancelled as i32));
             muse_send(handle, c"test".as_ptr(), ptr::null(), 0);
@@ -428,14 +479,25 @@ mod tests {
             let handle = muse_create();
             assert!(!handle.is_null());
             muse_inspect(handle);
-            assert_eq!(next_event(handle), Event::Paired as i32);
+            let (event, pairing) = next_report(handle);
+            assert_eq!(event, Event::Paired as i32);
+            assert_eq!(pairing.len(), 64);
+            assert!(pairing.bytes().all(|c| c.is_ascii_hexdigit()));
+            muse_destroy(handle);
+            let handle = muse_create();
+            assert!(!handle.is_null());
+            muse_inspect(handle);
+            assert_eq!(next_report(handle), (Event::Paired as i32, pairing));
             // Closing the window immediately must not cancel a confirmed removal.
             muse_unpair(handle);
             muse_destroy(handle);
             let reopened = muse_create();
             assert!(!reopened.is_null());
             muse_inspect(reopened);
-            assert_eq!(next_event(reopened), Event::Unpaired as i32);
+            assert_eq!(
+                next_report(reopened),
+                (Event::Unpaired as i32, String::new())
+            );
             muse_destroy(reopened);
         }
         assert!(rt.block_on(vault::update(&saved, &saved)).is_err());
