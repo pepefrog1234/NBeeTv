@@ -2881,10 +2881,16 @@ void Receiver::process_frame() {
     // 導頻的能量是不是分散在整個頻帶：集中在少數幾個載波上的是單頻載波，不是導頻（見 kPilotTopShare）
     const PilotSpread pilots = (intact || trace_) ? pilot_spread(grid, mode.payload_symbols) : PilotSpread{};
     const bool spread = pilots.top_share < kPilotTopShare;
+    // 短波分頻切換模式時，上一幀的尾巴可能落在預期的前導位置。
+    const bool narrow = is_narrow_split(tuning_);
+    const bool switched = narrow && last_mode_ && last_mode_->id != mode.id &&
+                          std::llabs(t0_before - last_end_) <= kMendMaxStep;
+    const bool carrier_switch = switched && intact && !spread;
     // 導頻從頭到尾都很清楚：這裡確實有一整幀。門檻比「導頻在不在」高，只有雜訊時幾乎不可能超過。
     // 相干值不算能量最強的那 3 個載波：強度中等的單頻載波佔不到一半的能量，卻足以把整體的相干值拉過門檻。
     const bool follow_candidate = tuning_.follow && intact && spread && coherence > kFollowThreshold;
-    const double coherence_rest = (follow_candidate || trace_) ? pilot_coherence(grid, 0, mode.payload_symbols, &pilots.top) : 0.0;
+    const double coherence_rest = (follow_candidate || carrier_switch || trace_)
+                                      ? pilot_coherence(grid, 0, mode.payload_symbols, &pilots.top) : 0.0;
     const bool clear = follow_candidate && coherence_rest > kFollowThreshold;
     if (trace_) {
         std::fprintf(stderr, "[rx] 幀 @%lld 模式 %d：頻偏 %+.2f Hz、定時修正 %+.1f、訊雜比 %.1f dB、導頻相干 %.2f"
@@ -2931,7 +2937,6 @@ void Receiver::process_frame() {
     // 中途也沒有出現別的前導符號；或是照幀的節拍接在一幀導頻很清楚的幀後面（見下面）。
     // 否則多半只是雜訊、送到一半就停的幀，或是對到別的訊號上；這時頂多回報「有一幀沒解出來」。
     LearnedUnpacked l = unpack(est, grid);
-    const bool narrow = is_narrow_split(tuning_);
     // 僅在窄頻分頻 V2、模式 10、原估計低於 12 dB 時嘗試。沿用原本的定時、SNR 與 S1 核對。
     // 候選須有正確的單組格式、模型標記、呼號與 CRC。已有有效標頭時，絕不改寫其身分。
     if (mode.id == kHqMode.id && narrow &&
@@ -2984,10 +2989,6 @@ void Receiver::process_frame() {
     // 照節拍接著收的候選（RxTuning::follow）：訊號弱時最先撐不住的是標頭與前導符號（3 kHz 訊雜比 −4 dB 時標頭只剩 4% 解得出來），
     // 畫面其實還解得出來。上一幀的導頻從頭到尾都很清楚、這一幀照幀長接在它後面而且導頻同樣清楚，那麼對方就是還在送。
     const bool chained = !l.header_ok && !(by_preamble && spread) && previous_clear && clear;
-    // 短波分頻切換模式時，上一幀的尾巴可能落在預期的前導位置。即使導頻分散，
-    // 沒有有效標頭也要用未參與通道估計的 S1 奇數格交叉核對。有效標頭仍可直接切換。
-    const bool switched = narrow && last_mode_ && last_mode_->id != mode.id &&
-                          std::llabs(t0_before - last_end_) <= kMendMaxStep;
     // 以下情形要再用整幀估出的通道核對 S1 確實是目前這個模式的：
     //   - 導頻的能量集中在少數幾個載波上（有強的單頻載波）而靠前導符號的幀。只有載波與雜訊的地方，前導符號的分數與導頻的
     //     相干值都可能被載波騙過（發射結束後多交出一張不存在的畫面）；真的幀就算疊著載波，S1 仍然對得上。門檻取得比較高。
@@ -3002,10 +3003,14 @@ void Receiver::process_frame() {
     const bool s1_margin = s1.other - s1.own <= kFollowS1Margin;
     const bool followed = chained && s1.own >= kFollowS1 && s1_margin;
     const double required_s1 = spread ? kFollowS1 : kCarrierS1;
-    const bool usual = l.header_ok || (by_preamble && (!suspect || (s1.own >= required_s1 && s1_margin)));
+    // 分頻暫停影像、只剩語音時，少數載波可能同時通過分段導頻和 S1 核對，誤收成另一模式。
+    // 此時扣掉最強的三個載波後，整幀仍須有清楚的導頻。有效標頭和同模式續收照舊。
+    const bool switch_ok = !carrier_switch || coherence_rest > kFollowThreshold;
+    const bool usual = l.header_ok || (by_preamble && (!suspect || (switch_ok && s1.own >= required_s1 && s1_margin)));
     if (trace_) {
         std::fprintf(stderr, "[rx]   S1 的核對：目前的模式 %.2f，其餘最高的是模式 %d 的 %.2f%s\n", s1.own, s1.other_id, s1.other,
                      chained ? (followed ? "；照節拍接著收，算一幀" : "；照節拍接著收，但 S1 對不上，不算")
+                             : suspect && !switch_ok ? "；切換模式，扣掉強載波後導頻不足，不算"
                              : suspect && switched ? (usual ? "；切換模式，S1 對得上" : "；切換模式，S1 對不上，不算")
                              : suspect ? (usual ? "；有強的載波，S1 對得上，算一幀" : "；有強的載波，S1 對不上，不算") : "");
     }

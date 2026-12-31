@@ -377,6 +377,48 @@ void narrow_step(std::vector<float>& air, int frame, int symbol, int samples) {
     }
 }
 
+// 模擬兩張模式 14 之間的無標頭模式 2 候選。保留前導，另加兩個強單音。
+// 末段每三個符號反相一次，讓分段導頻和 S1 都過關，但整幀扣除強載波後對不上。
+// 不反相的對照組必須仍可無標頭解圖。
+void test_narrow_headerless_switch() {
+    constexpr auto layout = DuplexLayout::Narrow;
+    const auto& edge = burst(*find_mode(14), 1, "N0CALL");
+    const Mode& mode = *find_mode(2);
+    Rng rng(123);
+    std::vector<cf> cells(mode.data_cells());
+    for (auto& c : cells) c = cf{static_cast<float>(rng.gauss() * 0.707), static_cast<float>(rng.gauss() * 0.707)};
+    for (bool disrupted : {false, true}) {
+        auto wave = ofdm_modulate(mode, cells, kDefaultPaprDb);
+        for (int j = 8; j < mode.payload_symbols; ++j) {
+            for (int n = 0; n < kSymbolSamples; ++n) {
+                float& x = wave[(j + kPreambleSymbols) * kSymbolSamples + n];
+                if (disrupted && j >= 18 && ((j - 18) / 3) % 2 == 0) x = -x;
+                for (int bin : {28, 32}) x += 0.45f * static_cast<float>(std::cos(kTwoPi * bin * n / kFftSize));
+            }
+        }
+        std::vector<float> picture(kNarrowLead, 0.0f);
+        picture.insert(picture.end(), edge.begin(), edge.end());
+        picture.insert(picture.end(), wave.begin(), wave.end());
+        picture.insert(picture.end(), edge.begin(), edge.end());
+        picture.insert(picture.end(), 6000, 0.0f);
+        const auto air = combine(layout, picture, stand_in_voice(picture.size() * 6 / 5));
+        Receiver rx;
+        attach_models(rx);
+        rx.tuning().band_shift_hz = duplex_band_shift_hz(layout);
+        int edges = 0, middle = 0;
+        for (const auto& f : run_receiver(rx, separate(layout, air).picture)) {
+            if (!f.decoded) continue;
+            if (f.mode_id == 14 && f.header_ok) ++edges;
+            else {
+                CHECK(f.mode_id == 2 && !f.header_ok);
+                ++middle;
+            }
+        }
+        CHECK_EQ(edges, 2);
+        CHECK_EQ(middle, disrupted ? 0 : 1);
+    }
+}
+
 // 窄分頻錄音中途重複了一小段。第 4 幀晚到的尾巴曾讓接收機太早尋找第 5 幀，
 // 把仍在送的模式 10 當成沒有標頭的模式 11。第 6 幀才是真的切換模式。
 void test_narrow_timing_steps() {
@@ -813,6 +855,7 @@ int main() {
         std::printf("  找不到權重檔，略過要收發畫面的測試\n");
         return check::finish("duplex");
     }
+    test_narrow_headerless_switch();
     test_narrow_multiple_steps();
     test_isolation_and_levels();
     test_together(DuplexLayout::Standard, 3, 3);   // 最快的：96×72、沒有散佈導頻
