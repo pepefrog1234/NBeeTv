@@ -6,9 +6,9 @@
 
 NBeeTV is narrowband television (NBTV) software for amateur radio. It sends and receives color pictures through your transceiver’s audio, and lets you talk at the same time. On HF SSB it delivers a 96×72 picture as fast as every 0.67 seconds, and on VHF/UHF FM a 192×144 picture arrives about once a second; when you want a crisp photo, it builds up a 288×216 picture progressively in 10 seconds. macOS, Windows and Linux all share the same graphical layout alongside command-line tools.
 
-[Download the latest release](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.8.6](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.6)
+[Download the latest release](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [What’s new in v0.8.7](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.7)
 
-![NBeeTV 0.8.6 receiving: received picture, contact tag, signal details, recent pictures and audio waterfall](docs/images/app-receiving.en.png)
+![NBeeTV receiving: received picture, contact tag, signal details, recent pictures and audio waterfall](docs/images/app-receiving.en.png)
 
 ## Highlights
 
@@ -136,7 +136,7 @@ To reply, pick **Voice V1** or **Voice V2** in the TX row to suit the other stat
 1. In **Settings → Station**, enter a valid callsign, enable FreeDV Reporter and fill in your 4- or 6-character Maidenhead grid locator.
 2. Frequency is populated automatically via CAT (even with the CAT panel closed, without ever retuning the radio), falling back to the saved manual **kHz** value (e.g. `7140`) for VOX/RTS/DTR or unavailable CAT. With `rigctld`, idle polling runs every ~2 seconds while voice is enabled or Settings is open; direct Hamlib serial reads when enabling reporting, switching radios or enabling voice.
 3. With **Add voice** enabled, NBeeTV reports `RADEV2` with `containing_mode: "NBeeTV"` (shown as **RADEV2 (NBeeTV)**); voice-only reports standard **RADEV2** or **RADEV1** without `containing_mode`. Pausing pictures keeps TX status active.
-4. The startup default message is `NBeeTV <version>` (e.g. `NBeeTV 0.8.6`). Edit it in **FreeDV public message** above the spectrum (single line, up to 80 Unicode code points), press Enter or **Update** to apply, or **Clear** to remove; it lasts only until the app quits.
+4. The startup default message is `NBeeTV <version>` (e.g. `NBeeTV 0.8.7`). Edit it in **FreeDV public message** above the spectrum (single line, up to 80 Unicode code points), press Enter or **Update** to apply, or **Clear** to remove; it lasts only until the app quits.
 5. Live split-band reception reports voice SNR under `RADEV2 (NBeeTV)` (attaching the remote callsign only when the picture header verifies and voice syncs during that picture); standard RADE V2 and V1 report SNR under `RADEV2`/`RADEV1` with a blank callsign. No reports are sent while transmitting or decoding recordings.
 
 ### NBeeTV Spots
@@ -187,7 +187,7 @@ On-air reception records (methods and details in the [technical notes](docs/TECH
 Run these commands inside the extracted CLI tools folder (macOS/Linux example) to download the 96×72 test picture, transmit 3 frames in mode 14, add reproducible HF multipath fading and save decoded PPM frames into `received/`:
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.6/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.7/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received

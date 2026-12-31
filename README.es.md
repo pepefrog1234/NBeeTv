@@ -6,9 +6,9 @@
 
 NBeeTV es un programa de televisión de banda estrecha (NBTV) para radioaficionados: envía y recibe imágenes en color a través del audio de tu equipo, y además puedes hablar al mismo tiempo. En SSB de onda corta (HF) alcanza hasta una imagen de 96×72 cada 0,67 segundos, y en FM de VHF/UHF aproximadamente una imagen de 192×144 por segundo; si quieres fotos detalladas, también completa una imagen de 288×216 por etapas en 10 segundos. Ofrece la misma interfaz gráfica y herramientas de línea de comandos para macOS, Windows y Linux.
 
-[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.8.6](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.6)
+[Descargar la última versión](https://github.com/pepefrog1234/NBeeTv/releases/latest) · [Novedades de v0.8.7](https://github.com/pepefrog1234/NBeeTv/releases/tag/v0.8.7)
 
-![NBeeTV 0.8.6 recibiendo: imagen recibida, etiqueta de contacto, datos de señal, recibidas y cascada de audio](docs/images/app-receiving.es.png)
+![NBeeTV recibiendo: imagen recibida, etiqueta de contacto, datos de señal, recibidas y cascada de audio](docs/images/app-receiving.es.png)
 
 ## Puntos destacados
 
@@ -136,7 +136,7 @@ Para responder, elige «Voz V1» o «Voz V2» en la fila TX según lo que pueda 
 1. En **Ajustes → Estación**, introduce tu indicativo válido, activa FreeDV Reporter y escribe tu localizador Maidenhead de 4 o 6 caracteres.
 2. Toma automáticamente la frecuencia por CAT (sin abrir el panel CAT ni cambiar la sintonía) o, con VOX/RTS/DTR o sin lectura CAT, el valor manual en **kHz** (p. ej. `7140`). Con `rigctld` consulta cada 2 s en reposo cuando hay voz activa o Ajustes abierto; con Hamlib serie directo lee al activar informes, cambiar de equipo o activar la voz.
 3. Con «Añadir voz» anuncia `RADEV2` con `containing_mode: "NBeeTV"` (**RADEV2 (NBeeTV)**); en solo voz anuncia **RADEV2** o **RADEV1** sin `containing_mode`. Al pausar imágenes mantiene el estado en transmisión.
-4. Al arrancar, el mensaje predeterminado es `NBeeTV <versión>` (p. ej. `NBeeTV 0.8.6`). Puedes cambiarlo en «Mensaje público de FreeDV» (una línea, máx. 80 puntos Unicode) con Enter o «Actualizar», y eliminarlo con «Borrar»; no se guarda al cerrar la app.
+4. Al arrancar, el mensaje predeterminado es `NBeeTV <versión>` (p. ej. `NBeeTV 0.8.7`). Puedes cambiarlo en «Mensaje público de FreeDV» (una línea, máx. 80 puntos Unicode) con Enter o «Actualizar», y eliminarlo con «Borrar»; no se guarda al cerrar la app.
 5. En voz de banda dividida informa SNR bajo `RADEV2 (NBeeTV)` e incluye el indicativo recibido solo si verifica la cabecera de imagen y sincroniza la voz durante esa trama; en RADE V2 estándar o V1 deja el indicativo vacío. No envía informes durante TX ni al decodificar grabaciones.
 
 ### NBeeTV Spots
@@ -187,7 +187,7 @@ Registros reales por el aire (métodos y detalles en los [datos técnicos](docs/
 Sin radio, desde la carpeta extraída de las herramientas CLI (ejemplo en macOS/Linux), descarga la foto de prueba de 96×72, transmite 3 cuadros en modo 14, añade multitrayecto HF reproducible y guarda las imágenes PPM en `received/`:
 
 ```sh
-curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.6/core/tests/data/coffee.ppm -o coffee.ppm
+curl -fL https://raw.githubusercontent.com/pepefrog1234/NBeeTv/v0.8.7/core/tests/data/coffee.ppm -o coffee.ppm
 ./nbtv-tx --mode 14 --call N0CALL --frames 3 --out tx.wav coffee.ppm
 ./nbtv-chan --channel poor --snr 10 --seed 42 tx.wav rx.wav
 mkdir -p received
