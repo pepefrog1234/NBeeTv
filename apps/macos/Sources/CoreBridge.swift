@@ -241,7 +241,7 @@ struct ModeInfo: Identifiable, Hashable {
     }
 
     func transmitGroups(hqGroups: Int, voice: VoiceLayout?, singleGroup: Bool) -> Int {
-        if progressive, voice == .hfSplitV2, singleGroup { return 1 }
+        if progressive, voice?.hfSplit == true, singleGroup { return 1 }
         return id == 8 ? 2 : id == 9 ? 4 : hqGroups
     }
 
@@ -281,8 +281,8 @@ struct ModeInfo: Identifiable, Hashable {
     var secondsText: String { secondsText(groups: 11) }
     func secondsText(groups: Int, voice: VoiceLayout? = nil, singleGroup: Bool = false) -> String {
         let count = transmitGroups(hqGroups: groups, voice: voice, singleGroup: singleGroup)
-        if voice == .hfSplitV2, receiveFamily == .shortwave {
-            return L("%.3f 秒", pictureSeconds(groups: count) * VoiceLayout.hfSplitV2.slowFactor)
+        if let voice, voice.hfSplit, receiveFamily == .shortwave {
+            return L("%.3f 秒", pictureSeconds(groups: count) * voice.slowFactor)
         }
         var seconds = pictureSeconds(groups: count)
         if let voice, voice.supports(self) { seconds *= voice.slowFactor }
@@ -294,7 +294,7 @@ struct ModeInfo: Identifiable, Hashable {
 
     func transmitModelName(voice: VoiceLayout?, singleGroup: Bool, generation: ModelGeneration = .legacy) -> String {
         let baseName = LearnedModel.find(modeID: id, generation: generation)?.name ?? modelName
-        guard voice == .hfSplitV2 else { return baseName }
+        guard voice?.hfSplit == true else { return baseName }
         if singleGroup, let name = LearnedModel.singleGroupName(modeID: id, generation: generation) { return name }
         return baseName
     }
@@ -304,7 +304,7 @@ struct ModeInfo: Identifiable, Hashable {
     func summary(groups: Int, voice: VoiceLayout? = nil, singleGroup: Bool = false, generation: ModelGeneration = .legacy) -> String {
         let duration = secondsText(groups: groups, voice: voice, singleGroup: singleGroup)
         let activeModel = transmitModelName(voice: voice, singleGroup: singleGroup, generation: generation)
-        if (voice == .hfSplitV2 && progressive && singleGroup) || (!fm && largePicture && !progressive) {
+        if (voice?.hfSplit == true && progressive && singleGroup) || (!fm && largePicture && !progressive) {
             return L("每張 %@ · %@ · 模型 %@", duration, pictureSize.text, activeModel)
         }
         let text = id == 9 ? L("每張固定 %@ · %@，分四組逐步接收", duration, pictureSize.text)
@@ -431,6 +431,7 @@ struct DecodedFrame {
     var rxSession: UUID?
     var receivedSpeech: ReceivedSpeechWindow?
     var radeV2SnrDb: Double?
+    var noraV2SnrDb: Double?
     let rgb: Data?          // 有畫面時是「寬×高×3」：96×72，模式 4–7 與 15 是 192×144（見 NBTV.pictureSize(ofRGB:)）
 }
 

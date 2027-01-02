@@ -1,4 +1,4 @@
-// nbtv-voice：即時語音的編解碼器（FreeDV 的 RADE，V1 與 V2）的檔案版：語音的 WAV ↔ 語音的訊號（8 kHz 的複數）。
+// nbtv-voice：即時語音編解碼器的檔案版，語音 WAV ↔ 8 kHz I/Q。
 // 和 nbtv-duplex、nbtv-tx、nbtv-rx 接起來，就能只用檔案把「語音與畫面一起送」整條路走一遍。
 // 只處理檔案，不碰音訊裝置。
 #include <algorithm>
@@ -20,21 +20,27 @@ namespace {
 void usage() {
     std::printf(
         "用法：\n"
-        "  nbtv-voice encode [--codec v1|v2] 語音.wav 訊號.iq   語音 → 語音的訊號。WAV 要是 48 kHz 或 16 kHz\n"
+        "  nbtv-voice encode [--codec 模式] 語音.wav 訊號.iq   語音 → 語音的訊號。WAV 要是 48 kHz 或 16 kHz\n"
         "                                       （16 位元 PCM 或 32 位元浮點，多聲道取第一個聲道）\n"
-        "  nbtv-voice decode [--codec v1|v2] 訊號.iq 語音.wav   語音的訊號 → 語音（48 kHz 的 WAV）\n"
+        "  nbtv-voice decode [--codec 模式] 訊號.iq 語音.wav   語音的訊號 → 語音（48 kHz 的 WAV）\n"
         "  nbtv-voice info                      印出編解碼器的名稱\n"
-        "--codec：v2（預設）配短波 overlay-v2 或 FM standard、narrow；v1 配短波 overlay。收發兩邊的版本要相同。\n"
-        "訊號是 8 kHz 的複數（32 位元浮點，I、Q 交錯，沒有檔頭）、中心 1500 Hz：nbtv-duplex mux 的 --voice 要的、\n"
-        "demux 的 --voice 給的就是這種檔案。\n");
+        "--codec v1|v2|nora-v1|nora-v2|mondrian，收發兩邊選同一模式。\n"
+        "  RADE v2（預設）配 overlay-v2 或 standard、narrow。RADE v1 配 overlay。\n"
+        "  nora-v1、nora-v2、mondrian 純語音在 nbtv-duplex 選同名 --layout。\n"
+        "  nora-v2 配影像時，選 --layout narrow-nora-v2 或 standard-nora-v2。\n"
+        "訊號檔為 8 kHz、32 位元浮點、I/Q 交錯、無檔頭。RADE 使用中心 1500 Hz 的複數訊號，\n"
+        "NORA 和 Mondrian 使用實數訊號（I 為取樣值，Q 為 0）。\n");
 }
 
 bool parse_codec(const Args& args, int& codec) {
     const std::string name = args.str("codec", "v2");
     if (name == "v2") codec = NBTV_VOICE_RADE_V2;
     else if (name == "v1") codec = NBTV_VOICE_RADE_V1;
+    else if (name == "nora-v1") codec = NBTV_VOICE_NORA_V1;
+    else if (name == "nora-v2") codec = NBTV_VOICE_NORA_V2;
+    else if (name == "mondrian") codec = NBTV_VOICE_MONDRIAN;
     else {
-        std::fprintf(stderr, "--codec 只能是 v1 或 v2\n");
+        std::fprintf(stderr, "--codec 只能是 v1、v2、nora-v1、nora-v2 或 mondrian\n");
         return false;
     }
     return true;

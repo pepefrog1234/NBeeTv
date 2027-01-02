@@ -46,8 +46,8 @@ double picture_stop(DuplexLayout layout) {
 
 // 放慢之後的取樣率，和它與 48 kHz 之間的比例（48000 = 取樣率 × up / down）。疊加的版面不放慢：12 kHz 直接變 4 倍。
 double picture_air_rate(DuplexLayout layout) { return kDuplexPictureRate / duplex_slow_factor(layout); }
-int picture_up(DuplexLayout layout) { return duplex_overlay(layout) ? 4 : layout == DuplexLayout::Narrow ? 36 : 6; }
-int picture_down(DuplexLayout layout) { return layout == DuplexLayout::Narrow ? 5 : 1; }
+int picture_up(DuplexLayout layout) { return duplex_overlay(layout) ? 4 : duplex_narrow(layout) ? 36 : 6; }
+int picture_down(DuplexLayout layout) { return duplex_narrow(layout) ? 5 : 1; }
 
 // 重取樣要留住的範圍（Hz）到畫面的上緣；阻帶從會疊回這個範圍的地方開始
 double picture_resample_pass(DuplexLayout layout) { return duplex_picture_high(layout) + kPictureMargin; }
@@ -58,7 +58,9 @@ constexpr double kVoiceResamplePass = kVoiceCentre + kVoiceStopBand;
 constexpr int kVoiceRatio = kDuplexRate / kDuplexVoiceRate;
 // 疊加的版面：語音不移頻，8 kHz 與 48 kHz 之間留到 3 kHz（RADE V1 削波之後帶外還有一點裙邊，SSB 的濾波器之內的都留著）
 constexpr double kOverlayResamplePass = 3000.0;
-double voice_resample_pass(DuplexLayout layout) { return duplex_overlay(layout) ? kOverlayResamplePass : kVoiceResamplePass; }
+double voice_resample_pass(DuplexLayout layout) {
+    return duplex_overlay(layout) || duplex_voice_only(layout) ? kOverlayResamplePass : kVoiceResamplePass;
+}
 double voice_resample_stop(DuplexLayout layout) { return kDuplexVoiceRate - voice_resample_pass(layout); }
 // 搬頻的濾波器：分頻的版面把語音在 1500 Hz 與 790 Hz 之間搬來搬去；疊加的版面不搬（from 與 to 相同），
 // 只在接收端用它把實數的音訊變成解析訊號。
@@ -76,7 +78,10 @@ constexpr double kVoicePeak = 1.1;
 // 疊加的版面：RADE V1 的訊號在 8 kHz 的取樣點上大小不超過 1，變成 48 kHz 之後取樣點之間會高一點
 // （50 秒的語音實測最大 1.27，萬分之一的取樣超過 1.15）
 constexpr double kOverlayVoicePeak = 1.3;
-double voice_peak(DuplexLayout layout) { return duplex_overlay(layout) ? kOverlayVoicePeak : kVoicePeak; }
+double voice_peak(DuplexLayout layout) {
+    if (duplex_split_nora(layout)) return 1.0; // NORA V2 的實數輸出峰值約 0.8，保留搬頻及重取樣的餘量
+    return duplex_overlay(layout) ? kOverlayVoicePeak : kVoicePeak;
+}
 constexpr float kVoiceGainMinDb = -20.0f, kVoiceGainMaxDb = 12.0f;
 
 // 等著被取走的取樣：前面已經取走的夠多了就丟掉，免得愈積愈長
@@ -193,6 +198,11 @@ DuplexTx::DuplexTx(DuplexLayout layout)
 }
 
 void DuplexTx::set_voice_gain_db(float db) {
+    if (duplex_voice_only(layout_)) {
+        picture_gain_ = 0;
+        voice_gain_ = 1;
+        return;
+    }
     // 兩路的功率比照設定的來，整體的大小由「兩個峰值碰在一起也不超過滿刻度」決定。
     const double ratio = std::pow(10.0, std::clamp(std::isfinite(db) ? db : 0.0f, kVoiceGainMinDb, kVoiceGainMaxDb) / 20.0);
     const double picture_rms = picture_nominal_rms();
@@ -214,6 +224,7 @@ void DuplexTx::reset() {
 }
 
 void DuplexTx::push_picture(std::span<const float> samples) {
+    if (duplex_voice_only(layout_)) return;
     drop_consumed(picture_, picture_read_);
     if (duplex_overlay(layout_)) {
         // 疊加：畫面原樣，只換成 48 kHz
@@ -236,7 +247,7 @@ void DuplexTx::flush_picture() {
 
 void DuplexTx::push_voice(std::span<const cf> samples) {
     drop_consumed(voice_, voice_read_);
-    if (duplex_overlay(layout_)) {
+    if (duplex_overlay(layout_) || duplex_voice_only(layout_)) {
         // 疊加：語音的訊號原樣（不濾、不移），取實部換成 48 kHz
         real_.resize(samples.size());
         for (std::size_t i = 0; i < samples.size(); ++i) real_[i] = samples[i].real();
@@ -246,7 +257,9 @@ void DuplexTx::push_voice(std::span<const cf> samples) {
     scratch_.clear();
     voice_mover_.process(samples, scratch_);
     real_.resize(scratch_.size());
-    for (std::size_t i = 0; i < scratch_.size(); ++i) real_[i] = scratch_[i].real();
+    // NORA V2 的 I 是實數波形，搬頻濾掉負頻後需補回一倍。RADE 已是解析訊號。
+    const float scale = duplex_split_nora(layout_) ? 2.0f : 1.0f;
+    for (std::size_t i = 0; i < scratch_.size(); ++i) real_[i] = scale * scratch_[i].real();
     voice_up_.process(real_, voice_);
 }
 
@@ -282,7 +295,7 @@ void DuplexRx::push(std::span<const float> samples) {
     if (want_picture_ && duplex_overlay(layout_)) {
         // 疊加：畫面沒有放慢、沒有搬過，只換回 12 kHz（語音還疊在上面，接收機把它當成雜訊）
         picture_down_.process(clean_, picture_);
-    } else if (want_picture_) {
+    } else if (want_picture_ && !duplex_voice_only(layout_)) {
         // 畫面：換成放慢之後的取樣率（那些取樣就是數據機的取樣），搬回數據機原來的位置
         real_.clear();
         picture_down_.process(clean_, real_);
@@ -294,9 +307,18 @@ void DuplexRx::push(std::span<const float> samples) {
         // 語音：換成 8 kHz，搬回中心 1500 Hz（疊加的版面不搬，這一步只是把實數的音訊變成解析訊號）
         real_.clear();
         voice_down_.process(clean_, real_);
+        if (duplex_voice_only(layout_)) {
+            // 原生數據機使用實數，包含 Mondrian 的完整 350–2650 Hz。
+            for (float v : real_) voice_.emplace_back(v, 0.0f);
+            return;
+        }
         scratch_.clear();
         voice_mover_.process(real_, scratch_);
-        for (cf v : scratch_) voice_.push_back(2.0f * v);
+        if (duplex_split_nora(layout_)) {
+            for (cf v : scratch_) voice_.emplace_back(2.0f * v.real(), 0.0f);
+        } else {
+            for (cf v : scratch_) voice_.push_back(2.0f * v);
+        }
     }
 }
 

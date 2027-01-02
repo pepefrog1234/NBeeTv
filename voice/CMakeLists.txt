@@ -1,4 +1,5 @@
-# -DNBTV_VOICE=ON 以靜態連結加入 FreeDV RADE V1/V2。兩個來源封存檔與測試音檔
+# -DNBTV_VOICE=ON 以靜態連結加入 FreeDV RADE V1/V2、NORA V1/V2 和 Mondrian。
+# NORA 和 Mondrian 隨附在 third_party。RADE 的兩個來源封存檔與測試音檔
 # 由 cmake/sources.cmake 鎖定。Opus 正式版已含權重，使用它的 CMake 建置，無須 autotools。
 # 可先執行 cmake -DOUT=<資料夾> -P voice/cmake/fetch_sources.cmake，
 # 再以 -DNBTV_VOICE_SOURCES=<資料夾> 離線建置。也可使用 FetchContent 的
@@ -20,6 +21,7 @@ if(NOT NBTV_VOICE)
   return()
 endif()
 
+include(cmake/nora.cmake)
 include(FetchContent)  # （C 語言在最上層的 CMakeLists.txt 開）
 
 include(cmake/sources.cmake)
@@ -221,14 +223,19 @@ if(NBTV_BUILD_TESTS)
   set(NBTV_VOICE_SAMPLE "${sample}" CACHE INTERNAL "")
 endif()
 
-# ── 這兩份別人的程式連進了執行檔：散佈時要附上它們的授權條文（LICENSES/）。
+# ── 第三方語音程式連進了執行檔，散佈時要附上它們的授權條文（LICENSES/）。
 # macOS 的 app 放在它的 Resources 裡，桌面 app 併進它的 THIRD-PARTY-LICENSES.txt（用下面這一段文字）；
 # 沒有建桌面 app、只有命令列工具（nbtv-voice）的安裝，在這裡做一份同名的檔案。
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  LICENSES/rade_c-LICENSE.txt LICENSES/rade_c-source-notice.txt
+  LICENSES/opus-COPYING.txt LICENSES/nora-mondrian-LICENSE.txt)
 file(READ LICENSES/rade_c-LICENSE.txt NBTV_RADE_LICENSE)
 file(READ LICENSES/rade_c-source-notice.txt NBTV_RADE_NOTICE)
 file(READ LICENSES/opus-COPYING.txt NBTV_OPUS_LICENSE)
+file(READ LICENSES/nora-mondrian-LICENSE.txt NBTV_NORA_LICENSE)
 set(NBTV_VOICE_NOTICES "\n================================================================\nrade_c (RADE, the Radio Autoencoder, and its weights) - https://github.com/freedv/rade_c\n================================================================\n\n${NBTV_RADE_LICENSE}\nNotices from the rade_c source files\n\n${NBTV_RADE_NOTICE}")
 string(APPEND NBTV_VOICE_NOTICES "\n================================================================\nOpus (LPCNet features and the FARGAN vocoder) - https://github.com/xiph/opus\n================================================================\n\n${NBTV_OPUS_LICENSE}")
+string(APPEND NBTV_VOICE_NOTICES "\n================================================================\n${NBTV_NORA_LICENSE}")
 set(NBTV_VOICE_NOTICES "${NBTV_VOICE_NOTICES}" PARENT_SCOPE)
 if(NBTV_BUILD_TOOLS AND NOT NBTV_BUILD_DESKTOP_APP)
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/THIRD-PARTY-LICENSES.txt" @ONLY

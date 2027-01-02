@@ -15,6 +15,11 @@ struct nbtv_pause_tx {
     nbtv_duplex_tx* standard = nbtv_duplex_tx_create(NBTV_DUPLEX_OVERLAY_V2);
     nbtv_duplex_tx* fm_standard = nullptr;
     nbtv_duplex_tx* pure_v1 = nullptr;
+    // 首次切換時才建立各模式，之後重設即可，避免每次換台都要重新載入權重。
+    static constexpr std::array native_layouts{NBTV_DUPLEX_NORA_V1, NBTV_DUPLEX_NORA_V2, NBTV_DUPLEX_MONDRIAN,
+                                                NBTV_DUPLEX_NARROW_NORA_V2, NBTV_DUPLEX_STANDARD_NORA_V2};
+    std::array<nbtv_voice_tx*, native_layouts.size()> native_encoders{};
+    std::array<nbtv_duplex_tx*, native_layouts.size()> native_mixers{};
     nbtv_voice_tx* encoder = encoder_v2;
     nbtv_duplex_tx* mixer = split;
     int mode = NBTV_PAUSE_MODE_SPLIT_V2;
@@ -32,6 +37,8 @@ struct nbtv_pause_tx {
         nbtv_duplex_tx_destroy(standard);
         nbtv_duplex_tx_destroy(fm_standard);
         nbtv_duplex_tx_destroy(pure_v1);
+        for (auto* item : native_encoders) nbtv_voice_tx_destroy(item);
+        for (auto* item : native_mixers) nbtv_duplex_tx_destroy(item);
     }
 
     bool resolve(int next_mode, nbtv_voice_tx*& out_encoder, nbtv_duplex_tx*& out_mixer) {
@@ -59,6 +66,18 @@ struct nbtv_pause_tx {
             out_encoder = encoder_v1;
             out_mixer = pure_v1;
             return out_encoder && out_mixer;
+        case NBTV_PAUSE_MODE_NORA_V1:
+        case NBTV_PAUSE_MODE_NORA_V2:
+        case NBTV_PAUSE_MODE_MONDRIAN:
+        case NBTV_PAUSE_MODE_SPLIT_NORA_V2:
+        case NBTV_PAUSE_MODE_FM_STANDARD_NORA_V2: {
+            const auto i = next_mode - NBTV_PAUSE_MODE_NORA_V1;
+            if (!native_encoders[i]) native_encoders[i] = nbtv_voice_tx_create(nbtv_duplex_voice_codec(native_layouts[i]));
+            if (!native_mixers[i]) native_mixers[i] = nbtv_duplex_tx_create(native_layouts[i]);
+            out_encoder = native_encoders[i];
+            out_mixer = native_mixers[i];
+            return out_encoder && out_mixer;
+        }
         default:
             return false;
         }

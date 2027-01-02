@@ -298,6 +298,18 @@ void test_i18n(Check& c) {
     i18n::use(original);
 }
 
+struct PureVoiceCase {
+    const char* key;
+    VoiceLayout layout;
+    ReceiveMode rx;
+    App::TransmitMode tx;
+};
+constexpr PureVoiceCase kNoraModes[] = {
+    {"nora-v1", VoiceLayout::nora_v1, ReceiveMode::nora_v1, App::TransmitMode::nora_v1},
+    {"nora-v2", VoiceLayout::nora_v2, ReceiveMode::nora_v2, App::TransmitMode::nora_v2},
+    {"mondrian", VoiceLayout::mondrian, ReceiveMode::mondrian, App::TransmitMode::mondrian},
+};
+
 void test_settings(Check& c, const std::string& work) {
     const std::string path = work + "/settings 設定.txt";
     SDL_RemovePath(path.c_str());
@@ -326,7 +338,7 @@ void test_settings(Check& c, const std::string& work) {
     }
     c.expect(!fresh.voice_only_enabled && fresh.voice_only_layout == VoiceLayout::voice_only_v2, "首次啟動用影像，純語音預選 V2");
     c.expect(fresh.standard_v2_on_pause, "預設暫停影像時切換標準 RADE V2");
-    c.expect(!fresh.reporter_enabled && fresh.reporter_grid.empty() && fresh.reporter_khz.empty(), "首次啟動不公開回報電台");
+    c.expect(!fresh.reporter_enabled && !fresh.hamdv_enabled && fresh.reporter_grid.empty() && fresh.reporter_khz.empty(), "首次啟動不公開回報電台");
     fresh.setup_prompt_handled = true;
     fresh.mcp_enabled = true;
     fresh.mcp_images = true;
@@ -344,6 +356,7 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(fresh.callsign.empty() && fresh.source_kind == SourceKind::video && fresh.ptt_mode == PTTMode::none && fresh.tx_mode_id == modes::default_id(), "沒有設定檔時的預設值");
     fresh.callsign = "BX4ACP";
     fresh.reporter_enabled = true;
+    fresh.hamdv_enabled = true;
     fresh.reporter_grid = "PL05";
     fresh.reporter_khz = "7140.125";
     fresh.input_device = "USB Audio CODEC";
@@ -399,7 +412,7 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(back.setup_prompt_handled && back.setup_model == 3073 && back.setup_network &&
              back.setup_network_host == "wfview.local" && back.setup_network_port == "4580", "重新開啟時保留精靈的網路電台選擇");
     c.expect(back.callsign == "BX4ACP" && back.input_device == "USB Audio CODEC" && back.output_device == "喇叭 (USB Audio)", "呼號、裝置");
-    c.expect(back.reporter_enabled && back.reporter_grid == "PL05" && back.reporter_khz == "7140.125", "記住回報開關、網格與手動頻率");
+    c.expect(back.reporter_enabled && back.hamdv_enabled && back.reporter_grid == "PL05" && back.reporter_khz == "7140.125", "記住兩個回報開關、網格與手動頻率");
     c.expect(back.output_level_db == -12 && back.ptt_mode == PTTMode::cat && back.serial_port == "COM7" && back.serial_line == SerialLine::dtr, "音量、PTT、序列埠");
     c.expect(back.rig_host == "radio.local" && back.rig_port == "4533" && back.rig_model == 3073 && back.rig_model_name == "Icom IC-7300" && back.serial_baud == 19200, "電台");
     c.expect(back.hq_groups == 6 && back.tx_mode_id == 13 && back.source_kind == SourceKind::video && back.scale_mode == ScaleMode::fit && back.camera_name == "HD Webcam", "模式、來源");
@@ -430,6 +443,14 @@ void test_settings(Check& c, const std::string& work) {
     c.expect(fewer.hf_split_groups == 1 && fewer.picture_groups(9, true) == 1 && fewer.picture_groups(10, true) == 1, "三個模式的單組設定應可讀回");
     c.expect(fewer.picture_groups(8, false) == 2 && fewer.picture_groups(9, false) == 4 && fewer.picture_groups(10, false) == 6, "單組設定限短波分頻版面");
     c.expect(fewer.voice_layout == VoiceLayout::hf_split_v2 && fewer.voice_layout != VoiceLayout::narrow, "短波分頻 V2 的選擇應獨立存檔並讀回");
+    for (auto layout : {VoiceLayout::hf_split_nora_v2, VoiceLayout::standard_nora_v2, VoiceLayout::narrow_nora_v2}) {
+        pictures.voice_layout = layout;
+        pictures.save();
+        const Settings saved = Settings::load(path);
+        c.expect(saved.voice_enabled && saved.voice_layout == layout && !voice_only(layout) &&
+                 saved.voice_only_layout == back.voice_only_layout && saved.receive_mode == back.receive_mode,
+                 "分頻 NORA V2 存檔不影響純語音與接收設定");
+    }
     c.expect(fewer.source_kind == SourceKind::images && fewer.image_paths.size() == 2 && fewer.image_paths == pictures.image_paths, "來源是圖片序列；那一批少了一張之後，檔案裡不能留著舊的那一行");
     c.expect(fewer.loop_images && fewer.stamp_video_snr, "沒有動到的設定要留著");
     c.expect(back.ptt_summary() != fresh.callsign && !back.ptt_summary().empty() && back.rig_model_title() == "Icom IC-7300", "PTT 的說明");
@@ -469,6 +490,8 @@ void test_settings(Check& c, const std::string& work) {
         }
         return Settings::load(path);
     };
+    c.expect(!corrupt("reporterEnabled=1\n").hamdv_enabled && !corrupt("hamdvEnabled=1\n").reporter_enabled,
+             "舊版設定和兩個通報開關均不隱含授權其他服務");
     const auto old_claude = corrupt("mcpEnabled=1\nmcpClaudeDays=365\n");
     c.expect(old_claude.mcp_enabled && old_claude.claude_days == 365 && old_claude.claude_cache_minutes == 10,
              "升級時保留原有授權期限，不延長收圖範圍");
@@ -478,6 +501,16 @@ void test_settings(Check& c, const std::string& work) {
         c.expect(legacy.receive_mode == ReceiveMode::automatic, "舊版的純語音選擇不限制自動接收");
         c.expect(legacy.voice_only_enabled == (enabled != 0) && legacy.voice_only_layout == VoiceLayout::voice_only_v1 &&
                      !legacy.voice_enabled && !voice_only(legacy.voice_layout), "升級沿用純語音版本和開關，切回影像時預設不疊加語音");
+    }
+    for (const auto& tx : kNoraModes) {
+        for (const auto& rx : kNoraModes) {
+            auto prefs = corrupt(std::string("voiceOnly=1\nvoiceOnlyLayout=") + tx.key + "\nreceiveMode=" + rx.key + "\nvoiceLayout=narrow\n");
+            prefs.save();
+            const auto saved = Settings::load(path);
+            c.expect(saved.voice_only_enabled && saved.voice_only_layout == tx.layout && saved.voice_layout == VoiceLayout::narrow &&
+                         saved.receive_mode == rx.rx && voice::receive_layout(saved.receive_mode) == rx.layout,
+                     std::string("分別記住純語音發射 ") + tx.key + "、接收 " + rx.key + " 與影像版面");
+        }
     }
     const auto invalid = corrupt("voiceOnly=xxx\nvoiceOnlyLayout=narrow\nreceiveMode=xxx\n");
     c.expect(invalid.receive_mode == ReceiveMode::automatic, "接收模式設定無效時使用自動辨識");
@@ -625,6 +658,9 @@ void test_loopback(Check& c) {
     c.info(std::string("推論：") + kernel + "，最多 " + std::to_string(nbtv_inference_threads()) + " 條執行緒");
     for (const ModeInfo& mode : modes::menu_order()) {
         c.expect(voice::supports(&mode, VoiceLayout::hf_split_v2) == !mode.fm(), "短波分頻 V2 適用短波模式 8–14");
+        c.expect(voice::supports(&mode, VoiceLayout::hf_split_nora_v2) == !mode.fm() &&
+                 voice::supports(&mode, VoiceLayout::standard_nora_v2) == mode.fm() &&
+                 voice::supports(&mode, VoiceLayout::narrow_nora_v2) == mode.fm(), "NORA V2 的分頻版面與電台模式相符");
         // 畫面的大小跟著模式：測試圖是 96×72，畫面比較大的模式每個像素重複放大
         const Picture coffee = picture_or_gray("coffee", mode.picture);
         CoreTransmitter tx;
@@ -3711,8 +3747,11 @@ void test_ui_render(Check& c, const std::string& work) {
                         images->settings.voice_enabled = true;
                         images->settings.voice_layout = VoiceLayout::standard;
                         side.frames(3);
-                        c.expect(!side.ui().rect_of("##voicelayout") && images->voice_with_transmit(),
-                                 where + "：短波模式隱藏短波分頻 V2 選單並自動啟用分頻 V2");
+                        const auto menu = side.ui().rect_of("##voicelayout");
+                        const auto toggle = side.ui().rect_of("##voice");
+                        c.expect(menu && toggle && toggle->x + toggle->w < menu->x && menu->x + menu->w <= width &&
+                                 images->voice_with_transmit() && images->compatible_picture_voice_layout() == VoiceLayout::hf_split_v2,
+                                 where + "：短波顯示語音選單，預設 RADE V2 且不與勾選框重疊");
                         const auto voice_box = side.ui().rect_of("##voice"), note = side.ui().rect_of("##voicenote"), level = side.ui().rect_of("##level");
                         const auto pic_tab = side.ui().rect_of("##picturemode"), v1_tab = side.ui().rect_of("##purevoice/v1"), v2_tab = side.ui().rect_of("##purevoice/v2");
                         const auto tag = side.ui().rect_of("##tagcq");
@@ -3752,8 +3791,9 @@ void test_ui_render(Check& c, const std::string& work) {
                         images->settings.voice_layout = VoiceLayout::standard;
                         images->choose_mode(8);
                         side.frames(2);
-                        c.expect(!side.ui().rect_of("##voicelayout") && images->voice_with_transmit(),
-                                 where + "：模式 8 固定使用短波分頻 V2 且不顯示下拉選單");
+                        c.expect(side.click("##voicelayout") && side.click("##voicelayout/hf-split-nora-v2") &&
+                                 images->voice_with_transmit() && images->compatible_picture_voice_layout() == VoiceLayout::hf_split_nora_v2,
+                                 where + "：模式 8 可透過下拉選單選取分頻 NORA V2");
                         for (int id : {8, 9, 10}) {
                             images->choose_mode(id);
                             const int multi = images->settings.picture_groups(id, false);
@@ -4644,13 +4684,16 @@ void test_ui_click(Check& c) {
         c.expect(screen.click("##speaker"), "從同一個音訊區選接收語音用的喇叭");
         screen.press_escape();
     }
-    c.expect(screen.click("##pttmode/rigctld") && app->settings.ptt_mode == PTTMode::rigctld, "選 PTT 的方式");
     c.expect(screen.click("##callsign"), "點呼號的輸入框");
     screen.type_text("x");
     c.expect(app->settings.callsign == "BX4ACPX", "在呼號後面打一個字（自動轉大寫）：「" + app->settings.callsign + "」");
+    // 電台卡片包含 HamDV 設定，輸入呼號後先捲到 PTT 區，再往下捲到訊雜比。
+    screen.move_mouse(640, 520);
+    screen.scroll(-4);
+    c.expect(screen.click("##pttmode/rigctld") && app->settings.ptt_mode == PTTMode::rigctld, "選 PTT 的方式");
     c.expect(screen.click("##line/1") && app->settings.serial_line == SerialLine::dtr, "RTS／DTR 的切換");
     screen.move_mouse(640, 520);
-    screen.scroll(-10);
+    screen.scroll(-6);
     c.expect(screen.click("##snr") && app->settings.show_frame_snr, "勾「標示訊雜比」");
     screen.move_mouse(640, 520);
     screen.scroll(10);
@@ -5168,9 +5211,13 @@ void test_voice(Check& c) {
     c.expect(snr.mostly_synced(0, 239) && !snr.mostly_synced(0, 240) && !snr.mostly_synced(110, 440) &&
              !snr.mostly_synced(120, 390) && !snr.mostly_synced(390, 390) && snr.mostly_synced(391, 490),
              "只計算幀內有效的同步取樣，須嚴格超過半幀，剛好一半或短暫同步仍保留無標頭原速畫面");
-    snr.append(120, {true, 14}, false);
+    snr.append(120, {true, 14}, VoiceSnrHistory::Band::pure);
     c.expect(snr.average(390, 610) == 4 && !snr.average(490, 610) && snr.mostly_synced(490, 610),
              "純語音同步可排除假畫面但不可混入圖片的分頻語音 SNR");
+    snr.append(120, {true, 6}, VoiceSnrHistory::Band::split_nora);
+    bool nora = false;
+    c.expect(snr.average(490, 730, &nora) == 6 && nora && !snr.average(390, 730),
+             "分頻 NORA V2 應保留波形資訊，跨編解碼器的畫面不混合 SNR");
     if (!voice::available()) return c.skip("這份程式沒有把語音的編解碼器編進來（建置時要加 -DNBTV_VOICE=ON）", "voice");
     const ModeInfo* mode = modes::find(3);
     if (mode == nullptr) return c.expect(false, "app 裡沒有模式 3");
@@ -5663,11 +5710,15 @@ void test_reporter_frequency(Check& c) {
     c.expect(rig.wait(3.5, [&] { return app.reporter_frequency() == "7129.000"; }), "開啟設定期間持續更新通報頻率");
     app.reporter_settings_open = false;
     hz = 14236000;
+    s.reporter_enabled = false;
+    s.hamdv_enabled = true;
     s.voice_only_enabled = true;
-    c.expect(rig.wait(1.8, [&] { return app.reporter_frequency() == "14236.000"; }), "啟用語音後立即讀頻");
+    c.expect(rig.wait(1.8, [&] { return app.reporter_frequency() == "14236.000"; }), "單獨開啟 HamDV 也能在啟用語音後立即讀頻");
+    s.reporter_enabled = true;
     hz = 14237000;
-    c.expect(rig.wait(3.5, [&] { return app.reporter_frequency() == "14237.000"; }), "語音啟用後跟隨電台旋鈕");
+    c.expect(rig.wait(3.5, [&] { return app.reporter_frequency() == "14237.000"; }), "兩個通報服務共用 CAT 頻率");
     c.expect(radio.received() == std::vector<std::string>(4, "+f"), "只可送出四次讀頻");
+    s.hamdv_enabled = false;
     hz = 0;
     c.expect(rig.wait(3.5, [&] { return !app.reporter_uses_cat() && app.reporter_frequency() == "7140"; }),
              "讀取失敗後使用手動頻率");
@@ -5680,13 +5731,19 @@ void test_reporter_frequency(Check& c) {
     c.expect(rig.wait(2, [&] { return app.reporter_frequency() == "7111.000"; }) &&
              app.reporter_status() == NBTV_REPORTER_OFF && app.reporter_activity(true) == App::ReporterActivity::off,
              "僅開啟 Spots 也能讀取本台頻率，不會啟動公開回報");
+    app.set_spots_open(true, App::SpotSource::hamdv);
     hz = 7112000;
-    c.expect(rig.wait(3.5, [&] { return app.reporter_frequency() == "7112.000"; }), "Spots 開啟時跟隨旋鈕");
+    c.expect(rig.wait(3.5, [&] { return app.reporter_frequency() == "7112.000"; }), "兩個電台清單共用讀頻");
     app.set_spots_open(false);
+    hz = 7113000;
+    c.expect(rig.wait(3.5, [&] { return app.reporter_frequency() == "7113.000"; }) &&
+             !s.hamdv_enabled && app.hamdv_status() == NBTV_REPORTER_OFF,
+             "單開 HamDV 清單仍跟隨旋鈕，不會啟動公開回報");
+    app.set_spots_open(false, App::SpotSource::hamdv);
     rig.wait(0.3, [] { return false; });
-    c.expect(!app.reporter_uses_cat() && app.reporter_frequency() == "7140", "關閉 Spots 後不保留上次讀頻結果");
+    c.expect(!app.reporter_uses_cat() && app.reporter_frequency() == "7140", "關閉兩個清單後不保留上次讀頻結果");
     const auto after_spots = radio.received().size();
-    c.expect(after_spots == count + 2, "Spots 共用通報讀頻，不重複查詢");
+    c.expect(after_spots == count + 3, "兩個清單共用通報讀頻，不重複查詢");
     slow = true;
     hz = 7007000;
     s.reporter_enabled = true;
@@ -5812,7 +5869,7 @@ void test_ux_transition(Check& c, const std::string& work) {
             Rig rig(10);
             App& app = *rig.app;
             app.settings.legacy_model_notice_seen = true;
-            app.debug_spots = {{7, 14236125, 0, "W1AW/4", "FN31", "CQ NBeeTV", 0, 0, 0, 0}};
+            app.debug_spots = {{7, 14236125, 0, "W1AW/4", "FN31", "CQ NBeeTV", 0, 0, 0, 0, "", ""}};
             std::vector<std::string> opened;
             const auto saved_opener = App::open_external_url;
             App::open_external_url = [&](const std::string& url) {
@@ -6001,15 +6058,8 @@ void test_ux_transition(Check& c, const std::string& work) {
     }
 }
 
-void test_reporter_spots(Check& c) {
-    Rig rig(10);
-    auto& app = *rig.app;
-    OffscreenUI screen(app, 1040, 700, 1);
-    if (!screen.ok()) return c.expect(false, screen.error());
-    screen.frames();
-    if (!voice::available()) return c.expect(!screen.ui().rect_of("##spots"), "未編入語音時隱藏 Spots");
-    std::atomic_bool writable{true}, keyed{false};
-    net::LineServer radio([&, hz = 7128000](const std::string& cmd) mutable -> std::string {
+net::LineServer spot_test_radio(std::atomic_bool& writable, std::atomic_bool& keyed) {
+    return net::LineServer([&writable, &keyed, hz = 7128000](const std::string& cmd) mutable -> std::string {
         if (cmd == "+1") return std::string("dump_caps:\nCaps dump for model: 3073\nCan get Frequency: Y\nCan set Frequency: ") +
             (writable ? "Y" : "N") + "\nCan get PTT: Y\nRPRT 0\n";
         if (cmd == "+f") return "get_freq:\nFrequency: " + std::to_string(hz) + "\nRPRT 0\n";
@@ -6021,15 +6071,191 @@ void test_reporter_spots(Check& c) {
         }
         return "RPRT -11\n";
     });
+}
+
+void test_hamdv_spots(Check& c) {
+    // 只用本機模擬電台。兩個來源刻意使用相同連線編號，確認不會共用資料或雙擊動作。
+    Rig rig(10);
+    auto& app = *rig.app;
+    app.settings.legacy_model_notice_seen = true;
+    app.debug_spots = {{7, 14236125, 1, "K1ABC", "FN31", "CQ NBeeTV", 0, 0, 0, 0, "", ""}};
+    app.debug_hamdv_spots = {
+        {7, 14236125, 1, "W1AW/4", "EM73", "CQ · 20 m", 0, 0, 0, 0, "NORA V2", ""},
+        {8, 14236125, 0, "N0CALL", "EN34", "Listening", 1, 0, 1, -4.5, "NORA V2", "W1AW/4"},
+        {9, 7140000, 0, "VK2ABC", "QF56", "CQ DX", 1, 0, 1, 0, "Mondrian", "JA1ABC"},
+        {10, 7140000, 0, "JA1ABC", "PM95", "", 0, 0, 1, 7.5, "Mondrian", "VK2ABC"},
+        {11, 14240000, 0, "K2ABC", "FN32", "20 m", 0, 0, 0, 0, "RADE V1", ""},
+        {12, 7128000, 0, "LU1ABC", "GF05", "Buenos Aires", 0, 0, 0, 0, "NORA V1", ""},
+        {13, 0, 0, "VE3ABC", "FN03", "73", 0, 0, 0, 0, "RADE V2", ""}
+    };
+    constexpr auto source = App::SpotSource::hamdv;
+    OffscreenUI screen(app, 1040, 700, 1);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    screen.frames();
+    if (!voice::available()) return c.expect(!screen.ui().rect_of("##hamdvspots"), "未編入語音時隱藏 HamDV");
+    std::atomic_bool writable{true}, keyed{false};
+    auto radio = spot_test_radio(writable, keyed);
+    if (!radio.port()) return c.expect(false, "HamDV 模擬電台無法啟動");
+    app.settings.rig_host = "127.0.0.1";
+    app.settings.rig_port = std::to_string(radio.port());
+    const auto spots = screen.ui().rect_of("##spots"), hamdv = screen.ui().rect_of("##hamdvspots");
+    c.expect(spots && hamdv && spots->x + spots->w <= hamdv->x && spots->y == hamdv->y, "HamDV 位於 Spots 旁邊");
+    c.expect(app.spot_list(source).rows.empty() && screen.click("##hamdvspots"), "從主畫面開啟 HamDV");
+    screen.frames();
+    const auto list = app.spot_list(source);
+    c.expect(list.rows.size() == 7 && app.spot_list().rows.empty() && !app.settings.reporter_enabled &&
+             !app.settings.hamdv_enabled, "公開清單獨立於 Spots 及兩個通報開關");
+    c.expect(screen.ui().rect_of("##hamdvspot/7/call") && screen.ui().rect_of("##hamdvspot/13") &&
+             !screen.ui().rect_of("##spot/7"), "只顯示 HamDV 清單，包含無頻率的電台");
+    const auto snr = [&](std::size_t i) { return App::spot_snr_text(app.debug_hamdv_spots[i], source); };
+    c.expect(snr(0) == "—" && snr(1) == "-4.5" && snr(2) == "0" && snr(3) == "7.5" &&
+             App::spot_snr_text(app.debug_hamdv_spots[3]) == "—", "HamDV 待機時保留近期 SNR，原有 Spots 維持原判斷");
+    const auto click = [&] { return screen.click("##hamdvspot/7/call"); };
+    c.expect(click() && click() && !app.cat_busy && radio.received().empty(), "未開啟 CAT 時雙擊 HamDV 不調頻");
+    app.settings.ptt_mode = PTTMode::rigctld;
+    screen.move_mouse(8, 8);
+    screen.frames();
+    keep_screen(screen, "hamdv-spots");
+    if (std::getenv("NBTV_SELFTEST_SCREENS")) {
+        const auto original = i18n::language();
+        for (const auto& language : i18n::languages()) {
+            i18n::use(language);
+            screen.reload_fonts();
+            screen.frames();
+            keep_screen(screen, "hamdv-spots-" + language);
+        }
+        i18n::use(original);
+        screen.reload_fonts();
+        screen.frames();
+    }
+    std::vector<std::string> opened;
+    const auto saved_opener = App::open_external_url;
+    App::open_external_url = [&](const std::string& url) { opened.push_back(url); return true; };
+    c.expect(screen.right_click("##hamdvspot/7/call") && screen.click("##hamdvreportsmap"), "右鍵查詢呼號及手動開啟地圖");
+    App::open_external_url = saved_opener;
+    c.expect(opened == std::vector<std::string>{"https://www.qrz.com/db/W1AW/4", "https://hamdv.rfcake.com/"},
+             "只使用安全呼號及內建網站網址");
+    app.debug_hamdv_spots[2].related = 1;
+    screen.frames();
+    const auto dot = screen.ui().rect_of("##hamdvspot/9/dot");
+    c.expect(dot && !screen.ui().rect_of("##hamdvspot/8/dot"), "只有同頻關聯收訊顯示綠點");
+    if (dot) {
+        const auto rgb = screen.pixels();
+        const auto pos = 3u * static_cast<std::size_t>(static_cast<int>(dot->y + dot->h / 2) * screen.pixel_width() +
+                                                       static_cast<int>(dot->x + dot->w / 2));
+        c.expect(pos + 2 < rgb.size() && rgb[pos + 1] > rgb[pos] + 80 && rgb[pos + 1] > rgb[pos + 2] + 50,
+                 "HamDV 同頻指示應為綠色");
+    }
+    app.debug_hamdv_spots[2].related = 0;
+    c.expect(screen.click("##hamdvspot/13") && screen.click("##hamdvspot/13") && !app.cat_busy &&
+             radio.received().empty(), "開啟清單、QRZ、地圖和雙擊無頻率列都不調頻");
+    c.expect(click(), "點選 HamDV 呼號");
+    std::swap(app.debug_hamdv_spots[0], app.debug_hamdv_spots[1]);
+    screen.frames(1);
+    c.expect(screen.click("##hamdvspot/8/call") && !app.cat_busy && radio.received().empty(),
+             "兩下之間換成同頻另一台不調頻");
+    std::swap(app.debug_hamdv_spots[0], app.debug_hamdv_spots[1]);
+    screen.frames(10);
+    c.expect(click(), "第一次點選 HamDV 呼號");
+    app.debug_hamdv_spots[0].hz = 14236130;
+    c.expect(click() && !app.cat_busy && radio.received().empty(), "兩下之間頻率改變不調頻");
+    app.debug_hamdv_spots[0].hz = 14236125;
+    screen.frames(10);
+    c.expect(click(), "點選 HamDV 呼號後切換 CAT 目標");
+    app.settings.rig_host = "localhost";
+    c.expect(click() && !app.cat_busy && radio.received().empty(), "兩下之間變更 CAT 目標不調頻");
+    app.settings.rig_host = "127.0.0.1";
+    c.expect(screen.click("##spots") && app.spot_list().rows.size() == 1 && app.spot_list(source).rows.size() == 7,
+             "兩個清單可同時開啟");
+    c.expect(screen.click("##spots") && app.spot_list().rows.empty() && !app.spot_list(source).rows.empty(),
+             "關閉 Spots 不影響 HamDV");
+    c.expect(screen.click("##hamdvspots") && screen.click("##spots") && screen.click("##hamdvspots"),
+             "同時開啟兩個視窗並讓 HamDV 位於最上層");
+    screen.click(12, 25);  // 讓主視窗取得焦點，第一下在 HamDV 呼號欄仍須正常選取。
+    screen.frames(10);
+    const auto done = [&] { return rig.wait(8, [&] { return !app.cat_busy; }); };
+    c.expect(click() && !app.cat_busy && radio.received().empty(), "單擊 HamDV 不操作電台");
+    if (!click() || !done() || !app.cat_reading()) return c.expect(false, "未完成 HamDV 雙擊呼號調頻");
+    c.expect(app.cat_reading()->state.status == NBTV_CAT_OK && app.cat_reading()->state.hz == 14236125 &&
+             app.cat_reading()->state.mode == NBTV_CAT_USB && app.spot_notice(source) == L("電台已確認設定。") + " 14236.125 kHz" &&
+             app.spot_notice().empty(), "HamDV 精確調頻，模式不變，成功訊息只出現在原視窗");
+    screen.move_mouse(8, 8);
+    screen.frames();
+    keep_screen(screen, "hamdv-spots-tuned");
+    const auto before = radio.received();
+    const auto tune = [&] { app.tune_spot(9, 7140000, source); };
+    app.tx_phase = App::TxPhase::transmitting;
+    tune();
+    app.tx_phase = App::TxPhase::idle;
+    app.schedule_armed = true;
+    tune();
+    app.schedule_armed = false;
+    app.ptt_testing = true;
+    tune();
+    app.ptt_testing = false;
+    app.reporter_suspended = true;
+    tune();
+    app.reporter_suspended = false;
+    app.recording_decode.emplace().current = "sample.wav";
+    tune();
+    app.recording_decode.reset();
+    c.expect(!app.cat_busy && radio.received() == before, "發射、定時、PTT 測試、休眠或離線解檔期間不調頻");
+    app.debug_spots[0].id = 9;
+    app.debug_spots[0].hz = 7140000;
+    tune();
+    app.debug_hamdv_spots[2].hz = 7140005;
+    c.expect(done() && app.spot_notice(source) == L("電台狀態已變更，請重新選擇。") && app.spot_notice().empty(),
+             "調頻前重查 HamDV，不能沿用另一個清單相同編號的頻率");
+    app.debug_hamdv_spots[2].hz = 7140000;
+    tune();
+    app.debug_hamdv_spots[2].id = 109;
+    c.expect(done() && app.spot_notice(source) == L("電台狀態已變更，請重新選擇。"), "電台離線不套用舊資料");
+    app.debug_hamdv_spots[2].id = 9;
+    tune();
+    app.set_spots_open(false, source);
+    app.set_spots_open(true, source);
+    c.expect(done() && app.spot_notice(source).empty(), "關閉再開啟 HamDV 不繼續舊的調頻要求");
+    writable = false;
+    tune();
+    c.expect(done() && app.spot_notice(source) == L("電台不支援這項操作。"), "唯讀電台不調頻");
+    writable = true;
+    keyed = true;
+    tune();
+    c.expect(done() && app.cat_reading() && app.cat_reading()->state.status == NBTV_CAT_TRANSMITTING,
+             "電台硬體發射期間不調頻");
+    const auto commands = radio.received();
+    c.expect(std::count(commands.begin(), commands.end(), "+F 14236125") == 1 &&
+             std::all_of(commands.begin(), commands.end(), [](const auto& cmd) {
+                 return cmd == "+1" || cmd == "+m" || cmd == "+f" || cmd == "+t" || cmd == "+F 14236125";
+             }) && rig.ptt->keys().empty() && !app.settings.hamdv_enabled && !app.settings.reporter_enabled,
+             "HamDV 只寫一次頻率，不改變模式、按 PTT 或啟用公開回報");
+    screen.press_escape();
+    screen.frames();
+    c.expect(app.spot_list(source).rows.empty() && !screen.ui().rect_of("##hamdvspot/7"), "Esc 關閉 HamDV 並停止讀取");
+    c.expect(screen.click("##spots") && app.spot_list().rows.empty(), "關閉原有 Spots");
+    app.debug_hamdv_spots.clear();
+    c.expect(screen.click("##hamdvspots") && screen.click("##hamdvspots") && app.spot_list(source).status == NBTV_REPORTER_OFF,
+             "空清單也可以按同一按鈕關閉");
+}
+
+void test_reporter_spots(Check& c) {
+    Rig rig(10);
+    auto& app = *rig.app;
+    OffscreenUI screen(app, 1040, 700, 1);
+    if (!screen.ok()) return c.expect(false, screen.error());
+    screen.frames();
+    if (!voice::available()) return c.expect(!screen.ui().rect_of("##spots"), "未編入語音時隱藏 Spots");
+    std::atomic_bool writable{true}, keyed{false};
+    auto radio = spot_test_radio(writable, keyed);
     if (!radio.port()) return c.expect(false, "Spots 模擬電台無法啟動");
     app.settings.rig_host = "127.0.0.1";
     app.settings.rig_port = std::to_string(radio.port());
-    app.debug_spots = {{7, 14236125, 1, "K1ABC", "FN31", "CQ NBeeTV 台灣", 0, 0, 0, 0},
-                       {8, 7140000, 0, "N0CALL", "PL05", "100% #Test", 1, 0, 1, -5},
-                       {9, 0, 0, "W1AW", "FN31", "", 0, 0, 0, 0},
-                       {10, 7128000, 0, "K2ABC", "EM18", "", 1, 1, 1, 7.5},
-                       {11, 7128000, 0, "K3ABC", "EM19", "", 1, 1, 1, 0},
-                       {13, 7140000, 0, "K4ABC", "EM20", "", 1, 0, 0, 0}};
+    app.debug_spots = {{7, 14236125, 1, "K1ABC", "FN31", "CQ NBeeTV 台灣", 0, 0, 0, 0, "", ""},
+                       {8, 7140000, 0, "N0CALL", "PL05", "100% #Test", 1, 0, 1, -5, "", ""},
+                       {9, 0, 0, "W1AW", "FN31", "", 0, 0, 0, 0, "", ""},
+                       {10, 7128000, 0, "K2ABC", "EM18", "", 1, 1, 1, 7.5, "", ""},
+                       {11, 7128000, 0, "K3ABC", "EM19", "", 1, 1, 1, 0, "", ""},
+                       {13, 7140000, 0, "K4ABC", "EM20", "", 1, 0, 0, 0, "", ""}};
     const auto snr = [&](std::size_t i) { return App::spot_snr_text(app.debug_spots[i]); };
     c.expect(snr(0) == "—" && snr(2) == "—" && snr(5) == "—", "發射、待機或沒有回報語音 SNR 時顯示破折號");
     c.expect(snr(1) == "-5" && snr(3) == "7.5" && snr(4) == "0", "一般及同頻收訊都顯示電台回報的語音 SNR，保留零和負值");
@@ -6079,7 +6305,8 @@ void test_reporter_spots(Check& c) {
     const auto done = [&] { return rig.wait(8, [&] { return !app.cat_busy; }); };
     if (!click() || !done() || !app.cat_reading()) return c.expect(false, "未完成 Spots 雙擊調頻");
     c.expect(app.cat_reading()->state.status == NBTV_CAT_OK && app.cat_reading()->state.hz == 14236125 &&
-             app.cat_reading()->state.mode == NBTV_CAT_USB, "雙擊後由 CAT 確認對方的精確頻率，模式不變");
+             app.cat_reading()->state.mode == NBTV_CAT_USB && app.spot_notice() == L("電台已確認設定。") + " 14236.125 kHz",
+             "雙擊後由 CAT 確認對方的精確頻率，模式不變");
     const auto before = radio.received();
     app.tx_phase = App::TxPhase::transmitting;
     app.tune_spot(8, 7140000);
@@ -6088,10 +6315,10 @@ void test_reporter_spots(Check& c) {
     c.expect(!app.cat_busy && radio.received() == before, "發射中或頻率過期不調頻");
     app.tune_spot(8, 7140000);
     app.debug_spots[1].hz = 7140005;
-    c.expect(done() && app.spot_notice == L("電台狀態已變更，請重新選擇。"), "CAT 讀取期間轉台不可再寫舊值");
+    c.expect(done() && app.spot_notice() == L("電台狀態已變更，請重新選擇。"), "CAT 讀取期間轉台不可再寫舊值");
     writable = false;
     app.tune_spot(8, 7140005);
-    c.expect(done() && app.spot_notice == L("電台不支援這項操作。"), "僅支援讀取的電台不應調頻");
+    c.expect(done() && app.spot_notice() == L("電台不支援這項操作。"), "僅支援讀取的電台不應調頻");
     writable = true;
     keyed = true;
     app.tune_spot(8, 7140005);
@@ -6122,10 +6349,19 @@ void test_freedv_reporter(Check& c) {
     c.expect(screen.click("##settings"), "開啟設定");
     screen.frames();
     if (!voice::available()) {
-        c.expect(!screen.ui().rect_of("##reporter"), "未編入語音時不顯示通報設定");
+        c.expect(!screen.ui().rect_of("##reporter") && !screen.ui().rect_of("##hamdv"), "未編入語音時不顯示通報設定");
         return;
     }
-    c.expect(app.reporter_activity(true) == State::off && !screen.ui().rect_of("##reportergrid"), "預設不回報");
+    c.expect(app.reporter_activity(true) == State::off && app.hamdv_activity(true) == State::off &&
+             !prefs.hamdv_enabled && !screen.ui().rect_of("##reportergrid"), "預設不回報");
+    c.expect(screen.click("##hamdv") && prefs.hamdv_enabled && app.hamdv_status() == NBTV_REPORTER_GRID &&
+             !prefs.reporter_enabled, "HamDV 可獨立開啟，需有網格");
+    screen.frames();
+    c.expect(screen.ui().rect_of("##reportergrid") && screen.ui().rect_of("##reporterfrequency") &&
+             screen.ui().rect_of("##hamdvmap"), "單獨啟用 HamDV 可編輯網格及頻率，附地圖連結");
+    keep_screen(screen, "hamdv-settings");
+    c.expect(screen.click("##hamdv") && !prefs.hamdv_enabled, "關閉 HamDV");
+    screen.frames();
     c.expect(screen.click("##reporter") && prefs.reporter_enabled && app.reporter_status() == NBTV_REPORTER_GRID, "通報需有網格");
     c.expect(screen.click("##reportergrid"), "輸入網格");
     screen.type_text("pl05");
@@ -6177,34 +6413,79 @@ void test_freedv_reporter(Check& c) {
     c.expect(App(prefs, false).reporter_message() == window_title(), "下次啟動才回填目前版本");
     prefs.voice_enabled = true;
     prefs.voice_layout = VoiceLayout::hf_split_v2;
+    prefs.hamdv_enabled = true;
+    c.expect(app.hamdv_activity(true) == State::off, "HamDV 不通報影像分頻");
     c.expect(app.reporter_activity(true) == State::receiving && app.reporter_status() == NBTV_REPORTER_OFF &&
              std::string(app.reporter_mode_label()) == "RADEV2 (NBeeTV)", "短波分頻可回報 RADEV2 (NBeeTV)，模擬電台不連線");
+    prefs.voice_layout = VoiceLayout::hf_split_nora_v2;
+    c.expect(!app.reporter_mode() && app.reporter_activity(true) == State::off && app.hamdv_activity(true) == State::off,
+             "分頻 NORA V2 不通報為 RADE 或 HamDV 純語音");
     prefs.voice_layout = VoiceLayout::standard;
     c.expect(app.reporter_activity(true) == State::receiving && std::string(app.reporter_mode_label()) == "RADEV2 (NBeeTV)",
              "短波模式自動使用分頻 V2 通報");
     prefs.voice_enabled = false;
     c.expect(app.reporter_activity(true) == State::off, "關閉影像疊加語音不通報");
+    c.expect(app.hamdv_activity(true) == State::off, "HamDV 不通報純影像");
+    const auto hamdv_mode = [](VoiceLayout layout) {
+        return layout == VoiceLayout::nora_v1 ? NBTV_REPORTER_MODE_NORA_V1 :
+               layout == VoiceLayout::nora_v2 ? NBTV_REPORTER_MODE_NORA_V2 : NBTV_REPORTER_MODE_MONDRIAN;
+    };
+    for (const auto& mode : kNoraModes) {
+        app.select_pure_voice_layout(mode.layout);
+        c.expect(app.hamdv_activity(true) == State::receiving && app.hamdv_mode() == hamdv_mode(mode.layout),
+                 "HamDV 待機時使用純語音發射預設");
+        c.expect(!app.reporter_mode() && app.reporter_activity(true) == State::off,
+                 voice::layout_title(mode.layout) + " 不以 RADE 模式登入通報");
+        app.select_pure_voice_layout(VoiceLayout::voice_only_v1);
+        app.select_receive_mode(mode.rx);
+        c.expect(app.hamdv_activity(true) == State::receiving && app.hamdv_mode() == hamdv_mode(mode.layout),
+                 "HamDV 手動接收模式優先");
+        c.expect(!app.reporter_mode() && app.reporter_activity(true) == State::off,
+                 voice::layout_title(mode.layout) + " 手動接收時不通報");
+        app.select_receive_mode(ReceiveMode::automatic);
+        RxUpdate heard;
+        heard.has_status = true;
+        heard.received_at = heard.hamdv_at = uptime_seconds();
+        heard.voice_synced = true;
+        heard.voice_report = heard.hamdv_report = VoiceReceiver::Report{mode.layout, -3.0, "W1AW"};
+        app.apply(heard);
+        c.expect(app.hamdv_mode() == hamdv_mode(mode.layout), "HamDV 自動接收優先回報實際語音模式");
+        app.set_reporter_frequency("7140.125");
+        c.expect(app.hamdv_mode() == NBTV_REPORTER_MODE_RADEV1, "手動調整頻率後不沿用前次收訊");
+        heard.received_at = heard.hamdv_at = uptime_seconds() - 0.05;
+        app.apply(heard);
+        c.expect(app.hamdv_mode() == NBTV_REPORTER_MODE_RADEV1, "調頻前錄到的音訊即使較晚交付也不通報");
+        heard.received_at = heard.hamdv_at = uptime_seconds();
+        heard.voice_report = heard.hamdv_report = VoiceReceiver::Report{VoiceLayout::standard, 3.0};
+        app.apply(heard);
+        c.expect(!app.hamdv_mode(), "自動接收影像分頻時不回報預設的純語音模式");
+        app.set_reporter_frequency("7140.125");
+    }
     for (auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2}) {
         app.select_pure_voice(true);
         app.set_pure_voice_layout(layout);
         const char* expected_label = layout == VoiceLayout::voice_only_v2 ? "RADEV2" : "RADEV1";
+        c.expect(app.hamdv_mode() == (layout == VoiceLayout::voice_only_v2 ? NBTV_REPORTER_MODE_RADEV2 : NBTV_REPORTER_MODE_RADEV1)
+                 && app.hamdv_activity(true) == State::receiving, "HamDV 支援純語音 RADE V1／V2");
         c.expect(app.reporter_activity(true) == State::receiving &&
                  std::string(app.reporter_mode_label()) == expected_label, "純語音 V1／V2 可依實際模式回報");
     }
     app.ptt_testing = true;
-    c.expect(app.reporter_activity(true) == State::off, "測試 PTT 不通報");
+    c.expect(app.reporter_activity(true) == State::off && app.hamdv_activity(true) == State::off, "測試 PTT 不通報");
     app.ptt_testing = false;
     app.scheduled_run = true;
-    c.expect(app.reporter_activity(true) == State::off, "定時發射不通報");
+    c.expect(app.reporter_activity(true) == State::off && app.hamdv_activity(true) == State::off, "定時發射不通報");
     app.scheduled_run = false;
     app.recording_decode.emplace().current = "sample.wav";
-    c.expect(app.reporter_activity(true) == State::off, "離線解檔不通報");
+    c.expect(app.reporter_activity(true) == State::off && app.hamdv_activity(true) == State::off, "離線解檔不通報");
     app.recording_decode.reset();
     app.tx_phase = App::TxPhase::transmitting;
-    c.expect(app.reporter_activity(true) == State::off, "實際未啟動語音不能回報發射");
+    c.expect(app.reporter_activity(true) == State::off && app.hamdv_activity(true) == State::off, "實際未啟動語音不能回報發射");
     app.tx_phase = App::TxPhase::idle;
     app.start_transmit();
     c.expect(rig.wait(4, [&] { return app.reporter_activity(false) == State::transmitting; }), "語音發射期間回報發射");
+    c.expect(app.hamdv_activity(false) == State::transmitting && app.hamdv_mode() == NBTV_REPORTER_MODE_RADEV2,
+             "HamDV 通報實際發射的語音模式");
     screen.frames();
     c.expect(screen.click("##reportermessage"), "發射中可編輯公開訊息");
     screen.type_text("CQ NBeeTV");
@@ -6217,11 +6498,13 @@ void test_freedv_reporter(Check& c) {
     c.expect(app.reporter_message().empty() && app.reporter_activity(false) == State::transmitting, "空白訊息按 Enter 即清除");
     app.stop_transmit();
     c.expect(rig.wait_idle(4), "語音發射結束");
-    c.expect(app.reporter_activity(false) == State::off, "沒有開輸入裝置不回報接收");
+    c.expect(app.reporter_activity(false) == State::off && app.hamdv_activity(false) == State::off, "沒有開輸入裝置不回報接收");
     prefs.reporter_enabled = false;
     screen.frames();
     c.expect(!screen.ui().rect_of("##reportermessage"), "取消通報時隱藏公開訊息欄");
-    c.expect(app.reporter_activity(true) == State::off, "取消勾選就停止通報");
+    c.expect(app.reporter_activity(true) == State::off && app.hamdv_activity(true) == State::receiving, "取消 FreeDV 不停止 HamDV");
+    prefs.hamdv_enabled = false;
+    c.expect(app.hamdv_activity(true) == State::off, "取消勾選就停止通報");
 
     RxUpdate update;
     update.has_status = true;
@@ -6230,16 +6513,43 @@ void test_freedv_reporter(Check& c) {
     update.received_at = 10.0;
     constexpr auto image = VoiceLayout::standard, v1 = VoiceLayout::voice_only_v1, v2 = VoiceLayout::voice_only_v2;
     using Spots = std::vector<RxUpdate::Spot>;
+    update.hamdv_at = 10.0;
+    update.hamdv_report = VoiceReceiver::Report{image, 3.0, "N0ABC"};
+    c.expect(!update.hamdv_spot(10.1), "HamDV 不傳分頻收訊");
+    update.hamdv_report = VoiceReceiver::Report{v2, 4.0, "N0ABC"};
+    c.expect(update.hamdv_spot(10.1) == RxUpdate::Spot{"", 4.0, NBTV_REPORTER_MODE_RADEV2}, "RADE 不挪用其他呼號");
+    for (const auto& mode : kNoraModes) {
+        update.hamdv_report = VoiceReceiver::Report{mode.layout, -3.0, "W1AW"};
+        c.expect(update.hamdv_spot(10.1) == RxUpdate::Spot{"W1AW", -3.0, hamdv_mode(mode.layout)} &&
+                 !update.hamdv_spot(12.0), "HamDV 只用兩秒內接收的對方呼號、模式與 SNR");
+    }
+    update.voice_synced = false;
+    update.hamdv_report = VoiceReceiver::Report{VoiceLayout::nora_v2, -1.0, "W1AW"};
+    c.expect(update.hamdv_spot(10.1) == RxUpdate::Spot{"W1AW", -1.0, NBTV_REPORTER_MODE_NORA_V2},
+             "NORA V2 於通話結束才解出呼號時保留當下的 SNR 和呼號");
+    update.voice_synced = true;
     auto& frame = update.frames.emplace_back();
     frame.header_ok = frame.decoded = true;
     frame.callsign = "N0ABC";
     c.expect(update.voice_spots(image, 10.1).empty(), "純影像不沿用當下語音的同步資訊");
     frame.voice_snr_db = 7.5;
     frame.air_time_factor = 1.8;
+    frame.voice_nora = true;
+    update.voice_report = update.hamdv_report = VoiceReceiver::Report{VoiceLayout::standard_nora_v2, 7.5, "N0ABC"};
+    c.expect(update.voice_spots(image, 10.1).empty() && !update.hamdv_spot(10.1), "兩種服務都不通報分頻 NORA V2");
+    update.voice_report.reset();
+    c.expect(update.voice_spots(image, 10.1).empty(), "分頻 NORA V2 失鎖後才交付畫面也不得誤報 RADE");
+    frame.voice_nora = false;
     c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, NBTV_REPORTER_MODE_NBEETV}}, "分頻採用同一張圖片內的語音 SNR");
     c.expect(update.voice_spots(v1, 10.1) == Spots{{"", 4.5, NBTV_REPORTER_MODE_RADEV1}} &&
              update.voice_spots(v2, 10.1) == Spots{{"", 4.5, NBTV_REPORTER_MODE_RADEV2}},
              "純語音 V1 回報 RADEV1、V2 回報 RADEV2（皆不帶 containing_mode），兩者都不借用圖片呼號");
+    for (const auto& mode : kNoraModes) {
+        update.voice_report.reset();
+        c.expect(update.voice_spots(mode.layout, 10.1).empty(), "手動純語音不應把 NORA 或 Mondrian 誤報為 RADE");
+        update.voice_report = VoiceReceiver::Report{mode.layout, -3.0};
+        c.expect(update.voice_spots(image, 10.1).empty(), "自動接收 NORA 或 Mondrian 不應借用先前的呼號或回報 RADE");
+    }
     update.voice_report = VoiceReceiver::Report{image, -5.0};
     c.expect(update.voice_spots(image, 10.1) == Spots{{frame.callsign, 7.5, NBTV_REPORTER_MODE_NBEETV}}, "有分頻畫面時優先回報畫面的呼號及語音 SNR");
     frame.header_ok = false;
@@ -6267,6 +6577,7 @@ void test_freedv_reporter(Check& c) {
     update.voice_synced = true;
     c.expect(update.voice_spots(v2, 12.0).empty() && update.voice_spots(image, 12.0).empty(), "排隊過久的收訊不當成即時回報");
     update.recording = true;
+    c.expect(!update.hamdv_spot(10.1), "HamDV 不傳錄音檔中的收訊");
     c.expect(update.voice_spots(v2, 10.1).empty() && update.voice_spots(image, 10.1).empty(), "離線錄音不通報");
 
     // 同一個影像接收器分別接收沒有圖片的兩種 V2。單獨收到標準 V2 時仍不播放。
@@ -6328,18 +6639,36 @@ void test_voice_switch(Check& c) {
     const auto rx_picker = screen.ui().rect_of("##receivemode");
     c.expect(rx_picker && pic_tab && rx_picker->y + rx_picker->h <= pic_tab->y &&
                  prefs.receive_mode == ReceiveMode::automatic, "自動接收選單與發射快切分列");
-    for (const auto mode : {ReceiveMode::voice_v1, ReceiveMode::voice_v2, ReceiveMode::image, ReceiveMode::automatic}) {
+    for (const auto mode : {ReceiveMode::voice_v1, ReceiveMode::voice_v2, ReceiveMode::nora_v1, ReceiveMode::nora_v2,
+                            ReceiveMode::mondrian, ReceiveMode::image, ReceiveMode::automatic}) {
         c.expect(screen.click("##receivemode") && screen.click(std::string("##receivemode/") + voice::receive_key(mode)) &&
                      prefs.receive_mode == mode && app.receiving_voice_only() == voice_only(voice::receive_layout(mode)) &&
                      app.active_transmit_mode() == App::TransmitMode::picture && rig.ptt->keys().empty(),
                  "切換接收模式不改變發射選擇或按下 PTT");
     }
     c.expect(screen.click("##voice") && prefs.voice_enabled && prefs.voice_layout == VoiceLayout::hf_split_v2, "啟用疊加時依短波模式選擇相容版面");
+    c.expect(screen.click("##voicelayout") && !screen.ui().rect_of("##voicelayout/standard-nora-v2") &&
+             screen.click("##voicelayout/hf-split-nora-v2") && prefs.voice_layout == VoiceLayout::hf_split_nora_v2 &&
+             app.voice_with_transmit() && screen.ui().rect_of("##hqgroups") && prefs.receive_mode == ReceiveMode::automatic &&
+             !app.pure_voice_selected() && rig.ptt->keys().empty(), "短波 NORA V2 選單保留影像、HQ 組數與自動接收");
+    c.expect(screen.click("##voicelayout") && screen.click("##voicelayout/hf-split-v2") &&
+             prefs.voice_layout == VoiceLayout::hf_split_v2, "短波可切回 RADE V2");
     prefs.hq_groups = 7;
     prefs.hf_split_mode10_single = true;
     prefs.voice_source = VoiceSource::video;
     screen.frames();
     keep_screen(screen, "voice-switch-picture");
+    for (const auto& mode : kNoraModes) {
+        const auto id = std::string("##purevoice/") + mode.key;
+        const auto cell = screen.ui().rect_of(id);
+        c.expect(cell && pic_tab && src0 && cell->y >= pic_tab->y + pic_tab->h && cell->y + cell->h <= src0->y &&
+                     cell->x + cell->w <= 1040, "第二列純語音快切在發射來源上方");
+        c.expect(screen.click(id) && app.active_transmit_mode() == mode.tx && prefs.voice_only_layout == mode.layout &&
+                     prefs.receive_mode == ReceiveMode::automatic && app.voice_with_transmit() && app.can_transmit() &&
+                     !screen.ui().rect_of("##voice") && !screen.ui().rect_of("##mode") && screen.click("##picturemode") &&
+                     prefs.voice_enabled && prefs.voice_layout == VoiceLayout::hf_split_v2 && prefs.voice_source == VoiceSource::video,
+                 voice::layout_title(mode.layout) + " 快切不影響接收、影像及影片音軌設定");
+    }
     c.expect(screen.click("##purevoice/v1") && app.pure_voice_selected() && prefs.voice_only_layout == VoiceLayout::voice_only_v1 &&
                  app.voice_with_transmit() && app.can_transmit() &&
                  !screen.ui().rect_of("##tagcq") && !screen.ui().rect_of("##voice") && !screen.ui().rect_of("##mode") &&
@@ -6389,6 +6718,12 @@ void test_voice_switch(Check& c) {
     c.expect(app.voice_tuning_text().empty() && !app.receiving_voice_only(), "切換手動接收模式才清除舊語音與頻偏");
     app.choose_mode(3);
     screen.frames();
+    for (const auto layout : {VoiceLayout::standard_nora_v2, VoiceLayout::narrow_nora_v2}) {
+        c.expect(screen.click("##voicelayout") && !screen.ui().rect_of("##voicelayout/hf-split-nora-v2") &&
+                 screen.click(std::string("##voicelayout/") + voice::layout_key(layout)) &&
+                 prefs.voice_layout == layout && app.compatible_picture_voice_layout() == layout &&
+                 app.active_transmit_mode() == App::TransmitMode::picture && rig.ptt->keys().empty(), "FM 可選標準與窄版面的 NORA V2");
+    }
     c.expect(screen.click("##voicelayout") && !screen.ui().rect_of("##voicelayout/hf-split-v2") &&
                  screen.click("##voicelayout/narrow") && screen.click("##purevoice/v2") && screen.click("##picturemode") &&
                  prefs.voice_layout == VoiceLayout::narrow && prefs.voice_enabled, "切回影像保留 FM 窄版面");
@@ -6408,7 +6743,7 @@ void test_voice_switch(Check& c) {
     }
     c.expect(rig.ptt->keys().empty() && !app.voice_tx_on, "待機切換本身不操作 PTT，也不啟動語音發射");
 
-    // 實際發射中不斷開 PTT 熱切換：從純語音 V2 起叫 → 點頂部影像切入送圖 → 點語音 V1 → 點語音 V2 → 停止
+    // 實際發射中不斷開 PTT 熱切換：從 RADE V2 起叫 → 送圖 → RADE V1 → NORA V1／V2 → Mondrian → RADE V2 → 停止
     Rig live_rig(14);
     auto& live_app = *live_rig.app;
     live_app.settings.voice_enabled = true;
@@ -6443,11 +6778,24 @@ void test_voice_switch(Check& c) {
                  talk(6, [&] { return live_app.active_transmit_mode() == App::TransmitMode::voice_v1 &&
                                       live_app.tx_voice_layout() == VoiceLayout::voice_only_v1 && live_app.can_hot_switch(); }),
              "送圖途中點頂部語音 V1 熱切換至 V1");
+    for (const auto& mode : kNoraModes) {
+        live_screen.frames();
+        const auto previous = live_app.active_transmit_mode();
+        c.expect(live_screen.click(std::string("##purevoice/") + mode.key) &&
+                     (!live_app.switching_pause_voice() || live_app.active_transmit_mode() == previous) &&
+                     talk(6, [&] { return live_app.active_transmit_mode() == mode.tx && live_app.tx_voice_layout() == mode.layout &&
+                                          live_app.can_hot_switch() && live_app.voice_tx_on; }),
+                 voice::layout_title(mode.layout) + " 在 PTT 按下時直接切換");
+        if (mode.layout == VoiceLayout::nora_v2) {
+            live_screen.frames();
+            keep_screen(live_screen, "voice-switch-nora-v2");
+        }
+    }
     live_screen.frames();
     c.expect(live_screen.click("##purevoice/v2") &&
                  talk(6, [&] { return live_app.active_transmit_mode() == App::TransmitMode::voice_v2 &&
                                       live_app.tx_voice_layout() == VoiceLayout::voice_only_v2 && live_app.can_hot_switch(); }),
-             "純語音 V1 發射中點頂部語音 V2 熱切換至 V2");
+             "Mondrian 發射中熱切換回 RADE V2");
     c.expect(live_rig.ptt->keys() == std::vector<bool>{true}, "全程熱切換不斷開 PTT");
     live_app.stop_transmit();
     c.expect(live_rig.wait_idle(6) && live_rig.ptt->keys() == std::vector<bool>({true, false}) &&
@@ -6735,7 +7083,78 @@ void test_picture_pause(Check& c, const std::string& work) {
     }
 }
 
-// 獨立的發射台依序送 V1、標準 V2、分頻語音加圖。接收端從頭到尾只有一次 begin。
+void test_picture_nora(Check& c) {
+    if (!voice::available()) return c.skip("這份程式沒有編入語音", "voice");
+    const auto check_audio = [&](std::vector<float> signal, VoiceLayout layout, int mode_id, int expected_images) {
+        const auto label = voice::layout_title(layout);
+        const auto image_layout = layout == VoiceLayout::standard_nora_v2 ? VoiceLayout::standard : VoiceLayout::narrow;
+        CoreReceiver images;
+        if (!images.set_duplex(image_layout)) return c.expect(false, "無法建立分頻畫面接收器");
+        auto receiver = VoiceReceiver::create(ReceiveMode::image);
+        if (!receiver) return c.expect(false, "無法建立影像模式的語音接收器");
+        signal.resize(signal.size() + kSampleRate / 2);
+        int pictures = 0;
+        bool heard = false, wrong = false;
+        for (std::size_t pos = 0; pos < signal.size(); pos += 960) {
+            const int count = static_cast<int>(std::min<std::size_t>(960, signal.size() - pos));
+            images.push(signal.data() + pos, count);
+            while (auto frame = images.poll_frame()) pictures += frame->decoded && frame->mode_id == mode_id;
+            const auto speech = receiver->process(signal.data() + pos, count);
+            if (const auto report = receiver->report()) {
+                wrong |= !split_nora(report->layout);
+                heard |= !speech.empty() && demo::power(speech) > 1e-7;
+            }
+            wrong |= receiver->ending_report().has_value();
+        }
+        const int ends = receiver->status().overs_ended;
+        c.info(label + "：畫面 " + std::to_string(pictures) + " 張，語音結束標記 " + std::to_string(ends) + " 次");
+        c.expect(pictures == expected_images && heard && !wrong && ends == 1, label + " 畫面、分頻語音及結束標記");
+    };
+    for (auto layout : {VoiceLayout::standard_nora_v2, VoiceLayout::narrow_nora_v2}) {
+        CoreTransmitter pictures;
+        auto sender = VoiceSender::create(layout, 3, VoiceSource::video);
+        if (!sender || !pictures.set_mode(3) || !pictures.set_duplex(layout)) return c.expect(false, "無法啟用 FM 分頻 NORA V2");
+        pictures.set_callsign("N0CALL");
+        const auto picture = pictures.encode(picture_or_gray("coffee", pictures.picture_size()));
+        if (!picture) return c.expect(false, "無法編碼 FM 畫面");
+        auto signal = picture->samples;
+        const auto tail = pictures.finish();
+        signal.insert(signal.end(), tail.begin(), tail.end());
+        const auto speech = speech_like(3.0);
+        double peak = 0;
+        auto voice = sender->process(speech.data(), static_cast<int>(speech.size()), peak);
+        const auto end = sender->finish();
+        voice.insert(voice.end(), end.begin(), end.end());
+        signal.resize(std::max(signal.size(), voice.size()));
+        for (std::size_t i = 0; i < voice.size(); ++i) signal[i] += voice[i];
+        check_audio(std::move(signal), layout, 3, 1);
+    }
+    Rig rig(14);
+    auto& app = *rig.app;
+    rig.set_still(picture_or_gray("cat"));
+    app.set_picture_voice_enabled(true);
+    app.set_picture_voice_layout(VoiceLayout::hf_split_nora_v2);
+    app.settings.standard_v2_on_pause = true;  // 只對 RADE 生效
+    app.start_transmit();
+    if (!rig.wait(8, [&] { return app.can_pause_picture(); })) return c.expect(false, "分頻 NORA V2 麥克風未啟動");
+    auto talk = talk_while_waiting(rig);
+    using Mode = App::TransmitMode;
+    if (!talk(4, [&] { return app.tx_frame_number == 1 && app.tx_frame_progress > 0.3; })) return c.expect(false, "未送出第一張");
+    app.select_transmit_mode(Mode::nora_v2);
+    if (!talk(4, [&] { return app.picture_pause() == App::PicturePause::paused; })) return c.expect(false, "暫停影像失敗");
+    const auto at = app.tx_elapsed;
+    c.expect(talk(3, [&] { return app.tx_elapsed > at + 1; }) && app.active_transmit_mode() == Mode::nora_v2 &&
+             app.tx_voice_layout() == VoiceLayout::hf_split_nora_v2 && !app.standard_pause_voice() && !app.hamdv_mode() &&
+             !app.reporter_mode() && rig.ptt->keys() == std::vector<bool>{true}, "分頻 NORA V2 暫停時持續送語音且不通報");
+    app.select_transmit_mode(Mode::picture);
+    if (!talk(4, [&] { return app.tx_frame_number == 2 && app.tx_frame_progress > 0.32; })) return c.expect(false, "未恢復影像");
+    app.stop_transmit();
+    c.expect(talk(6, [&] { return app.tx_phase == App::TxPhase::idle; }) && rig.wait_idle(2) &&
+             rig.ptt->keys() == std::vector<bool>({true, false}), "NORA V2 送完結束標記才放開 PTT");
+    check_audio(rig.sink->drain(), VoiceLayout::hf_split_nora_v2, 14, 2);
+}
+
+// 獨立的發射台依序送五種純語音、分頻語音加圖。接收端從頭到尾只有一次 begin。
 void test_voice_auto(Check& c) {
     if (!voice::available()) return c.skip("這份程式沒有編入語音", "voice-auto");
     Rig rig(10);
@@ -6749,7 +7168,8 @@ void test_voice_auto(Check& c) {
     if (!mode) return c.expect(false, "需要模式 14 產生分頻測試圖");
     app.debug_begin_receiving();
     const auto speech = speech_like(2.6);
-    for (const auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2, VoiceLayout::hf_split_v2}) {
+    for (const auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2, VoiceLayout::nora_v1,
+                              VoiceLayout::nora_v2, VoiceLayout::mondrian, VoiceLayout::hf_split_v2, VoiceLayout::hf_split_nora_v2}) {
         auto sender = VoiceSender::create(layout, 14, VoiceSource::microphone);
         if (!sender) return c.expect(false, "無法建立測試發射器");
         double level = 0;
@@ -6768,7 +7188,7 @@ void test_voice_auto(Check& c) {
             if (signal.size() < image.size()) signal.resize(image.size());
             for (std::size_t i = 0; i < image.size(); ++i) signal[i] += image[i];
         }
-        signal.resize(signal.size() + kSampleRate / 2);
+        signal.resize(signal.size() + (nora_or_mondrian(layout) ? kSampleRate : kSampleRate / 2));
         const auto chosen = app.active_transmit_mode();
         bool heard = false;
         constexpr std::size_t block = kSampleRate / 4;
@@ -6777,15 +7197,16 @@ void test_voice_auto(Check& c) {
             if (!rig.wait(4, [&] { return app.debug_receive_backlog() < 0.001; })) return c.expect(false, "接收佇列塞住");
             demo::spin(&app, 0.1);
             if (!app.voice_rx_synced) continue;
-            const bool v1 = layout == VoiceLayout::voice_only_v1;
-            const auto expected = voice_only(layout) ? layout : VoiceLayout::standard;
-            heard |= app.reception_layout() == expected && app.voice_rx_snr_db && app.voice_rx_tuning.has_value() != v1;
+            const bool rade_v2 = layout == VoiceLayout::voice_only_v2 || layout == VoiceLayout::hf_split_v2;
+            const auto expected = voice_only(layout) ? layout : split_nora(layout) ? VoiceLayout::standard_nora_v2 : VoiceLayout::standard;
+            heard |= app.reception_layout() == expected && app.voice_rx_snr_db && app.voice_rx_tuning.has_value() == rade_v2;
         }
         c.expect(heard && demo::power(speaker->drain()) > 1e-7, voice::layout_title(layout) + " 自動接收應顯示正確頻帶且播出語音");
         c.expect(app.active_transmit_mode() == chosen && app.settings.tx_mode_id == 10 &&
                      app.settings.receive_mode == ReceiveMode::automatic && rig.ptt->keys().empty(), "收訊不影響發射模式或 PTT");
     }
-    c.expect(app.history.size() == 1 && app.history.front().mode_id == 14 && app.history.front().voice_snr_db &&
+    c.expect(app.history.size() == 2 && app.history.front().mode_id == 14 && app.history.front().voice_snr_db &&
+                 app.history.front().voice_nora && !app.history.back().voice_nora && app.history.back().voice_snr_db &&
                  app.displayed_frame() == &app.history.front(), "連續收訊僅分頻訊號帶來圖片和語音 SNR");
     app.debug_stop_receiving();
     RxUpdate stale;
@@ -6816,7 +7237,9 @@ void test_voice_only(Check& c, const std::string& work) {
     picture_signal.resize(picture_signal.size() + kSampleRate / 2, 0.0f);
     const std::string picture_path = work + "/voice-only-picture.wav";
     if (!write_test_wav(picture_signal, picture_path, kSampleRate, 1, 16)) return c.expect(false, "無法寫入測試圖錄音");
-    for (const auto layout : {VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2}) {
+    for (const auto receive : voice::kReceiveModes) {
+        const auto layout = voice::receive_layout(receive);
+        if (!voice_only(layout)) continue;
         Rig rig;
         auto& app = *rig.app;
         app.settings.tx_mode_id = 99;  // No image model is needed to talk.
@@ -6845,6 +7268,8 @@ void test_voice_only(Check& c, const std::string& work) {
                  label + " 應只按放 PTT 各一次、發送 0 張圖");
         c.expect(app.tx_waveform.empty(), label + " 停止發射後應清除調變波形");
         auto signal = rig.sink->take();
+        // 模擬放開 PTT 後接收機仍持續接收的靜音，讓最後一幀同步判定完成。
+        if (nora_or_mondrian(layout)) signal.resize(signal.size() + kSampleRate);
         auto decoder = VoiceReceiver::create(layout);
         if (!decoder) { c.expect(false, label + " 接收器建立失敗"); continue; }
         bool audible = false;
@@ -6864,7 +7289,8 @@ void test_voice_only(Check& c, const std::string& work) {
                 reportable = true;
             }
         }
-        c.expect(reportable, label + " 同步後可產生匿名收訊報告");
+        if (nora_or_mondrian(layout)) c.expect(!reportable, label + " 不得誤報為 RADE");
+        else c.expect(reportable, label + " 同步後可產生匿名收訊報告");
         c.expect(audible && decoder->status().overs_ended == 1, label + " 應有解碼語音與一個結束標記");
         if (!rig.wait(3, [&] { return !app.recording_signal(true); })) { c.expect(false, label + " 發射訊號錄音沒有存好"); continue; }
         std::atomic<bool> live_audible{false};
@@ -6876,7 +7302,7 @@ void test_voice_only(Check& c, const std::string& work) {
         }
         const auto previous = rx.history.front().id;
         rx.select(rx.history.back());
-        rx.select_receive_mode(layout == VoiceLayout::voice_only_v1 ? ReceiveMode::voice_v1 : ReceiveMode::voice_v2);
+        rx.select_receive_mode(receive);
         c.expect(!rx.displayed_frame() && !rx.pure_voice_selected(), label + " 手動接收應清除原先選取的圖片，不改變影像發射");
         rx.select(rx.history.front());
         c.expect(rx.displayed_frame() && rx.displayed_frame()->id == previous, label + " 仍可手動查看歷史");
@@ -6898,7 +7324,7 @@ void test_voice_only(Check& c, const std::string& work) {
             if (v2) tuning_ok |= rx.voice_rx_tuning && rx.voice_rx_tuning->corrected && std::abs(rx.voice_rx_tuning->offset_hz - 60) < 2;
             else tuning_ok |= !rx.voice_rx_tuning && rx.voice_tuning_text().empty();
         }
-        c.expect(tuning_ok, v2 ? "純語音 V2 應自動校正並顯示 +60 Hz 頻偏" : "純語音 V1 不應顯示 V2 語音頻偏");
+        c.expect(tuning_ok, v2 ? "RADE V2 應自動校正並顯示 +60 Hz 頻偏" : label + " 不應顯示 RADE V2 語音頻偏");
         c.expect(receiving.wait(4, [&] { return live_audible.load(); }), label + " 即時接收應從模擬喇叭播出語音");
         rx.debug_stop_receiving();
         rx.decode_recordings({path, picture_path});
@@ -8773,12 +9199,14 @@ int run(const Options& options) {
         {"voice-switch", "影像和純語音快切、版本與發射互鎖", test_voice_switch},
         {"freedv-reporter", "FreeDV Reporter 通報設定與收發狀態", test_freedv_reporter},
         {"reporter-spots", "NBeeTV Spots 電台列表與雙擊調頻", test_reporter_spots},
+        {"hamdv-spots", "HamDV 公開回報、雙擊調頻與同頻收訊", test_hamdv_spots},
         {"reporter-frequency", "FreeDV Reporter 自動讀取 CAT 頻率", test_reporter_frequency},
         {"ux-transition", "快捷鍵、Spots QRZ 右鍵、鏡頭鎖麥、LSB 提醒與新舊模型過渡期", [&work](Check& c) { test_ux_transition(c, work); }},
         {"picture-pause", "短波分頻 V2 發射中暫停與恢復影像", [&work](Check& c) { test_picture_pause(c, work); }},
         {"picture-pause-standard", "暫停影像切換標準 RADE V2 與自動跟隨接收", test_standard_picture_pause},
-        {"voice-auto", "同一個接收工作階段連續辨識純語音 V1、V2 與影像＋語音", test_voice_auto},
-        {"voice-only", "純語音 V1/V2 收發與錄音", [&work](Check& c) { test_voice_only(c, work); }},
+        {"picture-nora", "短波與 FM 的 NORA V2 影像分頻、麥克風暫停及影片音軌", test_picture_nora},
+        {"voice-auto", "同時支援 RADE、NORA、Mondrian 與影像＋語音自動辨識", test_voice_auto},
+        {"voice-only", "純語音 RADE、NORA、Mondrian 收發與錄音", [&work](Check& c) { test_voice_only(c, work); }},
         {"voice-source", "切到鏡頭或圖片序列時，語音來源換成麥克風", test_voice_source_switch},
         {"recordings", "解錄音檔：各種格式、畫面與語音、停止、解的時候不能發射", [&work](Check& c) { test_recordings(c, work); }},
         {"recordings-real", "真的錄音：經過 app 解與直接解，張數一樣（要給 NBTV_SELFTEST_RECORDINGS）", test_real_recordings},

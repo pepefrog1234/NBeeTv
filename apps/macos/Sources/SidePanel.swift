@@ -19,6 +19,8 @@ struct SidePanel: View {
                             .accessibilityLabel(L("發射模式"))
                         modeSwitcher
                     }
+                    // 影像搭配的語音和上方純語音分開設定，縮小視窗時也看得到選單。
+                    if model.activeTransmitMode == .picture { pictureVoiceSelector }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -56,7 +58,9 @@ struct SidePanel: View {
                 .buttonStyle(SmallButtonStyle())
             } else {
                 pictureSourceAndModeControls
-                if Voice.available { voiceRow.fixedSize(horizontal: false, vertical: true) }
+                if Voice.available && (model.settings.voiceEnabled || model.voiceRxSynced) {
+                    pictureVoiceDetails.fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
@@ -177,29 +181,38 @@ struct SidePanel: View {
             .disabled(!model.canSelectReceiveMode)
             .accessibilityLabel(L("接收模式"))
             .accessibilityValue(selected.title)
-            .help(L("自動辨識影像、影像＋語音及純語音 V1／V2。接收模式不影響發射。"))
+            .help(L("自動辨識影像、影像＋語音、RADE V1／V2、NORA V1／V2 及 Mondrian。接收模式不影響發射。"))
         }
     }
 
-    /// 頂部三段式發射方式快切：影像、語音 V1、語音 V2。待機時直接切換；發射中可不斷開 PTT 熱切換。
+    /// 頂部發射方式快切。待機時直接切換；發射中可不斷開 PTT 熱切換。
     private var modeSwitcher: some View {
         let onAir = model.txPhase != .idle
         let interactive = onAir ? model.canHotSwitch : model.canSwitchVoice
         let active = model.activeTransmitMode
         let canPickPicture = !onAir || model.canHotSwitchToPicture
         let txTip = L("發射中可直接切換，不斷開 PTT")
-        return HStack(spacing: 2) {
-            modeSegment(title: L("影像"), help: onAir ? (canPickPicture ? "\(L("影像")) · \(txTip)" : L("等來源有畫面後才能發射")) : L("影像"),
-                        systemImage: "photo", selected: active == .picture, onAir: onAir, enabled: interactive && canPickPicture) {
-                model.selectTransmitMode(.picture)
+        func voiceButton(_ layout: VoiceLayout) -> some View {
+            let splitPause = layout == .noraV2 && model.canPausePicture && model.txVoiceLayout?.splitNora == true
+            let tip = splitPause ? L("暫停影像時繼續傳送分頻 NORA V2 語音。") : L("%@ 純語音，請用語音報呼號", layout.title)
+            return modeSegment(title: layout.title, help: onAir ? "\(tip) · \(txTip)" : tip,
+                               systemImage: "mic.fill", selected: active == .voice(layout), onAir: onAir, enabled: interactive) {
+                model.selectTransmitMode(.voice(layout))
             }
-            modeSegment(title: L("語音 V1"), help: onAir ? "\(L("純語音 V1")) · \(txTip)" : L("純語音 V1"),
-                        systemImage: "mic.fill", selected: active == .voiceV1, onAir: onAir, enabled: interactive) {
-                model.selectTransmitMode(.voiceV1)
+        }
+        return VStack(spacing: 2) {
+            HStack(spacing: 2) {
+                modeSegment(title: L("影像"), help: onAir ? (canPickPicture ? "\(L("影像")) · \(txTip)" : L("等來源有畫面後才能發射")) : L("影像"),
+                            systemImage: "photo", selected: active == .picture, onAir: onAir, enabled: interactive && canPickPicture) {
+                    model.selectTransmitMode(.picture)
+                }
+                voiceButton(.voiceOnlyV1)
+                voiceButton(.voiceOnlyV2)
             }
-            modeSegment(title: L("語音 V2"), help: onAir ? "\(L("純語音 V2")) · \(txTip)" : L("純語音 V2"),
-                        systemImage: "mic.fill", selected: active == .voiceV2, onAir: onAir, enabled: interactive) {
-                model.selectTransmitMode(.voiceV2)
+            HStack(spacing: 2) {
+                voiceButton(.noraV1)
+                voiceButton(.noraV2)
+                voiceButton(.mondrian)
             }
         }
         .padding(2)
@@ -217,7 +230,7 @@ struct SidePanel: View {
                 Text(title).lineLimit(1).minimumScaleFactor(0.8)
             }
             .font(Theme.ui(12.5, selected ? .semibold : .regular))
-            .frame(maxWidth: .infinity).frame(height: 30).contentShape(Rectangle())
+            .frame(maxWidth: .infinity).frame(height: 26).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -505,41 +518,46 @@ struct SidePanel: View {
 
     // MARK: 同時送語音
 
-    /// 影像疊加語音：短波（模式 8–14）固定使用分頻 V2 不顯示版面選單；FM 提供標準與窄版面。發射中可直接熱切換。
-    private var voiceRow: some View {
+    /// 短波選語音編解碼器，FM 同時選擇標準或窄版面。
+    private var pictureVoiceSelector: some View {
         let settings = model.settings
         let layouts = VoiceLayout.allCases.filter { !$0.voiceOnly && $0.supports(panelMode) }
+        let layout = model.compatiblePictureVoiceLayout(for: panelMode)
+        let canEditOverlay = model.canEditPictureOverlay
+        return HStack(spacing: 8) {
+            CheckBox(isOn: Binding(get: { settings.voiceEnabled }, set: model.setPictureVoiceEnabled), title: L("影像疊加語音"))
+                .disabled(!canEditOverlay || layouts.isEmpty)
+                .help(model.txPhase != .idle ? L("發射中可直接切換，不斷開 PTT") : L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"))
+            Spacer(minLength: 0)
+            if layouts.count > 1 {
+                Button {
+                    showPopupMenu(layouts.map { item in
+                        PopupItem(title: item.pictureMenuTitle, selected: item == layout) {
+                            model.setPictureVoiceLayout(item)
+                        }
+                    })
+                } label: {
+                    PopupButtonLabel(title: layout.pictureMenuTitle).fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canEditOverlay || !settings.voiceEnabled)
+                .opacity(settings.voiceEnabled ? 1 : 0.45)
+                .accessibilityLabel(L("語音模式"))
+                .accessibilityValue(layout.pictureMenuTitle)
+                .help(L("影像可搭配 RADE V2 或窄頻 NORA V2。短波與 FM 窄版面將畫面放慢 1.8 倍，FM 標準版面放慢 1.5 倍。"))
+            }
+        }
+    }
+
+    private var pictureVoiceDetails: some View {
+        let settings = model.settings
         let layout = model.compatiblePictureVoiceLayout(for: panelMode)
         let idle = model.canSwitchVoice
         let canEditOverlay = model.canEditPictureOverlay
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                CheckBox(isOn: Binding(get: { settings.voiceEnabled }, set: model.setPictureVoiceEnabled), title: L("影像疊加語音"))
-                    .disabled(!canEditOverlay || layouts.isEmpty)
-                    .help(model.txPhase != .idle ? L("發射中可直接切換，不斷開 PTT") : L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"))
-                Spacer(minLength: 0)
-                if layouts.count > 1 {
-                    // FM 模式提供標準／窄兩種頻寬版面；短波固定分頻 V2 不需選單
-                    Button {
-                        showPopupMenu(layouts.map { item in
-                            PopupItem(title: item.title, selected: item == layout) {
-                                model.setPictureVoiceLayout(item)
-                            }
-                        })
-                    } label: {
-                        PopupButtonLabel(title: layout.title).fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canEditOverlay || !settings.voiceEnabled)
-                    .opacity(settings.voiceEnabled ? 1 : 0.45)
-                    .accessibilityLabel(L("語音模式"))
-                    .accessibilityValue(layout.title)
-                    .help(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"))
-                }
-            }
             if settings.voiceEnabled {
-                if let mode = Modes.find(settings.txModeID), mode.progressive, layout == .hfSplitV2 {
-                    let current = mode.transmitGroups(hqGroups: settings.hqGroups, voice: .hfSplitV2, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
+                if let mode = Modes.find(settings.txModeID), mode.progressive, layout.hfSplit {
+                    let current = mode.transmitGroups(hqGroups: settings.hqGroups, voice: layout, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
                     HStack(spacing: 8) {
                         Text(L("每張組數")).font(Theme.ui(12))
                         Spacer(minLength: 0)
@@ -586,7 +604,7 @@ struct SidePanel: View {
                     }
                 }
             }
-            if settings.voiceEnabled || model.voiceRxSynced { voiceStatus }
+            voiceStatus
         }
     }
 
@@ -623,8 +641,8 @@ struct SidePanel: View {
         guard let mode = Modes.find(settings.txModeID) else { return "" }
         let layout = model.compatiblePictureVoiceLayout(for: mode)
         let duration = mode.secondsText(groups: settings.hqGroups, voice: layout, singleGroup: settings.hfSplitSingleModes.contains(mode.id))
-        if layout == .hfSplitV2 {
-            return L("語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。", duration)
+        if layout.hfSplit || layout.splitNora {
+            return L("語音 %@，畫面 %@，每張 %@。", layout.voiceBandText, layout.pictureBandText, duration)
         }
         return L("和語音一起送時每張 %@（畫面放慢 %@ 倍）", duration, String(format: "%.1f", layout.slowFactor))
     }
@@ -691,7 +709,7 @@ struct SidePanel: View {
             return model.txPhase == .stopping ? L("語音收尾中") : L("切換語音中…")
         }
         if model.picturePaused {
-            if model.txVoiceLayout == .voiceOnlyV1 {
+            if model.txVoiceLayout?.voiceOnly == true && model.txVoiceLayout != .voiceOnlyV2 {
                 return model.txPhase == .stopping ? L("語音收尾中") : L("純語音發射中")
             }
             if model.usesStandardPauseVoice && model.txPhase != .stopping { return L("標準 RADE V2 · 重新同步時語音會短暫中斷") }
@@ -713,7 +731,7 @@ struct SidePanel: View {
         if model.settings.callsign.isEmpty { return L("還沒設定呼號，請先到設定裡填寫") }
         if model.decodingRecording { return L("正在解碼錄音檔，解完或按停止之後才能發射") }
         if model.live, !model.canTransmit { return L("等來源有畫面後才能發射") }
-        if model.pureVoiceSelected { return L("以 %@ 發射（%@），停止後自動回到接收", model.settings.callsign, model.settings.voiceOnlyLayout.title) }
+        if model.pureVoiceSelected { return L("%@ 純語音，請用語音報呼號", model.settings.voiceOnlyLayout.title) }
         if !model.pureVoiceSelected, model.videoPlaysOnce { return L("以 %@ 發射，影片播完自動停止", model.settings.callsign) }
         if !model.pureVoiceSelected, model.imagesPlayOnce { return L("以 %@ 發射，圖片送完自動停止", model.settings.callsign) }
         return L("以 %@ 發射，停止後自動回到接收", model.settings.callsign)

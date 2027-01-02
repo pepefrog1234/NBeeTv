@@ -67,14 +67,31 @@ enum class VoiceLayout {
     narrow,        // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
     voice_only_v1, voice_only_v2,
     hf_split_v2,   // 短波模式 8–14 分頻，沿用窄版面的空中頻帶
+    nora_v1, nora_v2, mondrian,   // 僅純語音
+    standard_nora_v2, narrow_nora_v2, hf_split_nora_v2,
 };
+constexpr bool split_nora(VoiceLayout layout) {
+    return layout == VoiceLayout::standard_nora_v2 || layout == VoiceLayout::narrow_nora_v2 || layout == VoiceLayout::hf_split_nora_v2;
+}
+constexpr bool hf_split(std::optional<VoiceLayout> layout) {
+    return layout == VoiceLayout::hf_split_v2 || layout == VoiceLayout::hf_split_nora_v2;
+}
+constexpr bool nora_or_mondrian(VoiceLayout layout) {
+    return split_nora(layout) || layout == VoiceLayout::nora_v1 || layout == VoiceLayout::nora_v2 || layout == VoiceLayout::mondrian;
+}
 constexpr bool voice_only(VoiceLayout layout) {
-    return layout == VoiceLayout::voice_only_v1 || layout == VoiceLayout::voice_only_v2;
+    return layout == VoiceLayout::voice_only_v1 || layout == VoiceLayout::voice_only_v2 ||
+           layout == VoiceLayout::nora_v1 || layout == VoiceLayout::nora_v2 || layout == VoiceLayout::mondrian;
 }
 /// 核心的 C API 用的版面代碼
 constexpr int duplex_code(VoiceLayout layout) {
     if (layout == VoiceLayout::voice_only_v1) return NBTV_DUPLEX_OVERLAY;
     if (layout == VoiceLayout::voice_only_v2) return NBTV_DUPLEX_OVERLAY_V2;
+    if (layout == VoiceLayout::nora_v1) return NBTV_DUPLEX_NORA_V1;
+    if (layout == VoiceLayout::nora_v2) return NBTV_DUPLEX_NORA_V2;
+    if (layout == VoiceLayout::mondrian) return NBTV_DUPLEX_MONDRIAN;
+    if (layout == VoiceLayout::standard_nora_v2) return NBTV_DUPLEX_STANDARD_NORA_V2;
+    if (split_nora(layout)) return NBTV_DUPLEX_NARROW_NORA_V2;
     return layout == VoiceLayout::standard ? NBTV_DUPLEX_STANDARD : NBTV_DUPLEX_NARROW;
 }
 
@@ -228,6 +245,7 @@ struct DecodedFrame {
     std::shared_ptr<const SpeechWindow> speech;  // Split-band picture, on the receive session clock.
     std::int64_t frame_start_sample = 0;  // HQ 是這次收到的那一組
     std::optional<double> voice_snr_db;   // 分頻接收時由 Engine 依畫面空中時段填入
+    bool voice_nora = false;             // 圖片交付時語音可能已結束，保留該時段的編解碼器供通報判斷
 };
 
 class CoreReceiver {

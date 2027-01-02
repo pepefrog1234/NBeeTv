@@ -56,8 +56,9 @@ struct Settings {
     std::string setup_device_port;
     /// 我的呼號（寫進每張畫面的標頭）
     std::string callsign;
-    /// FreeDV Reporter 會公開電台資訊，預設不連線。手動回報頻率獨立於調整電台頻率的 CAT。
+    /// 兩個公開地圖各自同意、預設不連線。只共用本台資料，不共用自訂訊息。
     bool reporter_enabled = false;
+    bool hamdv_enabled = false;
     std::string reporter_grid;
     std::string reporter_khz;
     /// 音訊裝置的名稱；空字串表示用系統預設

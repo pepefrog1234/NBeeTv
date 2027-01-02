@@ -1,4 +1,4 @@
-/* 熱切換麥克風語音發射（支援分頻 V2、標準 V2、FM 標準 V2、純語音 V1 與靜音）。
+/* 熱切換麥克風語音發射，支援分頻 RADE V2、分頻 NORA V2、純語音與靜音。
  * 單一工作佇列使用，輸入、輸出都是 48 kHz 單聲道 float。
  * 影像、PTT 與音訊裝置由呼叫端管理，這裡只負責產生語音訊號。 */
 #ifndef NBTV_PAUSE_H
@@ -16,6 +16,11 @@ enum {
     NBTV_PAUSE_MODE_STANDARD_V2 = 1,
     NBTV_PAUSE_MODE_FM_STANDARD_V2 = 2,
     NBTV_PAUSE_MODE_PURE_V1 = 3,
+    NBTV_PAUSE_MODE_NORA_V1 = 4,
+    NBTV_PAUSE_MODE_NORA_V2 = 5,
+    NBTV_PAUSE_MODE_MONDRIAN = 6,
+    NBTV_PAUSE_MODE_SPLIT_NORA_V2 = 7,
+    NBTV_PAUSE_MODE_FM_STANDARD_NORA_V2 = 8,
 };
 
 /* 開始時使用分頻的語音頻帶（NBTV_PAUSE_MODE_SPLIT_V2）。沒有編入語音時傳回 NULL。 */

@@ -41,6 +41,11 @@ static_assert(NBTV_SPECTRUM_BINS == nbtv::kSpectrumBins);
 static_assert(NBTV_DUPLEX_STANDARD == static_cast<int>(nbtv::DuplexLayout::Standard) && NBTV_DUPLEX_NARROW == static_cast<int>(nbtv::DuplexLayout::Narrow));
 static_assert(NBTV_DUPLEX_OVERLAY == static_cast<int>(nbtv::DuplexLayout::Overlay));
 static_assert(NBTV_DUPLEX_OVERLAY_V2 == static_cast<int>(nbtv::DuplexLayout::OverlayV2));
+static_assert(NBTV_DUPLEX_NORA_V1 == static_cast<int>(nbtv::DuplexLayout::NoraV1));
+static_assert(NBTV_DUPLEX_NORA_V2 == static_cast<int>(nbtv::DuplexLayout::NoraV2));
+static_assert(NBTV_DUPLEX_MONDRIAN == static_cast<int>(nbtv::DuplexLayout::Mondrian));
+static_assert(NBTV_DUPLEX_STANDARD_NORA_V2 == static_cast<int>(nbtv::DuplexLayout::StandardNoraV2));
+static_assert(NBTV_DUPLEX_NARROW_NORA_V2 == static_cast<int>(nbtv::DuplexLayout::NarrowNoraV2));
 static_assert(NBTV_DUPLEX_RATE == nbtv::kDuplexRate && NBTV_DUPLEX_PICTURE_RATE == nbtv::kDuplexPictureRate && NBTV_DUPLEX_VOICE_RATE == nbtv::kDuplexVoiceRate);
 static_assert(NBTV_DUPLEX_PICTURE_RATE == nbtv::kSampleRate);
 
@@ -67,8 +72,14 @@ void fill(const Mode& m, nbtv_mode_info* out) {
 
 constexpr bool valid_rate(int sample_rate) { return sample_rate == 12000 || sample_rate == 48000; }
 
+constexpr bool valid_picture_layout(int layout) {
+    const auto type = static_cast<nbtv::DuplexLayout>(layout);
+    return layout == NBTV_DUPLEX_STANDARD || layout == NBTV_DUPLEX_NARROW ||
+           nbtv::duplex_split_nora(type) || nbtv::duplex_overlay(type);
+}
+
 constexpr bool valid_layout(int layout) {
-    return layout == NBTV_DUPLEX_STANDARD || layout == NBTV_DUPLEX_NARROW || nbtv::duplex_overlay(static_cast<nbtv::DuplexLayout>(layout));
+    return valid_picture_layout(layout) || nbtv::duplex_voice_only(static_cast<nbtv::DuplexLayout>(layout));
 }
 
 static_assert(!valid_layout(NBTV_DUPLEX_OFF));
@@ -393,7 +404,7 @@ int nbtv_tx_set_duplex(nbtv_tx* tx, int layout, float voice_gain_db) {
     if (layout == NBTV_DUPLEX_OFF) {
         tx->duplex.reset();
     } else {
-        if (!valid_layout(layout) || tx->rate != NBTV_DUPLEX_RATE) return -1;
+        if (!valid_picture_layout(layout) || tx->rate != NBTV_DUPLEX_RATE) return -1;
         tx->duplex.emplace(static_cast<nbtv::DuplexLayout>(layout));
         tx->duplex->set_voice_gain_db(voice_gain_db);
     }
@@ -468,7 +479,7 @@ int nbtv_rx_set_duplex(nbtv_rx* rx, int layout) {
         rx->duplex.reset();
         rx->rx.tuning().band_shift_hz = 0.0;
     } else {
-        if (!valid_layout(layout) || rx->rate != NBTV_DUPLEX_RATE) return -1;
+        if (!valid_picture_layout(layout) || rx->rate != NBTV_DUPLEX_RATE) return -1;
         rx->duplex.emplace(static_cast<nbtv::DuplexLayout>(layout));
         rx->duplex->enable(true, false);
         rx->rx.tuning().band_shift_hz = nbtv::duplex_band_shift_hz(static_cast<nbtv::DuplexLayout>(layout));

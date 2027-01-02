@@ -385,7 +385,6 @@
 "無法讀取影片音軌：%@" = "Could not read the video soundtrack: %@";
 "語音發射中 · 影片編碼輸入峰值 %.0f dBFS" = "Sending voice · soundtrack encoder input peak %.0f dBFS";
 "窄" = "Narrow";
-"模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。" = "Modes 8–14 can send voice and picture in separate bands with HF Split V2, which takes 1.8 times as long per picture. FM Standard and Narrow take 1.5 and 1.8 times as long per picture.";
 "%.3f 秒" = "%.3f s";
 "每張 %@ · %@ · 模型 %@" = "%@ per picture · %@ · model %@";
 "單組（微調）" = "One group (fine-tuned)";
@@ -505,11 +504,10 @@
 "套用" = "Apply";
 "每張畫面都會重送選定的標記。再按一次即可取消。" = "Each picture repeats the selected tag. Click it again to clear it.";
 "發射時將所選語音來源與畫面一起送。接收會自動辨識語音。" = "Send the selected voice source with the picture. Voice is detected automatically on receive.";
-"語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。" = "Voice 360–1220 Hz, picture 1335–2611 Hz, %@ per picture.";
 "接收模式" = "Receive mode";
 "自動" = "Auto";
 "影像＋語音" = "Image + voice";
-"自動辨識影像、影像＋語音及純語音 V1／V2。接收模式不影響發射。" = "Automatically detect images, images with voice, and voice-only V1 or V2. The receive mode does not affect transmission.";
+"自動辨識影像、影像＋語音、RADE V1／V2、NORA V1／V2 及 Mondrian。接收模式不影響發射。" = "Automatically detect images, images with voice, RADE V1/V2, NORA V1/V2 and Mondrian. Receive mode is independent of transmit mode.";
 "發射模式" = "Transmit mode";
 "選擇發射模式：%@" = "Choose transmit mode: %@";
 "發射模式：%@，發射中不能更換" = "Transmit mode: %@. Cannot change while transmitting";
@@ -652,8 +650,7 @@
 "用來傳送你說的話" = "Sends your voice";
 "用來聆聽收到的語音" = "Plays received speech";
 "每一項可分別選擇裝置，或選「系統預設」使用電腦的設定。" = "Choose each device here, or select “System default” to follow your computer’s settings.";
-"純語音 V1" = "Voice only V1";
-"純語音 V2" = "Voice only V2";
+"此模式不支援 FreeDV Reporter" = "FreeDV Reporter is unavailable for this mode";
 "訊號錄音" = "Signal recording";
 "錄製接收訊號 WAV…" = "Record RX signal to WAV…";
 "錄製發射訊號 WAV…" = "Record TX signal to WAV…";
@@ -669,10 +666,8 @@
 "訊號錄音中" = "Recording signal";
 "訊號錄音已提早結束，已保留 %@（%@）" = "Signal recording ended early. Saved %@ (%@).";
 "影像" = "Image";
-"語音 V1" = "Voice V1";
-"語音 V2" = "Voice V2";
 "音訊設定…" = "Audio settings…";
-"以 %@ 發射（%@），停止後自動回到接收" = "Transmits as %@ (%@); returns to receive when stopped";
+"%@ 純語音，請用語音報呼號" = "%@ voice only. Say your call sign on air.";
 "發射中可直接切換，不斷開 PTT" = "Switch live while transmitting without releasing PTT";
 "影像已暫停，語音持續發射" = "Image paused. Voice is still transmitting.";
 "送完目前這一組後暫停影像" = "Image will pause after this group";
@@ -702,6 +697,12 @@
 "伺服器拒絕通報，請檢查呼號與網格" = "Server rejected the report. Check your callsign and grid locator.";
 
 /* NBeeTV Spots */
+"HamDV 公開回報" = "HamDV public reports";
+"收到的呼號" = "Heard";
+"待機" = "Idle";
+"目前沒有 HamDV 電台回報。" = "No stations are reporting to HamDV right now.";
+"伺服器拒絕連線，請重新開啟 HamDV。" = "The server refused the connection. Reopen HamDV to try again.";
+"RX 表示最近 5 秒有收訊，呼號與 SNR 顯示最近 5 分鐘內的最後一次收訊。" = "RX indicates reception in the last 5 seconds. Heard and SNR show the last report within 5 minutes.";
 "語音 SNR（dB）" = "Voice SNR (dB)";
 "無近期收訊回報" = "No recent reception report";
 "同頻電台在本台發射期間回報收訊（最近 5 秒）" = "A station on this frequency reported reception while we were transmitting (last 5 seconds)";
@@ -977,3 +978,16 @@
 "收起預覽" = "Hide preview";
 "已複製，請貼到你的 AI 對話。" = "Copied. Paste it into your AI chat.";
 "我想做什麼？" = "What would I like to do?";
+"啟用 HamDV 地圖通報" = "Enable HamDV map reporting";
+"開啟 HamDV 地圖" = "Open HamDV map";
+"使用 RADE V1／V2、NORA V1／V2 或 Mondrian 純語音時，hamdv.rfcake.com 會公開本台呼號、網格、頻率、模式、收發狀態、訊雜比及解出的對方呼號，供回放約 24 小時。連線時也會傳送作業系統與 NBeeTV 版本。不傳語音或圖片。" = "In voice-only RADE V1/V2, NORA V1/V2 or Mondrian mode, hamdv.rfcake.com publicly shows your callsign, grid, frequency, mode, TX/RX status, SNR and decoded callsigns. Reports are available for replay for about 24 hours. When connecting, NBeeTV also sends your operating system and the app version. No audio or pictures are sent.";
+"正在連線到 HamDV…" = "Connecting to HamDV…";
+"HamDV 已連線 · %@" = "HamDV connected · %@";
+"等待使用純語音模式" = "Waiting for voice-only mode";
+"兩項通報可分別啟用，共用本台呼號、網格與頻率。" = "Enable either or both services. They share your callsign, grid and frequency.";
+
+"短波分頻 NORA V2" = "HF Split NORA V2";
+"影像可搭配 RADE V2 或窄頻 NORA V2。短波與 FM 窄版面將畫面放慢 1.8 倍，FM 標準版面放慢 1.5 倍。" = "Send images with RADE V2 or narrowband NORA V2. Pictures take 1.8 times as long on HF and Narrow FM, and 1.5 times as long on Standard FM.";
+"語音 %@，畫面 %@，每張 %@。" = "Voice %@, picture %@, %@ per picture.";
+"暫停影像時繼續傳送分頻 NORA V2 語音。" = "Pause pictures and keep transmitting NORA V2 in the same band.";
+"此設定只適用於短波分頻 RADE V2。NORA V2 暫停影像時維持原分頻。" = "This setting only applies to HF Split RADE V2. NORA V2 stays in its original band while pictures are paused.";

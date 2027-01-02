@@ -1,0 +1,45 @@
+/* Private to this codec. *_open(NULL) reads the bundled weights, while the
+ * file path interface remains usable for comparisons with the upstream C API. */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern const unsigned char nbtv_@codec@_weights[][1024];
+extern const size_t nbtv_@codec@_size;
+
+typedef struct {
+    FILE *file;
+    size_t offset;
+} nbtv_reader;
+
+static nbtv_reader *nbtv_open(const char *path) {
+    nbtv_reader *r = calloc(1, sizeof(*r));
+    if (!r) return NULL;
+    if (path && !(r->file = fopen(path, "rb"))) {
+        free(r);
+        return NULL;
+    }
+    return r;
+}
+
+static size_t nbtv_read(void *dst, size_t size, size_t count, nbtv_reader *r) {
+    if (r->file) return fread(dst, size, count, r->file);
+    if (!size || count > (nbtv_@codec@_size - r->offset) / size) return 0;
+    memcpy(dst, (const unsigned char *)&nbtv_@codec@_weights + r->offset, size * count);
+    r->offset += size * count;
+    return count;
+}
+
+static void nbtv_close(nbtv_reader *r) {
+    if (r->file) fclose(r->file);
+    free(r);
+}
+
+/* The pinned implementations use only these operations for loading weights. */
+#define FILE nbtv_reader
+#define fopen(path, mode) nbtv_open(path)
+#define fread nbtv_read
+#define fclose nbtv_close
+#include "@codec@.c"

@@ -92,7 +92,7 @@ struct App::Engine {
     /// 發射時語音走的那一條路（麥克風 → 編碼 → output 的語音佇列）。宣告在 output 後面：比它先解構
     VoiceTransmitPath voice_path;
     AudioInput input;
-    // 窄版 FM 與短波分頻共用 1.8 倍的空中波形；三種分頻版面的語音則共用同一個 RADE V2 通道。
+    // 窄版 FM 與短波分頻共用 1.8 倍的空中波形，兩種語音共用相同的畫面接收路徑。
     struct PicturePath {
         CoreReceiver receiver;
         double factor = 1;
@@ -105,6 +105,7 @@ struct App::Engine {
     int reception_revision = 0;
     std::int64_t picture_origin = 0; // RF input samples when the picture receivers were reset
     std::unique_ptr<VoiceReceiver> voice_receiver;
+    bool previous_split_nora = false;
     VoiceSnrHistory voice_snr;
     struct SeenHeader { std::int64_t start; double factor; int mode, sequence; std::string call; };
     std::deque<SeenHeader> recent_headers;
@@ -201,7 +202,7 @@ struct App::Engine {
             }
             if (path.factor != 1 && mode && (frame->decoded || (frame->header_ok && !frame->callsign.empty()))) {
                 const auto first = std::llround(static_cast<double>(frame->picture_start_sample) * scale);
-                frame->voice_snr_db = voice_snr.average(first, end);
+                frame->voice_snr_db = voice_snr.average(first, end, &frame->voice_nora);
                 if (frame->decoded && speech_track) {
                     const double duration = mode->picture_seconds(frame->hq_groups) * path.factor;
                     const double begin = static_cast<double>(frame->picture_start_sample) * path.factor / NBTV_DUPLEX_PICTURE_RATE;
@@ -233,6 +234,7 @@ struct App::Engine {
             if (voice_receiver) voice_receiver->reset();
             else if (voice::available()) voice_receiver = VoiceReceiver::create(receive_mode);
             voice_snr = {};
+            previous_split_nora = false;
             rx_pending = RxUpdate();
             rx_synced.store(false);
             recording = from_recording;
@@ -347,25 +349,36 @@ struct App::Engine {
             ever_voice_synced = voice_receiver->status().synced;
             const auto layout = voice::receive_layout(receive_mode);
             constexpr int kVoiceQuantum = kSampleRate / 50;
-            // 編解碼器的延遲（RADE V2 約 80 毫秒）：解出來的語音往前放這麼多，才對得上錄音的時間
-            const int delay = kSampleRate * 80 / 1000;
             for (std::size_t at = 0; at < samples.size(); at += static_cast<std::size_t>(kVoiceQuantum)) {
                 const int count = static_cast<int>(std::min<std::size_t>(kVoiceQuantum, samples.size() - at));
                 const std::vector<float> speech = voice_receiver->process(samples.data() + at, count);
                 const VoiceReceiver::Status status = voice_receiver->status();
                 rx_pending.voice_report = voice_receiver->report();
+                const bool nora = rx_pending.voice_report && split_nora(rx_pending.voice_report->layout);
+                if (!recording && receive_mode != ReceiveMode::image && (!status.synced || !speech.empty())) {
+                    auto report = status.synced ? rx_pending.voice_report : voice_receiver->ending_report();
+                    if (report) {
+                        rx_pending.hamdv_report = std::move(report);
+                        rx_pending.hamdv_at = received_at;
+                    }
+                }
                 // 所有頻帶共用 RF 時鐘。只讓分頻 V2 的 SNR 隨圖保存。
                 if (!voice_only(layout)) {
                     const bool split = receive_mode == ReceiveMode::image ? !voice_receiver->standard() :
                                        rx_pending.voice_report && !voice_only(rx_pending.voice_report->layout);
-                    voice_snr.append(count, status, split);
+                    using Band = VoiceSnrHistory::Band;
+                    voice_snr.append(count, status, !split ? Band::pure : nora ? Band::split_nora : Band::split_rade);
                 }
                 const bool voice_synced = status.synced;
                 ever_voice_synced = ever_voice_synced || voice_synced;
                 if (speech_track) {
+                    // 分頻 NORA V2 的交錯器延遲較長，結束標記會在同步歸零時交出最後一批語音。
+                    const bool nora_audio = nora || (!status.synced && previous_split_nora);
+                    const int delay = kSampleRate * (nora_audio ? 330 : 80) / 1000;
                     speech_track->append(speech, input_start + static_cast<std::int64_t>(at) + count, delay);
                     if (!voice_synced) speech_track->end_of_speech();
                 }
+                previous_split_nora = nora;
                 if (!recording && !speech.empty() && speaker_on.load() && speaker.queued_samples() < static_cast<std::int64_t>(voice::kSpeakerLimitSeconds * kSampleRate)) {
                     // 喇叭那邊積太多（兩邊音效卡的快慢不同）就先不排，聲音才不會愈來愈晚
                     speaker.enqueue(speech);
@@ -374,9 +387,9 @@ struct App::Engine {
             const VoiceReceiver::Status voice = voice_receiver->status();
             rx_pending.voice_synced = voice.synced;
             rx_pending.voice_snr_db = voice.snr_db;
-            const bool v1 = layout == VoiceLayout::voice_only_v1 ||
-                            (rx_pending.voice_report && rx_pending.voice_report->layout == VoiceLayout::voice_only_v1);
-            if (!recording && !v1) rx_pending.voice_tuning = voice_receiver->tuning();
+            const auto detected = rx_pending.voice_report ? rx_pending.voice_report->layout : layout;
+            if (!recording && detected != VoiceLayout::voice_only_v1 && !nora_or_mondrian(detected))
+                rx_pending.voice_tuning = voice_receiver->tuning();
             else rx_pending.voice_tuning.reset();
         }
         rx_pending.received_at = received_at;
@@ -545,6 +558,7 @@ void App::start(bool allow_reporting) {
 
 void App::release_radio() {
     set_spots_open(false);
+    set_spots_open(false, SpotSource::hamdv);
     cancel_reporter_read();
     cancel_cat_mode_read();
     if (ptt_testing) cancel_ptt_test();
@@ -562,6 +576,7 @@ void App::release_radio() {
     reporting_allowed_ = false;
     update_mcp();
     if (reporter_) nbtv_reporter_update(reporter_.get(), 0, "", "", 0, 0, 0);
+    if (hamdv_) nbtv_reporter_update(hamdv_.get(), 0, "", "", 0, 0, 0);
 }
 
 void App::shutdown() {
@@ -570,6 +585,7 @@ void App::shutdown() {
     // 設定先存：下面等檔案的那幾步萬一回不來（讀檔卡在系統裡），電台已經收好、設定也已經存好了
     settings.save();
     reporter_.reset();
+    hamdv_.reset();
     if (recording_stop_) recording_stop_->store(true);   // 正在解錄音檔：讀檔的那一邊不再交（接收機下面就停了）
     if (engine_) {
         engine_->stop_receiving();
@@ -749,6 +765,7 @@ void App::start_receiving() {
 
 std::vector<RxUpdate::Spot> RxUpdate::voice_spots(VoiceLayout layout, double now) const {
     if (recording || !has_status || now - received_at >= 2.0) return {};
+    if (nora_or_mondrian(layout) || (voice_report && nora_or_mondrian(voice_report->layout))) return {};
     if (voice_only(layout)) {
         if (voice_synced.value_or(false) && std::isfinite(voice_snr_db)) {
             const int mode = layout == VoiceLayout::voice_only_v2 ? NBTV_REPORTER_MODE_RADEV2 : NBTV_REPORTER_MODE_RADEV1;
@@ -766,7 +783,7 @@ std::vector<RxUpdate::Spot> RxUpdate::voice_spots(VoiceLayout layout, double now
     for (const auto& frame : frames) {
         const std::string hq_call = (frame.decoded && frame.hq_id.reception_id != 0) ? frame.hq_id.callsign : std::string();
         const std::string call = !hq_call.empty() ? hq_call : (frame.header_ok ? frame.callsign : std::string());
-        if (!call.empty() && frame.air_time_factor > 1 &&
+        if (!call.empty() && frame.air_time_factor > 1 && !frame.voice_nora &&
             frame.voice_snr_db && std::isfinite(*frame.voice_snr_db))
             spots.push_back({call, *frame.voice_snr_db, NBTV_REPORTER_MODE_NBEETV});
     }
@@ -805,12 +822,16 @@ std::int64_t App::reporter_hz() const {
     return reporter_uses_cat() ? reporter_cat_hz_ : nbtv_cat_parse_khz(settings.reporter_khz.c_str());
 }
 
+std::string App::format_khz(std::int64_t hz) {
+    return std::to_string(hz / 1000) + "." + std::to_string(1000 + hz % 1000).substr(1);
+}
+
 std::string App::reporter_frequency() const {
-    if (!reporter_uses_cat()) return settings.reporter_khz;
-    return std::to_string(reporter_cat_hz_ / 1000) + "." + std::to_string(1000 + reporter_cat_hz_ % 1000).substr(1);
+    return reporter_uses_cat() ? format_khz(reporter_cat_hz_) : settings.reporter_khz;
 }
 
 void App::set_reporter_frequency(std::string khz) {
+    clear_hamdv_reception();
     cancel_reporter_read();
     reporter_target_.reset();
     reporter_cat_hz_ = 0;
@@ -824,6 +845,7 @@ void App::cancel_reporter_read() {
 }
 
 void App::reporter_read_done(const CatTarget& target, std::int64_t hz) {
+    if (reporter_cat_hz_ != hz || reporter_target_ != target) clear_hamdv_reception();
     reporter_target_ = target;
     reporter_cat_hz_ = hz;
     reporter_needs_read_ = false;
@@ -831,15 +853,16 @@ void App::reporter_read_done(const CatTarget& target, std::int64_t hz) {
 }
 
 void App::poll_reporter_frequency() {
-    // Spots 與公開通報共用唯讀 CAT 頻率。單獨開啟 Spots 不會啟用公開通報。
+    // Spots 和 HamDV 共用同一筆 CAT 讀頻，開啟清單不代表同意公開通報。
     auto target = needs_dial_frequency() && voice::available() ? cat_target() : std::nullopt;
     if (target && debug_reporter_cat_port > 0 &&
         (target->host != "127.0.0.1" || target->port != std::to_string(debug_reporter_cat_port))) target.reset();
     const double now = uptime_seconds();
-    const bool voice_on = voice_with_transmit();
+    const bool voice_on = voice_with_transmit() || (settings.hamdv_enabled && settings.receive_mode != ReceiveMode::image);
     const bool activated = voice_on && !reporter_voice_;
     reporter_voice_ = voice_on;
     if (reporter_target_ != target) {
+        clear_hamdv_reception();
         cancel_reporter_read();
         reporter_target_ = target;
         reporter_cat_hz_ = 0;
@@ -856,7 +879,7 @@ void App::poll_reporter_frequency() {
     }
     if (reporter_read_ || now < reporter_next_read_ || !can_control_cat()) return;
     // 外部 rigctld 可追蹤面板旋鈕。直連序列埠須啟動並結束本機 rigctld，只在首次或開啟語音時讀。
-    if (!reporter_needs_read_ && (target->model || (!voice_on && !reporter_settings_open && !spots_open_))) return;
+    if (!reporter_needs_read_ && (target->model || (!voice_on && !reporter_settings_open && !viewing_spots()))) return;
     if (!target->model && net::normalized_endpoint(target->host, target->port).first.empty()) {
         reporter_read_done(*target, 0);
         return;
@@ -880,6 +903,7 @@ void App::poll_reporter_frequency() {
 }
 
 App::ReporterActivity App::reporter_activity(bool receiving) const {
+    if (!reporter_mode()) return ReporterActivity::off;
     if (!settings.reporter_enabled || reporter_suspended || reporter_editing || ptt_testing || scheduled_run || decoding_recording())
         return ReporterActivity::off;
     // 語音這次是否真的開起來，要以音訊路徑為準。暫停影像時語音還在送，PTT 也仍按著。
@@ -888,25 +912,116 @@ App::ReporterActivity App::reporter_activity(bool receiving) const {
     return receiving && voice_with_transmit() ? ReporterActivity::receiving : ReporterActivity::off;
 }
 
-int App::reporter_mode() const {
+std::optional<int> App::reporter_mode() const {
+    // FreeDV Reporter 沒有 NORA 或 Mondrian 代號，不用 RADE 代報。
+    if (tx_phase == TxPhase::idle && nora_or_mondrian(reception_layout())) return std::nullopt;
     const std::optional<VoiceLayout> active =
         (tx_phase == TxPhase::idle)
             ? (pure_voice_selected() ? std::optional<VoiceLayout>(settings.voice_only_layout)
                                      : std::optional<VoiceLayout>(compatible_picture_voice_layout()))
             : tx_voice_layout_;
+    if (active && nora_or_mondrian(*active)) return std::nullopt;
     if (active == VoiceLayout::voice_only_v1) return NBTV_REPORTER_MODE_RADEV1;
     if (active == VoiceLayout::voice_only_v2) return NBTV_REPORTER_MODE_RADEV2;
     return NBTV_REPORTER_MODE_NBEETV;
 }
 
 const char* App::reporter_mode_label() const {
-    return nbtv_reporter_mode_label(reporter_mode());
+    const auto mode = reporter_mode();
+    return mode ? nbtv_reporter_mode_label(*mode) : "";
 }
 
 int App::reporter_status() const {
-    if (!settings.reporter_enabled) return NBTV_REPORTER_OFF;
+    if (!settings.reporter_enabled || !reporter_mode()) return NBTV_REPORTER_OFF;
     const int validation = nbtv_reporter_validate(settings.callsign.c_str(), settings.reporter_grid.c_str(), reporter_hz());
     return validation == NBTV_REPORTER_OFF ? reporter_status_ : validation;
+}
+
+// HamDV 的模式只代表純語音，不能把分頻、圖片或未知版面算成 RADE V2。
+static std::optional<int> hamdv_voice_mode(VoiceLayout layout) {
+    switch (layout) {
+    case VoiceLayout::voice_only_v1: return NBTV_REPORTER_MODE_RADEV1;
+    case VoiceLayout::voice_only_v2: return NBTV_REPORTER_MODE_RADEV2;
+    case VoiceLayout::nora_v1: return NBTV_REPORTER_MODE_NORA_V1;
+    case VoiceLayout::nora_v2: return NBTV_REPORTER_MODE_NORA_V2;
+    case VoiceLayout::mondrian: return NBTV_REPORTER_MODE_MONDRIAN;
+    default: return std::nullopt;
+    }
+}
+
+std::optional<RxUpdate::Spot> RxUpdate::hamdv_spot(double now) const {
+    if (recording || !has_status || !hamdv_report || !std::isfinite(hamdv_report->snr_db) ||
+        !(hamdv_at > 0 && hamdv_at <= now && now - hamdv_at < 2.0)) return std::nullopt;
+    const auto mode = hamdv_voice_mode(hamdv_report->layout);
+    if (!mode) return std::nullopt;
+    // RADE 沒有數位呼號，絕不沿用圖片標頭或前一次收到的電台。
+    return Spot{nora_or_mondrian(hamdv_report->layout) ? hamdv_report->callsign : "", hamdv_report->snr_db, *mode};
+}
+
+std::optional<int> App::hamdv_mode() const {
+    if (!voice::available()) return std::nullopt;
+    if (tx_phase != TxPhase::idle) return tx_voice_layout_ ? hamdv_voice_mode(*tx_voice_layout_) : std::nullopt;
+    if (settings.receive_mode != ReceiveMode::automatic) return hamdv_voice_mode(voice::receive_layout(settings.receive_mode));
+    if (hamdv_recent_ && uptime_seconds() < hamdv_until_) return hamdv_voice_mode(*hamdv_recent_);
+    if (synced || !pure_voice_selected()) return std::nullopt;
+    return hamdv_voice_mode(settings.voice_only_layout);
+}
+
+App::ReporterActivity App::hamdv_activity(bool receiving) const {
+    if (!settings.hamdv_enabled || reporter_suspended || reporter_editing || ptt_testing || scheduled_run ||
+        decoding_recording() || !hamdv_mode()) return ReporterActivity::off;
+    if (is_on_air()) return voice_tx_on ? ReporterActivity::transmitting : ReporterActivity::off;
+    return tx_phase == TxPhase::starting || receiving ? ReporterActivity::receiving : ReporterActivity::off;
+}
+
+int App::hamdv_status() const {
+    if (!settings.hamdv_enabled) return NBTV_REPORTER_OFF;
+    const int validation = nbtv_reporter_validate(settings.callsign.c_str(), settings.reporter_grid.c_str(), reporter_hz());
+    return validation == NBTV_REPORTER_OFF ? hamdv_status_ : validation;
+}
+
+void App::update_hamdv(bool enabled) {
+    const auto activity = hamdv_activity(engine_->is_receiving());
+    const auto mode = hamdv_mode();
+    if (!enabled || activity == ReporterActivity::off || !mode || reporter_needs_read_) {
+        if (!settings.hamdv_enabled || reporter_editing || reporter_suspended || decoding_recording()) clear_hamdv_reception();
+        if (hamdv_ && hamdv_status_ != NBTV_REPORTER_OFF) nbtv_reporter_update(hamdv_.get(), 0, "", "", 0, 0, 0);
+        hamdv_status_ = NBTV_REPORTER_OFF;
+        return;
+    }
+    if (!hamdv_) hamdv_.reset(nbtv_hamdv_create());
+    hamdv_status_ = hamdv_ ? nbtv_reporter_update(hamdv_.get(), 1, settings.callsign.c_str(), settings.reporter_grid.c_str(),
+                                                 reporter_hz(), *mode, activity == ReporterActivity::transmitting) : NBTV_REPORTER_RETRY;
+}
+
+void App::clear_hamdv_reception() {
+    hamdv_recent_.reset();
+    hamdv_since_ = uptime_seconds();  // 忽略調頻前已收到、仍在解碼或等待交付的音訊。
+}
+
+void App::report_hamdv_reception(const RxUpdate& update) {
+    if (!settings.hamdv_enabled || update.recording || decoding_recording() || tx_phase != TxPhase::idle ||
+        reporter_editing || reporter_suspended || ptt_testing || scheduled_run) return;
+    const auto now = uptime_seconds();
+    if (settings.receive_mode == ReceiveMode::automatic) {
+        const auto fresh = [&](double at) { return at > 0 && at >= hamdv_since_ && at <= now && now - at < 2.0; };
+        const bool split = update.voice_synced.value_or(false) &&
+                           (!update.voice_report || !voice_only(update.voice_report->layout));
+        if (update.hamdv_report && fresh(update.hamdv_at)) {
+            hamdv_recent_ = update.hamdv_report->layout;
+            hamdv_until_ = update.hamdv_at + 2.0;
+        } else if (fresh(update.received_at) && (update.synced || !update.frames.empty() || split)) {
+            // 接收影像或分頻時，不能因為這批音訊沒有純語音而改報 TX 預選。
+            hamdv_recent_ = VoiceLayout::standard;
+            hamdv_until_ = update.received_at + 2.0;
+        }
+    }
+    if (!reporting_allowed_ || update.hamdv_at < hamdv_since_) return;
+    if (const auto spot = update.hamdv_spot(now)) {
+        update_reporter();
+        if (hamdv_ && hamdv_status_ != NBTV_REPORTER_OFF && update.hamdv_at >= hamdv_since_ && hamdv_mode() == spot->mode)
+            nbtv_hamdv_rx(hamdv_.get(), spot->call.c_str(), spot->mode, spot->snr_db);
+    }
 }
 
 void App::update_reporter() {
@@ -914,8 +1029,10 @@ void App::update_reporter() {
                          !settings.debug_ptt_driver;
     if (enabled || debug_reporter_cat_port > 0) poll_reporter_frequency();
     if (!reporting_allowed_) return;
+    update_hamdv(enabled);
     const auto activity = reporter_activity(engine_->is_receiving());
-    if (activity == ReporterActivity::off || !enabled || reporter_needs_read_) {
+    const auto mode = reporter_mode();
+    if (!mode || activity == ReporterActivity::off || !enabled || reporter_needs_read_) {
         if (reporter_ && reporter_status_ != NBTV_REPORTER_OFF) nbtv_reporter_update(reporter_.get(), 0, "", "", 0, 0, 0);
         reporter_status_ = NBTV_REPORTER_OFF;
         return;
@@ -923,65 +1040,97 @@ void App::update_reporter() {
     if (!reporter_) reporter_.reset(nbtv_reporter_create());
     if (reporter_) nbtv_reporter_set_message(reporter_.get(), reporter_message_.c_str());
     reporter_status_ = reporter_ ? nbtv_reporter_update(reporter_.get(), 1, settings.callsign.c_str(), settings.reporter_grid.c_str(),
-                                                        reporter_hz(), reporter_mode(), activity == ReporterActivity::transmitting) : NBTV_REPORTER_RETRY;
+                                                        reporter_hz(), *mode, activity == ReporterActivity::transmitting) : NBTV_REPORTER_RETRY;
 }
 
-void App::set_spots_open(bool open) {
-    if (spots_open_ == open) return;
-    spots_open_ = open;
-    spot_notice.clear();
-    spot_list_ = {};
-    spots_next_read_ = 0;
-    if (open && reporting_allowed_ && !spots_) spots_.reset(nbtv_spots_create());
-    if (spots_) nbtv_spots_set_open(spots_.get(), open);
-    update_spot_tx();
+void App::set_spots_open(bool open, SpotSource source) {
+    const bool hamdv = source == SpotSource::hamdv;
+    auto& viewer = hamdv ? hamdv_spots_ : spots_;
+    if (viewer.open == open) return;
+    viewer.open = open;
+    ++viewer.generation;
+    viewer.notice.clear();
+    viewer.list = {};
+    viewer.next_read = 0;
+    if (open && reporting_allowed_ && !viewer.client)
+        viewer.client.reset(hamdv ? nbtv_hamdv_spots_create() : nbtv_spots_create());
+    if (viewer.client) nbtv_spots_set_open(viewer.client.get(), open);
+    update_spot_tx(viewer);
 }
 
 void App::update_spot_tx() {
-    if (!spots_open_ || !spots_) return;
-    // 發射邊界即時通知，避免把開始前的回報算入本次發射，或停止後還留著綠點。
-    nbtv_spots_set_local(spots_.get(), is_on_air(), reporter_hz(), settings.callsign.c_str());
-    spots_next_read_ = 0;
+    update_spot_tx(spots_);
+    update_spot_tx(hamdv_spots_);
 }
 
-App::SpotList App::spot_list() {
-    if (!spots_open_) return {};
-    if (!reporting_allowed_) return {NBTV_REPORTER_ONLINE, debug_spots};
+void App::update_spot_tx(SpotViewer& viewer) {
+    if (!viewer.open || !viewer.client) return;
+    // 發射邊界即時通知，避免把開始前的回報算入本次發射，或停止後還留著綠點。
+    nbtv_spots_set_local(viewer.client.get(), is_on_air(), reporter_hz(), settings.callsign.c_str());
+    viewer.next_read = 0;
+}
+
+App::SpotList App::spot_list(SpotSource source) {
+    const bool hamdv = source == SpotSource::hamdv;
+    auto& viewer = hamdv ? hamdv_spots_ : spots_;
+    if (!viewer.open) return {};
+    if (!reporting_allowed_) return {NBTV_REPORTER_ONLINE, hamdv ? debug_hamdv_spots : debug_spots};
     const auto now = uptime_seconds();
-    if (spots_ && now >= spots_next_read_) {
-        update_spot_tx();
+    if (viewer.client && now >= viewer.next_read) {
+        update_spot_tx(viewer);
         const nbtv_spot* rows = nullptr;
         int count = 0;
-        spot_list_.status = nbtv_spots_snapshot(spots_.get(), &rows, &count);
-        spot_list_.rows = std::span(rows, static_cast<std::size_t>(count));
-        spots_next_read_ = now + 0.5;
+        viewer.list.status = nbtv_spots_snapshot(viewer.client.get(), &rows, &count);
+        viewer.list.rows = std::span(rows, static_cast<std::size_t>(count));
+        viewer.next_read = now + 0.5;
     }
-    return spot_list_;
+    return viewer.list;
 }
 
-bool App::spot_current(std::uint64_t id, std::int64_t hz) const {
-    if (!spots_open_ || reporter_suspended || hz <= 0) return false;
-    if (reporting_allowed_) return spots_ && nbtv_spots_current(spots_.get(), id, hz);
-    return std::any_of(debug_spots.begin(), debug_spots.end(), [id, hz](const nbtv_spot& row) {
+const std::string& App::spot_notice(SpotSource source) const {
+    return source == SpotSource::hamdv ? hamdv_spots_.notice : spots_.notice;
+}
+
+bool App::can_tune_spot() const {
+    return can_control_cat() && !reporter_editing && !reporter_suspended && !decoding_recording();
+}
+
+bool App::spot_current(SpotSource source, std::uint64_t id, std::int64_t hz) const {
+    const bool hamdv = source == SpotSource::hamdv;
+    const auto& viewer = hamdv ? hamdv_spots_ : spots_;
+    if (!viewer.open || !id || hz <= 0) return false;
+    if (reporting_allowed_) return viewer.client && nbtv_spots_current(viewer.client.get(), id, hz);
+    const auto& rows = hamdv ? debug_hamdv_spots : debug_spots;
+    return std::any_of(rows.begin(), rows.end(), [id, hz](const nbtv_spot& row) {
         return row.id == id && row.hz == hz;
     });
 }
 
-void App::tune_spot(std::uint64_t id, std::int64_t hz) {
-    if (!can_control_cat() || reporter_editing || !spots_open_ || hz <= 0) return;
-    if (!spot_current(id, hz)) {
-        spot_notice = L("電台狀態已變更，請重新選擇。");
+void App::tune_spot(std::uint64_t id, std::int64_t hz, SpotSource source) {
+    auto& viewer = source == SpotSource::hamdv ? hamdv_spots_ : spots_;
+    if (!can_tune_spot() || !viewer.open || !id || hz <= 0) return;
+    if (!spot_current(source, id, hz)) {
+        viewer.notice = L("電台狀態已變更，請重新選擇。");
         return;
     }
-    spot_notice.clear();
-    // 即使曾經開過 CAT 面板，也先讀目前電台的型號、Slice 與調頻能力。
-    run_cat(0, 0, [this, id, hz] {
-        if (!spots_open_ || !can_control_cat() || reporter_editing) return;
-        if (!spot_current(id, hz)) spot_notice = L("電台狀態已變更，請重新選擇。");
-        else if (cat_reading_.state.status != NBTV_CAT_OK) spot_notice = cat_reading_.message;
-        else if (!cat_reading_.state.can_set_freq) spot_notice = L("電台不支援這項操作。");
-        else if (cat_reading_.state.hz == hz) spot_notice = L("電台已確認設定。");
-        else run_cat(hz, 0, [this] { spot_notice = cat_reading_.message; });
+    viewer.notice.clear();
+    // 先讀取目前電台的型號、Slice 與調頻能力。兩個清單的編號可能相同，
+    // 必須回到原視窗核對，再次開啟同一清單也不能沿用上次的要求。
+    const auto generation = viewer.generation;
+    run_cat(0, 0, [this, source, &viewer, generation, id, hz] {
+        if (!viewer.open || viewer.generation != generation || !can_tune_spot()) return;
+        if (!spot_current(source, id, hz)) viewer.notice = L("電台狀態已變更，請重新選擇。");
+        else if (cat_reading_.state.status != NBTV_CAT_OK) viewer.notice = cat_reading_.message;
+        else if (!cat_reading_.state.can_set_freq) viewer.notice = L("電台不支援這項操作。");
+        else {
+            const auto show_result = [this, &viewer, generation] {
+                if (!viewer.open || viewer.generation != generation) return;
+                viewer.notice = cat_reading_.state.status == NBTV_CAT_OK
+                    ? L("電台已確認設定。") + " " + format_khz(cat_reading_.state.hz) + " kHz" : cat_reading_.message;
+            };
+            if (cat_reading_.state.hz == hz) show_result();
+            else run_cat(hz, 0, show_result);
+        }
     });
 }
 
@@ -1134,18 +1283,32 @@ bool App::pure_voice_selected() const { return voice::available() && settings.vo
 bool App::can_switch_voice() const { return voice::available() && tx_phase == TxPhase::idle && !scheduled_run; }
 
 VoiceLayout App::compatible_picture_voice_layout() const {
-    const auto* mode = modes::find(settings.tx_mode_id);
-    if (mode && mode->fm()) return settings.voice_layout == VoiceLayout::narrow ? VoiceLayout::narrow : VoiceLayout::standard;
-    return VoiceLayout::hf_split_v2;
+    return voice::picture_layout(modes::find(settings.tx_mode_id), settings.voice_layout);
+}
+
+static App::TransmitMode voice_target(VoiceLayout layout) {
+    for (const auto& [mode, version] : App::kVoiceTargets) {
+        if (version == layout) return mode;
+    }
+    // 暫停影像且保留原分頻時，按鈕仍對應目前的編解碼器。
+    return split_nora(layout) ? App::TransmitMode::nora_v2 : App::TransmitMode::voice_v2;
+}
+
+static VoiceLayout target_voice_layout(App::TransmitMode target) {
+    for (const auto& [mode, layout] : App::kVoiceTargets) {
+        if (mode == target) return layout;
+    }
+    return VoiceLayout::standard;
 }
 
 App::TransmitMode App::active_transmit_mode() const {
     if (tx_phase == TxPhase::idle) {
         if (!pure_voice_selected() || scheduled_run) return TransmitMode::picture;
-        return settings.voice_only_layout == VoiceLayout::voice_only_v1 ? TransmitMode::voice_v1 : TransmitMode::voice_v2;
+        return voice_target(settings.voice_only_layout);
     }
-    if (picture_pause_ == PicturePause::paused) {
-        return tx_voice_layout_ == VoiceLayout::voice_only_v1 ? TransmitMode::voice_v1 : TransmitMode::voice_v2;
+    // 熱切換時，上一段語音及其結束標記尚未送完。這時仍應顯示原本的語音模式。
+    if (picture_pause_ == PicturePause::paused || (switching_pause_voice() && tx_voice_layout_ && voice_only(*tx_voice_layout_))) {
+        return voice_target(tx_voice_layout_.value_or(VoiceLayout::voice_only_v2));
     }
     return TransmitMode::picture;
 }
@@ -1179,7 +1342,7 @@ bool App::can_hot_switch_to_picture() const {
 void App::select_transmit_mode(TransmitMode mode) {
     if (tx_phase == TxPhase::idle) {
         if (mode == TransmitMode::picture) select_pure_voice(false);
-        else select_pure_voice_layout(mode == TransmitMode::voice_v1 ? VoiceLayout::voice_only_v1 : VoiceLayout::voice_only_v2);
+        else select_pure_voice_layout(target_voice_layout(mode));
         return;
     }
     hot_switch_transmit(mode, true);
@@ -1194,7 +1357,7 @@ void App::set_picture_voice_enabled(bool enabled) {
 }
 
 void App::set_picture_voice_layout(VoiceLayout layout) {
-    if (!can_edit_picture_overlay() || voice_only(layout)) return;
+    if (!can_edit_picture_overlay() || voice_only(layout) || !voice::supports(modes::find(settings.tx_mode_id), layout)) return;
     settings.voice_layout = layout;
     settings.save();
     if (tx_phase == TxPhase::transmitting && settings.voice_enabled) hot_switch_picture_overlay();
@@ -1202,6 +1365,7 @@ void App::set_picture_voice_layout(VoiceLayout layout) {
 
 void App::select_pure_voice(bool enabled) {
     if (!can_switch_voice() || enabled == pure_voice_selected()) return;
+    clear_hamdv_reception();
     if (enabled) pause_source_video();
     settings.voice_only_enabled = enabled;
     if (started_ && settings.source_kind == SourceKind::camera) restart_source();
@@ -1210,6 +1374,7 @@ void App::select_pure_voice(bool enabled) {
 
 void App::set_pure_voice_layout(VoiceLayout layout) {
     if (!can_switch_voice() || !voice_only(layout) || layout == settings.voice_only_layout) return;
+    clear_hamdv_reception();
     settings.voice_only_layout = layout;
     settings.save();
 }
@@ -1218,6 +1383,7 @@ void App::select_pure_voice_layout(VoiceLayout layout) {
     if (!can_switch_voice() || !voice_only(layout)) return;
     const bool entering = !pure_voice_selected();
     if (!entering && layout == settings.voice_only_layout) return;
+    clear_hamdv_reception();
     if (entering) pause_source_video();
     settings.voice_only_layout = layout;
     settings.voice_only_enabled = true;
@@ -1227,7 +1393,8 @@ void App::select_pure_voice_layout(VoiceLayout layout) {
 
 VoiceLayout App::reception_layout() const {
     if (!voice::available()) return VoiceLayout::standard;
-    if (settings.receive_mode == ReceiveMode::automatic && voice_rx_synced) return detected_layout_;
+    if (voice_rx_synced && (settings.receive_mode == ReceiveMode::automatic ||
+                            (settings.receive_mode == ReceiveMode::image && split_nora(detected_layout_)))) return detected_layout_;
     return voice::receive_layout(settings.receive_mode);
 }
 
@@ -1257,6 +1424,7 @@ void App::update_voice_reception() {
         e->rx_synced.store(false);
         e->receive_mode = mode;
         e->voice_receiver = VoiceReceiver::create(mode);
+        e->previous_split_nora = false;
         e->voice_snr.reset(e->rx_input);
         if (resume_pictures) e->reset_pictures();
         if (e->speech_track) e->speech_track->end_of_speech();
@@ -1386,6 +1554,7 @@ void App::stop_video_voice(const std::string& problem) {
 }
 
 void App::clear_voice_state() {
+    clear_hamdv_reception();
     voice_rx_synced = false;
     voice_status_expiry_.reset();
     detected_layout_ = VoiceLayout::standard;
@@ -1599,6 +1768,7 @@ void App::apply(const RxUpdate& update) {
                 }
             }
         }
+        report_hamdv_reception(update);
         if (reporter_ && reporter_status_ == NBTV_REPORTER_ONLINE) {
             const auto spots = update.voice_spots(voice::receive_layout(receive_mode_), uptime_seconds());
             if (!spots.empty()) {
@@ -1661,6 +1831,7 @@ void App::add(const DecodedFrame& frame, double time, int recording, int rx_sess
     received.speech = frame.speech;
     received.snr_db = frame.snr_db;
     received.voice_snr_db = frame.voice_snr_db;
+    received.voice_nora = frame.voice_nora;
     received.contact_tag = frame.contact_tag;
     if (hq) {
         const auto prior = std::find_if(history.begin(), history.end(), [&](const ReceivedFrame& f) {
@@ -1827,7 +1998,7 @@ std::string App::frame_stamp(const ReceivedFrame& frame, bool for_video) {
     const std::string model_name = frame_model_name(frame);
     if (!model_name.empty()) label += " · " + model_name;
     if (!for_video) return label;
-    if (frame.voice_snr_db) label += " · RADE V2 SNR " + snr_text(*frame.voice_snr_db);
+    if (frame.voice_snr_db) label += (frame.voice_nora ? " · NORA V2 SNR " : " · RADE V2 SNR ") + snr_text(*frame.voice_snr_db);
     return schedule::date_text(frame.time) + " · " + label;
 }
 
@@ -3105,7 +3276,7 @@ void App::start_transmit(bool from_start) {
     if (!mode) { fail_transmit(L("app 裡沒有這個模式的模型，不能發射")); return; }
     const std::string callsign = settings.callsign;
     const int mode_id = mode->id;
-    const int hq_groups = settings.picture_groups(mode_id, duplex == VoiceLayout::hf_split_v2);
+    const int hq_groups = settings.picture_groups(mode_id, hf_split(duplex));
     note("按下發射：模式 " + std::to_string(mode_id) + "、模型世代 " + to_string(generation) + (duplex ? "、和語音一起送" : ""));
     const std::function<void()> encode_first = [this, session, callsign, hq_groups, mode_id, duplex, generation] {
         if (session != tx_session_) return;
@@ -3275,6 +3446,13 @@ void App::key_transmitter(std::optional<EncodedFrame> frame, int session) {
     });
 }
 
+static void set_voice_timing(AudioOutput& output, VoiceLayout layout) {
+    const auto step = static_cast<std::size_t>(voice::gap_samples(layout));
+    // 120 ms 的語音幀至少墊兩幀，避免麥克風回呼的小幅時間差反覆造成整幀空檔。
+    const auto threshold = static_cast<std::size_t>(voice::kStartSeconds * kSampleRate);
+    output.set_voice_timing(step, nora_or_mondrian(layout) ? std::max(threshold, 2 * step) : threshold);
+}
+
 void App::go_on_air(std::optional<EncodedFrame> first, int session) {
     // 等 PTT 的這段時間裡已經取消了：PTT 由取消的那一邊放開，這裡什麼都不用做
     if (session != tx_session_ || tx_phase != TxPhase::starting || !engine_) return;
@@ -3291,8 +3469,7 @@ void App::go_on_air(std::optional<EncodedFrame> first, int session) {
         }
     }
     engine_->output.gain = settings.output_gain();
-    engine_->output.voice_start_level = static_cast<std::size_t>(voice::kStartSeconds * kSampleRate);
-    engine_->output.voice_gap_step = static_cast<std::size_t>(voice::gap_samples(tx_voice_layout_.value_or(VoiceLayout::voice_only_v2)));
+    set_voice_timing(engine_->output, tx_voice_layout_.value_or(VoiceLayout::voice_only_v2));
     engine_->output.keep_rendered = tx_voice_layout_.has_value() || (voice::available() && !scheduled_run);
     std::string error;
     if (!engine_->output.start(device ? device->id : 0, &error)) {
@@ -3440,6 +3617,7 @@ void App::tx_tick() {
                 video_.set_audio_sink({});
                 engine_->voice_path.finish();
             }
+            // 純語音以實際佇列為準，包含 NORA V2 較長的結尾，不套用影像模式的 0.45 秒。
             if (engine_->output.voice_queued_samples() > 0 || engine_->output.played_samples() < tx_end_) tx_dry_since_ = -1;
             else if (tx_dry_since_ < 0) tx_dry_since_ = now;
             else if (now - tx_dry_since_ >= 0.1) finish_transmit();
@@ -3449,7 +3627,7 @@ void App::tx_tick() {
             if (hot_switch_target_ == TransmitMode::picture) {
                 if (hot_switch_transmitter_ready_) finish_enter_picture();
             } else if (hot_switch_target_) {
-                tx_voice_layout_ = *hot_switch_target_ == TransmitMode::voice_v1 ? VoiceLayout::voice_only_v1 : VoiceLayout::voice_only_v2;
+                tx_voice_layout_ = target_voice_layout(*hot_switch_target_);
                 hot_switch_target_.reset();
                 picture_pause_ = PicturePause::paused;
                 publish_transmit_display();
@@ -3513,7 +3691,7 @@ void App::tx_tick() {
         display.progress = static_cast<double>(std::max<std::int64_t>(0, std::min(position, current->end) - current->start)) / kSampleRate;
         display.sent = position >= current->end ? current->number : current->number - 1;
         // 暫停影像或熱切換時，計時跟著實際輸出前進。
-        const auto elapsed_samples = (tx_voice_layout_ == VoiceLayout::hf_split_v2 || tx_has_hot_switched_) ? pulled : position;
+        const auto elapsed_samples = (hf_split(tx_voice_layout_) || tx_has_hot_switched_) ? pulled : position;
         display.elapsed = std::max(0.0, static_cast<double>(elapsed_samples - tx_lead_) / kSampleRate);
         tx_display_ = display;
     } else if (tx_has_hot_switched_) {
@@ -3561,7 +3739,7 @@ void App::tx_tick() {
         } else if (tx_tail_state_ == 2) {
             // 一般停止有預留收尾靜音。等候暫停時按停止則送到畫面邊界才停麥克風；若語音處於 OFF 待機則直接收尾。
             const bool finish_voice = !voice_tx_on || (picture_pause_ == PicturePause::off
-                ? static_cast<double>(tx_end_ - position) / kSampleRate < voice::kEndSeconds : position >= tx_end_);
+                ? static_cast<double>(tx_end_ - position) / kSampleRate < voice::end_seconds(tx_voice_layout_) : position >= tx_end_);
             if (tx_voice_active_ && !tx_voice_finished_ && finish_voice) {
                 tx_voice_finished_ = true;
                 video_.set_audio_sink({});
@@ -3671,7 +3849,8 @@ void App::invalidate_image_lookahead(bool selection_changed) {
 
 bool App::can_pause_picture() const {
     return tx_phase == TxPhase::transmitting && !scheduled_run && tx_has_picture_session_ &&
-           tx_picture_voice_layout_ == VoiceLayout::hf_split_v2 && tx_picture_voice_source_ == VoiceSource::microphone &&
+           tx_picture_voice_layout_ && (hf_split(tx_picture_voice_layout_) || split_nora(*tx_picture_voice_layout_)) &&
+           tx_picture_voice_source_ == VoiceSource::microphone &&
            tx_mic_ && tx_voice_active_ && !tx_voice_finished_ && engine_ && !on_air_.empty();
 }
 
@@ -3699,7 +3878,7 @@ void App::resume_pictures() {
 
 void App::toggle_picture_pause() {
     if (!can_pause_picture() || picture_pause_ == PicturePause::pending || switching_pause_voice()) return;
-    hot_switch_transmit(picture_pause_ == PicturePause::paused ? TransmitMode::picture : TransmitMode::voice_v2, false);
+    hot_switch_transmit(picture_pause_ == PicturePause::paused ? TransmitMode::picture : voice_target(*tx_picture_voice_layout_), false);
 }
 
 void App::hot_switch_transmit(TransmitMode target, bool sync_settings) {
@@ -3714,7 +3893,7 @@ void App::hot_switch_transmit(TransmitMode target, bool sync_settings) {
         if (target == TransmitMode::picture) {
             settings.voice_only_enabled = false;
         } else {
-            settings.voice_only_layout = target == TransmitMode::voice_v1 ? VoiceLayout::voice_only_v1 : VoiceLayout::voice_only_v2;
+            settings.voice_only_layout = target_voice_layout(target);
             settings.voice_only_enabled = true;
         }
         if (was_pure != pure_voice_selected() && started_ && settings.source_kind == SourceKind::camera) restart_source();
@@ -3845,7 +4024,7 @@ void App::reconfigure_picture_overlay() {
     tx_standard_on_pause_ = overlay == VoiceLayout::hf_split_v2 && voice_source == VoiceSource::microphone && settings.standard_v2_on_pause;
     const std::string callsign = settings.callsign;
     const ModelGeneration generation = tx_model_generation_;
-    const int hq_groups = settings.picture_groups(mode->id, overlay == VoiceLayout::hf_split_v2);
+    const int hq_groups = settings.picture_groups(mode->id, hf_split(overlay));
     hot_switch_transmitter_ready_ = false;
     tx_worker_->post([this, session, callsign, hq_groups, id = mode->id, overlay, generation] {
         CoreTransmitter& transmitter = engine_->transmitter;
@@ -3862,7 +4041,7 @@ void App::reconfigure_picture_overlay() {
         });
     });
     if (overlay && voice_source == VoiceSource::microphone) {
-        engine_->output.set_voice_gap_step(static_cast<std::size_t>(voice::gap_samples(*overlay)));
+        set_voice_timing(engine_->output, *overlay);
         if (engine_->voice_path.is_hot_switch_active()) {
             const auto end = engine_->voice_path.switch_mode(voice::pause_mode(*overlay));
             if (!end) return fail_transmit(L("無法切換語音，已停止發射"));
@@ -3902,10 +4081,12 @@ void App::reconfigure_picture_overlay() {
 void App::enter_voice_target(TransmitMode target) {
     if (!engine_) return;
     const double now = uptime_seconds();
-    if (target == TransmitMode::voice_v2 && tx_has_picture_session_ &&
-        tx_picture_voice_layout_ == VoiceLayout::hf_split_v2 && tx_picture_voice_source_ == VoiceSource::microphone &&
-        !tx_standard_on_pause_ && engine_->voice_path.is_hot_switch_active()) {
-        tx_voice_layout_ = VoiceLayout::hf_split_v2;
+    // 暫停時 NORA V2 保持相同分頻，不插入結束標記，也不重設語音交錯器。
+    const bool keep_split = tx_picture_voice_layout_ &&
+        ((target == TransmitMode::voice_v2 && tx_picture_voice_layout_ == VoiceLayout::hf_split_v2 && !tx_standard_on_pause_) ||
+         (target == TransmitMode::nora_v2 && split_nora(*tx_picture_voice_layout_)));
+    if (keep_split && tx_has_picture_session_ && tx_voice_layout_ == tx_picture_voice_layout_ &&
+        tx_picture_voice_source_ == VoiceSource::microphone && engine_->voice_path.is_hot_switch_active()) {
         hot_switch_target_.reset();
         picture_pause_ = PicturePause::paused;
         tx_voice_played_ = engine_->output.voice_played_samples();
@@ -3914,8 +4095,8 @@ void App::enter_voice_target(TransmitMode target) {
         update_spot_tx();
         return;
     }
-    const VoiceLayout target_layout = target == TransmitMode::voice_v1 ? VoiceLayout::voice_only_v1 : VoiceLayout::voice_only_v2;
-    engine_->output.set_voice_gap_step(static_cast<std::size_t>(voice::gap_samples(target_layout)));
+    const VoiceLayout target_layout = target_voice_layout(target);
+    set_voice_timing(engine_->output, target_layout);
     if (engine_->voice_path.is_hot_switch_active()) {
         const auto end = engine_->voice_path.switch_mode(voice::pause_mode(target_layout));
         if (!end) return fail_transmit(L("無法切換語音，已停止發射"));
@@ -3985,7 +4166,7 @@ void App::enter_picture_from_voice() {
         tx_picture_voice_source_ = voice_source;
         tx_standard_on_pause_ = overlay == VoiceLayout::hf_split_v2 && voice_source == VoiceSource::microphone && settings.standard_v2_on_pause;
         const std::string callsign = settings.callsign;
-        const int hq_groups = settings.picture_groups(mode->id, overlay == VoiceLayout::hf_split_v2);
+        const int hq_groups = settings.picture_groups(mode->id, hf_split(overlay));
         hot_switch_transmitter_ready_ = false;
         tx_worker_->post([this, session, callsign, hq_groups, id = mode->id, overlay, generation] {
             CoreTransmitter& transmitter = engine_->transmitter;
@@ -4011,7 +4192,7 @@ void App::enter_picture_from_voice() {
     }
     int target_pause_mode = NBTV_PAUSE_MODE_OFF;
     if (tx_picture_voice_layout_ && tx_picture_voice_source_ == VoiceSource::microphone) {
-        engine_->output.set_voice_gap_step(static_cast<std::size_t>(voice::gap_samples(*tx_picture_voice_layout_)));
+        set_voice_timing(engine_->output, *tx_picture_voice_layout_);
         target_pause_mode = voice::pause_mode(*tx_picture_voice_layout_);
     }
     if (engine_->voice_path.is_hot_switch_active()) {
@@ -4052,6 +4233,7 @@ void App::finish_enter_picture() {
     if (tx_picture_voice_layout_) {
         if (tx_picture_voice_source_ == VoiceSource::video) {
             engine_->voice_path.stop();
+            set_voice_timing(engine_->output, *tx_picture_voice_layout_);
             tx_voice_active_ = false;
             tx_mic_ = false;
             voice_tx_on = false;
@@ -4166,7 +4348,7 @@ void App::queue_tail() {
             std::vector<float> block = late || tx_group_cut_ ? std::vector<float>() : tail;
             if (!pausing) {
                 // 和語音一起送的時候留久一點：語音的「結束」標記要在放開 PTT 之前送完
-                const double quiet = tx_voice_layout_ ? std::max(kTailSilenceSeconds, voice::kEndSeconds) : kTailSilenceSeconds;
+                const double quiet = tx_voice_layout_ ? std::max(kTailSilenceSeconds, voice::end_seconds(tx_voice_layout_)) : kTailSilenceSeconds;
                 block.insert(block.end(), static_cast<std::size_t>(quiet * kSampleRate), 0.0f);
             }
             if (!block.empty()) engine_->output.enqueue(block);
@@ -4436,8 +4618,10 @@ std::string App::offset_text(double hz) {
     return (value < 0 ? "−" + std::to_string(-value) : "+" + std::to_string(value)) + " Hz";
 }
 
-std::string App::spot_snr_text(const nbtv_spot& row) {
-    if (row.transmitting || !row.receiving || !row.has_snr) return "—";
+std::string App::spot_snr_text(const nbtv_spot& row, SpotSource source) {
+    // HamDV 的 RX 狀態只留 5 秒，最後一次收訊的 SNR 則由清單保留 5 分鐘。
+    if (!row.has_snr || !std::isfinite(row.snr_db) ||
+        (source == SpotSource::freedv && (row.transmitting || !row.receiving))) return "—";
     const long tenths = std::lround(row.snr_db * 10);
     if (tenths % 10 == 0) return std::to_string(tenths / 10);
     return (tenths < 0 ? "-" : "") + std::to_string(std::abs(tenths) / 10) + "." + std::to_string(std::abs(tenths) % 10);

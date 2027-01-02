@@ -128,8 +128,9 @@ void AudioOutput::reset() {
     rendered_tap_.clear();
 }
 
-void AudioOutput::set_voice_gap_step(std::size_t step) {
+void AudioOutput::set_voice_timing(std::size_t step, std::size_t threshold) {
     std::lock_guard<std::mutex> lock(mutex_);
+    voice_start_level = threshold;
     voice_gap_step = step;
 }
 

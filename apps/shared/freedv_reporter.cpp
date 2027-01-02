@@ -12,8 +12,9 @@
 #include <thread>
 #include <utility>
 
-// FreeDV Reporter v2, write-only. The public server speaks Socket.IO over Engine.IO v4.
+// FreeDV Reporter and HamDV map, write-only. Both use Socket.IO over Engine.IO v4.
 // https://github.com/freedv/freedv-backend/blob/main/src/reporting/FreeDVReporter.cpp
+// https://github.com/ibelinp/hamdv/blob/18014d1/src/reporting/HamDVReporter.cpp
 namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
@@ -40,13 +41,24 @@ int validate(const std::string& call, const std::string& grid, int64_t hz) {
     return NBTV_REPORTER_OFF;
 }
 
-int normalize_mode(int mode) {
-    if (mode == NBTV_REPORTER_MODE_RADEV2 || mode == NBTV_REPORTER_MODE_RADEV1) return mode;
-    return NBTV_REPORTER_MODE_NBEETV;
-}
+enum class Site { FreeDV, HamDV };
 
 const char* wire_mode(int mode) {
-    return mode == NBTV_REPORTER_MODE_RADEV1 ? "RADEV1" : "RADEV2";
+    switch (mode) {
+        case NBTV_REPORTER_MODE_NBEETV:
+        case NBTV_REPORTER_MODE_RADEV2: return "RADEV2";
+        case NBTV_REPORTER_MODE_RADEV1: return "RADEV1";
+        case NBTV_REPORTER_MODE_NORA_V1: return "NORAV1";
+        case NBTV_REPORTER_MODE_NORA_V2: return "NORAV2";
+        case NBTV_REPORTER_MODE_MONDRIAN: return "MONDRIAN1";
+        default: return "";
+    }
+}
+
+bool supported(Site site, int mode) {
+    if (mode == NBTV_REPORTER_MODE_RADEV1 || mode == NBTV_REPORTER_MODE_RADEV2) return true;
+    if (site == Site::FreeDV) return mode == NBTV_REPORTER_MODE_NBEETV;
+    return mode == NBTV_REPORTER_MODE_NORA_V1 || mode == NBTV_REPORTER_MODE_NORA_V2 || mode == NBTV_REPORTER_MODE_MONDRIAN;
 }
 
 struct Station {
@@ -106,6 +118,8 @@ std::string rx_report(const Spot& rx) {
 } // namespace
 
 struct nbtv_reporter {
+    explicit nbtv_reporter(Site destination) : site(destination) {}
+    const Site site;
     std::mutex mutex;
     std::condition_variable changed;
     Station wanted;
@@ -115,6 +129,7 @@ struct nbtv_reporter {
     bool stopping = false;
     std::optional<Spot> spot;
     Clock::time_point next_spot{};
+    Clock::time_point quiet_until{};
     std::thread worker;
 
     ~nbtv_reporter() {
@@ -135,6 +150,9 @@ struct nbtv_reporter {
         }
         spot.reset();
         if (s.hz != wanted.hz || s.mode != wanted.mode) next_spot = {};
+        // HamDV suppresses receiver reports briefly after unkeying to avoid
+        // reporting our own audio. Do not delay updated TX/RX state or tuning.
+        if (site == Site::HamDV && wanted.tx && !s.tx) quiet_until = Clock::now() + 2s;
         wanted = std::move(s);
         if (!worker.joinable() && !wanted.call.empty()) worker = std::thread(&nbtv_reporter::run, this);
         changed.notify_one();
@@ -169,7 +187,7 @@ struct nbtv_reporter {
 #ifdef NBTV_REPORTER_DISABLED
         return NBTV_REPORTER_OFF;
 #else
-        auto socket = nbtv::reporter::connect(nbtv::reporter::endpoint);
+        auto socket = nbtv::reporter::connect(site == Site::HamDV ? nbtv::reporter::hamdv_endpoint : nbtv::reporter::endpoint);
         if (!socket) return NBTV_REPORTER_RETRY;
         enum class Phase { open, auth, ready };
         struct SentTx {
@@ -188,7 +206,6 @@ struct nbtv_reporter {
             if (!socket->poll(packet)) break;
             Station station;
             std::string current_message;
-            std::optional<Spot> rx;
             {
                 std::unique_lock lock(mutex);
                 if (stopping || generation != id) {
@@ -199,12 +216,6 @@ struct nbtv_reporter {
                 }
                 station = wanted;
                 current_message = message;
-                // A decoded callsign can arrive just after a voice-only report.
-                // Keep it for the next slot without exceeding one report per second.
-                if (spot && Clock::now() >= next_spot) {
-                    rx = std::exchange(spot, std::nullopt);
-                    next_spot = Clock::now() + 1s;
-                }
             }
             const auto now = Clock::now();
             if (packet == "2") {
@@ -224,31 +235,46 @@ struct nbtv_reporter {
             }
             if (phase == Phase::ready) {
                 const SentTx desired_tx{station.mode, station.tx};
+                const bool initial = !sent_tx;
                 const bool edge = sent_tx != desired_tx;
                 if (sent_hz != station.hz && (edge || now >= next_frequency)) {
-                    if (!socket->send("42[\"freq_change\",{\"freq\":" + std::to_string(station.hz) + "}]")) break;
+                    std::string frequency = "42[\"freq_change\",{\"freq\":" + std::to_string(station.hz);
+                    // HamDV uses an empty sideband when the radio hasn't supplied one.
+                    if (site == Site::HamDV) frequency += ",\"sideband\":\"\"";
+                    if (!socket->send(frequency + "}]")) break;
                     sent_hz = station.hz;
                     next_frequency = now + 500ms;
                 }
                 if (edge) {
                     if (!socket->send(tx_report(desired_tx.mode, desired_tx.tx))) break;
                     sent_tx = desired_tx;
+                    if (initial && site == Site::HamDV && !socket->send(R"(42["status_report",{"status":"trx"}])")) break;
                     std::lock_guard lock(mutex);
                     if (generation == id) status = NBTV_REPORTER_ONLINE;
                 }
-                if (sent_message != current_message) {
+                if (site == Site::FreeDV && sent_message != current_message) {
                     if (!socket->send(message_update(current_message))) break;
                     sent_message = current_message;
                 }
-                if (rx && !station.tx && sent_hz == station.hz && sent_tx == desired_tx && now - rx->received < 2s) {
-                    if (!socket->send(rx_report(*rx))) break;
+                // Only drain a queued observation after the server accepts the
+                // station and its dial frequency has actually been sent.
+                if (!station.tx && sent_hz == station.hz) {
+                    std::optional<Spot> rx;
+                    {
+                        std::lock_guard lock(mutex);
+                        if (!stopping && generation == id && station == wanted && spot && Clock::now() >= next_spot) {
+                            rx = std::exchange(spot, std::nullopt);
+                            next_spot = Clock::now() + 1s;
+                        }
+                    }
+                    if (rx && Clock::now() - rx->received < 2s && !socket->send(rx_report(*rx))) break;
                 }
             }
             if (packet.empty()) {
                 std::unique_lock lock(mutex);
                 changed.wait_for(lock, 80ms, [&] {
                     return stopping || generation != id || station != wanted || message != current_message ||
-                           (spot && Clock::now() >= next_spot);
+                           (phase == Phase::ready && sent_hz == station.hz && spot && Clock::now() >= next_spot);
                 });
             }
         }
@@ -257,7 +283,8 @@ struct nbtv_reporter {
     }
 };
 
-nbtv_reporter* nbtv_reporter_create() { return new nbtv_reporter; }
+nbtv_reporter* nbtv_reporter_create() { return new nbtv_reporter(Site::FreeDV); }
+nbtv_reporter* nbtv_hamdv_create() { return new nbtv_reporter(Site::HamDV); }
 void nbtv_reporter_destroy(nbtv_reporter* reporter) { delete reporter; }
 
 int nbtv_reporter_validate(const char* call, const char* grid, int64_t hz) {
@@ -265,11 +292,7 @@ int nbtv_reporter_validate(const char* call, const char* grid, int64_t hz) {
 }
 
 const char* nbtv_reporter_mode_label(int mode) {
-    switch (normalize_mode(mode)) {
-        case NBTV_REPORTER_MODE_RADEV2: return "RADEV2";
-        case NBTV_REPORTER_MODE_RADEV1: return "RADEV1";
-        default: return "RADEV2 (NBeeTV)";
-    }
+    return mode == NBTV_REPORTER_MODE_NBEETV ? "RADEV2 (NBeeTV)" : wire_mode(mode);
 }
 
 const char* nbtv_reporter_default_message() { return product_version; }
@@ -299,7 +322,7 @@ int nbtv_reporter_message_valid(const char* message) {
 }
 
 void nbtv_reporter_set_message(nbtv_reporter* r, const char* message) {
-    if (!r || !nbtv_reporter_message_valid(message)) return;
+    if (!r || r->site != Site::FreeDV || !nbtv_reporter_message_valid(message)) return;
     std::lock_guard lock(r->mutex);
     if (r->message == message) return;
     r->message = message;
@@ -311,8 +334,8 @@ int nbtv_reporter_update(nbtv_reporter* r, int active, const char* call, const c
 #ifdef NBTV_REPORTER_DISABLED
     return NBTV_REPORTER_OFF;
 #endif
-    if (!active) return r->update({});
-    Station s{upper(call), upper(grid), hz, normalize_mode(mode), tx != 0};
+    if (!active || !supported(r->site, mode)) return r->update({});
+    Station s{upper(call), upper(grid), hz, mode, tx != 0};
     if (int invalid = validate(s.call, s.grid, hz)) {
         r->update({});
         return invalid;
@@ -320,18 +343,20 @@ int nbtv_reporter_update(nbtv_reporter* r, int active, const char* call, const c
     return r->update(std::move(s));
 }
 
-static void queue_spot(nbtv_reporter* r, const char* call, double db, int mode) {
-    if (!r || !call || !std::isfinite(db)) return;
+static void queue_spot(nbtv_reporter* r, const char* call, double db, int mode, Site site = Site::FreeDV) {
+    if (!r || r->site != site || !supported(site, mode) || !call || !std::isfinite(db)) return;
     const auto source = upper(call);
     if (!source.empty() && !valid_call(source)) return;
     const auto now = Clock::now();
     std::lock_guard lock(r->mutex);
-    if (r->status != NBTV_REPORTER_ONLINE || r->wanted.tx || source == r->wanted.call) return;
+    if (r->wanted.tx || source == r->wanted.call || now < r->quiet_until) return;
+    if (site == Site::HamDV && r->wanted.mode != mode) return;
+    if (r->status != NBTV_REPORTER_ONLINE && !(site == Site::HamDV && r->status == NBTV_REPORTER_CONNECTING)) return;
     // Coalesce voice samples, but never replace a decoded callsign with an
     // anonymous reading. A short V2 burst can fit entirely between two slots.
     if (source.empty() && r->spot && !r->spot->call.empty()) return;
     const bool pending = r->spot.has_value();
-    r->spot = Spot{source, int(std::round(std::clamp(db, -128.0, 127.0))), now, normalize_mode(mode)};
+    r->spot = Spot{source, int(std::round(std::clamp(db, -128.0, 127.0))), now, mode};
     if (!pending) r->changed.notify_one();
 }
 
@@ -345,4 +370,8 @@ void nbtv_reporter_rx_radev2(nbtv_reporter* r, double db) {
 
 void nbtv_reporter_rx_radev1(nbtv_reporter* r, double db) {
     queue_spot(r, "", db, NBTV_REPORTER_MODE_RADEV1);
+}
+
+void nbtv_hamdv_rx(nbtv_reporter* r, const char* call, int mode, double db) {
+    queue_spot(r, call, db, mode, Site::HamDV);
 }

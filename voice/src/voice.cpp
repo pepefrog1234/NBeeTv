@@ -1,4 +1,4 @@
-// include/nbtv/voice.h 的實作：語音的編解碼器（rade_glue.c 接的 RADE，V1 與 V2）前後的事——48 kHz 與 16 kHz 之間的重取樣、
+// include/nbtv/voice.h 的實作：RADE、NORA、Mondrian 使用的 48 kHz 與 16 kHz 之間的重取樣、
 // 把任意長度的輸入切成編解碼器要的大小、把輸出排好等人來取。
 // 建置時沒有打開語音（NBTV_VOICE_RADE 是 0）的話，這裡只剩下「沒有」的那幾個函式。
 #include "nbtv/voice.h"
@@ -18,6 +18,7 @@
 #include "dsp.hpp"
 #include "duplex.hpp"
 #include "movie_level.hpp"
+#include "nora_codec.hpp"
 #include "rade_glue.h"
 
 namespace {
@@ -39,6 +40,7 @@ void drop_consumed(std::vector<float>& buffer, std::size_t& read) {
 
 struct nbtv_voice_tx {
     nbtv_rade_tx* codec = nullptr;
+    std::unique_ptr<nbtv::NoraModem> native;
     nbtv::duplex_detail::Resampler down{1, kSpeechRatio, NBTV_VOICE_SPEECH_RATE, kSpeechPass, kSpeechStop};
     std::vector<float> clean;
     std::vector<float> speech;  // 16 kHz、還沒湊滿一個語音幀的
@@ -49,45 +51,63 @@ struct nbtv_voice_tx {
     int movie_peak_pcm = 0;
     bool movie_input = false;
     bool finished = false;
+
+    void append_real(int n) {
+        const auto pos = iq.size();
+        iq.resize(pos + 2 * n, 0.0f);
+        for (int i = 0; i < n; ++i) iq[pos + 2 * i] = block[i];
+    }
 };
 
 static_assert(NBTV_VOICE_RADE_V1 == NBTV_RADE_V1 && NBTV_VOICE_RADE_V2 == NBTV_RADE_V2);
 static_assert(NBTV_VOICE_RADE_V1 == nbtv::duplex_voice_codec(nbtv::DuplexLayout::Overlay) &&
               NBTV_VOICE_RADE_V2 == nbtv::duplex_voice_codec(nbtv::DuplexLayout::Standard));
 static_assert(NBTV_VOICE_SIGNAL_RATE == nbtv::kDuplexVoiceRate);
+static_assert(NBTV_VOICE_NORA_V1 == nbtv::duplex_voice_codec(nbtv::DuplexLayout::NoraV1) &&
+              NBTV_VOICE_NORA_V2 == nbtv::duplex_voice_codec(nbtv::DuplexLayout::NoraV2) &&
+              NBTV_VOICE_MONDRIAN == nbtv::duplex_voice_codec(nbtv::DuplexLayout::Mondrian));
 
 int nbtv_voice_available(void) { return 1; }
 
-const char* nbtv_voice_description(void) { return "FreeDV RADE V1 + V2 (rade_c " NBTV_VOICE_RADE_VERSION ")"; }
+const char* nbtv_voice_description(void) { return "FreeDV RADE V1 + V2 (rade_c " NBTV_VOICE_RADE_VERSION "), NORA V1 + V2, Mondrian"; }
 
 const char* nbtv_voice_codec_name(int codec) {
+    if (codec == NBTV_VOICE_NORA_V1) return "NORA V1";
+    if (codec == NBTV_VOICE_NORA_V2) return "NORA V2";
+    if (codec == NBTV_VOICE_MONDRIAN) return "Mondrian";
     return codec == NBTV_VOICE_RADE_V1 ? "FreeDV RADE V1" : codec == NBTV_VOICE_RADE_V2 ? "FreeDV RADE V2" : "";
 }
 
-int nbtv_voice_gap_samples(int codec) { return nbtv_rade_gap_samples(codec); }
+int nbtv_voice_gap_samples(int codec) {
+    return nbtv::NoraModem::supports(codec) ? nbtv::NoraModem::kRadioFrame : nbtv_rade_gap_samples(codec);
+}
 
 /* ---- 發射 ---- */
 
 nbtv_voice_tx* nbtv_voice_tx_create(int codec) {
-    nbtv_voice_tx* tx = new nbtv_voice_tx;
-    tx->codec = nbtv_rade_tx_open(codec);
-    if (tx->codec == nullptr) {
-        delete tx;
-        return nullptr;
+    auto tx = std::make_unique<nbtv_voice_tx>();
+    if (nbtv::NoraModem::supports(codec)) {
+        tx->native = nbtv::NoraModem::open(codec, true);
+        if (!tx->native) return nullptr;
+        tx->block.resize(6144); // nora2_tx_end includes a half-second closing sequence.
+        return tx.release();
     }
+    tx->codec = nbtv_rade_tx_open(codec);
+    if (tx->codec == nullptr) return nullptr;
     tx->block.resize(2 * static_cast<std::size_t>(nbtv_rade_tx_max_samples(tx->codec)));
-    return tx;
+    return tx.release();
 }
 
 void nbtv_voice_tx_destroy(nbtv_voice_tx* tx) {
     if (tx == nullptr) return;
-    nbtv_rade_tx_close(tx->codec);
+    if (tx->codec) nbtv_rade_tx_close(tx->codec);
     delete tx;
 }
 
 void nbtv_voice_tx_reset(nbtv_voice_tx* tx) {
     if (tx == nullptr) return;
-    nbtv_rade_tx_reset(tx->codec);
+    if (tx->native) tx->native->reset_tx();
+    else nbtv_rade_tx_reset(tx->codec);
     tx->down.reset();
     tx->speech.clear();
     tx->iq.clear();
@@ -106,11 +126,26 @@ void encode_pending(nbtv_voice_tx* tx, bool finish) {
         tx->speech.resize(tx->speech.size() + frame_size - tx->speech.size() % frame_size, 0.0f);
     }
     std::span<float> pending(tx->speech);
-    const std::size_t needed = tx->movie_input && !finish ? 2 * frame_size : frame_size;
+    // 以整個 120 ms 發送，避免把 V1 和 Mondrian 第一個符號多出的導頻誤認為超前的麥克風資料。
+    const std::size_t batch = tx->native ? 2 * nbtv::NoraModem::kRadioFrame : frame_size;
+    const std::size_t needed = finish ? frame_size : batch + (tx->movie_input ? frame_size : 0);
     while (pending.size() >= needed) {
-        auto frame = pending.first(frame_size);
-        pending = pending.subspan(frame_size);
-        if (tx->movie_input) tx->movie_level.apply(frame, pending.first(std::min(frame_size, pending.size())));
+        auto frame = pending.first(std::min(batch, pending.size()));
+        if (tx->movie_input) {
+            for (std::size_t j = 0; j < frame.size(); j += frame_size) {
+                const auto rest = pending.subspan(j + frame_size);
+                tx->movie_level.apply(frame.subspan(j, frame_size), rest.first(std::min(frame_size, rest.size())));
+            }
+        }
+        pending = pending.subspan(frame.size());
+        if (tx->native) {
+            for (auto& sample : frame) {
+                sample = std::clamp(sample, -1.0f, 1.0f);
+                if (tx->movie_input) tx->movie_peak_pcm = std::max(tx->movie_peak_pcm, static_cast<int>(std::abs(sample) * 32768));
+            }
+            tx->append_real(tx->native->encode(frame.data(), static_cast<int>(frame.size()), tx->block.data()));
+            continue;
+        }
         const int n = nbtv_rade_tx_speech(tx->codec, frame.data(), tx->block.data(), tx->movie_input ? &tx->movie_peak_pcm : nullptr);
         tx->iq.insert(tx->iq.end(), tx->block.begin(), tx->block.begin() + 2 * n);
     }
@@ -150,6 +185,10 @@ void nbtv_voice_tx_finish(nbtv_voice_tx* tx) {
     if (tx == nullptr || tx->finished) return;
     tx->finished = true;
     encode_pending(tx, true);
+    if (tx->native) {
+        tx->append_real(tx->native->finish(tx->block.data()));
+        return;
+    }
     const int n = nbtv_rade_tx_finish(tx->codec, tx->block.data());
     tx->iq.insert(tx->iq.end(), tx->block.begin(), tx->block.begin() + 2 * n);
 }
@@ -224,6 +263,11 @@ struct Decoder {
 }  // namespace
 
 struct nbtv_voice_rx {
+    std::unique_ptr<nbtv::NoraModem> native;
+    std::vector<float> decoded;
+    unsigned int modem_samples = 0;
+    int quiet_samples = 0;
+    static constexpr int kPreRoll = NBTV_VOICE_SIGNAL_RATE * 2 / 5;
     Decoder direct, shifted;
     nbtv::duplex_detail::Resampler up{kSpeechRatio, 1, kCodecRate, kSpeechPass, kSpeechStop};
     std::vector<float> speech;
@@ -235,6 +279,43 @@ struct nbtv_voice_rx {
     double trial_power = 0;
     std::complex<double> trial_correlation{};
     bool corrected = false;
+
+    void reset_native() {
+        native->reset_rx();
+        // 起始訊號之前需要搜尋視窗。播放檔案或剛切換模式時也要能從第一個取樣開始收。
+        constexpr std::array<float, nbtv::NoraModem::kChunk> quiet{};
+        for (int i = 0; i < kPreRoll; i += quiet.size())
+            native->decode(quiet.data(), static_cast<int>(quiet.size()), decoded.data());
+        modem_samples = 0;
+        quiet_samples = kPreRoll;
+    }
+
+    void receive_real(const float* iq, int count) {
+        std::array<float, nbtv::NoraModem::kChunk> radio;
+        while (count > 0) {
+            const int n = std::min(count, static_cast<int>(radio.size()));
+            for (int i = 0; i < n; ++i) radio[i] = nbtv::clean_sample(iq[2 * i]);
+            iq += 2 * n;
+            count -= n;
+            // 長時間靜噪後突然恢復的底噪會讓導頻搜尋誤鎖。只略過完整的數位零，
+            // 已收訊時仍解到尾端，保留結束標記與最後一幀。
+            const bool silent = std::all_of(radio.begin(), radio.begin() + n, [](float v) { return v == 0; });
+            if (silent && !modem_samples) continue;
+            quiet_samples = silent ? std::min(quiet_samples + n, kPreRoll) : 0;
+            modem_samples += n;
+            const int m = native->decode(radio.data(), n, decoded.data());
+            if (m > 0) up.process(std::span(decoded).first(m), speech);
+            // Windows 的 long 是 32 位元，連續接收約 74.5 小時會超過上游的取樣索引範圍。
+            constexpr unsigned hour = 3600u * NBTV_VOICE_SIGNAL_RATE;
+            if (quiet_samples >= kPreRoll || (sizeof(long) == 4 && modem_samples >= 48 * hour)) {
+                const auto state = native->status();
+                if (!state.synced || modem_samples >= 70 * hour) {
+                    overs_ended += state.overs_ended;
+                    reset_native();
+                }
+            }
+        }
+    }
 
     nbtv_rade_rx* active() const { return (corrected ? shifted : direct).codec.get(); }
 
@@ -316,6 +397,13 @@ struct nbtv_voice_rx {
 
 nbtv_voice_rx* nbtv_voice_rx_create(int codec) {
     auto rx = std::make_unique<nbtv_voice_rx>();
+    if (nbtv::NoraModem::supports(codec)) {
+        rx->native = nbtv::NoraModem::open(codec, false);
+        if (!rx->native) return nullptr;
+        rx->decoded.resize(rx->native->max_speech());
+        rx->reset_native();
+        return rx.release();
+    }
     if (!rx->direct.open(codec)) return nullptr;
     if (codec == NBTV_VOICE_RADE_V2 && !rx->shifted.open(codec)) return nullptr;
     return rx.release();
@@ -325,7 +413,10 @@ void nbtv_voice_rx_destroy(nbtv_voice_rx* rx) { delete rx; }
 
 void nbtv_voice_rx_reset(nbtv_voice_rx* rx) {
     if (!rx) return;
-    rx->direct.reset();
+    if (rx->native) {
+        rx->native->end_call.clear();
+        rx->reset_native();
+    } else rx->direct.reset();
     rx->tune(0);
     rx->up.reset();
     rx->speech.clear();
@@ -334,8 +425,13 @@ void nbtv_voice_rx_reset(nbtv_voice_rx* rx) {
 }
 
 void nbtv_voice_rx_push(nbtv_voice_rx* rx, const float* iq, int count) {
+    if (rx && rx->native) rx->native->end_call.clear();
     if (!rx || !iq || count <= 0) return;
     drop_consumed(rx->speech, rx->speech_read);
+    if (rx->native) {
+        rx->receive_real(iq, count);
+        return;
+    }
     while (count > 0) {
         int n = std::min(count, rx->direct.remaining());
         if (rx->direction) n = std::min(n, rx->shifted.remaining());
@@ -346,6 +442,11 @@ void nbtv_voice_rx_push(nbtv_voice_rx* rx, const float* iq, int count) {
 }
 
 nbtv_voice_tuning nbtv_voice_rx_get_tuning(const nbtv_voice_rx* rx) {
+    if (rx && rx->native) {
+        nbtv_voice_tuning tuning{};
+        rx->native->status(&tuning.offset_hz);
+        return tuning;
+    }
     if (!rx || !rx->shifted.codec) return {};
     auto* codec = rx->active();
     if (!nbtv_rade_rx_synced(codec)) return {0, 0, rx->direction};
@@ -354,7 +455,21 @@ nbtv_voice_tuning nbtv_voice_rx_get_tuning(const nbtv_voice_rx* rx) {
 }
 
 int nbtv_voice_rx_available(const nbtv_voice_rx* rx) { return rx != nullptr ? static_cast<int>(rx->speech.size() - rx->speech_read) : 0; }
-int nbtv_voice_rx_tracking(const nbtv_voice_rx* rx) { return rx && nbtv_rade_rx_tracking(rx->active()); }
+int nbtv_voice_rx_tracking(const nbtv_voice_rx* rx) {
+    if (rx && rx->native) return rx->native->status().synced;
+    return rx && nbtv_rade_rx_tracking(rx->active());
+}
+
+const char* nbtv_voice_rx_callsign(const nbtv_voice_rx* rx) {
+    if (!rx || !rx->native || rx->quiet_samples >= nbtv::NoraModem::kRadioFrame) return "";
+    return rx->native->callsign();
+}
+
+const char* nbtv_voice_rx_ended_callsign(const nbtv_voice_rx* rx, float* snr_db) {
+    const auto* modem = rx ? rx->native.get() : nullptr;
+    if (snr_db) *snr_db = modem && !modem->end_call.empty() ? modem->end_snr : 0;
+    return modem ? modem->end_call.c_str() : "";
+}
 
 int nbtv_voice_rx_read(nbtv_voice_rx* rx, float* speech, int capacity) {
     if (rx == nullptr || speech == nullptr || capacity <= 0) return 0;
@@ -368,6 +483,11 @@ void nbtv_voice_rx_get_status(const nbtv_voice_rx* rx, nbtv_voice_rx_status* out
     if (out == nullptr) return;
     *out = nbtv_voice_rx_status{};
     if (rx == nullptr) return;
+    if (rx->native) {
+        *out = rx->native->status();
+        out->overs_ended += rx->overs_ended;
+        return;
+    }
     auto* codec = rx->active();
     out->synced = nbtv_rade_rx_synced(codec);
     out->snr_db = nbtv_rade_rx_snr_db(codec);
@@ -398,6 +518,11 @@ void nbtv_voice_rx_reset(nbtv_voice_rx*) {}
 void nbtv_voice_rx_push(nbtv_voice_rx*, const float*, int) {}
 int nbtv_voice_rx_available(const nbtv_voice_rx*) { return 0; }
 int nbtv_voice_rx_tracking(const nbtv_voice_rx*) { return 0; }
+const char* nbtv_voice_rx_callsign(const nbtv_voice_rx*) { return ""; }
+const char* nbtv_voice_rx_ended_callsign(const nbtv_voice_rx*, float* snr_db) {
+    if (snr_db) *snr_db = 0;
+    return "";
+}
 int nbtv_voice_rx_read(nbtv_voice_rx*, float*, int) { return 0; }
 nbtv_voice_tuning nbtv_voice_rx_get_tuning(const nbtv_voice_rx*) { return {}; }
 void nbtv_voice_rx_get_status(const nbtv_voice_rx*, nbtv_voice_rx_status* out) {

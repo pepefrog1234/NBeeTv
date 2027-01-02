@@ -18,8 +18,23 @@ std::mutex mutex;
 std::condition_variable event;
 std::deque<std::string> incoming;
 int opened = 0, closed = 0, auth = 0, pong = 0;
+bool hamdv = false, connected = false;
+int requests = 0, packets = 0;
+std::string response;
+
+struct LocalSnapshot final : nbtv::reporter::SnapshotRequest {
+    bool poll(std::string& body) override {
+        std::lock_guard lock(mutex);
+        body.swap(response);
+        return true;
+    }
+};
 
 struct LocalSocket final : nbtv::reporter::Socket {
+    bool ready() const override {
+        std::lock_guard lock(mutex);
+        return connected;
+    }
     ~LocalSocket() override {
         std::lock_guard lock(mutex);
         ++closed;
@@ -30,11 +45,14 @@ struct LocalSocket final : nbtv::reporter::Socket {
         if (!incoming.empty()) {
             packet = std::move(incoming.front());
             incoming.pop_front();
+            ++packets;
+            event.notify_one();
         }
         return true;
     }
     bool send(const std::string& packet) override {
         std::lock_guard lock(mutex);
+        CHECK(!hamdv);  // The map reader must never send application messages.
         // The viewer may never publish a callsign, a chat message or a report.
         if (packet == R"(40{"role":"view","protocol_version":2})") ++auth;
         else if (packet == "3") ++pong;
@@ -81,14 +99,144 @@ std::string stamped_rx(std::chrono::milliseconds age) {
 
 namespace nbtv::reporter {
 std::unique_ptr<Socket> connect(const char* url) {
-    CHECK(std::string_view(url) == endpoint);
+    CHECK(std::string_view(url) == (hamdv ? "wss://hamdv.rfcake.com/live" : endpoint));
     std::lock_guard lock(mutex);
     ++opened;
+    event.notify_one();
     return std::make_unique<LocalSocket>();
+}
+std::unique_ptr<SnapshotRequest> fetch_hamdv_state() {
+    std::lock_guard lock(mutex);
+    CHECK(hamdv && connected && std::string_view(hamdv_state_endpoint) == "https://hamdv.rfcake.com/api/state");
+    ++requests;
+    event.notify_one();
+    return std::make_unique<LocalSnapshot>();
 }
 }
 
-int main() {
+static void test_hamdv() {
+    hamdv = true;
+    auto* viewer = nbtv_hamdv_spots_create();
+    const nbtv_spot* rows = nullptr;
+    int count = 0;
+    auto await_rows = [&](int expected, int state = NBTV_REPORTER_ONLINE, std::string_view message = {}) {
+        for (int i = 0; i < 300; ++i) {
+            if (nbtv_spots_snapshot(viewer, &rows, &count) == state && count == expected &&
+                (message.empty() || (count == 1 && rows[0].message == message))) return;
+            std::this_thread::sleep_for(10ms);
+        }
+        CHECK(false);
+    };
+    await_rows(0, NBTV_REPORTER_OFF);
+    CHECK(!opened && !requests);
+    nbtv_spots_set_open(viewer, 1);
+    nbtv_spots_set_open(viewer, 1);
+    wait_for(opened, 1);
+    {
+        std::lock_guard lock(mutex);
+        CHECK(!requests);
+        connected = true;
+    }
+    wait_for(requests, 1);
+    // The first delta is already covered by the snapshot. The second must win.
+    receive(R"({"seq":7,"now":999000,"s":[],"r":[2]})");
+    receive(R"({"seq":9,"now":1000250,"s":[{"id":1,"call":"W1AW","grid":"FN31","freq":7140125,
+        "mode":"NORAV2","tx":false,"msg":"hello\nworld","rx":{"at":1000000,"call":"W2AW","snr":0}}],"r":[3]})");
+    wait_for(packets, 2);
+    await_rows(0, NBTV_REPORTER_CONNECTING);
+    {
+        std::lock_guard lock(mutex);
+        response = R"({"seq":8,"now":1000000,"chat":[{"text":"ignore"}],"stations":[
+          {"id":1,"call":"W1AW","freq":3650000,"mode":"NORAV1"},
+          {"id":2,"call":"W2AW","mode":"MONDRIAN1","tx":true,"freq":7140125},
+          {"id":3,"call":"K3ABC","tx":true},
+          {"id":4,"call":"A1BC","mode":"RADEV1","rx":{"at":990000,"snr":-7,"call":"K1ABC"}},
+          {"id":5,"call":"B2CD","mode":"PACEV1","freq":-1,"rx":{"at":700000,"snr":17,"call":"expired"}},
+          {"id":6,"call":"C3DE","rx":{"snr":null,"at":999950}},
+          {"id":7,"call":"D4EF","rx":{"at":1999999,"snr":20}},
+          {"id":8,"call":""}]})";
+    }
+    nbtv_spots_set_local(viewer, 1, 7140125, "K1ABC");
+    await_rows(6);
+    CHECK(rows[0].transmitting && std::string_view(rows[0].mode) == "Mondrian");
+    const auto id = rows[1].id;
+    CHECK(id && rows[1].hz == 7140125 && rows[1].receiving && !rows[1].related);
+    CHECK(rows[1].has_snr && rows[1].snr_db == 0 && std::string_view(rows[1].heard) == "W2AW");
+    CHECK(std::string_view(rows[1].mode) == "NORA V2" && std::string_view(rows[1].message) == "hello world");
+    CHECK(nbtv_spots_current(viewer, id, 7140125));
+    CHECK(!nbtv_spots_current(viewer, id, 7140126));
+    CHECK(!nbtv_spots_current(viewer, rows[3].id, 0));
+    const auto removed_id = rows[0].id;
+    CHECK(!rows[2].receiving && rows[2].has_snr && rows[2].snr_db == -7 && std::string_view(rows[2].heard) == "K1ABC");
+    CHECK(!rows[3].has_snr && !*rows[3].heard && !rows[3].hz && std::string_view(rows[3].mode) == "PACE V1");
+    CHECK(!rows[4].has_snr && !rows[5].has_snr);
+    receive(R"({"seq":9,"now":1000300,"s":[],"r":[1]})");
+    receive(R"({"seq":10,"now":1000500,"s":[{"id":1,"call":"W1AW","mode":"RADEV2","freq":14123000}],"r":[2,4,5,6,7]})");
+    await_rows(1);
+    CHECK(rows[0].id == id && !rows[0].has_snr && !*rows[0].heard && rows[0].hz == 14123000);
+    CHECK(std::string_view(rows[0].mode) == "RADE V2");
+    CHECK(!nbtv_spots_current(viewer, id, 7140125) && !nbtv_spots_current(viewer, removed_id, 7140125));
+    CHECK(nbtv_spots_current(viewer, id, 14123000));
+    // A real-time RX may be highlighted. Merely updating the message or
+    // changing the dial must never make an earlier reception a new match.
+    auto update = [&](int seq, int hz, int at, bool related) {
+        const std::string tag = std::to_string(seq);
+        receive("{\"seq\":" + tag + ",\"now\":" + std::to_string(1001000 + seq) +
+                ",\"s\":[{\"id\":1,\"call\":\"W1AW\",\"freq\":" + std::to_string(hz) +
+                ",\"msg\":\"" + tag + "\",\"rx\":{\"at\":" + std::to_string(1001000 + at) +
+                ",\"snr\":-5}}],\"r\":[]}");
+        await_rows(1, NBTV_REPORTER_ONLINE, tag);
+        CHECK(rows[0].id == id && rows[0].receiving && rows[0].related == related);
+    };
+    nbtv_spots_set_local(viewer, 1, 14123000, "K1ABC");
+    update(11, 14123000, 11, true);
+    update(12, 14123000, 11, true);
+    nbtv_spots_set_local(viewer, 0, 14123000, "K1ABC");
+    await_rows(1);
+    CHECK(!rows[0].related);
+    nbtv_spots_set_local(viewer, 1, 14123000, "K1ABC");
+    update(13, 14123000, 11, false);
+    update(14, 14123000, 14, true);
+    update(15, 14123001, 15, false);
+    update(16, 14123000, 15, false);
+    update(17, 14123000, 17, true);
+    nbtv_spots_set_local(viewer, 1, 14123000, "w1aw");
+    update(18, 14123000, 18, false);
+    receive(R"({"seq":19,"now":1001019,"s":[{"id":1,"call":"N0CALL","freq":14123000,"msg":"new"}],"r":[]})");
+    await_rows(1, NBTV_REPORTER_ONLINE, "new");
+    CHECK(!nbtv_spots_current(viewer, id, 14123000));
+    const auto replacement = rows[0].id;
+    CHECK(replacement != id && nbtv_spots_current(viewer, replacement, 14123000));
+    nbtv_spots_set_open(viewer, 0);
+    await_rows(0, NBTV_REPORTER_OFF);
+    CHECK(!nbtv_spots_current(viewer, replacement, 14123000));
+    wait_for(closed, 1);
+    CHECK(requests == 1);
+    nbtv_spots_set_open(viewer, 1);
+    wait_for(requests, 2);
+    nbtv_spots_set_local(viewer, 1, 14123000, "K1ABC");
+    {
+        std::lock_guard lock(mutex);
+        response = R"({"seq":1,"now":1100000,"stations":[{"id":1,"call":"W1AW","mode":"NORA","freq":14123000,"rx":{"at":1100000,"snr":0}}]})";
+    }
+    await_rows(1);
+    CHECK(rows[0].id != id && std::string_view(rows[0].mode) == "NORA V1");
+    CHECK(rows[0].receiving && !rows[0].related && !nbtv_spots_current(viewer, replacement, 14123000));
+    const auto reconnected = rows[0].id;
+    CHECK(nbtv_spots_current(viewer, reconnected, 14123000));
+    receive("not JSON");
+    await_rows(0, NBTV_REPORTER_RETRY);
+    CHECK(!nbtv_spots_current(viewer, reconnected, 14123000));
+    nbtv_spots_destroy(viewer);
+    CHECK(closed == 2 && requests == 2);
+    std::puts("HamDV viewer: anonymous read, current dial checks, same-frequency TX, RX age, SNR and reconnect passed");
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--hamdv") {
+        test_hamdv();
+        return 0;
+    }
     auto* viewer = nbtv_spots_create();
     const nbtv_spot* rows = nullptr;
     int count = 0;

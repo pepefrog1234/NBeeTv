@@ -263,7 +263,7 @@ private:
     void decode_with_history(const LearnedCodec& model, const LearnedMerge* merge, const Mode& mode,
                              const LearnedUnpacked& input, RxFrame& frame);
     bool retime_hq(const PreambleCheck& expected);
-    void confirm_next();
+    bool confirm_next();  // 換模式須驗證酬載而取樣尚不足時回傳 false
     void enter_search(std::int64_t from);
     void start_scan(std::int64_t from, std::int64_t limit);
     // 目前這一幀前導符號的證據夠不夠強；不夠的話是暫定的幀，一邊收一邊找到更確定的前導符號就改收那一幀

@@ -20,6 +20,8 @@ std::condition_variable event;
 std::deque<std::string> incoming;
 std::vector<std::string> sent;
 int connections = 0;
+constexpr char map_url[] = "wss://hamdv.rfcake.com/socket.io/?EIO=4&transport=websocket";
+const char* expected_url = "wss://qso.freedv.org/socket.io/?EIO=4&transport=websocket";
 
 struct LocalSocket : nbtv::reporter::Socket {
     bool poll(std::string& packet) override {
@@ -54,18 +56,103 @@ void no_extra(size_t n, int count) {
     std::lock_guard lock(mutex);
     CHECK(connections == count && sent.size() == n);
 }
+
+void test_hamdv() {
+    expected_url = map_url;
+    CHECK(nbtv::reporter::allowed_endpoint(map_url));
+    CHECK(!nbtv::reporter::allowed_endpoint("ws://hamdv.rfcake.com/socket.io/?EIO=4&transport=websocket"));
+    CHECK(!nbtv::reporter::allowed_endpoint("wss://hamdv.rfcake.com.example.org/"));
+    constexpr int v1 = NBTV_REPORTER_MODE_NORA_V1, v2 = NBTV_REPORTER_MODE_NORA_V2;
+    constexpr int mondrian = NBTV_REPORTER_MODE_MONDRIAN;
+    auto* free = nbtv_reporter_create();
+    CHECK(nbtv_reporter_update(free, 1, "N0CALL", "FN31", 14236000, v1, 0) == NBTV_REPORTER_OFF);
+    nbtv_reporter_destroy(free);
+    auto* r = nbtv_hamdv_create();
+    const auto update = [r](int mode, bool tx = false, int hz = 14236000) {
+        return nbtv_reporter_update(r, 1, "n0call", "fn31", hz, mode, tx);
+    };
+    CHECK(nbtv_reporter_update(r, 0, "N0CALL", "FN31", 14236000, v1, 1) == NBTV_REPORTER_OFF);
+    CHECK(nbtv_reporter_update(r, 1, "", "FN31", 14236000, v1, 0) == NBTV_REPORTER_CALLSIGN);
+    CHECK(nbtv_reporter_update(r, 1, "N0CALL", "AB99ZZ", 14236000, v1, 0) == NBTV_REPORTER_GRID);
+    CHECK(update(v1, false, 0) == NBTV_REPORTER_FREQUENCY);
+    CHECK(update(NBTV_REPORTER_MODE_NBEETV) == NBTV_REPORTER_OFF);
+    CHECK(update(999) == NBTV_REPORTER_OFF);
+    nbtv_reporter_set_message(r, "FreeDV only");
+    no_extra(0, 0);
+    CHECK(update(v1) == NBTV_REPORTER_CONNECTING);
+    receive("0{}");
+    const auto auth = packet(0);
+    CHECK(auth.starts_with(R"(40{"role":"report_wo","protocol_version":2,"callsign":"N0CALL","grid_square":"FN31","version":"NBeeTV )"));
+    CHECK(auth.find(R"("rx_only":false)") != std::string::npos);
+    receive("40{}");
+    nbtv_hamdv_rx(r, "w1aw", v1, -3.6);
+    nbtv_hamdv_rx(r, "", v1, -6);
+    no_extra(1, 1);
+    receive(R"(42["connection_successful",{}])");
+    const std::string freq = R"(42["freq_change",{"freq":14236000,"sideband":""}])";
+    const std::string status = R"(42["status_report",{"status":"trx"}])";
+    CHECK(packet(1) == freq);
+    CHECK(packet(2) == R"(42["tx_report",{"mode":"NORAV1","transmitting":false}])");
+    CHECK(packet(3) == status);
+    CHECK(packet(4) == R"(42["rx_report",{"callsign":"W1AW","mode":"NORAV1","snr":-4}])");
+    nbtv_hamdv_rx(r, "W1AW", v1, 2); // invalidated by mode change
+    CHECK(update(v2) == NBTV_REPORTER_ONLINE);
+    CHECK(packet(5) == R"(42["tx_report",{"mode":"NORAV2","transmitting":false}])");
+    nbtv_hamdv_rx(r, "N0CALL", v2, 5);
+    nbtv_hamdv_rx(r, "a bad call", v2, 5);
+    nbtv_hamdv_rx(r, "K1ABC", v1, 4);
+    nbtv_hamdv_rx(r, "K1ABC", v2, std::numeric_limits<double>::infinity());
+    nbtv_reporter_rx(r, "K1ABC", 5);
+    nbtv_reporter_rx_radev2(r, 5);
+    nbtv_reporter_set_message(r, "Never forward this");
+    no_extra(6, 1);
+    nbtv_hamdv_rx(r, "", v2, 0);
+    CHECK(packet(6) == R"(42["rx_report",{"callsign":"","mode":"NORAV2","snr":0}])");
+    update(mondrian, true, 7140125);
+    CHECK(packet(7) == R"(42["freq_change",{"freq":7140125,"sideband":""}])");
+    CHECK(packet(8) == R"(42["tx_report",{"mode":"MONDRIAN1","transmitting":true}])");
+    nbtv_hamdv_rx(r, "K1ABC", mondrian, 5);
+    no_extra(9, 1);
+    update(mondrian, false, 7140125);
+    CHECK(packet(9) == R"(42["tx_report",{"mode":"MONDRIAN1","transmitting":false}])");
+    nbtv_hamdv_rx(r, "K1ABC", mondrian, 4);
+    no_extra(10, 1); // suppress self echo after PTT
+    update(NBTV_REPORTER_MODE_RADEV1, false, 7140125);
+    CHECK(packet(10) == R"(42["tx_report",{"mode":"RADEV1","transmitting":false}])");
+    update(NBTV_REPORTER_MODE_RADEV2, true, 7140125);
+    CHECK(packet(11) == R"(42["tx_report",{"mode":"RADEV2","transmitting":true}])");
+    receive("2");
+    CHECK(packet(12) == "3");
+    CHECK(nbtv_reporter_update(r, 0, "", "", 0, 0, 0) == NBTV_REPORTER_OFF);
+    CHECK(packet(13) == R"(42["tx_report",{"mode":"RADEV2","transmitting":false}])");
+    CHECK(packet(14) == "41");
+    no_extra(15, 1);
+    CHECK(update(v2) == NBTV_REPORTER_CONNECTING);
+    receive("0{}");
+    CHECK(packet(15) == auth);
+    receive("44{}");
+    for (int i = 0; i < 200 && update(v2) != NBTV_REPORTER_REFUSED; ++i) std::this_thread::sleep_for(10ms);
+    CHECK(update(v2) == NBTV_REPORTER_REFUSED);
+    no_extra(16, 2);
+    nbtv_reporter_destroy(r);
+    std::puts("HamDV: independent opt-in, handshake, all pure modes, live spots, quiet period, shutdown and refusal passed");
+}
 } // namespace
 
 namespace nbtv::reporter {
 std::unique_ptr<Socket> connect(const char* url) {
-    CHECK(std::string(url) == "wss://qso.freedv.org/socket.io/?EIO=4&transport=websocket");
+    CHECK(std::string(url) == expected_url);
     std::lock_guard lock(mutex);
     ++connections;
     return std::make_unique<LocalSocket>();
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--hamdv") {
+        test_hamdv();
+        return 0;
+    }
     CHECK(std::string(nbtv_reporter_mode_label(NBTV_REPORTER_MODE_NBEETV)) == "RADEV2 (NBeeTV)");
     CHECK(std::string(nbtv_reporter_mode_label(NBTV_REPORTER_MODE_RADEV2)) == "RADEV2");
     CHECK(std::string(nbtv_reporter_mode_label(NBTV_REPORTER_MODE_RADEV1)) == "RADEV1");

@@ -127,6 +127,7 @@ void UI::apply_style() {
 UI::~UI() {
     forget_muse_token();
     if (show_spots_) app_.set_spots_open(false);
+    if (show_hamdv_spots_) app_.set_spots_open(false, App::SpotSource::hamdv);
     for (auto& [picture, cached] : textures_) SDL_DestroyTexture(cached.texture);
     if (waterfall_texture_ != nullptr) SDL_DestroyTexture(waterfall_texture_);
 }
@@ -772,7 +773,8 @@ void UI::draw(float width, float height) {
         }
     }
     ImGui::End();
-    if (show_spots_) draw_spots();
+    if (show_spots_) draw_spots(App::SpotSource::freedv);
+    if (show_hamdv_spots_) draw_spots(App::SpotSource::hamdv);
     if (!update_offer.empty() && !show_settings && !setup_wizard_.active()) draw_update_offer(width, height);
 }
 
@@ -812,6 +814,12 @@ void UI::draw_top_bar(const Rect& rect) {
             app_.set_spots_open(show_spots_);
         }
         tooltip("NBeeTV Spots · qso.freedv.org");
+        if (button("##hamdvspots", {left + S(76), cy - S(15), S(76), S(30)}, "HamDV")) {
+            show_hamdv_spots_ = !show_hamdv_spots_;
+            hamdv_spot_click_ = {};
+            app_.set_spots_open(show_hamdv_spots_, App::SpotSource::hamdv);
+        }
+        tooltip(L("HamDV 公開回報") + " · hamdv.rfcake.com");
     }
 
     // 中間的狀態：接收中／準備發射／發射中
@@ -827,9 +835,7 @@ void UI::draw_top_bar(const Rect& rect) {
         state = L("發射中");
         const auto active = app_.active_transmit_mode();
         const std::string mode_text = active == App::TransmitMode::picture ? L("影像")
-            : active == App::TransmitMode::voice_v1 ? voice::layout_title(VoiceLayout::voice_only_v1)
-            : app_.tx_voice_layout() == VoiceLayout::hf_split_v2 ? voice::layout_title(VoiceLayout::hf_split_v2)
-            : voice::layout_title(VoiceLayout::voice_only_v2);
+            : voice::layout_title(app_.tx_voice_layout().value_or(app_.settings.voice_only_layout));
         detail = mode_text + "  " + App::clock_text(app_.tx_elapsed);
         fill = kTx;
         ring = kTx;
@@ -1763,8 +1769,12 @@ void UI::draw_reporter_message(const Rect& rect) {
 void UI::draw_spectrum(const Rect& rect) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const bool on_air = app_.is_on_air();
+    const auto layout = on_air ? app_.tx_voice_layout().value_or(VoiceLayout::standard) : app_.reception_layout();
+    const bool pure = voice_only(layout);
     // 標題列
-    const std::string title = L("音訊頻譜 0–3 kHz"), hint = on_air ? L("發射中顯示送出的訊號") : L("白線之間是訊號頻帶 352–2648 Hz");
+    const std::string title = L("音訊頻譜 0–3 kHz");
+    const std::string hint = pure ? voice::layout_title(layout) + " · " + voice::voice_band_text(layout)
+                                  : on_air ? L("發射中顯示送出的訊號") : L("白線之間是訊號頻帶 352–2648 Hz");
     const std::string meter_label = on_air ? L("輸出音量") : L("輸入音量");
     const std::string meter_value = App::db_text(on_air ? app_.settings.output_level_db : std::max(app_.input_level_db, -99.0));
     const float value_w = text_width(mono_, 12, "−99 dB");
@@ -1815,7 +1825,9 @@ void UI::draw_spectrum(const Rect& rect) {
         dl->AddImageRounded(tex(waterfall_texture_), ImVec2(fall.x, fall.y), ImVec2(fall.right(), fall.bottom()), ImVec2(0, 0), ImVec2(1, lines / WaterfallStore::kHeight), IM_COL32_WHITE, S(8));
     }
     const auto x_of = [&](double hz) { return fall.x + fall.w * static_cast<float>(hz / kSpectrumMaxHz); };
-    for (const double edge : {kBandLowHz, kBandHighHz}) dl->AddLine(ImVec2(x_of(edge), fall.y), ImVec2(x_of(edge), fall.bottom()), rgb(0xFFFFFF, 190));
+    const double low = pure ? voice::voice_low_hz(layout) : kBandLowHz;
+    const double high = pure ? voice::voice_high_hz(layout) : kBandHighHz;
+    for (const double edge : {low, high}) dl->AddLine(ImVec2(x_of(edge), fall.y), ImVec2(x_of(edge), fall.bottom()), rgb(0xFFFFFF, 190));
     for (int hz = 0; hz <= 3000; hz += 500) {
         const std::string label = hz == 3000 ? "3000 Hz" : std::to_string(hz);
         const float w = text_width(mono_, 10.5f, label);
@@ -1835,9 +1847,11 @@ void UI::draw_voice_switch(const Rect& rect) {
     const std::string tx_tip = L("發射中可直接切換，不斷開 PTT");
     const float pad = S(2), gap = S(2);
     const float cell_w = (rect.w - 2 * pad - 2 * gap) / 3.0f;
+    const float cell_h = (rect.h - 2 * pad - gap) / 2.0f;
     dl->AddRectFilled({rect.x, rect.y}, {rect.right(), rect.bottom()}, kWell, S(7));
     const auto choice = [&](int index, const char* id, bool active, bool enabled, Icon symbol, const std::string& label, const std::string& tip, const auto& on_click) {
-        const Rect cell{rect.x + pad + static_cast<float>(index) * (cell_w + gap), rect.y + pad, cell_w, rect.h - 2 * pad};
+        const Rect cell{rect.x + pad + static_cast<float>(index % 3) * (cell_w + gap),
+                        rect.y + pad + static_cast<float>(index / 3) * (cell_h + gap), cell_w, cell_h};
         note_hit(id, cell);
         ImGui::SetCursorScreenPos({cell.x, cell.y});
         ImGui::BeginDisabled(!enabled);
@@ -1857,33 +1871,41 @@ void UI::draw_voice_switch(const Rect& rect) {
             dl->AddRectFilled({cell.x, cell.y}, {cell.right(), cell.bottom()}, kButtonHover, S(6));
         }
         ImFont* font = active ? bold_ : regular_;
-        const float icon_sz = S(13), icon_gap = S(4);
+        // 窄側欄優先保留完整模式名稱。
+        const bool show_icon = cell.w >= text_width(bold_, 11.0f, "Mondrian") + S(25);
+        const float icon_sz = show_icon ? S(13) : 0, icon_gap = show_icon ? S(4) : 0;
         float size = 12.0f;
         const float room = std::max(S(16), cell.w - S(8) - icon_sz - icon_gap);
         const float natural = text_width(bold_, size, label);
         if (natural > room && natural > 0) size = std::max(9.5f, size * room / natural);
         const float w = text_width(font, size, label);
         const float x = cell.x + (cell.w - icon_sz - icon_gap - w) / 2;
-        icon(dl, symbol, x, cell.y + (cell.h - icon_sz) / 2, icon_sz, icon_sz, ink);
+        if (show_icon) icon(dl, symbol, x, cell.y + (cell.h - icon_sz) / 2, icon_sz, icon_sz, ink);
         text(dl, font, size, x + icon_sz + icon_gap, cell.y + (cell.h - S(size)) / 2 - S(1.5f), ink, label);
     };
     const std::string prefix = L("發射模式") + " · ";
     const std::string pic_tip = on_air ? (can_picture ? L("影像") + " · " + tx_tip : L("等來源有畫面後才能發射")) : prefix + L("影像");
-    const std::string v1_tip = on_air ? L("純語音 V1") + " · " + tx_tip : prefix + L("純語音 V1");
-    const std::string v2_tip = on_air ? L("純語音 V2") + " · " + tx_tip : prefix + L("純語音 V2");
     choice(0, "##picturemode", active_mode == App::TransmitMode::picture, interactive && can_picture, Icon::image_file, L("影像"), pic_tip,
            [&] { app_.select_transmit_mode(App::TransmitMode::picture); });
-    choice(1, "##purevoice/v1", active_mode == App::TransmitMode::voice_v1, interactive, Icon::microphone, L("語音 V1"), v1_tip,
-           [&] { app_.select_transmit_mode(App::TransmitMode::voice_v1); });
-    choice(2, "##purevoice/v2", active_mode == App::TransmitMode::voice_v2, interactive, Icon::microphone, L("語音 V2"), v2_tip,
-           [&] { app_.select_transmit_mode(App::TransmitMode::voice_v2); });
+    int index = 1;
+    for (const auto& [mode, layout] : App::kVoiceTargets) {
+        const auto label = voice::layout_title(layout);
+        const bool keep_nora = on_air && mode == App::TransmitMode::nora_v2 && app_.tx_voice_layout() &&
+                               split_nora(*app_.tx_voice_layout()) && !app_.tx_using_video_voice();
+        const auto call_tip = keep_nora ? L("暫停影像時繼續傳送分頻 NORA V2 語音。") : LF("%@ 純語音，請用語音報呼號", {label});
+        const auto tip = on_air ? call_tip + " · " + tx_tip : call_tip;
+        const auto id = std::string("##purevoice/") + (layout == VoiceLayout::voice_only_v1 ? "v1" :
+                                                      layout == VoiceLayout::voice_only_v2 ? "v2" : voice::layout_key(layout));
+        choice(index++, id.c_str(), active_mode == mode, interactive, Icon::microphone, label, tip,
+               [&] { app_.select_transmit_mode(mode); });
+    }
 }
 
 void UI::draw_receive_menu(const Rect& anchor) {
     const bool enabled = app_.can_select_receive_mode();
     const auto mode = app_.settings.receive_mode;
     if (popup_button("##receivemode", anchor, voice::receive_title(mode), enabled)) ImGui::OpenPopup("##receivemenu");
-    tooltip(L("自動辨識影像、影像＋語音及純語音 V1／V2。接收模式不影響發射。"));
+    tooltip(L("自動辨識影像、影像＋語音、RADE V1／V2、NORA V1／V2 及 Mondrian。接收模式不影響發射。"));
     ImGui::SetNextWindowPos({anchor.x, anchor.bottom() + S(4)});
     ImGui::SetNextWindowSize({anchor.w, 0});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(8), S(8)));
@@ -1909,14 +1931,19 @@ void UI::draw_receive_menu(const Rect& anchor) {
     ImGui::PopStyleVar(2);
 }
 
-/// 影像疊加語音的版面選單（僅 FM 模式提供標準／窄版面）。
+// 短波只有一種畫面頻帶，FM 在同一個選單裡另選標準／窄版面。
+static std::string picture_voice_title(VoiceLayout layout) {
+    if (hf_split(layout)) return split_nora(layout) ? "NORA V2" : "RADE V2";
+    return voice::layout_title(layout);
+}
+
 void UI::draw_voice_menu(const Rect& anchor, bool enabled) {
     auto& settings = app_.settings;
     const auto selected = app_.compatible_picture_voice_layout();
     const char* key = "##voicelayout";
     const char* popup = "##voicelayoutmenu";
-    if (popup_button(key, anchor, voice::layout_title(selected), enabled)) ImGui::OpenPopup(popup);
-    tooltip(L("模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。"));
+    if (popup_button(key, anchor, picture_voice_title(selected), enabled)) ImGui::OpenPopup(popup);
+    tooltip(L("影像可搭配 RADE V2 或窄頻 NORA V2。短波與 FM 窄版面將畫面放慢 1.8 倍，FM 標準版面放慢 1.5 倍。"));
     const float width = anchor.w;
     ImGui::SetNextWindowPos({anchor.right() - width, anchor.bottom() + S(4)});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(6), S(6)));
@@ -1931,7 +1958,7 @@ void UI::draw_voice_menu(const Rect& anchor, bool enabled) {
         ImGui::PushFont(regular_, 12.5f * scale_);
         for (const auto each : voice::kLayouts) {
             if (voice_only(each) || !voice::supports(modes::find(settings.tx_mode_id), each)) continue;
-            if (ImGui::Selectable(voice::layout_title(each).c_str(), each == selected, ImGuiSelectableFlags_None, ImVec2(width - S(12), 0)) &&
+            if (ImGui::Selectable(picture_voice_title(each).c_str(), each == selected, ImGuiSelectableFlags_None, ImVec2(width - S(12), S(23))) &&
                 enabled && each != selected) {
                 app_.set_picture_voice_layout(each);
             }
@@ -1964,11 +1991,11 @@ void UI::draw_side_panel(const Rect& rect) {
     const ModeInfo* mode = busy ? app_.tx_mode() : modes::find(settings.tx_mode_id);
     const std::string mode_label = mode != nullptr ? mode->label() : L("沒有可以用的模式");
     const VoiceLayout pic_voice_layout = app_.compatible_picture_voice_layout();
-    const bool hf_split = !pure && !app_.scheduled_run && mode && !mode->fm() && app_.voice_on() && pic_voice_layout == VoiceLayout::hf_split_v2;
-    const bool hf_split_hq = hf_split && mode->progressive();
-    const bool split_tx = hf_split && app_.voice_with_transmit();
+    const bool split_enabled = !pure && !app_.scheduled_run && mode && app_.voice_on();
+    const bool hf_split_hq = split_enabled && hf_split(pic_voice_layout) && mode->progressive();
+    const bool split_tx = split_enabled && app_.voice_with_transmit();
     const double slow = split_tx ? voice::slow_factor(pic_voice_layout) : 1.0;
-    const int groups = settings.picture_groups(settings.tx_mode_id, split_tx);
+    const int groups = settings.picture_groups(settings.tx_mode_id, split_tx && hf_split(pic_voice_layout));
     const std::string summary = busy ? L("發射中不能更換模式；來源可以隨時切換，下一張生效") : mode != nullptr ? mode->summary(groups, slow, app_.tx_model_generation()) : L("找不到模型的權重檔");
     const std::string mode_heading = L("發射模式");
     const float summary_h = pure ? 0 : paragraph_height(regular_, 12, summary, width);
@@ -1976,6 +2003,10 @@ void UI::draw_side_panel(const Rect& rect) {
     if (app_.tx_phase == App::TxPhase::stopping) hint = pure || paused || switching ? L("語音收尾中") : L("正在送完這張；再按一次立刻停止（這張不完整）");
     else if (busy && app_.scheduled_run) hint = L("定時發射：影片播完會自動停止，也可以隨時按停止");
     else if (switching) hint = L("切換語音中…");
+    else if (paused && app_.tx_voice_layout() && split_nora(*app_.tx_voice_layout()))
+        hint = L("暫停影像時繼續傳送分頻 NORA V2 語音。");
+    else if (paused && app_.tx_voice_layout() && nora_or_mondrian(*app_.tx_voice_layout()))
+        hint = LF("%@ 純語音，請用語音報呼號", {voice::layout_title(*app_.tx_voice_layout())});
     else if (paused && app_.tx_voice_layout() == VoiceLayout::voice_only_v1) hint = L("純語音發射中");
     else if (paused && app_.standard_pause_voice()) hint = L("標準 RADE V2 · 重新同步時語音會短暫中斷");
     else if (paused) hint = L("影像已暫停，語音持續發射");
@@ -1989,7 +2020,7 @@ void UI::draw_side_panel(const Rect& rect) {
     else if (settings.callsign.empty()) hint = L("還沒設定呼號，請先到設定裡填寫");
     else if (app_.decoding_recording()) hint = L("正在解碼錄音檔，解完或按停止之後才能發射");
     else if (!app_.can_transmit()) hint = L("等來源有畫面後才能發射");
-    else if (app_.pure_voice_selected()) hint = LF("以 %@ 發射（%@），停止後自動回到接收", {settings.callsign, voice::layout_title(settings.voice_only_layout)});
+    else if (app_.pure_voice_selected()) hint = LF("%@ 純語音，請用語音報呼號", {voice::layout_title(settings.voice_only_layout)});
     else if (!app_.pure_voice_selected() && app_.video_plays_once()) hint = LF("以 %@ 發射，影片播完自動停止", {settings.callsign});
     else if (!app_.pure_voice_selected() && app_.images_play_once()) hint = LF("以 %@ 發射，圖片送完自動停止", {settings.callsign});
     else hint = LF("以 %@ 發射，停止後自動回到接收", {settings.callsign});
@@ -2018,9 +2049,9 @@ void UI::draw_side_panel(const Rect& rect) {
             voice_note = pure_hint;
         } else if (const auto problem = app_.video_voice_problem()) {
             voice_note = *problem;
-        } else if (chosen && pic_voice_layout == VoiceLayout::hf_split_v2) {
+        } else if (chosen && hf_split(pic_voice_layout)) {
             const auto seconds = chosen->seconds_text(groups, slow);
-            voice_note = LF("語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。", {seconds});
+            voice_note = LF("語音 %@，畫面 %@，每張 %@。", {voice::voice_band_text(pic_voice_layout), std::string("1335–2611 Hz"), seconds});
         } else if (chosen) {
             const double slow_fm = voice::slow_factor(pic_voice_layout);
             char factor[16];
@@ -2031,8 +2062,8 @@ void UI::draw_side_panel(const Rect& rect) {
     const float voice_note_h = voice_note.empty() ? 0 : paragraph_height(regular_, 12, voice_note, width);
     const float voice_input_h = voice_row && !pure && settings.voice_enabled ? S(32) : 0;
     const float voice_h = voice_row ? S(10) + S(30) + voice_input_h + (voice_note.empty() ? 0 : S(4) + voice_note_h) : 0;
-    // 影像／語音 V1／語音 V2 快切固定在側欄頂部（待機切換、發射中熱切換）；通聯標記、音量和發射按鈕固定在底部，只有來源區可以捲動。
-    const float top_switch_h = voice_row ? S(92) : 0;
+    // 影像與五種純語音快切固定在側欄頂部（待機切換、發射中熱切換）；通聯標記、音量和發射按鈕固定在底部，只有來源區可以捲動。
+    const float top_switch_h = voice_row ? S(106) : 0;
     const float content_top = rect.y + top_switch_h;
     const float bottom_block = (pure ? 0 : S(36)) + S(22) + S(14) + S(44) + S(10) + hint_h + S(16);
     const bool adjustable_groups = (mode && mode->id == 10) || hf_split_hq;
@@ -2050,8 +2081,8 @@ void UI::draw_side_panel(const Rect& rect) {
         const float label_w = text_width(bold_, 12, label) + S(14);
         text(dl, bold_, 12, left, rect.y + S(16), kSecondary, label);
         draw_receive_menu({left + label_w, rect.y + S(9), width - label_w, S(30)});
-        text(dl, mono_bold_, 12, left, rect.y + S(55), kSecondary, "TX");
-        draw_voice_switch({left + S(26), rect.y + S(48), width - S(26), S(32)});
+        text(dl, mono_bold_, 12, left, rect.y + S(63), kSecondary, "TX");
+        draw_voice_switch({left + S(26), rect.y + S(44), width - S(26), S(54)});
         dl->AddLine(ImVec2(rect.x, content_top - S(0.5f)), ImVec2(rect.right(), content_top - S(0.5f)), kBarBorder);
     }
     float y = content_top + top_pad;
@@ -2331,27 +2362,25 @@ void UI::draw_side_panel(const Rect& rect) {
         paragraph(dl, regular_, 12, left, y, width, kTertiary, summary);
     }
 
-    // ---- 影像疊加語音：短波（模式 8–14）固定分頻 V2 不顯示版面選單；FM 提供標準與窄版面。
+    // ---- 影像疊加語音：短波與 FM 均提供 RADE V2／NORA V2。
     if (voice_row && !pure) {
         y += summary_h + S(10);
-        const bool fm_layout_menu = mode && mode->fm();
         float layout_w = 0;
-        if (fm_layout_menu) {
-            for (const auto each : {VoiceLayout::standard, VoiceLayout::narrow}) {
-                layout_w = std::max(layout_w, text_width(regular_, 12.5f, voice::layout_title(each)));
-            }
-            layout_w += S(10) + S(8) + S(12) + S(10);
+        for (const auto each : voice::kLayouts) {
+            if (!voice_only(each) && voice::supports(mode, each))
+                layout_w = std::max(layout_w, text_width(regular_, 12.5f, picture_voice_title(each)));
         }
+        layout_w += S(40);
         const Rect layout_rect{rect.right() - S(16) - layout_w, y, layout_w, S(28)};
         const bool can_edit = app_.can_edit_picture_overlay() && mode;
         ImGui::BeginDisabled(!can_edit);
-        const float label_max_w = fm_layout_menu ? layout_rect.x - left - S(34) : width - S(26);
+        const float label_max_w = layout_rect.x - left - S(34);
         if (checkbox("##voice", left, y + S(5), fitted(regular_, 12.5f, L("影像疊加語音"), label_max_w), settings.voice_enabled)) {
             app_.set_picture_voice_enabled(!settings.voice_enabled);
         }
         ImGui::EndDisabled();
         tooltip(busy ? L("發射中可直接切換，不斷開 PTT") : L("發射時將所選語音來源與畫面一起送。接收會自動辨識語音。"));
-        if (fm_layout_menu) draw_voice_menu(layout_rect, can_edit && settings.voice_enabled);
+        if (mode) draw_voice_menu(layout_rect, can_edit && settings.voice_enabled);
         if (voice_input_h > 0) {
             y += voice_input_h;
             const std::string label = L("語音來源");
@@ -2508,7 +2537,7 @@ void UI::draw_mode_menu() {
         const float col_name = origin.x + S(34), col_quality = origin.x + S(110), col_time = origin.x + inner - S(120), col_content = origin.x + inner - S(10);
         float y = origin.y;
         const float help_y = y;
-        const auto help = voice::available() ? L("自動辨識影像、影像＋語音及純語音 V1／V2。接收模式不影響發射。")
+        const auto help = voice::available() ? L("自動辨識影像、影像＋語音、RADE V1／V2、NORA V1／V2 及 Mondrian。接收模式不影響發射。")
                                              : L("模式（自動偵測）");
         y += paragraph(dl, regular_, 12, origin.x + S(12), y, inner - S(24), kSecondary, help);
         note_hit("##modehelp", Rect{origin.x, help_y, inner, y - help_y});
@@ -2541,8 +2570,10 @@ void UI::draw_mode_menu() {
                 if (selected) icon(dl, Icon::check, row.x + S(10), row.y + (row.h - S(14)) / 2, S(14), S(14), kRx, 2.0f);
                 const float ty = row.y + (row.h - S(16)) / 2;
                 text(dl, bold_, 13, col_name, ty, kText, mode.name());
-                const bool split = !mode.fm() && app_.voice_on() && !app_.video_voice_problem();
-                const std::string seconds = mode.seconds_text(app_.settings.picture_groups(mode.id, split), split ? voice::slow_factor(VoiceLayout::hf_split_v2) : 1.0);
+                const bool split = app_.voice_on() && !app_.scheduled_run && !app_.video_voice_problem();
+                const auto layout = voice::picture_layout(&mode, app_.settings.voice_layout);
+                const std::string seconds = mode.seconds_text(app_.settings.picture_groups(mode.id, split && !mode.fm()),
+                                                              split ? voice::slow_factor(layout) : 1.0);
                 const std::string content = mode.content_text();
                 const float seconds_x = col_time - text_width(mono_, 13, seconds);
                 // 中間那一欄放不下時截短（別的語言的說法比較長），不要蓋到每張幾秒
@@ -2571,14 +2602,20 @@ void UI::draw_mode_menu() {
     ImGui::PopStyleVar(3);
 }
 
-void UI::draw_spots() {
+void UI::draw_spots(App::SpotSource source) {
+    const bool hamdv = source == App::SpotSource::hamdv;
+    bool& open = hamdv ? show_hamdv_spots_ : show_spots_;
     const auto size = ImGui::GetIO().DisplaySize;
-    const auto list = app_.spot_list();
+    const auto list = app_.spot_list(source);
     const bool online = list.status == NBTV_REPORTER_ONLINE;
-    const bool ready = app_.can_control_cat() && !app_.reporter_editing && !setup_wizard_.active();
-    ImGui::SetNextWindowPos(ImVec2(S(20), S(64)), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(S(770), S(330)), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(size.x, S(650)), std::min(size.y, S(210))), size);
+    const bool ready = online && app_.can_tune_spot() && !setup_wizard_.active();
+    auto& click = hamdv ? hamdv_spot_click_ : spot_click_;
+    const auto count = hamdv && online ? " (" + std::to_string(list.rows.size()) + ")" : "";
+    const auto title = hamdv ? L("HamDV 公開回報") + count + "###hamdvreports" : "NBeeTV Spots";
+    const bool cascade = hamdv && show_spots_;
+    ImGui::SetNextWindowPos(ImVec2(S(cascade ? 46 : 20), S(cascade ? 102 : 64)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(S(hamdv ? 966 : 770), S(hamdv ? 370 : 330)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(size.x, S(hamdv ? 836 : 650)), std::min(size.y, S(210))), size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(14), S(12)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S(9));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
@@ -2593,37 +2630,65 @@ void UI::draw_spots() {
     ImGui::PushStyleColor(ImGuiCol_Header, kRxPill);
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, kButtonHover);
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, kTrack);
-    if (ImGui::Begin("NBeeTV Spots", &show_spots_, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse)) {
+    if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse)) {
         if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-            show_spots_ = false;
+            open = false;
+        const float width = ImGui::GetContentRegionAvail().x;
+        const auto origin = ImGui::GetCursorScreenPos();
+        const auto map_label = L("開啟 HamDV 地圖");
+        const float map_width = text_width(regular_, 13, map_label) + S(24);
+        if (hamdv) ImGui::AlignTextToFramePadding();
         ImGui::PushStyleColor(ImGuiCol_Text, online ? kRx : kSecondary);
-        ImGui::TextUnformatted("qso.freedv.org");
+        ImGui::TextUnformatted(hamdv ? "hamdv.rfcake.com" : "qso.freedv.org");
         ImGui::PopStyleColor();
         ImGui::SameLine(0, S(16));
         std::string hint;
-        if (list.status == NBTV_REPORTER_REFUSED) hint = L("伺服器拒絕連線，請重新開啟 Spots。");
+        if (list.status == NBTV_REPORTER_REFUSED)
+            hint = hamdv ? L("伺服器拒絕連線，請重新開啟 HamDV。") : L("伺服器拒絕連線，請重新開啟 Spots。");
         else if (list.status == NBTV_REPORTER_RETRY) hint = L("連線失敗，稍後重試");
-        else if (!online) hint = L("正在連線到 FreeDV Reporter…");
-        else if (list.rows.empty()) hint = L("目前沒有使用 NBeeTV 的電台。");
-        else if (!app_.cat_configured()) hint = L("未啟用 CAT，僅供查看。");
+        else if (!online) hint = hamdv ? L("正在連線到 HamDV…") : L("正在連線到 FreeDV Reporter…");
+        else if (list.rows.empty()) hint = hamdv ? L("目前沒有 HamDV 電台回報。") : L("目前沒有使用 NBeeTV 的電台。");
+        else if (!app_.cat_configured()) {
+            hint = L("未啟用 CAT，僅供查看。");
+            if (hamdv) hint += " " + L("右鍵點擊呼號可直接開啟 QRZ.com");
+        }
         else if (app_.cat_busy) hint = L("正在與電台通訊…");
         else if (!ready) hint = L("請在接收時操作，並先關閉定時發射。");
         else hint = L("連按兩下電台可用 CAT 切換頻率；右鍵點擊呼號可開啟 QRZ.com。");
-        ImGui::TextUnformatted(hint.c_str());
+        if (hamdv) {
+            const float x = origin.x + width - map_width;
+            const auto label = fitted(regular_, 13, hint, std::max(S(10), x - ImGui::GetCursorScreenPos().x - S(12)));
+            ImGui::TextUnformatted(label.c_str());
+            if (label != hint) tooltip(hint);
+            ImGui::SameLine();
+            if (button("##hamdvreportsmap", {x, origin.y, map_width, S(27)}, map_label))
+                App::open_external_url("https://hamdv.rfcake.com/");
+        } else ImGui::TextUnformatted(hint.c_str());
         ImGui::Spacing();
-        const auto previous = spot_click_;
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) spot_click_ = {};
-        const float footer = ImGui::GetTextLineHeightWithSpacing() + S(5);
-        if (ImGui::BeginTable("##spotlist", 6, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_NoSavedSettings,
+        if (!ready || !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
+            (click.target && click.target != app_.cat_target())) click = {};
+        const auto previous = click.station;
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) click = {};
+        const auto legend = hamdv ? L("RX 表示最近 5 秒有收訊，呼號與 SNR 顯示最近 5 分鐘內的最後一次收訊。") : "";
+        const auto& notice = app_.spot_notice(source);
+        const bool feedback = app_.cat_configured() && !app_.cat_busy && !notice.empty();
+        float footer = hamdv ? ImGui::CalcTextSize(legend.c_str(), nullptr, false, width).y + S(9)
+                             : ImGui::GetTextLineHeightWithSpacing() + S(5);
+        if (hamdv && feedback) footer += ImGui::GetTextLineHeightWithSpacing();
+        if (ImGui::BeginTable("##spotlist", hamdv ? 8 : 6, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_NoSavedSettings,
                               ImVec2(0, -footer))) {
             ImGui::TableSetupScrollFreeze(0, 1);
-            ImGui::TableSetupColumn(L("呼號").c_str(), ImGuiTableColumnFlags_WidthFixed, S(105));
-            ImGui::TableSetupColumn(L("網格").c_str(), ImGuiTableColumnFlags_WidthFixed, S(70));
-            ImGui::TableSetupColumn(L("頻率（kHz）").c_str(), ImGuiTableColumnFlags_WidthFixed, S(124));
+            ImGui::TableSetupColumn(L("呼號").c_str(), ImGuiTableColumnFlags_WidthFixed, S(hamdv ? 96 : 105));
+            ImGui::TableSetupColumn(L("網格").c_str(), ImGuiTableColumnFlags_WidthFixed, S(hamdv ? 62 : 70));
+            ImGui::TableSetupColumn(L("頻率（kHz）").c_str(), ImGuiTableColumnFlags_WidthFixed, S(hamdv ? 112 : 124));
+            if (hamdv) ImGui::TableSetupColumn(L("模式").c_str(), ImGuiTableColumnFlags_WidthFixed, S(92));
             const auto status = L("狀態");
-            const float status_width = std::max(S(30), ImGui::CalcTextSize(status.c_str()).x + S(4));
+            const auto idle = L("待機");
+            const float status_width = std::max(hamdv ? ImGui::CalcTextSize(idle.c_str()).x + S(4) : S(30),
+                                                ImGui::CalcTextSize(status.c_str()).x + S(4));
             ImGui::TableSetupColumn(status.c_str(), ImGuiTableColumnFlags_WidthFixed, status_width);
-            const auto snr = L("語音 SNR（dB）");
+            if (hamdv) ImGui::TableSetupColumn(L("收到的呼號").c_str(), ImGuiTableColumnFlags_WidthFixed, S(96));
+            const auto snr = hamdv ? "SNR (dB)" : L("語音 SNR（dB）");
             ImGui::TableSetupColumn(snr.c_str(), ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize(snr.c_str()).x + S(4));
             ImGui::TableSetupColumn(L("訊息").c_str(), ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableHeadersRow();
@@ -2634,7 +2699,7 @@ void UI::draw_spots() {
                     const auto& row = list.rows[static_cast<std::size_t>(i)];
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
-                    const auto id = "##spot/" + std::to_string(row.id);
+                    const auto id = (hamdv ? "##hamdvspot/" : "##spot/") + std::to_string(row.id);
                     const auto pos = ImGui::GetCursorScreenPos();
                     const float call_w = ImGui::GetColumnWidth(0);
                     const auto key = std::make_pair(row.id, row.hz);
@@ -2643,11 +2708,11 @@ void UI::draw_spots() {
                     note_hit(id, {min.x, min.y, extent.x, extent.y});
                     const Rect call_rect{min.x, min.y, call_w, extent.y};
                     note_hit(id + "/call", call_rect);
-                    if (ready && row.hz > 0 && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                    if (open && ready && row.id && row.hz > 0 && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                         // 更新列表可能會讓同一位置換成別台，兩下必須點到同一連線、同一頻率。
                         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && previous == key)
-                            app_.tune_spot(row.id, row.hz);
-                        spot_click_ = key;
+                            app_.tune_spot(row.id, row.hz, source);
+                        click = {key, app_.cat_target()};
                     }
                     const ImVec2 mouse = ImGui::GetIO().MousePos;
                     const bool on_call = mouse.x >= call_rect.x && mouse.x <= call_rect.right() &&
@@ -2662,17 +2727,23 @@ void UI::draw_spots() {
                     ImGui::TableSetColumnIndex(1);
                     ImGui::TextUnformatted(row.grid);
                     ImGui::TableSetColumnIndex(2);
-                    const auto khz = std::to_string(row.hz / 1000) + "." + std::to_string(1000 + row.hz % 1000).substr(1);
+                    const auto khz = App::format_khz(row.hz);
                     ImGui::PushFont(mono_, S(13));
                     ImGui::TextUnformatted(row.hz > 0 ? khz.c_str() : "—");
                     ImGui::PopFont();
-                    ImGui::TableSetColumnIndex(3);
+                    if (hamdv) {
+                        ImGui::TableSetColumnIndex(3);
+                        const char* mode = row.mode && *row.mode ? row.mode : "—";
+                        ImGui::TextUnformatted(mode);
+                        if (ImGui::GetItemRectSize().x > ImGui::GetColumnWidth(3) - S(12)) tooltip(mode);
+                    }
+                    ImGui::TableSetColumnIndex(hamdv ? 4 : 3);
                     const auto cell = ImGui::GetCursorScreenPos();
                     const float width = ImGui::GetContentRegionAvail().x, height = ImGui::GetTextLineHeight();
-                    if (row.transmitting || (row.receiving && !row.related)) {
-                        const auto* label = row.transmitting ? "TX" : "RX";
+                    if (row.transmitting || (!row.related && (hamdv || row.receiving))) {
+                        const auto* label = row.transmitting ? "TX" : row.receiving ? "RX" : idle.c_str();
                         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (width - ImGui::CalcTextSize(label).x) / 2);
-                        ImGui::PushStyleColor(ImGuiCol_Text, row.transmitting ? kTx : kRx);
+                        ImGui::PushStyleColor(ImGuiCol_Text, row.transmitting ? kTx : row.receiving ? kRx : kTertiary);
                         ImGui::TextUnformatted(label);
                         ImGui::PopStyleColor();
                     } else {
@@ -2682,13 +2753,21 @@ void UI::draw_spots() {
                         note_hit(id + "/dot", {center.x - S(5), center.y - S(5), S(10), S(10)});
                         tooltip(row.related ? L("同頻電台在本台發射期間回報收訊（最近 5 秒）") : L("無近期收訊回報"));
                     }
-                    ImGui::TableSetColumnIndex(4);
-                    const auto value = App::spot_snr_text(row);
+                    if (hamdv) {
+                        ImGui::TableSetColumnIndex(5);
+                        ImGui::PushFont(mono_, S(13));
+                        const char* heard = row.heard && *row.heard ? row.heard : "—";
+                        ImGui::TextUnformatted(heard);
+                        if (ImGui::GetItemRectSize().x > ImGui::GetColumnWidth(5) - S(12)) tooltip(heard);
+                        ImGui::PopFont();
+                    }
+                    ImGui::TableSetColumnIndex(hamdv ? 6 : 4);
+                    const auto value = App::spot_snr_text(row, source);
                     ImGui::PushFont(mono_, S(13));
                     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(value.c_str()).x) / 2);
                     ImGui::TextUnformatted(value.c_str());
                     ImGui::PopFont();
-                    ImGui::TableSetColumnIndex(5);
+                    ImGui::TableSetColumnIndex(hamdv ? 7 : 5);
                     const bool clipped = text_width(regular_, 13, row.message) > ImGui::GetContentRegionAvail().x;
                     ImGui::TextUnformatted(row.message);
                     if (clipped) tooltip(row.message);
@@ -2696,13 +2775,20 @@ void UI::draw_spots() {
             }
             ImGui::EndTable();
         }
-        if (app_.cat_configured() && !app_.cat_busy && !app_.spot_notice.empty())
-            ImGui::TextUnformatted(app_.spot_notice.c_str());
+        if (feedback) ImGui::TextUnformatted(notice.c_str());
+        if (hamdv) {
+            ImGui::PushStyleColor(ImGuiCol_Text, kSecondary);
+            ImGui::TextWrapped("%s", legend.c_str());
+            ImGui::PopStyleColor();
+        }
     }
     ImGui::End();
     ImGui::PopStyleColor(9);
     ImGui::PopStyleVar(5);
-    if (!show_spots_) app_.set_spots_open(false);
+    if (!open) {
+        click = {};
+        app_.set_spots_open(false, source);
+    }
 }
 
 void UI::draw_cat_menu() {
@@ -2766,7 +2852,7 @@ void UI::draw_cat_menu() {
                 default: return "—";
                 }
             };
-            const auto frequency = std::to_string(state.hz / 1000) + "." + std::to_string(1000 + state.hz % 1000).substr(1);
+            const auto frequency = App::format_khz(state.hz);
             if (reset_cat_frequency_ || ImGui::IsWindowAppearing()) cat_khz_ = frequency;
             text(dl, mono_bold_, 18, left, y, kRx, state.hz ? frequency + " kHz" : "—");
             const std::string mode = title(state.mode) + (state.width > 0 ? "   " + std::to_string(state.width) + " Hz" : std::string());
@@ -3427,12 +3513,17 @@ void UI::draw_settings() {
     section(L("電台"));
     {
         const bool reporter = voice::available();
-        const bool expanded = reporter && settings.reporter_enabled;
+        const bool expanded = reporter && (settings.reporter_enabled || settings.hamdv_enabled);
         const std::string notice = L("開啟語音時，在 qso.freedv.org 公開呼號、網格、頻率、收發狀態、收訊報告與自訂訊息。");
+        const auto map_title = L("開啟 HamDV 地圖");
+        const std::string map_notice = L("使用 RADE V1／V2、NORA V1／V2 或 Mondrian 純語音時，hamdv.rfcake.com 會公開本台呼號、網格、頻率、模式、收發狀態、訊雜比及解出的對方呼號，供回放約 24 小時。連線時也會傳送作業系統與 NBeeTV 版本。不傳語音或圖片。") +
+            " " + L("兩項通報可分別啟用，共用本台呼號、網格與頻率。");
         const float notice_w = inner - S(28);
         const float notice_h = regular_->CalcTextSizeA(S(12), FLT_MAX, notice_w, notice.c_str()).y;
         const float reporter_h = reporter ? S(47) + notice_h : 0;
-        const float height = row_h + reporter_h + (expanded ? 2 * row_h + S(35) : 0);
+        const float map_h = reporter ? S(51) + paragraph_height(regular_, 12, map_notice, notice_w) : 0;
+        const float status_h = settings.reporter_enabled && settings.hamdv_enabled ? S(57) : S(35);
+        const float height = row_h + reporter_h + map_h + (expanded ? 2 * row_h + status_h : 0);
         const float top = card(height);
         labels(top, L("我的呼號"), L("寫進每張畫面的標頭，最多 9 個字元"));
         std::string call = settings.callsign;
@@ -3441,36 +3532,59 @@ void UI::draw_settings() {
         if (reporter) {
             const float ry = top + row_h;
             divider(ry);
-            if (checkbox("##reporter", left + S(14), ry + S(10), L("啟用 FreeDV Reporter"), expanded))
-                settings.reporter_enabled = !expanded;
+            if (checkbox("##reporter", left + S(14), ry + S(10), L("啟用 FreeDV Reporter"), settings.reporter_enabled))
+                settings.reporter_enabled = !settings.reporter_enabled;
             dl->AddText(regular_, S(12), ImVec2(left + S(14), ry + S(36)), kSecondary, notice.c_str(), nullptr, notice_w);
+            const float hy = ry + reporter_h;
+            divider(hy);
+            if (checkbox("##hamdv", left + S(14), hy + S(10), L("啟用 HamDV 地圖通報"), settings.hamdv_enabled))
+                settings.hamdv_enabled = !settings.hamdv_enabled;
+            const float link_w = text_width(regular_, 13, map_title) + S(24);
+            if (button("##hamdvmap", {left + inner - S(14) - link_w, hy + S(6), link_w, S(28)}, map_title))
+                App::open_external_url("https://hamdv.rfcake.com/");
+            paragraph(dl, regular_, 12, left + S(14), hy + S(40), notice_w, kSecondary, map_notice);
             if (expanded) {
-                const float grid_y = ry + reporter_h, freq_y = grid_y + row_h;
+                const float grid_y = hy + map_h, freq_y = grid_y + row_h;
                 divider(grid_y);
                 labels(grid_y, L("網格（4 或 6 碼）"), "Maidenhead");
                 input_text("##reportergrid", Rect{field_x, grid_y + field_y, field_w, S(32)}, settings.reporter_grid, "PL05", true, true, 6);
                 app_.reporter_editing |= ImGui::IsItemActive();
                 divider(freq_y);
                 std::string frequency = app_.reporter_frequency();
-                labels(freq_y, L("通報頻率（kHz）"), app_.reporter_uses_cat() ? "CAT · " + frequency + " kHz" : "qso.freedv.org");
+                labels(freq_y, L("通報頻率（kHz）"), app_.reporter_uses_cat() ? "CAT · " + frequency + " kHz" :
+                       settings.hamdv_enabled ? (settings.reporter_enabled ? "FreeDV · HamDV" : "hamdv.rfcake.com") : "qso.freedv.org");
                 if (input_text("##reporterfrequency", Rect{field_x, freq_y + field_y, field_w, S(32)}, frequency, "7140", true, false, 16))
                     app_.set_reporter_frequency(std::move(frequency));
                 app_.reporter_editing |= ImGui::IsItemActive();
-                const int status = app_.reporter_status();
-                std::string message;
-                switch (status) {
-                case NBTV_REPORTER_CALLSIGN: message = L("請設定有效的電台呼號"); break;
-                case NBTV_REPORTER_GRID: message = L("請輸入有效的網格"); break;
-                case NBTV_REPORTER_FREQUENCY: message = L("請輸入通報頻率"); break;
-                case NBTV_REPORTER_CONNECTING: message = L("正在連線到 FreeDV Reporter…"); break;
-                case NBTV_REPORTER_ONLINE: message = LF("已連線，TX Mode 為 %@", {app_.reporter_mode_label()}); break;
-                case NBTV_REPORTER_RETRY: message = L("連線失敗，稍後重試"); break;
-                case NBTV_REPORTER_REFUSED: message = L("伺服器拒絕通報，請檢查呼號與網格"); break;
-                default: message = L("等待語音啟用"); break;
-                }
-                const auto color = status == NBTV_REPORTER_ONLINE ? kRx :
-                    status == NBTV_REPORTER_OFF || status == NBTV_REPORTER_CONNECTING ? kSecondary : kTx;
-                text(dl, regular_, 12, left + S(14), freq_y + row_h + S(6), color, fitted(regular_, 12, message, notice_w));
+                float status_y = freq_y + row_h + S(6);
+                const auto show_status = [&](bool hamdv, int status) {
+                    std::string message;
+                    switch (status) {
+                    case NBTV_REPORTER_CALLSIGN: message = L("請設定有效的電台呼號"); break;
+                    case NBTV_REPORTER_GRID: message = L("請輸入有效的網格"); break;
+                    case NBTV_REPORTER_FREQUENCY: message = L("請輸入通報頻率"); break;
+                    case NBTV_REPORTER_CONNECTING: message = hamdv ? L("正在連線到 HamDV…") : L("正在連線到 FreeDV Reporter…"); break;
+                    case NBTV_REPORTER_ONLINE:
+                        if (hamdv) {
+                            const auto mode = app_.hamdv_mode();
+                            message = mode ? LF("HamDV 已連線 · %@", {nbtv_reporter_mode_label(*mode)}) : L("等待使用純語音模式");
+                        } else message = LF("已連線，TX Mode 為 %@", {app_.reporter_mode_label()});
+                        break;
+                    case NBTV_REPORTER_RETRY: message = L("連線失敗，稍後重試"); break;
+                    case NBTV_REPORTER_REFUSED: message = L("伺服器拒絕通報，請檢查呼號與網格"); break;
+                    default: message = hamdv ? L("等待使用純語音模式") :
+                        app_.reporter_mode() ? L("等待語音啟用") : L("此模式不支援 FreeDV Reporter"); break;
+                    }
+                    if (settings.hamdv_enabled && settings.reporter_enabled && status != NBTV_REPORTER_CONNECTING &&
+                        !(hamdv && status == NBTV_REPORTER_ONLINE))
+                        message = (hamdv ? "HamDV · " : "FreeDV · ") + message;
+                    const auto color = status == NBTV_REPORTER_ONLINE ? kRx :
+                        status == NBTV_REPORTER_OFF || status == NBTV_REPORTER_CONNECTING ? kSecondary : kTx;
+                    text(dl, regular_, 12, left + S(14), status_y, color, fitted(regular_, 12, message, notice_w));
+                    status_y += S(22);
+                };
+                if (settings.reporter_enabled) show_status(false, app_.reporter_status());
+                if (settings.hamdv_enabled) show_status(true, app_.hamdv_status());
             }
         }
         y += height + S(16);
@@ -3505,7 +3619,7 @@ void UI::draw_settings() {
         const bool warning = has_voice && app_.speaker_warning && app_.tx_phase == App::TxPhase::idle && !app_.decoding_recording();
         const std::string hint = warning ? *app_.speaker_warning : L("每一項可分別選擇裝置，或選「系統預設」使用電腦的設定。");
         const float hint_height = regular_->CalcTextSizeA(S(12), FLT_MAX, hint_width, hint.c_str()).y + S(16);
-        const std::string pause_note = L("短波分頻 V2 使用麥克風時，暫停影像可讓其他 RADE V2 軟體接收。切換需重新同步。關閉可維持分頻語音。");
+        const std::string pause_note = L("此設定只適用於短波分頻 RADE V2。NORA V2 暫停影像時維持原分頻。");
         const float pause_height = has_voice ? S(47) + regular_->CalcTextSizeA(S(12), FLT_MAX, hint_width, pause_note.c_str()).y : 0;
         const float height = rows * row_h + hint_height + pause_height;
         const float top = card(height);

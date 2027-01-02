@@ -24,6 +24,13 @@ struct RxUpdate {
     var voiceSnrDb = 0.0
     var voiceTuning: VoiceTuning?
     var monitoredVoice: VoiceReport?
+    struct HamDVSpot {
+        let layout: VoiceLayout
+        let callsign: String
+        let snr: Double
+        let inputTime: DispatchTime
+    }
+    var hamDVSpot: HamDVSpot?
     var inputTime = DispatchTime.now()
     /// 這一份來自錄音檔（RadioEngine.beginRecording），不是輸入裝置
     var recording = false
@@ -41,23 +48,24 @@ struct RxUpdate {
     }
 }
 
-/// 所有語音的同步範圍都可協助排除誤判的圖片，但圖片的語音 SNR 只採計分頻 V2。
+/// 所有語音的同步範圍都可協助排除誤判的圖片，分頻語音的 SNR 則依實際編解碼器分開統計。
 struct VoiceSNRHistory {
-    private var observations: [(samples: Range<Int>, db: Double, split: Bool)] = []
+    enum SplitCodec { case rade, nora }
+    private var observations: [(samples: Range<Int>, db: Double, codec: SplitCodec?)] = []
     private var nextTrim = 120 * NBTV.sampleRate
 
-    mutating func record(synced: Bool, snrDb: Double, samples: Range<Int>, split: Bool = true) {
+    mutating func record(synced: Bool, snrDb: Double, samples: Range<Int>, codec: SplitCodec? = .rade) {
         if synced, snrDb.isFinite, !samples.isEmpty {
-            observations.append((samples, snrDb, split))
+            observations.append((samples, snrDb, codec))
         }
     }
 
-    private func measurement(in samples: Range<Int>, splitOnly: Bool) -> (count: Int, total: Double) {
+    private func measurement(in samples: Range<Int>, codec: SplitCodec?) -> (count: Int, total: Double) {
         var count = 0
         var total = 0.0
         for observation in observations.reversed() {
             if observation.samples.upperBound <= samples.lowerBound { break }
-            if splitOnly && !observation.split { continue }
+            if let codec, codec != observation.codec { continue }
             let overlap = observation.samples.clamped(to: samples).count
             count += overlap
             total += Double(overlap) * observation.db
@@ -65,13 +73,13 @@ struct VoiceSNRHistory {
         return (count, total)
     }
 
-    func average(in samples: Range<Int>) -> Double? {
-        let (count, total) = measurement(in: samples, splitOnly: true)
+    func average(in samples: Range<Int>, codec: SplitCodec = .rade) -> Double? {
+        let (count, total) = measurement(in: samples, codec: codec)
         return count > 0 ? total / Double(count) : nil
     }
 
     func syncedForMajority(of samples: Range<Int>) -> Bool {
-        measurement(in: samples, splitOnly: false).count > samples.count / 2
+        measurement(in: samples, codec: nil).count > samples.count / 2
     }
 
     mutating func trim(at end: Int) {
@@ -119,8 +127,7 @@ final class RadioEngine {
         var scale: Double { layout?.slowFactor ?? 1 }
     }
 
-    // FM narrow and shortwave V2 share their 1.8× picture waveform. Both split
-    // rates also use exactly the same voice band, filter and V2 modem.
+    // 短波與 FM 窄版面共用 1.8 倍的畫面。RADE V2 與 NORA V2 共用影像接收機。
     private let picturePaths = [PicturePath(layout: nil), PicturePath(layout: .standard), PicturePath(layout: .narrow)]
     private var receiveMode = ReceiveMode.automatic
     private lazy var voiceReceiver = VoiceReceiver(mode: receiveMode)
@@ -337,19 +344,39 @@ final class RadioEngine {
         for start in stride(from: 0, to: samples.count, by: quantum) {
             let end = min(start + quantum, samples.count)
             let block = start == 0 && end == samples.count ? samples : Array(samples[start..<end])
+            let wasSplitNora = voiceReceiver.monitoredVoice == .splitNoraV2
             let speech = voiceReceiver.process(block)
             let status = voiceReceiver.status
             let radioEnd = inputSamples - samples.count + end
             pending.monitoredVoice = voiceReceiver.monitoredVoice
-            if receiveMode.fixedVoice == nil, status.synced {
-                let split: Bool
-                if receiveMode == .image { split = !voiceReceiver.standard }
-                else if case .nbeeTV? = pending.monitoredVoice { split = true }
-                else { split = false }
-                voiceSNR.record(synced: true, snrDb: status.snrDb, samples: (radioEnd - block.count)..<radioEnd, split: split)
+            // 介面每 80 ms 才收一次更新。結束標記解除同步前就複製呼號與這一批語音的訊雜比。
+            if !recordingMode, receiveMode != .image {
+                if !status.synced, let final = voiceReceiver.finalHamDVSpot(at: pending.inputTime) {
+                    pending.hamDVSpot = final
+                } else if status.synced, !speech.isEmpty, status.snrDb.isFinite {
+                    if let pure = receiveMode.fixedVoice ?? pending.monitoredVoice?.pureLayout {
+                        pending.hamDVSpot = .init(layout: pure, callsign: voiceReceiver.heardCallsign,
+                                                  snr: status.snrDb, inputTime: pending.inputTime)
+                    } else {
+                        pending.hamDVSpot = nil
+                    }
+                }
             }
-            // Nominal RADE speech delay, measured on the 48 kHz RF input clock.
-            speechArchive?.append(speech, endingAt: radioEnd - NBTV.sampleRate * 80 / 1000)
+            if receiveMode.fixedVoice == nil, status.synced {
+                // 固定影像和自動接收都採用已確認的分頻路徑。剛捕獲、尚未確定編解碼器時不猜成 RADE。
+                let codec: VoiceSNRHistory.SplitCodec?
+                switch pending.monitoredVoice {
+                case .nbeeTV?: codec = .rade
+                case .splitNoraV2?: codec = .nora
+                default: codec = nil
+                }
+                voiceSNR.record(synced: true, snrDb: status.snrDb, samples: (radioEnd - block.count)..<radioEnd, codec: codec)
+            }
+            // 依 48 kHz 電台取樣時鐘補償數據機延遲。NORA V2 最後一批語音與結束標記
+            // 一起出來，此時已解除同步，仍需沿用前一批的分頻延遲。
+            let splitNora = pending.monitoredVoice == .splitNoraV2 || (!status.synced && wasSplitNora)
+            let delayMS = splitNora ? 330 : 80
+            speechArchive?.append(speech, endingAt: radioEnd - NBTV.sampleRate * delayMS / 1000)
             if !status.synced { speechArchive?.endOfSpeech() }
             if !recordingMode, !speech.isEmpty, speaker.isRunning, speaker.queuedSamples < Int(Voice.speakerLimitSeconds * Double(NBTV.sampleRate)) {
                 speaker.enqueue(speech)
@@ -446,7 +473,10 @@ final class RadioEngine {
                 let scale = Double(NBTV.sampleRate) * frame.airtimeFactor / Double(NBTV_DUPLEX_PICTURE_RATE)
                 let first = Int((Double(frame.pictureStartSample) * scale).rounded())
                 let end = Int((Double(frame.startSample + Int64(mode.frameSamples)) * scale).rounded())
-                if first < end { frame.radeV2SnrDb = voiceSNR.average(in: first..<end) }
+                if first < end {
+                    frame.noraV2SnrDb = voiceSNR.average(in: first..<end, codec: .nora)
+                    if frame.noraV2SnrDb == nil { frame.radeV2SnrDb = voiceSNR.average(in: first..<end) }
+                }
             }
         }
         pending.frames.append(frame)

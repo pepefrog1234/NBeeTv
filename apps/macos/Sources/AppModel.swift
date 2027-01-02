@@ -108,6 +108,7 @@ final class AppModel: ObservableObject {
         let time: Date
         let snrDb: Double    // 收到這一張時接收機量到的訊雜比（3 kHz 雜訊頻寬）
         var radeV2SnrDb: Double?
+        var noraV2SnrDb: Double?
 
         /// 實收畫面使用核心回報的解碼權重。示範資料未記錄識別碼時，沿用該模式的預設。
         var modelName: String {
@@ -132,6 +133,7 @@ final class AppModel: ObservableObject {
 
         var videoSNRStamp: String {
             let label = Self.videoDateFormatter.string(from: time) + " · " + snrStamp
+            if let noraV2SnrDb, noraV2SnrDb.isFinite { return label + " · NORA V2 SNR " + AppModel.snrText(noraV2SnrDb) }
             guard let radeV2SnrDb, radeV2SnrDb.isFinite else { return label }
             return label + " · RADE V2 SNR " + AppModel.snrText(radeV2SnrDb)
         }
@@ -149,6 +151,13 @@ final class AppModel: ObservableObject {
     let mcp = ReceiveMCP()
     let muse = MuseNotifier()
     private var reporter: OpaquePointer?
+    private var hamDVReporter: OpaquePointer?
+    @Published private var hamDVStatus = NBTV_REPORTER_OFF
+    @Published private var hamDVLayout: VoiceLayout?
+    // 自動接收時只保留模式，不保存呼號或重送舊收訊。nil 版面代表正在收影像或分頻語音。
+    private var hamDVRecent: (layout: VoiceLayout?, until: DispatchTime, hz: Int64, preset: VoiceLayout?)?
+    // 已排入解碼或介面佇列的舊音訊，不可在換頻或剛啟用時當成新收訊。
+    private var hamDVSince = DispatchTime.now()
     private var reporterSleeping = false
     var reporterEditing = false
     @Published private var reporterStatus = NBTV_REPORTER_OFF
@@ -168,7 +177,8 @@ final class AppModel: ObservableObject {
     /// 鏡頭模式固定鎖定語音來源為麥克風。
     var voiceSourceLockedToMicrophone: Bool { settings.sourceKind == .camera }
     var reporterSettingsOpen = false
-    var spotsOpen = false
+    var openSpotSources: Set<SpotSource> = []
+    var spotsOpen: Bool { !openSpotSources.isEmpty }
     var reporterFrequencyFocused = false
     private var reporterRead: Progress?
     private var reporterTarget: CATTarget?
@@ -196,7 +206,11 @@ final class AppModel: ObservableObject {
     /// 正在把一段畫面存成影片檔（見 saveDisplayedSequence）
     @Published private(set) var exportingVideo = false
 
-    enum TransmitMode: Equatable { case picture, voiceV1, voiceV2 }
+    enum TransmitMode: Equatable {
+        case picture, voice(VoiceLayout)
+        static let voiceV1 = Self.voice(.voiceOnlyV1)
+        static let voiceV2 = Self.voice(.voiceOnlyV2)
+    }
 
     // 發射
     @Published var txPhase: TxPhase = .idle
@@ -229,7 +243,8 @@ final class AppModel: ObservableObject {
     private(set) var usesStandardPauseVoice = false
     private var voiceSwitchEnd: Int64 = 0
     var canPausePicture: Bool {
-        txPhase == .transmitting && !scheduledRun && txHasPictureSession && txPictureVoiceLayout == .hfSplitV2 &&
+        txPhase == .transmitting && !scheduledRun && txHasPictureSession &&
+            (txPictureVoiceLayout?.hfSplit == true || txPictureVoiceLayout?.splitNora == true) &&
             txPictureVoiceSource == .microphone && txVoiceActive && !txVoiceFinished && !picturePausePending
     }
     var canHotSwitch: Bool {
@@ -255,10 +270,11 @@ final class AppModel: ObservableObject {
     var activeTransmitMode: TransmitMode {
         if txPhase == .idle {
             guard pureVoiceSelected else { return .picture }
-            return settings.voiceOnlyLayout == .voiceOnlyV1 ? .voiceV1 : .voiceV2
+            return .voice(settings.voiceOnlyLayout)
         }
         if pictureTransmission == .voiceOnly {
-            return txVoiceLayout == .voiceOnlyV1 ? .voiceV1 : .voiceV2
+            if let layout = txVoiceLayout, layout.voiceOnly { return .voice(layout) }
+            return .voice(txPictureVoiceLayout?.splitVoice ?? .voiceOnlyV2)
         }
         return .picture
     }
@@ -498,6 +514,10 @@ final class AppModel: ObservableObject {
         settings.$scheduleIntervalMinutes.dropFirst().sink { [weak self] value in self?.rescheduleNext(interval: value) }.store(in: &cancellables)
         guard live, let engine else { return }
 
+        settings.$hamDVEnabled.removeDuplicates().dropFirst().sink { [weak self] enabled in
+            self?.invalidateHamDVReception()
+            if !enabled { self?.disconnectHamDV() }
+        }.store(in: &cancellables)
         settings.$receiveMode.removeDuplicates().sink { [weak self] mode in
             engine.setReceiveMode(Voice.available ? mode : .image)
             self?.clearSyncState()
@@ -582,6 +602,7 @@ final class AppModel: ObservableObject {
         cancelReporterRead()
         cancelCATModeRead()
         disconnectReporter()
+        disconnectHamDV()
         finishPTTTestBeforeExit()
         txSession += 1
         txTimer?.invalidate()
@@ -603,6 +624,10 @@ final class AppModel: ObservableObject {
             nbtv_reporter_destroy(reporter)
             self.reporter = nil
         }
+        if let hamDVReporter {
+            nbtv_reporter_destroy(hamDVReporter)
+            self.hamDVReporter = nil
+        }
         if let engine {
             nbtv_signal_finish(engine.rxSignalRecording.handle)
             nbtv_signal_finish(engine.output.signalRecording.handle)
@@ -623,6 +648,7 @@ final class AppModel: ObservableObject {
         reporterSleeping = true
         cancelReporterRead()
         disconnectReporter()
+        disconnectHamDV()
         finishPTTTestBeforeExit()
         guard txPhase != .idle else { return }
         failTransmit(L("電腦進入睡眠，已停止發射並放開 PTT"))
@@ -638,6 +664,7 @@ final class AppModel: ObservableObject {
 
     // 與 PTT 共用序列佇列。上次放開 PTT 的結果回來前不接受調頻，避免先前的發射還沒結束。
     var canControlCAT: Bool { live && settings.pttMode.usesCAT && canOpenSetup && pendingPTTReleases == 0 }
+    var canTuneSpot: Bool { canControlCAT && !reporterSleeping && !reporterEditing && !decodingRecording }
 
     func runCAT(_ target: CATTarget, previous: nbtv_cat_state? = nil, hz: Int64 = 0, mode: Int = 0,
                 completion: @escaping (CATReply) -> Void) {
@@ -830,7 +857,7 @@ final class AppModel: ObservableObject {
         settings.voiceOnlyLayout = layout
     }
 
-    /// 一步切換到指定的純語音版本（V1 或 V2），不按 PTT；保留影像端的所有設定。
+    /// 一步切換到指定的純語音模式，不按 PTT；保留影像端的所有設定。
     func selectPureVoice(_ layout: VoiceLayout) {
         guard canSwitchVoice, layout.voiceOnly else { return }
         if settings.voiceOnlyLayout != layout { settings.voiceOnlyLayout = layout }
@@ -845,31 +872,29 @@ final class AppModel: ObservableObject {
     }
 
     func setPictureVoiceLayout(_ layout: VoiceLayout) {
-        guard canEditPictureOverlay, !layout.voiceOnly else { return }
+        let mode = txPhase == .idle ? Modes.find(settings.txModeID) : txMode
+        guard canEditPictureOverlay, !layout.voiceOnly, layout.supports(mode) else { return }
         settings.voiceLayout = layout
         if txPhase == .transmitting, settings.voiceEnabled { hotSwitchPictureOverlay() }
     }
 
-    /// 頂部三段式發射快切入口：待機時預選發射方式，發射中則不斷開 PTT 熱切換。
+    /// 頂部發射快切入口：待機時預選發射方式，發射中則不斷開 PTT 熱切換。
     func selectTransmitMode(_ mode: TransmitMode) {
         if txPhase == .idle {
             switch mode {
             case .picture: setVoiceOnly(false)
-            case .voiceV1: selectPureVoice(.voiceOnlyV1)
-            case .voiceV2: selectPureVoice(.voiceOnlyV2)
+            case .voice(let layout): selectPureVoice(layout)
             }
             return
         }
         hotSwitchTransmit(to: mode, syncSettings: true)
     }
 
-    /// 短波（模式 8–14）固定使用短波分頻 V2；FM 依使用者選擇的標準或窄版面。
+    /// 短波固定使用窄版面。切換 FM 和短波時，沿用所選的語音編解碼器。
     func compatiblePictureVoiceLayout(for mode: ModeInfo? = nil) -> VoiceLayout {
         let target = mode ?? Modes.find(settings.txModeID)
-        if target?.receiveFamily == .fm {
-            return settings.voiceLayout == .narrow ? .narrow : .standard
-        }
-        return .hfSplitV2
+        return .picture(fm: target?.receiveFamily == .fm, narrow: settings.fmNarrow,
+                        nora: settings.voiceLayout.splitNora)
     }
 
     /// 現在按下發射的話會不會和語音一起送：開關開著，而且選的模式配得上選的版面。
@@ -1013,6 +1038,7 @@ final class AppModel: ObservableObject {
 
     /// 接收停下來、或重新開始時：語音那一路的狀態也清掉。
     private func clearVoiceState() {
+        hamDVRecent = nil
         voiceStatusExpiry = nil
         if voiceRxSynced { voiceRxSynced = false }
         if detectedPureVoice != nil { detectedPureVoice = nil }
@@ -1044,12 +1070,24 @@ final class AppModel: ObservableObject {
         if tuning != voiceRxTuning { voiceRxTuning = tuning }
         let voiceSnr = voice && update.voiceSnrDb.isFinite ? update.voiceSnrDb.rounded() : nil
         if voiceSnr != voiceRxSnrDb { voiceRxSnrDb = voiceSnr }
+        if settings.hamDVEnabled, !update.recording, current, reportingAllowed, txPhase == .idle, update.inputTime >= hamDVSince {
+            // 同一批音訊中可能只有最早的聲音有同步。以該段的時間判斷，避免中斷重接後回報舊訊號。
+            if let spot = update.hamDVSpot, spot.snr.isFinite, spot.inputTime >= hamDVSince,
+               DispatchTime.now() < spot.inputTime + .seconds(2) {
+                noteHamDV(spot.layout, at: spot.inputTime)
+                refreshReporter(hamDVSpot: spot)
+            } else if update.synced || !update.frames.isEmpty ||
+                        (update.voiceSynced == true && update.monitoredVoice?.pureLayout == nil) {
+                noteHamDV(nil, at: update.inputTime)
+            }
+        }
         if let reporter, reporterStatus == NBTV_REPORTER_ONLINE, reporterActivity(receiving: true) == .receiving {
             for spot in Self.reporterSpots(update, pure: settings.receiveMode.fixedVoice) {
                 switch spot {
                 case let .nbeeTV(callsign, snr): nbtv_reporter_rx(reporter, callsign, snr)
                 case let .radeV2(snr): nbtv_reporter_rx_radev2(reporter, snr)
                 case let .radeV1(snr): nbtv_reporter_rx_radev1(reporter, snr)
+                case .hamDVOnly, .splitNoraV2: break
                 }
             }
         }
@@ -1084,7 +1122,7 @@ final class AppModel: ObservableObject {
                                      hqGroups: frame.hqGroups, hqReceived: frame.hqReceived, hqReceptionID: frame.hqIdentity?.receptionID,
                                      airtimeFactor: frame.airtimeFactor, decodedModelID: frame.decodedModelID,
                                      airStart: frame.airStart, rxSession: frame.rxSession, receivedSpeech: frame.receivedSpeech,
-                                     time: time, snrDb: frame.snrDb, radeV2SnrDb: frame.radeV2SnrDb)
+                                     time: time, snrDb: frame.snrDb, radeV2SnrDb: frame.radeV2SnrDb, noraV2SnrDb: frame.noraV2SnrDb)
         if let receptionID = received.hqReceptionID, let index = history.firstIndex(where: {
             $0.rxSession == received.rxSession && $0.hqReceptionID == receptionID
         }) {
@@ -2212,12 +2250,14 @@ final class AppModel: ObservableObject {
     /// 手動暫停保留音訊裝置與 PTT。可選擇維持分頻，或在圖片排空後切換到標準語音。
     func togglePicturePause() {
         guard canPausePicture else { return }
-        hotSwitchTransmit(to: picturePaused ? .picture : .voiceV2, syncSettings: false)
+        let voice = txPictureVoiceLayout?.splitVoice ?? .voiceOnlyV2
+        hotSwitchTransmit(to: picturePaused ? .picture : .voice(voice), syncSettings: false)
     }
 
-    /// 發射中不斷開 PTT 熱切換：影像 ↔ 語音 V1 ↔ 語音 V2。
+    /// 發射中不斷開 PTT，在影像與各純語音模式間切換。
     func hotSwitchTransmit(to target: TransmitMode, syncSettings: Bool) {
         guard canHotSwitch, let engine, target != activeTransmitMode else { return }
+        if case .voice(let layout) = target, !layout.voiceOnly { return }
         if target == .picture, !canHotSwitchToPicture {
             notice = L("等來源有畫面後才能發射")
             return
@@ -2227,11 +2267,8 @@ final class AppModel: ObservableObject {
             switch target {
             case .picture:
                 if settings.voiceOnly { settings.voiceOnly = false }
-            case .voiceV1:
-                if settings.voiceOnlyLayout != .voiceOnlyV1 { settings.voiceOnlyLayout = .voiceOnlyV1 }
-                if !settings.voiceOnly { settings.voiceOnly = true }
-            case .voiceV2:
-                if settings.voiceOnlyLayout != .voiceOnlyV2 { settings.voiceOnlyLayout = .voiceOnlyV2 }
+            case .voice(let layout):
+                if settings.voiceOnlyLayout != layout { settings.voiceOnlyLayout = layout }
                 if !settings.voiceOnly { settings.voiceOnly = true }
             }
         }
@@ -2333,8 +2370,8 @@ final class AppModel: ObservableObject {
                 self.hotSwitchTransmitterReady = true
             }
         }
+        if let overlay { output.setVoiceTiming(overlay) }
         if let overlay, voiceSource == .microphone {
-            output.voiceGapStep = overlay.gapSamples
             if voicePath.isHotSwitchActive {
                 guard let end = voicePath.switchMode(overlay.pauseMode) else {
                     failTransmit(L("無法切換語音，已停止發射"))
@@ -2371,9 +2408,10 @@ final class AppModel: ObservableObject {
 
     private func enterVoiceTarget(_ target: TransmitMode, output: AudioOutput) {
         let now = ProcessInfo.processInfo.systemUptime
-        if target == .voiceV2, txHasPictureSession, txPictureVoiceLayout == .hfSplitV2,
+        // 暫停圖片時，NORA V2 繼續使用原本的分頻，不重啟編碼器，也不切到純語音頻帶。
+        if txHasPictureSession, let overlay = txPictureVoiceLayout, overlay.hfSplit || overlay.splitNora,
+           target == .voice(overlay.splitVoice), txVoiceLayout == overlay,
            txPictureVoiceSource == .microphone, !usesStandardPauseVoice, voicePath.isHotSwitchActive {
-            txVoiceLayout = .hfSplitV2
             hotSwitchTarget = nil
             pictureTransmission = .voiceOnly
             txVoicePlayed = output.voicePlayedSamples
@@ -2382,8 +2420,8 @@ final class AppModel: ObservableObject {
             refreshReporter()
             return
         }
-        let targetLayout: VoiceLayout = target == .voiceV1 ? .voiceOnlyV1 : .voiceOnlyV2
-        output.voiceGapStep = targetLayout.gapSamples
+        guard case .voice(let targetLayout) = target else { return }
+        output.setVoiceTiming(targetLayout)
         if voicePath.isHotSwitchActive {
             guard let end = voicePath.switchMode(targetLayout.pauseMode) else {
                 failTransmit(L("無法切換語音，已停止發射"))
@@ -2478,8 +2516,8 @@ final class AppModel: ObservableObject {
             return
         }
         let targetPauseMode: Int32
+        if let overlay = txPictureVoiceLayout { output.setVoiceTiming(overlay) }
         if let overlay = txPictureVoiceLayout, txPictureVoiceSource == .microphone {
-            output.voiceGapStep = overlay.gapSamples
             targetPauseMode = overlay.pauseMode
         } else {
             targetPauseMode = Int32(NBTV_PAUSE_MODE_OFF)
@@ -2826,8 +2864,7 @@ final class AppModel: ObservableObject {
         let deviceName = device?.name ?? "模擬的輸出"
         do {
             engine.output.gain = settings.outputGain
-            engine.output.voiceStartLevel = Int((txVoiceLayout?.startSeconds ?? VoiceLayout.standard.startSeconds) * Double(NBTV.sampleRate))
-            engine.output.voiceGapStep = txVoiceLayout?.gapSamples ?? VoiceLayout.voiceOnlyV2.gapSamples
+            engine.output.setVoiceTiming(txVoiceLayout ?? .voiceOnlyV2)
             engine.output.keepRendered = txVoiceLayout != nil || (Voice.available && !scheduledRun)
             try engine.output.start(deviceID: device?.id ?? 0)
             if let device { outputDeviceName = device.name }
@@ -2983,8 +3020,8 @@ final class AppModel: ObservableObject {
                 if engine.output.voicePlayedSamples >= voiceSwitchEnd {
                     if hotSwitchTarget == .picture {
                         if hotSwitchTransmitterReady { finishEnterPicture(output: engine.output) }
-                    } else if let target = hotSwitchTarget {
-                        txVoiceLayout = target == .voiceV1 ? .voiceOnlyV1 : .voiceOnlyV2
+                    } else if case .voice(let layout)? = hotSwitchTarget {
+                        txVoiceLayout = layout
                         hotSwitchTarget = nil
                         pictureTransmission = .voiceOnly
                         publishTransmitDisplay()
@@ -3045,7 +3082,7 @@ final class AppModel: ObservableObject {
         if let current = onAir.last(where: { $0.start <= position }) ?? onAir.first {
             let rate = Double(NBTV.sampleRate)
             // 分頻或熱切換時影像可以暫停，但語音與發射時鐘仍繼續前進。
-            let clock = (txVoiceLayout == .hfSplitV2 || txHasHotSwitched) ? pulled : position
+            let clock = (txVoiceLayout?.hfSplit == true || txHasHotSwitched) ? pulled : position
             txDisplay = TransmitDisplay(tag: current.tag, number: current.number, preview: current.preview,
                                         progress: Double(max(0, min(position, current.end) - current.start)) / rate,
                                         sent: position >= current.end ? current.number : current.number - 1,
@@ -3610,7 +3647,7 @@ final class AppModel: ObservableObject {
     }
 }
 
-// MARK: - FreeDV Reporter
+// MARK: - FreeDV Reporter 與 HamDV
 
 extension AppModel {
     var reporterOnline: Bool { reporterStatus == NBTV_REPORTER_ONLINE }
@@ -3641,6 +3678,7 @@ extension AppModel {
         }
         set {
             cancelReporterRead()
+            invalidateHamDVReception()
             reporterCAT = nil
             settings.reporterKHz = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             reporterNeedsRead = reporterTarget != nil
@@ -3659,8 +3697,9 @@ extension AppModel {
     }
 
     private func acceptReporterFrequency(_ target: CATTarget, hz: Int64) {
+        let previousHz = nbtv_cat_parse_khz(reporterFrequency)
         reporterTarget = target
-        reporterVoice = voiceWithTransmit
+        reporterVoice = reporterVoiceActive
         reporterNeedsRead = false
         reporterReadAfter = ProcessInfo.processInfo.systemUptime + (hz > 0 ? 2 : 10)
         if hz > 0 {
@@ -3668,6 +3707,7 @@ extension AppModel {
         } else if reporterCAT != nil {
             reporterCAT = nil
         }
+        if previousHz != nbtv_cat_parse_khz(reporterFrequency) { invalidateHamDVReception() }
     }
 
     private func acceptCATMode(_ target: CATTarget, mode: Int, ok: Bool) {
@@ -3682,8 +3722,11 @@ extension AppModel {
         }
     }
 
-    /// Spots 只借用電台讀值比對同頻。公開通報仍須由使用者另行啟用。
-    private var needsCATFrequency: Bool { settings.reporterEnabled || spotsOpen }
+    /// Spots 與 HamDV 清單只借用電台讀值比對同頻。公開通報仍須由使用者另行啟用。
+    private var needsCATFrequency: Bool { settings.reporterEnabled || settings.hamDVEnabled || spotsOpen }
+    private var reporterVoiceActive: Bool {
+        voiceWithTransmit || (settings.hamDVEnabled && settings.receiveMode != .image)
+    }
 
     func updateReporterCAT(_ target: CATTarget, reply: CATReply) {
         guard CATTarget(settings) == target else { return }
@@ -3735,10 +3778,11 @@ extension AppModel {
     @discardableResult
     func pollReporterCAT(now: Double = ProcessInfo.processInfo.systemUptime) -> Bool {
         let target = Voice.available && needsCATFrequency ? CATTarget(settings) : nil
-        let voice = voiceWithTransmit
+        let voice = reporterVoiceActive
         defer { reporterVoice = voice }
         if target != reporterTarget {
             cancelReporterRead()
+            invalidateHamDVReception()
             reporterTarget = target
             reporterCAT = nil
             reporterNeedsRead = target != nil
@@ -3767,38 +3811,94 @@ extension AppModel {
         return !reporterNeedsRead
     }
 
-    var reporterMode: Int32 {
-        (displayedTransmitVoiceLayout ?? requestedTransmitVoiceLayout)?.reporterMode ?? Int32(NBTV_REPORTER_MODE_NBEETV)
+    var reporterMode: Int32? {
+        // 手動只收 NORA 或 Mondrian 時，待機也不通報。自動接收保留 RADE 連線，由 reporterSpots 過濾。
+        if txPhase == .idle, let fixed = settings.receiveMode.fixedVoice, fixed.reporterMode == nil { return nil }
+        guard let layout = displayedTransmitVoiceLayout ?? requestedTransmitVoiceLayout else { return Int32(NBTV_REPORTER_MODE_NBEETV) }
+        return layout.reporterMode
     }
 
     var reporterModeLabel: String {
-        String(cString: nbtv_reporter_mode_label(reporterMode))
+        guard let reporterMode else { return "" }
+        return String(cString: nbtv_reporter_mode_label(reporterMode))
     }
 
     var reporterMessage: String {
+        guard reporterMode != nil else { return L("此模式不支援 FreeDV Reporter") }
+        return reportingMessage(status: reporterStatus, hamDV: false)
+    }
+
+    var hamDVMessage: String {
+        reportingMessage(status: hamDVStatus, hamDV: true)
+    }
+
+    private func reportingMessage(status: Int, hamDV: Bool) -> String {
         let invalid = Int(nbtv_reporter_validate(settings.callsign, settings.reporterGrid, nbtv_cat_parse_khz(reporterFrequency)))
-        switch invalid == NBTV_REPORTER_OFF ? reporterStatus : invalid {
-        case NBTV_REPORTER_CALLSIGN: return L("請設定有效的電台呼號")
-        case NBTV_REPORTER_GRID: return L("請輸入有效的網格")
-        case NBTV_REPORTER_FREQUENCY: return L("請輸入通報頻率")
-        case NBTV_REPORTER_CONNECTING: return L("正在連線到 FreeDV Reporter…")
-        case NBTV_REPORTER_ONLINE: return L("已連線，TX Mode 為 %@", reporterModeLabel)
-        case NBTV_REPORTER_RETRY: return L("連線失敗，稍後重試")
-        case NBTV_REPORTER_REFUSED: return L("伺服器拒絕通報，請檢查呼號與網格")
-        default: return L("等待語音啟用")
+        let prefix = hamDV ? "HamDV · " : ""
+        switch invalid == NBTV_REPORTER_OFF ? status : invalid {
+        case NBTV_REPORTER_CALLSIGN: return prefix + L("請設定有效的電台呼號")
+        case NBTV_REPORTER_GRID: return prefix + L("請輸入有效的網格")
+        case NBTV_REPORTER_FREQUENCY: return prefix + L("請輸入通報頻率")
+        case NBTV_REPORTER_CONNECTING: return hamDV ? L("正在連線到 HamDV…") : L("正在連線到 FreeDV Reporter…")
+        case NBTV_REPORTER_ONLINE: return hamDV ? L("HamDV 已連線 · %@", hamDVLayout?.title ?? "") : L("已連線，TX Mode 為 %@", reporterModeLabel)
+        case NBTV_REPORTER_RETRY: return prefix + L("連線失敗，稍後重試")
+        case NBTV_REPORTER_REFUSED: return prefix + L("伺服器拒絕通報，請檢查呼號與網格")
+        default: return hamDV ? prefix + L("等待使用純語音模式") : L("等待語音啟用")
         }
     }
 
     enum ReporterActivity { case off, receiving, transmitting }
 
+    private var reportingAllowed: Bool {
+        Voice.available && !reporterSleeping && !reporterEditing && !scheduledRun && !pttTesting &&
+            !setupWizardOpen && !decodingRecording
+    }
+
     /// 按 PTT 或只送影像不算 FreeDV 發射。暫停影像時麥克風仍在送，直到語音尾端播完。
     func reporterActivity(receiving: Bool) -> ReporterActivity {
-        guard settings.reporterEnabled, !reporterSleeping, !reporterEditing, !scheduledRun, !pttTesting,
-              !setupWizardOpen, !decodingRecording else { return .off }
+        guard settings.reporterEnabled, reporterMode != nil, reportingAllowed else { return .off }
         switch txPhase {
         case .idle: return receiving && voiceWithTransmit ? .receiving : .off
         case .starting: return txVoiceLayout != nil ? .receiving : .off
         case .transmitting, .stopping: return voiceTxOn && txVoiceLayout != nil ? .transmitting : .off
+        }
+    }
+
+    private func invalidateHamDVReception() {
+        hamDVRecent = nil
+        hamDVSince = .now()
+    }
+
+    /// 自動接收只短暫沿用最近的實際收訊模式，不改變使用者的發射預選。
+    private func noteHamDV(_ layout: VoiceLayout?, at inputTime: DispatchTime) {
+        guard settings.receiveMode == .automatic else { return }
+        hamDVRecent = (layout, inputTime + .seconds(2),
+                       nbtv_cat_parse_khz(reporterFrequency), requestedTransmitVoiceLayout)
+    }
+
+    func hamDVRoute(receiving: Bool, now: DispatchTime = .now()) -> (layout: VoiceLayout, activity: ReporterActivity)? {
+        guard settings.hamDVEnabled, reportingAllowed else { return nil }
+        switch txPhase {
+        case .transmitting, .stopping:
+            guard voiceTxOn, let layout = txVoiceLayout, layout.voiceOnly else { return nil }
+            return (layout, .transmitting)
+        case .starting:
+            guard let layout = txVoiceLayout, layout.voiceOnly else { return nil }
+            return (layout, .receiving)
+        case .idle:
+            guard receiving else { return nil }
+            if let fixed = settings.receiveMode.fixedVoice { return (fixed, .receiving) }
+            guard settings.receiveMode == .automatic else { return nil }
+            let preset = requestedTransmitVoiceLayout
+            if let recent = hamDVRecent {
+                if now < recent.until, recent.preset == preset,
+                   recent.hz == nbtv_cat_parse_khz(reporterFrequency) {
+                    return recent.layout.map { ($0, .receiving) }
+                }
+                hamDVRecent = nil
+            }
+            guard let preset, preset.voiceOnly else { return nil }
+            return (preset, .receiving)
         }
     }
 
@@ -3807,14 +3907,20 @@ extension AppModel {
         guard !update.recording, DispatchTime.now() < update.inputTime + .seconds(2) else { return [] }
         if let pure {
             guard update.voiceSynced == true, update.voiceSnrDb.isFinite else { return [] }
-            return [pure == .voiceOnlyV2 ? .radeV2(update.voiceSnrDb) : .radeV1(update.voiceSnrDb)]
+            switch pure {
+            case .voiceOnlyV1: return [.radeV1(update.voiceSnrDb)]
+            case .voiceOnlyV2: return [.radeV2(update.voiceSnrDb)]
+            default: return []
+            }
         }
+        if case .hamDVOnly? = update.monitoredVoice { return [] }
+        if update.monitoredVoice == .splitNoraV2 { return [] }
         if case let .radeV1(snr)? = update.monitoredVoice, snr.isFinite { return [.radeV1(snr)] }
         if case let .radeV2(snr)? = update.monitoredVoice, snr.isFinite { return [.radeV2(snr)] }
         let frames: [VoiceReport] = update.frames.compactMap { frame in
             let hqCall = frame.decoded ? (frame.hqIdentity?.callsign ?? "") : ""
             let callsign = !hqCall.isEmpty ? hqCall : (frame.headerOK ? frame.callsign : "")
-            guard !callsign.isEmpty, frame.airtimeFactor > 1,
+            guard !callsign.isEmpty, frame.airtimeFactor > 1, frame.noraV2SnrDb == nil,
                   let snr = frame.radeV2SnrDb, snr.isFinite else { return nil }
             return .nbeeTV(callsign, snr)
         }
@@ -3828,18 +3934,45 @@ extension AppModel {
         reporterStatus = NBTV_REPORTER_OFF
     }
 
+    private func disconnectHamDV() {
+        if let hamDVReporter, hamDVStatus != NBTV_REPORTER_OFF {
+            _ = nbtv_reporter_update(hamDVReporter, 0, "", "", 0, 0, 0)
+        }
+        if hamDVStatus != NBTV_REPORTER_OFF { hamDVStatus = NBTV_REPORTER_OFF }
+        if hamDVLayout != nil { hamDVLayout = nil }
+    }
+
+    private func refreshHamDV(receiving: Bool, spot: RxUpdate.HamDVSpot?) {
+        guard let route = hamDVRoute(receiving: receiving), let mode = route.layout.hamDVMode else {
+            disconnectHamDV()
+            return
+        }
+        if hamDVReporter == nil { hamDVReporter = nbtv_hamdv_create() }
+        guard let handle = hamDVReporter else { hamDVStatus = NBTV_REPORTER_RETRY; return }
+        let status = Int(nbtv_reporter_update(handle, 1, settings.callsign, settings.reporterGrid,
+                                               nbtv_cat_parse_khz(reporterFrequency), mode,
+                                               route.activity == .transmitting ? 1 : 0))
+        if hamDVStatus != status { hamDVStatus = status }
+        if hamDVLayout != route.layout { hamDVLayout = route.layout }
+        guard status == NBTV_REPORTER_CONNECTING || status == NBTV_REPORTER_ONLINE,
+              route.activity == .receiving, receiving, txPhase == .idle,
+              let spot, spot.inputTime >= hamDVSince, spot.layout == route.layout, spot.snr.isFinite else { return }
+        nbtv_hamdv_rx(handle, spot.callsign, mode, spot.snr)
+    }
+
     /// 這裡只交付最新狀態。網路連線、重試和重複通報的限制由共用的背景工作處理。
-    private func refreshReporter() {
+    private func refreshReporter(hamDVSpot: RxUpdate.HamDVSpot? = nil) {
         guard allowReporting, let engine else { return }
         guard !engine.output.simulated, !engine.speaker.simulated, settings.debugPTTDriver == nil,
               pollReporterCAT() else {
             disconnectReporter()
+            disconnectHamDV()
             return
         }
+        refreshHamDV(receiving: engine.isReceiving, spot: hamDVSpot)
         let activity = reporterActivity(receiving: engine.isReceiving)
-        guard activity != .off else { disconnectReporter(); return }
+        guard activity != .off, let mode = reporterMode else { disconnectReporter(); return }
         if reporter == nil { reporter = nbtv_reporter_create() }
-        let mode = reporterMode
         let status = reporter.map {
             nbtv_reporter_set_message($0, reporterPublicMessage)
             return Int(nbtv_reporter_update($0, 1, settings.callsign, settings.reporterGrid, nbtv_cat_parse_khz(reporterFrequency),

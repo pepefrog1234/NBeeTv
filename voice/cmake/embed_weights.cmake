@@ -1,0 +1,16 @@
+# C byte strings keep object generation fast even on cross builds. Use short
+# rows to stay within MSVC's literal limit. Only the last row may need padding.
+file(SHA256 "${INPUT}" actual)
+if(NOT actual STREQUAL SHA256)
+  message(FATAL_ERROR "Unexpected SHA-256 for ${INPUT}: ${actual}")
+endif()
+file(SIZE "${INPUT}" size)
+file(WRITE "${OUTPUT}.tmp" "#include <stddef.h>\nconst size_t nbtv_${NAME}_size = ${size};\nconst unsigned char nbtv_${NAME}_weights[][1024] = {\n")
+math(EXPR last "${size} - 1")
+foreach(offset RANGE 0 ${last} 1024)
+  file(READ "${INPUT}" hex OFFSET ${offset} LIMIT 1024 HEX)
+  string(REGEX REPLACE "(..)" [=[\\x\1]=] row "${hex}")
+  file(APPEND "${OUTPUT}.tmp" "\"${row}\",\n")
+endforeach()
+file(APPEND "${OUTPUT}.tmp" "};\n")
+file(RENAME "${OUTPUT}.tmp" "${OUTPUT}")

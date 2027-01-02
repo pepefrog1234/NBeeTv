@@ -312,17 +312,10 @@ struct HeaderBar: View {
                 }
                 Text(AppIdentity.windowTitle).font(Theme.ui(13, .semibold))
                 if Voice.available {
-                    Button { openWindow(id: "spots") } label: {
-                        Label("Spots", systemImage: "antenna.radiowaves.left.and.right")
-                            .font(Theme.ui(12, .semibold))
-                            .foregroundColor(Theme.secondary)
-                            .padding(.horizontal, 10)
-                            .frame(height: 32)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.button))
-                            .contentShape(Rectangle())
+                    ViewThatFits(in: .horizontal) {
+                        spotButtons.labelStyle(.titleAndIcon)
+                        spotButtons.labelStyle(.titleOnly)
                     }
-                    .buttonStyle(.plain)
-                    .help("NBeeTV Spots · qso.freedv.org")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -355,6 +348,24 @@ struct HeaderBar: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(Theme.bar)
+    }
+
+    private var spotButtons: some View {
+        HStack(spacing: 6) {
+            ForEach(SpotSource.allCases, id: \.self) { source in
+                Button { openWindow(id: source.rawValue) } label: {
+                    Label(source.buttonTitle, systemImage: source == .hamDV ? "globe" : "antenna.radiowaves.left.and.right")
+                        .font(Theme.ui(12, .semibold))
+                        .foregroundColor(Theme.secondary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.button))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(source.title + " · " + source.domain)
+            }
+        }
     }
 }
 
@@ -393,8 +404,7 @@ struct StatusPill: View {
     private var txModeLabel: String {
         switch model.activeTransmitMode {
         case .picture: return L("影像")
-        case .voiceV1: return VoiceLayout.voiceOnlyV1.title
-        case .voiceV2: return model.txVoiceLayout == .hfSplitV2 ? VoiceLayout.hfSplitV2.title : VoiceLayout.voiceOnlyV2.title
+        case .voice(let layout): return (model.txVoiceLayout ?? layout).title
         }
     }
 

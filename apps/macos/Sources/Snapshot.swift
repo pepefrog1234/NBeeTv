@@ -118,9 +118,9 @@ enum SnapshotRunner {
             if let layout = VoiceLayout(rawValue: voice), layout.voiceOnly {
                 idle.setVoiceOnlyLayout(layout)
                 idle.setVoiceOnly(true)
-            } else if voice == VoiceLayout.hfSplitV2.rawValue {
-                idle.settings.txModeID = 8
-                idle.settings.voiceLayout = .hfSplitV2
+            } else if let layout = VoiceLayout(rawValue: voice) {
+                idle.settings.txModeID = layout.hfSplit ? 8 : 5
+                idle.settings.voiceLayout = layout
                 idle.settings.voiceEnabled = true
             } else if let fm = Modes.find(5) {
                 idle.settings.txModeID = fm.id

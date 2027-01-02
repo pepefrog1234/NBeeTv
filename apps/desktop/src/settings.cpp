@@ -75,6 +75,7 @@ std::string Settings::serialized() const {
     put("setupDevicePort", setup_device_port);
     put("callsign", callsign);
     put("reporterEnabled", reporter_enabled ? "1" : "0");
+    put("hamdvEnabled", hamdv_enabled ? "1" : "0");
     put("reporterGrid", reporter_grid);
     put("reporterKHz", reporter_khz);
     put("inputDevice", input_device);
@@ -206,6 +207,7 @@ Settings Settings::load(const std::string& path) {
     s.setup_device_port = text("setupDevicePort", "");
     s.callsign = normalize_callsign(text("callsign", ""));
     s.reporter_enabled = text("reporterEnabled", "0") == "1";
+    s.hamdv_enabled = text("hamdvEnabled", "0") == "1";
     s.reporter_grid = text("reporterGrid", "");
     s.reporter_khz = text("reporterKHz", "");
     s.input_device = text("inputDevice", "");

@@ -1,4 +1,4 @@
-// 語音與畫面共用一個 FM 語音通道（實驗性）：把通道的音訊頻帶切成兩段，語音用低的一段、畫面用高的一段。
+// 語音與畫面共用一個語音通道：把通道的音訊頻帶切成兩段，語音用低的一段、畫面用高的一段。
 //
 //   語音   外面的語音編解碼器給的訊號（8 kHz 的複數、中心在 1500 Hz、約 860 Hz 寬：FreeDV 的 RADE V2 就是這種格式）。
 //          移到中心 790 Hz、只留 360–1220 Hz。核心不含語音的編解碼器，只負責把它放進去、拿出來。
@@ -11,7 +11,7 @@
 // 接收機要知道一件事：畫面被移過頻率。兩邊音效卡的取樣時脈差一點時，移過頻率的訊號整個頻帶會一起慢慢轉，
 // 沒有散佈導頻的幀要靠這個數字才接得起來（RxTuning::band_shift_hz，給 duplex_band_shift_hz 的值）。
 //
-// 這種用法只適合 FM：通道沒有頻偏（兩段都是照絕對的音訊頻率放的），而且通帶夠平。
+// 短波用窄版，FM 可用標準或窄版。NORA V2 也使用相同的搬頻濾波器，語音約佔 390–1190 Hz。
 // 來歷與模擬的結果見 docs/TECHNICAL.md「語音與畫面共用 FM 語音通道」。都是串流式的：一次可以給任意長度。
 //
 // 短波 SSB 的兩種疊加版面保留畫面的速度與頻率，把 RADE V1 或 V2 的語音在原音頻位置加進去。
@@ -31,6 +31,11 @@ enum class DuplexLayout {
     Narrow = 1,    // 畫面放慢 1.8 倍，佔 1335–2611 Hz
     Overlay = 2,   // 短波疊加 RADE V1
     OverlayV2 = 3, // 短波疊加 RADE V2
+    NoraV1 = 10,
+    NoraV2 = 11,
+    Mondrian = 12,
+    StandardNoraV2 = 20, // 畫面的頻帶與 Standard 相同，低頻改用 NORA V2
+    NarrowNoraV2 = 21,   // 畫面的頻帶與 Narrow 相同，短波與 FM 窄版共用
 };
 
 inline constexpr int kDuplexRate = 48000;         // 進出電台的音訊取樣率
@@ -63,32 +68,61 @@ inline constexpr double kOverlayV2Low = (17.0 - 0.5) * kOverlayV2Spacing;
 inline constexpr double kOverlayV2High = (30.0 + 0.5) * kOverlayV2Spacing;
 
 constexpr bool duplex_overlay(DuplexLayout layout) { return layout == DuplexLayout::Overlay || layout == DuplexLayout::OverlayV2; }
-// 這個版面的語音是哪一種編解碼器的訊號：2 是 RADE V2，1 是 RADE V1（語音模組的 NBTV_VOICE_RADE_V2、NBTV_VOICE_RADE_V1）。
-constexpr int duplex_voice_codec(DuplexLayout layout) { return layout == DuplexLayout::Overlay ? 1 : 2; }
-// 語音訊號交進來時複數的均方根。
-constexpr double duplex_voice_nominal_rms(DuplexLayout layout) { return layout == DuplexLayout::Overlay ? kOverlayVoiceNominalRms : kVoiceNominalRms; }
+constexpr bool duplex_split_nora(DuplexLayout layout) {
+    return layout == DuplexLayout::StandardNoraV2 || layout == DuplexLayout::NarrowNoraV2;
+}
+constexpr bool duplex_narrow(DuplexLayout layout) {
+    return layout == DuplexLayout::Narrow || layout == DuplexLayout::NarrowNoraV2;
+}
+constexpr bool duplex_voice_only(DuplexLayout layout) {
+    return layout == DuplexLayout::NoraV1 || layout == DuplexLayout::NoraV2 || layout == DuplexLayout::Mondrian;
+}
+constexpr int duplex_voice_codec(DuplexLayout layout) {
+    if (duplex_split_nora(layout)) return static_cast<int>(DuplexLayout::NoraV2);
+    if (duplex_voice_only(layout)) return static_cast<int>(layout);
+    return layout == DuplexLayout::Overlay ? 1 : 2;
+}
+// 搬頻後的解析訊號均方根。NORA V2 的 TX_GAIN 為 0.5，實數波形約 0.354。
+constexpr double duplex_voice_nominal_rms(DuplexLayout layout) {
+    if (duplex_split_nora(layout)) return 0.5;
+    return layout == DuplexLayout::Overlay ? kOverlayVoiceNominalRms : kVoiceNominalRms;
+}
 // 疊加時回報最外側載波延伸半格的名目頻段，分頻時回報濾波器的通帶。
 constexpr double duplex_voice_low(DuplexLayout layout) {
+    if (duplex_split_nora(layout)) return kVoiceCentre - 400;
+    if (layout == DuplexLayout::NoraV1) return 800;
+    if (layout == DuplexLayout::NoraV2) return 1100;
+    if (layout == DuplexLayout::Mondrian) return 350;
     if (layout == DuplexLayout::OverlayV2) return kOverlayV2Low;
     return layout == DuplexLayout::Overlay ? kOverlayVoiceLow : kVoiceCentre - kVoiceHalfBand;
 }
 constexpr double duplex_voice_high(DuplexLayout layout) {
+    if (duplex_split_nora(layout)) return kVoiceCentre + 400;
+    if (layout == DuplexLayout::NoraV1) return 2200;
+    if (layout == DuplexLayout::NoraV2) return 1900;
+    if (layout == DuplexLayout::Mondrian) return 2650;
     if (layout == DuplexLayout::OverlayV2) return kOverlayV2High;
     return layout == DuplexLayout::Overlay ? kOverlayVoiceHigh : kVoiceCentre + kVoiceHalfBand;
 }
 
 // 畫面放慢的倍數：一幀的時間變成原來的這麼多倍（疊加的版面不放慢）。
 constexpr double duplex_slow_factor(DuplexLayout layout) {
-    return duplex_overlay(layout) ? 1.0 : layout == DuplexLayout::Narrow ? 1.8 : 1.5;
+    if (duplex_voice_only(layout)) return 1.0;
+    return duplex_overlay(layout) ? 1.0 : duplex_narrow(layout) ? 1.8 : 1.5;
 }
 // 畫面在空中佔的頻率範圍（Hz）。
-constexpr double duplex_picture_low(DuplexLayout layout) { return duplex_overlay(layout) ? kModemLow : kPictureLow; }
+constexpr double duplex_picture_low(DuplexLayout layout) {
+    if (duplex_voice_only(layout)) return 0;
+    return duplex_overlay(layout) ? kModemLow : kPictureLow;
+}
 constexpr double duplex_picture_high(DuplexLayout layout) {
+    if (duplex_voice_only(layout)) return 0;
     return duplex_overlay(layout) ? kModemHigh : kPictureLow + (kModemHigh - kModemLow) / duplex_slow_factor(layout);
 }
 // 接收端把畫面搬回原位時往下移了多少（以還原之後的 12 kHz 取樣為準的 Hz）：給接收機的 RxTuning::band_shift_hz。
 // 疊加的版面沒有搬過，是 0。
 constexpr double duplex_band_shift_hz(DuplexLayout layout) {
+    if (duplex_voice_only(layout)) return 0;
     return duplex_overlay(layout) ? 0.0 : kPictureLow * duplex_slow_factor(layout) - kModemLow;
 }
 

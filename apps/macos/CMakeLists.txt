@@ -63,6 +63,7 @@ set(NBTV_APP_SOURCES
 # 模式 5 和 15 共用第五份，接著的兩份是模式 6、7 用的；接著兩份是模式 3、4 用的，都是加寬的，各 46 MB；接著三份是短波 HQ 模式 10、9、8 的）。
 # 最後是接收端「合併最近幾幀」用的權重（每個畫面模型各配一份，小檔案；同樣依序是模式 11、12、13、14 的）；少了的話那個模式照原來的方式解。
 set(NBTV_APP_RESOURCES
+  ${PROJECT_SOURCE_DIR}/LICENSE
   ${PROJECT_SOURCE_DIR}/core/tests/data/coffee.ppm
   ${PROJECT_SOURCE_DIR}/core/tests/data/rocket.ppm
   ${PROJECT_SOURCE_DIR}/core/tests/data/cat.ppm
@@ -118,7 +119,8 @@ if(NBTV_VOICE)
   list(APPEND NBTV_APP_RESOURCES
     ${PROJECT_SOURCE_DIR}/voice/LICENSES/rade_c-LICENSE.txt
     ${PROJECT_SOURCE_DIR}/voice/LICENSES/rade_c-source-notice.txt
-    ${PROJECT_SOURCE_DIR}/voice/LICENSES/opus-COPYING.txt)
+    ${PROJECT_SOURCE_DIR}/voice/LICENSES/opus-COPYING.txt
+    ${PROJECT_SOURCE_DIR}/voice/LICENSES/nora-mondrian-LICENSE.txt)
 endif()
 # （CMake 的 Swift＋Ninja 不會照 MACOSX_PACKAGE_LOCATION 複製資源，所以在下面建置完成後自己複製。）
 

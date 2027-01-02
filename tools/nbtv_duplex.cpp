@@ -1,5 +1,5 @@
 // nbtv-duplex：語音與畫面一起送（實驗性）的檔案版：把畫面的數據機訊號與語音的訊號合成一個音檔，
-// 或把錄回來的音檔分成兩路。支援 FM 分頻及短波 SSB 的 RADE V1、V2 疊加。
+// 或把錄回來的音檔分成兩路。支援 FM 分頻、短波 RADE 疊加及 NORA、Mondrian 純語音。
 // 只處理檔案，不碰音訊裝置。除了 demux 把 12 kHz 的錄音先換成 48 kHz 的那一步，只用核心的 C API。
 #include <algorithm>
 #include <cmath>
@@ -22,22 +22,23 @@ void usage() {
         "用法：\n"
         "  nbtv-duplex mux [選項] --out 合成.wav        把畫面與語音合成送給電台的音檔（48 kHz）\n"
         "      --picture 畫面.wav   畫面的數據機訊號：nbtv-tx --rate 12000 做的（一定要 12 kHz）\n"
-        "      --voice 語音.iq      語音的訊號：8 kHz 的複數（32 位元浮點，I、Q 交錯）、中心 1500 Hz，\n"
-        "                           nbtv-voice encode 選 --codec v1 配 overlay，其餘版面用 --codec v2。\n"
-        "                           兩個至少要給一個\n"
+        "      --voice 語音.iq      語音的訊號：8 kHz，32 位元浮點，I/Q 交錯。語音與畫面至少給一個。\n"
+        "                           RADE 用 --codec v1 配 overlay，v2 配 standard、narrow 或 overlay-v2。\n"
         "      --voice-gain dB      語音比畫面大幾 dB（預設 0：兩者功率相同）\n"
         "      --lead 秒、--tail 秒 開頭、結尾的靜音（預設各 0.5）\n"
         "  nbtv-duplex demux [選項] 錄音.wav            把收到的音檔分成兩路（48 kHz；12 kHz 的也可以，例如網路 SDR 的錄音）\n"
         "      --picture 畫面.wav   畫面那一路（12 kHz）：交給 nbtv-rx，要加上這裡印出來的 --band-shift\n"
-        "      --voice 語音.iq      語音那一路：8 kHz 的複數、中心 1500 Hz，交給語音的解碼器\n"
+        "      --voice 語音.iq      語音那一路：交給 nbtv-voice decode\n"
         "  nbtv-duplex info                             印出各版面的數字\n"
         "共用的選項：\n"
-        "      --layout standard|narrow|overlay|overlay-v2   版面（預設 standard）\n"
+        "      --layout standard|narrow|standard-nora-v2|narrow-nora-v2|overlay|overlay-v2|nora-v1|nora-v2|mondrian（預設 standard）\n"
         "          standard  給 FM：語音（RADE V2）佔 360–1220 Hz，畫面放慢 1.5 倍、佔 1335–2866 Hz\n"
         "          narrow    給 FM：畫面放慢 1.8 倍、只佔到 2611 Hz，給音訊上緣比較窄的電台\n"
+        "          standard-nora-v2、narrow-nora-v2  畫面同上，語音用 --codec nora-v2（約 390–1190 Hz）。短波用後者。\n"
         "          overlay   短波疊加 RADE V1，語音佔 728–2228 Hz，畫面保持原速。\n"
         "          overlay-v2  短波疊加 RADE V2，語音在約 1500 Hz，畫面保持原速。預設兩路等功率。\n"
-        "          短波兩種版面均可將合成音訊直接交給 nbtv-rx 收圖。\n");
+        "          兩種疊加版面均可將合成音訊直接交給 nbtv-rx 收圖。\n"
+        "          nora-v1、nora-v2、mondrian 只支援 --voice，配同名 --codec（I 為實數訊號，Q 為 0）。\n");
 }
 
 constexpr struct {
@@ -45,18 +46,27 @@ constexpr struct {
     const char* name;
 } kLayouts[] = {
     {NBTV_DUPLEX_STANDARD, "standard"}, {NBTV_DUPLEX_NARROW, "narrow"},
+    {NBTV_DUPLEX_STANDARD_NORA_V2, "standard-nora-v2"}, {NBTV_DUPLEX_NARROW_NORA_V2, "narrow-nora-v2"},
     {NBTV_DUPLEX_OVERLAY, "overlay"}, {NBTV_DUPLEX_OVERLAY_V2, "overlay-v2"},
+    {NBTV_DUPLEX_NORA_V1, "nora-v1"}, {NBTV_DUPLEX_NORA_V2, "nora-v2"}, {NBTV_DUPLEX_MONDRIAN, "mondrian"},
 };
+
+bool voice_only(int layout) { return nbtv_duplex_picture_high_hz(layout) == 0.0; }
+bool split_nora(int layout) { return layout == NBTV_DUPLEX_STANDARD_NORA_V2 || layout == NBTV_DUPLEX_NARROW_NORA_V2; }
 
 bool parse_layout(const Args& args, int& layout) {
     const std::string name = args.str("layout", "standard");
     for (const auto& candidate : kLayouts) {
         if (name == candidate.name) {
             layout = candidate.id;
+            if (voice_only(layout) && args.has("picture")) {
+                std::fprintf(stderr, "--layout %s 是純語音模式，不能使用 --picture\n", candidate.name);
+                return false;
+            }
             return true;
         }
     }
-    std::fprintf(stderr, "--layout 只能是 standard、narrow、overlay 或 overlay-v2\n");
+    std::fprintf(stderr, "不支援的 --layout，請用 nbtv-duplex info 查看清單。\n");
     return false;
 }
 
@@ -82,6 +92,11 @@ double level_db(double rms) { return 20.0 * std::log10(std::max(rms, 1e-9)); }
 
 int info() {
     for (const auto& [layout, name] : kLayouts) {
+        if (voice_only(layout)) {
+            std::printf("%-8s 純語音，佔 %.0f–%.0f Hz，nbtv-voice 選 --codec %s\n", name,
+                        nbtv_duplex_voice_low_hz(layout), nbtv_duplex_voice_high_hz(layout), name);
+            continue;
+        }
         if (nbtv_duplex_slow_factor(layout) > 1.0) {
             std::printf("%-8s 畫面放慢 %.1f 倍，佔 %.0f–%.0f Hz；", name, nbtv_duplex_slow_factor(layout),
                         nbtv_duplex_picture_low_hz(layout), nbtv_duplex_picture_high_hz(layout));
@@ -90,6 +105,8 @@ int info() {
         }
         if (layout == NBTV_DUPLEX_OVERLAY_V2) {
             std::printf("語音（RADE V2）約 860 Hz 寬，14 個載波的中心從 1062.5 到 1875 Hz；");
+        } else if (split_nora(layout)) {
+            std::printf("語音（NORA V2）約 %.0f–%.0f Hz；", nbtv_duplex_voice_low_hz(layout), nbtv_duplex_voice_high_hz(layout));
         } else {
             std::printf("語音（RADE V%d）佔 %.0f–%.0f Hz；", nbtv_duplex_voice_codec(layout),
                         nbtv_duplex_voice_low_hz(layout), nbtv_duplex_voice_high_hz(layout));
@@ -175,6 +192,7 @@ int demux(const Args& args, int layout) {
         return 1;
     }
     nbtv_duplex_rx* rx = nbtv_duplex_rx_create(layout);
+    nbtv_duplex_rx_enable(rx, args.has("picture"), args.has("voice"));
     std::vector<float> picture, voice, block(4096), iq(2 * 4096);
     // 一段一段地給，和即時收訊時一樣；最後補一小段靜音把濾波器裡的尾巴推出來
     audio.resize(audio.size() + NBTV_DUPLEX_RATE / 10, 0.0f);
@@ -208,9 +226,11 @@ int demux(const Args& args, int layout) {
             std::fprintf(stderr, "寫不了 %s\n", args.str("voice", "").c_str());
             return 1;
         }
-        std::printf("%s：語音那一路，%.2f 秒（8 kHz 的複數、中心 1500 Hz）。解它：nbtv-voice decode --codec v%d %s 語音.wav\n",
-                    args.str("voice", "").c_str(), static_cast<double>(voice.size() / 2) / NBTV_DUPLEX_VOICE_RATE, nbtv_duplex_voice_codec(layout),
-                    args.str("voice", "").c_str());
+        const std::string codec = voice_only(layout) ? args.str("layout", "") :
+                                  split_nora(layout) ? "nora-v2" : "v" + std::to_string(nbtv_duplex_voice_codec(layout));
+        std::printf("%s：語音那一路，%.2f 秒（8 kHz，%s）。解它：nbtv-voice decode --codec %s %s 語音.wav\n",
+                    args.str("voice", "").c_str(), static_cast<double>(voice.size() / 2) / NBTV_DUPLEX_VOICE_RATE,
+                    voice_only(layout) || split_nora(layout) ? "I 為實數訊號，Q 為 0" : "複數、中心 1500 Hz", codec.c_str(), args.str("voice", "").c_str());
     }
     return 0;
 }

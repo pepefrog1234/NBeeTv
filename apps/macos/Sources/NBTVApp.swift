@@ -140,16 +140,21 @@ struct NBTVApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
 
-        Window("NBeeTV Spots", id: "spots") {
-            SpotWindow()
+        spotWindow(.nbeeTV)
+        spotWindow(.hamDV)
+    }
+
+    private func spotWindow(_ source: SpotSource) -> some Scene {
+        Window(source.title, id: source.rawValue) {
+            SpotWindow(feed: SpotFeed(source: source))
                 .environmentObject(model)
-                .frame(minWidth: 720, minHeight: 230)
+                .frame(minWidth: source == .hamDV ? 850 : 720, minHeight: 230)
                 .ignoresSafeArea()
                 .background(TitlebarButtons(barHeight: SpotWindow.headerHeight))
                 .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 820, height: 390)
+        .defaultSize(width: source == .hamDV ? 980 : 820, height: 390)
     }
 }
 

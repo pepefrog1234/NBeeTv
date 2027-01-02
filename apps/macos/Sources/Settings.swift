@@ -35,6 +35,7 @@ final class AppSettings: ObservableObject {
     @Published var callsign: String { didSet { store?.set(callsign, forKey: "callsign") } }
     /// 公開通報須另行開啟。只儲存使用者輸入的頻率，不保留上次開機時電台的讀值。
     @Published var reporterEnabled: Bool { didSet { store?.set(reporterEnabled, forKey: "reporterEnabled") } }
+    @Published var hamDVEnabled: Bool { didSet { store?.set(hamDVEnabled, forKey: "hamDVEnabled") } }
     @Published var reporterGrid: String { didSet { store?.set(reporterGrid, forKey: "reporterGrid") } }
     @Published var reporterKHz: String { didSet { store?.set(reporterKHz, forKey: "reporterKHz") } }
     /// 本機的 AI 代理。圖片與呼號分開授權，預設只在啟用服務後通知收圖。
@@ -101,7 +102,17 @@ final class AppSettings: ObservableObject {
     /// 影像發射時疊加語音，預設關閉。
     @Published var voiceEnabled: Bool { didSet { store?.set(voiceEnabled, forKey: "voiceEnabled") } }
     /// 和語音一起送時的版面：FM 分頻（標準或窄），或短波分頻 V2。舊設定的短波疊加讀成短波分頻 V2（VoiceLayout.stored）。
-    @Published var voiceLayout: VoiceLayout { didSet { store?.set(voiceLayout.rawValue, forKey: "voiceLayout") } }
+    private(set) var fmNarrow: Bool
+    @Published var voiceLayout: VoiceLayout {
+        didSet {
+            store?.set(voiceLayout.rawValue, forKey: "voiceLayout")
+            // 切到短波更換編解碼器時保留先前選的 FM 影像頻寬。
+            if voiceLayout.receiveFamily == .fm {
+                fmNarrow = voiceLayout.fmNarrow
+                store?.set(fmNarrow, forKey: "voiceFMNarrow")
+            }
+        }
+    }
     @Published var voiceSource: VoiceSource { didSet { store?.set(voiceSource.rawValue, forKey: "voiceSource") } }
     @Published var standardV2OnPause: Bool { didSet { store?.set(standardV2OnPause, forKey: "standardV2OnPause") } }
     /// 發射使用的影像模型世代：過渡期預設舊版（相容現有軟體），可切換新版無版權模型。
@@ -148,6 +159,7 @@ final class AppSettings: ObservableObject {
         shouldOfferSetup = store != nil && store?.bool(forKey: "setupInvitationSeen") != true && !existingSettings
         callsign = store?.string(forKey: "callsign") ?? ""
         reporterEnabled = store?.bool(forKey: "reporterEnabled") ?? false
+        hamDVEnabled = store?.bool(forKey: "hamDVEnabled") ?? false
         reporterGrid = store?.string(forKey: "reporterGrid") ?? ""
         reporterKHz = store?.string(forKey: "reporterKHz") ?? ""
         mcpEnabled = store?.bool(forKey: "mcpEnabled") ?? false
@@ -200,6 +212,7 @@ final class AppSettings: ObservableObject {
         receiveMode = ReceiveMode(rawValue: store?.string(forKey: "receiveMode") ?? "") ?? .automatic
         let enabled = store?.bool(forKey: "voiceEnabled") ?? false
         let layout = VoiceLayout.stored(store?.string(forKey: "voiceLayout")) ?? .standard
+        fmNarrow = layout.receiveFamily == .fm ? layout.fmNarrow : (store?.bool(forKey: "voiceFMNarrow") ?? false)
         if layout.voiceOnly {
             // 舊版把純語音存在疊加選單。沒有先前的疊加設定可還原，回到影像時先只送畫面。
             voiceOnly = enabled
@@ -212,7 +225,8 @@ final class AppSettings: ObservableObject {
             store?.set(VoiceLayout.standard.rawValue, forKey: "voiceLayout")
         } else {
             voiceOnly = store?.bool(forKey: "voiceOnly") ?? false
-            voiceOnlyLayout = VoiceLayout.stored(store?.string(forKey: "voiceOnlyLayout")) == .voiceOnlyV1 ? .voiceOnlyV1 : .voiceOnlyV2
+            let pureLayout = VoiceLayout.stored(store?.string(forKey: "voiceOnlyLayout")) ?? .voiceOnlyV2
+            voiceOnlyLayout = pureLayout.voiceOnly ? pureLayout : .voiceOnlyV2
             voiceEnabled = enabled
             voiceLayout = layout
         }

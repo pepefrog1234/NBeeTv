@@ -295,7 +295,7 @@ int nbtv_tx_tail_samples(const nbtv_tx *tx);
  * 和語音一起送（說明在這個檔案最後一節）：打開之後，這個發射機給的是「畫面那一半」——
  * 放慢、移好位置、音量也照比例調好的取樣；外殼再把「語音那一半」（一個只推語音的 nbtv_duplex_tx 取出來的）
  * 一個取樣一個取樣加上去，就是送給電台的音訊。這樣畫面可以照原來的做法提早排好，語音到要送的那一刻才加。
- * 發射機要用 48000 建立。layout 是 NBTV_DUPLEX_STANDARD、NBTV_DUPLEX_NARROW、NBTV_DUPLEX_OVERLAY 或 NBTV_DUPLEX_OVERLAY_V2（後兩種為疊加，畫面不放慢
+ * 發射機要用 48000 建立。layout 可用 STANDARD、NARROW（含其 _NORA_V2 版）、OVERLAY 或 OVERLAY_V2（後兩種為疊加，畫面不放慢
  * 也不移頻，只是音量照比例調小）；NBTV_DUPLEX_OFF 關掉（預設）。
  * voice_gain_db 是語音比畫面大幾 dB，要和語音那一半的 nbtv_duplex_tx_set_voice_gain_db 給同一個值。
  * 打開時每一幀在空中的時間是原來的 nbtv_duplex_slow_factor 倍：nbtv_tx_frame_samples 跟著變大
@@ -363,7 +363,7 @@ void nbtv_rx_set_band_shift_hz(nbtv_rx *rx, double hz);
  * 語音那一段不在這裡處理（另外用 nbtv_duplex_rx 取出來交給語音的解碼器）。
  * 打開之後只收得到用同一種版面送的訊號，平常的訊號收不到：兩種都要收就各用一個接收機，推同樣的音訊。
  * 回報的幀在空中實際花的時間是 frame_seconds 的 nbtv_duplex_slow_factor 倍；音量的讀數是畫面那一段的。
- * layout 是 NBTV_DUPLEX_STANDARD 或 NBTV_DUPLEX_NARROW；NBTV_DUPLEX_OFF 關掉（預設）。切換時接收機回到初始狀態。
+ * layout 是 NBTV_DUPLEX_STANDARD 或 NBTV_DUPLEX_NARROW（含其 _NORA_V2 版）；NBTV_DUPLEX_OFF 關掉（預設）。切換時接收機回到初始狀態。
  * 成功回傳 0；layout 不對、接收機不是 48 kHz 的回傳 -1。
  * NBTV_DUPLEX_OVERLAY 與 NBTV_DUPLEX_OVERLAY_V2 的畫面沒有放慢也沒有搬過，平常的接收機就收得到：給它和 NBTV_DUPLEX_OFF 一樣
  * （不限取樣率，回傳 0），不必為它另外用一個接收機。
@@ -464,13 +464,12 @@ int nbtv_spectrum_poll(nbtv_spectrum *sp, float *db);
 /* ------------------------------------------------------------------ 語音與畫面一起送（實驗性） */
 
 /*
- * 兩種做法。第一種給 FM：
- * 把 FM 語音通道的音訊頻帶切成兩段，同時送即時的語音與畫面：
- *   語音  外面的語音編解碼器給的訊號（8 kHz 的複數、中心 1500 Hz、約 860 Hz 寬：FreeDV 的 RADE V2 就是這種格式），
- *         放在 360–1220 Hz。核心不含語音的編解碼器，只負責把它放進去、拿出來。
+ * 分頻：短波用窄版，FM 用標準或窄版。將音訊分成兩段，同時送語音與畫面。
+ *   語音  8 kHz 取樣、中心 1500 Hz。RADE V2 為複數，NORA V2 為實數（Q 為零）。
+ *         搬到中心 790 Hz，分別約佔 360–1220 Hz 和 390–1190 Hz。
  *   畫面  數據機原樣，但放慢播放、再往上移：下緣在 1335 Hz。任何模式都可以；每一幀在空中的時間是原來的
  *         nbtv_duplex_slow_factor 倍。
- * 只適合 FM（沒有頻偏、通帶平）。兩種用法：
+ * 兩種用法：
  *   分開做  發射機用 12000 建立，它給的取樣交給 nbtv_duplex_tx_push_picture，語音的訊號交給 nbtv_duplex_tx_push_voice，
  *           再用 nbtv_duplex_tx_read 取出送給電台的音訊（48 kHz）。接收端把收到的音訊（48 kHz）交給 nbtv_duplex_rx_push，
  *           取出畫面那一路交給用 12000 建立、設定過 nbtv_rx_set_band_shift_hz 的接收機，語音那一路交給語音的解碼器。
@@ -488,6 +487,13 @@ int nbtv_spectrum_poll(nbtv_spectrum *sp, float *db);
 #define NBTV_DUPLEX_NARROW 1   /* 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台 */
 #define NBTV_DUPLEX_OVERLAY 2  /* 疊加：畫面原樣，RADE V1 的語音原樣加在同一個頻帶上（短波的 SSB 用） */
 #define NBTV_DUPLEX_OVERLAY_V2 3 /* 短波 SSB，畫面原速、在約 1500 Hz 疊加 RADE V2 */
+/* NORA V2 分頻語音約 390–1190 Hz，I 存 8 kHz 實數波形，Q 為零。畫面可沿用既有分頻接收機。 */
+#define NBTV_DUPLEX_STANDARD_NORA_V2 20
+#define NBTV_DUPLEX_NARROW_NORA_V2 21
+/* 以下只供獨立的語音合成器與分離器使用。I 是原始 8 kHz 實數訊號，Q 為零。 */
+#define NBTV_DUPLEX_NORA_V1 10
+#define NBTV_DUPLEX_NORA_V2 11
+#define NBTV_DUPLEX_MONDRIAN 12
 
 #define NBTV_DUPLEX_RATE 48000         /* 合成之後、分離之前的音訊 */
 #define NBTV_DUPLEX_PICTURE_RATE 12000 /* 畫面那一路：發射機與接收機都用這個取樣率建立 */
@@ -501,8 +507,8 @@ double nbtv_duplex_voice_low_hz(int layout); /* FM 濾波器通帶，或短波�
 double nbtv_duplex_voice_high_hz(int layout);
 double nbtv_duplex_band_shift_hz(int layout); /* 給 nbtv_rx_set_band_shift_hz 的值（疊加的版面是 0：沒有搬過） */
 /*
- * 語音那一路是哪一種編解碼器的訊號：1 是 FreeDV RADE V1（NBTV_DUPLEX_OVERLAY），2 是 RADE V2（其餘三種版面）。
- * 和語音模組（nbtv/voice.h）的 NBTV_VOICE_RADE_V2、NBTV_VOICE_RADE_V1 是同樣的數字。
+ * 語音編解碼器編號見 voice.h。純語音版面的畫面頻率上下限皆為零。
+ * 分頻版面依所選編解碼器回傳 NBTV_VOICE_RADE_V2 或 NBTV_VOICE_NORA_V2。
  */
 int nbtv_duplex_voice_codec(int layout);
 
@@ -518,7 +524,7 @@ void nbtv_duplex_tx_set_voice_gain_db(nbtv_duplex_tx *tx, float db);
 void nbtv_duplex_tx_push_picture(nbtv_duplex_tx *tx, const float *samples, int count);
 /*
  * 語音的訊號：count 個複數（iq 有 2 × count 個 float），8 kHz、中心 1500 Hz。兩路的比例照編解碼器給的大小算：
- * RADE V2 的複數均方根約 0.7，RADE V1 約 0.91。
+ * RADE V2 的複數均方根約 0.7，RADE V1 約 0.91，NORA V2 的實數均方根約 0.354。
  */
 void nbtv_duplex_tx_push_voice(nbtv_duplex_tx *tx, const float *iq, int count);
 /* 兩路各自處理好、還沒被取走的輸出取樣數（48 kHz）。 */

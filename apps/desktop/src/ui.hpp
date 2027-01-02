@@ -124,9 +124,13 @@ private:
     std::set<std::uint64_t> pending_clear_ids_;
     void draw_reporter_message(const Rect& rect);
     std::string reporter_draft_;
-    void draw_spots();
-    bool show_spots_ = false;
-    std::pair<std::uint64_t, std::int64_t> spot_click_{};
+    void draw_spots(App::SpotSource source);
+    bool show_spots_ = false, show_hamdv_spots_ = false;
+    struct SpotClick {
+        std::pair<std::uint64_t, std::int64_t> station{};
+        std::optional<App::CatTarget> target;
+    };
+    SpotClick spot_click_, hamdv_spot_click_;
     void draw_spectrum(const Rect& rect);
     void draw_side_panel(const Rect& rect);
     void draw_voice_switch(const Rect& rect);

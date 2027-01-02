@@ -1,7 +1,7 @@
-// 即時語音：純語音以 FreeDV RADE V1 或 V2 收發麥克風語音；以下分頻版面同時送畫面。
+// 即時語音：純語音以 FreeDV RADE、NORA 或 Mondrian 收發麥克風語音；以下分頻版面同時送畫面。
 //   標準、窄  給 FM 用的模式。通道的音訊頻帶切成兩段，語音在低的一段（360–1220 Hz），畫面放慢之後搬到高的一段（1335 Hz 起）。
-//             語音的編解碼器是 FreeDV 的 RADE V2。
-//   短波分頻 V2  模式 8–14 的畫面沿用「窄」的頻帶與速度，低頻留給 RADE V2。
+//             語音可選 RADE V2 或 NORA V2，切換時畫面速度與位置不變。
+//   短波分頻 V2  模式 8–14 的畫面沿用「窄」的頻帶與速度，低頻留給所選的語音編解碼器。
 // 以前另有短波的「疊加 V1、V2」（RADE 的語音直接加在畫面的頻帶上），2026-12 拿掉了：實測效果不好。
 // 舊設定裡的 overlay、overlay-v2 讀成短波分頻 V2（VoiceLayout.stored）；核心與命令列工具 nbtv-duplex 還留著那兩種版面。
 // 編解碼器在核心之外的 voice 模組；建置時沒有把它編進來的話，Voice.available 是 false，介面上不會出現這個功能。
@@ -20,12 +20,16 @@ enum VoiceSource: String, CaseIterable {
 enum ReceiveMode: String, CaseIterable {
     case automatic = "auto", image
     case voiceV1 = "voice-only-v1", voiceV2 = "voice-only-v2"
+    case noraV1 = "nora-v1", noraV2 = "nora-v2", mondrian
 
     var fixedVoice: VoiceLayout? {
         switch self {
         case .automatic, .image: return nil
         case .voiceV1: return .voiceOnlyV1
         case .voiceV2: return .voiceOnlyV2
+        case .noraV1: return .noraV1
+        case .noraV2: return .noraV2
+        case .mondrian: return .mondrian
         }
     }
 
@@ -39,10 +43,33 @@ enum VoiceLayout: String, CaseIterable {
     case standard   // 畫面放慢 1.5 倍，佔到 2866 Hz
     case narrow     // 畫面放慢 1.8 倍，只佔到 2611 Hz：給音訊上緣比較窄的電台
     case hfSplitV2 = "hf-split-v2"
+    case standardNoraV2 = "standard-nora-v2", narrowNoraV2 = "narrow-nora-v2"
+    case hfSplitNoraV2 = "hf-split-nora-v2"
 
     case voiceOnlyV1 = "voice-only-v1", voiceOnlyV2 = "voice-only-v2"
+    case noraV1 = "nora-v1", noraV2 = "nora-v2", mondrian
 
-    var voiceOnly: Bool { self == .voiceOnlyV1 || self == .voiceOnlyV2 }
+    var voiceOnly: Bool {
+        switch self {
+        case .voiceOnlyV1, .voiceOnlyV2, .noraV1, .noraV2, .mondrian: return true
+        case .standard, .narrow, .hfSplitV2, .standardNoraV2, .narrowNoraV2, .hfSplitNoraV2: return false
+        }
+    }
+
+    var hfSplit: Bool { self == .hfSplitV2 || self == .hfSplitNoraV2 }
+    var fmNarrow: Bool { self == .narrow || self == .narrowNoraV2 }
+    var splitNora: Bool { self == .hfSplitNoraV2 || self == .standardNoraV2 || self == .narrowNoraV2 }
+    var splitVoice: VoiceLayout { splitNora ? .noraV2 : .voiceOnlyV2 }
+    var pictureMenuTitle: String {
+        if hfSplit { return splitVoice.title }
+        return splitVoice.title + " · " + (fmNarrow ? L("窄") : L("標準"))
+    }
+
+    static func picture(fm: Bool, narrow: Bool, nora: Bool) -> VoiceLayout {
+        if !fm { return nora ? .hfSplitNoraV2 : .hfSplitV2 }
+        if narrow { return nora ? .narrowNoraV2 : .narrow }
+        return nora ? .standardNoraV2 : .standard
+    }
 
     /// 設定裡存的值 → 版面。拿掉的短波疊加（overlay、overlay-v2）一樣是給短波的模式，換成短波分頻 V2；不認得的是 nil。
     static func stored(_ value: String?) -> VoiceLayout? {
@@ -54,40 +81,63 @@ enum VoiceLayout: String, CaseIterable {
         switch self {
         case .voiceOnlyV1: return NBTV_DUPLEX_OVERLAY
         case .voiceOnlyV2: return NBTV_DUPLEX_OVERLAY_V2
+        case .noraV1: return Int32(NBTV_DUPLEX_NORA_V1)
+        case .noraV2: return Int32(NBTV_DUPLEX_NORA_V2)
+        case .mondrian: return Int32(NBTV_DUPLEX_MONDRIAN)
         case .standard: return NBTV_DUPLEX_STANDARD
         case .narrow, .hfSplitV2: return NBTV_DUPLEX_NARROW
+        case .standardNoraV2: return Int32(NBTV_DUPLEX_STANDARD_NORA_V2)
+        case .narrowNoraV2, .hfSplitNoraV2: return Int32(NBTV_DUPLEX_NARROW_NORA_V2)
         }
     }
     /// 介面上的名稱
     var title: String {
         switch self {
-        case .voiceOnlyV1: return L("純語音 V1")
-        case .voiceOnlyV2: return L("純語音 V2")
+        case .voiceOnlyV1: return "RADE V1"
+        case .voiceOnlyV2: return "RADE V2"
+        case .noraV1: return "NORA V1"
+        case .noraV2: return "NORA V2"
+        case .mondrian: return "Mondrian"
         case .standard: return L("標準")
         case .narrow: return L("窄")
         case .hfSplitV2: return L("短波分頻 V2")
+        case .hfSplitNoraV2: return L("短波分頻 NORA V2")
+        case .standardNoraV2: return L("標準") + " · NORA V2"
+        case .narrowNoraV2: return L("窄") + " · NORA V2"
         }
     }
     var receiveFamily: ReceiveFamily {
         switch self {
-        case .standard, .narrow: return .fm
-        case .hfSplitV2, .voiceOnlyV1, .voiceOnlyV2: return .shortwave
+        case .standard, .narrow, .standardNoraV2, .narrowNoraV2: return .fm
+        case .hfSplitV2, .hfSplitNoraV2, .voiceOnlyV1, .voiceOnlyV2, .noraV1, .noraV2, .mondrian: return .shortwave
         }
     }
-    /// 分頻版面使用 RADE V2，純語音使用所選版本。
+    /// 語音編解碼器由混頻版面決定。
     var codec: Int32 { nbtv_duplex_voice_codec(code) }
-    /// FreeDV Reporter 的通報模式：影像＋語音回報 RADEV2 + containing_mode="NBeeTV"，純語音 V2／V1 分別回報 RADEV2／RADEV1。
-    var reporterMode: Int32 {
+    /// FreeDV Reporter 的通報模式：影像＋RADE V2 回報 RADEV2 + containing_mode="NBeeTV"，純語音 V2／V1 分別回報 RADEV2／RADEV1。
+    var reporterMode: Int32? {
         switch self {
+        case .noraV1, .noraV2, .mondrian, .standardNoraV2, .narrowNoraV2, .hfSplitNoraV2: return nil
         case .voiceOnlyV1: return Int32(NBTV_REPORTER_MODE_RADEV1)
         case .voiceOnlyV2: return Int32(NBTV_REPORTER_MODE_RADEV2)
         case .standard, .narrow, .hfSplitV2: return Int32(NBTV_REPORTER_MODE_NBEETV)
+        }
+    }
+    /// HamDV 只通報純語音，影像分頻的 RADE V2 不當成標準語音。
+    var hamDVMode: Int32? {
+        switch self {
+        case .voiceOnlyV1, .voiceOnlyV2: return reporterMode
+        case .noraV1: return Int32(NBTV_REPORTER_MODE_NORA_V1)
+        case .noraV2: return Int32(NBTV_REPORTER_MODE_NORA_V2)
+        case .mondrian: return Int32(NBTV_REPORTER_MODE_MONDRIAN)
+        case .standard, .narrow, .hfSplitV2, .standardNoraV2, .narrowNoraV2, .hfSplitNoraV2: return nil
         }
     }
     /// 一幀在空中的時間是原來的幾倍
     var slowFactor: Double { nbtv_duplex_slow_factor(code) }
     /// 畫面佔到多高的頻率（Hz）
     var pictureHighHz: Double { nbtv_duplex_picture_high_hz(code) }
+    var pictureBandText: String { "\(Int(nbtv_duplex_picture_low_hz(code).rounded()))–\(Int(pictureHighHz.rounded())) Hz" }
     /// 語音在空中的名目頻率範圍（Hz）
     var voiceLowHz: Double { nbtv_duplex_voice_low_hz(code) }
     var voiceHighHz: Double { nbtv_duplex_voice_high_hz(code) }
@@ -101,19 +151,36 @@ enum VoiceLayout: String, CaseIterable {
     /// 對應 nbtv_pause_tx_set_mode 的語音模式代號。
     var pauseMode: Int32 {
         switch self {
+        case .hfSplitNoraV2, .narrowNoraV2: return Int32(NBTV_PAUSE_MODE_SPLIT_NORA_V2)
+        case .standardNoraV2: return Int32(NBTV_PAUSE_MODE_FM_STANDARD_NORA_V2)
         case .hfSplitV2, .narrow: return Int32(NBTV_PAUSE_MODE_SPLIT_V2)
         case .voiceOnlyV2: return Int32(NBTV_PAUSE_MODE_STANDARD_V2)
         case .standard: return Int32(NBTV_PAUSE_MODE_FM_STANDARD_V2)
         case .voiceOnlyV1: return Int32(NBTV_PAUSE_MODE_PURE_V1)
+        case .noraV1: return Int32(NBTV_PAUSE_MODE_NORA_V1)
+        case .noraV2: return Int32(NBTV_PAUSE_MODE_NORA_V2)
+        case .mondrian: return Int32(NBTV_PAUSE_MODE_MONDRIAN)
         }
     }
-    /// 語音排進輸出佇列之後，墊到這麼多才開始送。語音是一段一段編出來的：RADE V2 每段 40 毫秒（墊三段）
-    var startSeconds: Double { 0.12 }
+    /// RADE V2 先墊三個 40 ms 幀。NORA 與 Mondrian 每幀 120 ms，先墊兩幀，避免裝置時鐘略有偏差就斷音。
+    var startSeconds: Double {
+        switch self {
+        case .noraV1, .noraV2, .mondrian, .standardNoraV2, .narrowNoraV2, .hfSplitNoraV2: return 0.24
+        default: return 0.12
+        }
+    }
     /// 和語音一起送時，結尾留這麼久的靜音（平常是 0.1 秒）：語音的「結束」標記要在放開 PTT 之前送完。
     /// 要放得下墊著的那些、最後不滿一段補滿的、和標記本身（RADE V2 是 120 毫秒）
-    var endSeconds: Double { 0.45 }
+    var endSeconds: Double {
+        switch self {
+        // NORA V2 結束時還要送完交錯器緩衝的語音，最長約 770 ms。
+        case .noraV2, .standardNoraV2, .narrowNoraV2, .hfSplitNoraV2: return 1.2
+        case .noraV1, .mondrian: return 0.6
+        default: return 0.45
+        }
+    }
     /// 語音的佇列中途空掉之後，輸出要等到停的長度是這麼多個取樣（48 kHz）的整數倍才接回去，對方的接收端才不必重新同步
-    /// （見 AudioOutput.voiceGapStep）。RADE V2 是一個數據幀（1920 個，40 毫秒）
+    /// （見 AudioOutput.setVoiceTiming）。RADE V2 是一個數據幀（1920 個，40 毫秒）
     var gapSamples: Int { Int(nbtv_voice_gap_samples(codec)) * NBTV.sampleRate / Int(NBTV_VOICE_SIGNAL_RATE) }
 }
 
@@ -194,14 +261,17 @@ final class VoiceSender {
 /// 標準 V2 與純語音 V1 沒有可驗證的圖片呼號，也不帶 containing_mode。
 enum VoiceReport: Equatable {
     case nbeeTV(String, Double)
+    case splitNoraV2
     case radeV2(Double)
     case radeV1(Double)
+    case hamDVOnly(VoiceLayout, Double)
 
     var pureLayout: VoiceLayout? {
         switch self {
-        case .nbeeTV: return nil
+        case .nbeeTV, .splitNoraV2: return nil
         case .radeV1: return .voiceOnlyV1
         case .radeV2: return .voiceOnlyV2
+        case .hamDVOnly(let layout, _): return layout
         }
     }
 }
@@ -323,8 +393,28 @@ final class VoiceReceiver {
         case NBTV_VOICE_REPORT_V1: return .radeV1(Double(snr))
         case NBTV_VOICE_REPORT_STANDARD: return .radeV2(Double(snr))
         case NBTV_VOICE_REPORT_SPLIT: return .nbeeTV("", Double(snr))
+        case NBTV_VOICE_REPORT_SPLIT_NORA_V2: return .splitNoraV2
+        case NBTV_VOICE_REPORT_NORA_V1: return .hamDVOnly(.noraV1, Double(snr))
+        case NBTV_VOICE_REPORT_NORA_V2: return .hamDVOnly(.noraV2, Double(snr))
+        case NBTV_VOICE_REPORT_MONDRIAN: return .hamDVOnly(.mondrian, Double(snr))
         default: return nil
         }
+    }
+
+    /// 只有數據機本次同步解出的呼號可用，不能借用上一張圖片的呼號。
+    var heardCallsign: String {
+        let value = follower != nil ? nbtv_voice_follow_rx_callsign(follower) : nbtv_voice_rx_callsign(decoder)
+        guard let value else { return "" }
+        return String(cString: value)
+    }
+
+    /// NORA V2 的呼號可能直到最後的結束標記才出現，只在這一次推入音訊後有效。
+    func finalHamDVSpot(at inputTime: DispatchTime) -> RxUpdate.HamDVSpot? {
+        var snr: Float = 0
+        let call = follower != nil ? nbtv_voice_follow_rx_ended_callsign(follower, &snr) :
+            nbtv_voice_rx_ended_callsign(decoder, &snr)
+        guard let call, call.pointee != 0, snr.isFinite else { return nil }
+        return .init(layout: .noraV2, callsign: String(cString: call), snr: Double(snr), inputTime: inputTime)
     }
 
     /// 目前是不是同步到語音的訊號、訊雜比的估計（dB），以及到目前為止收到幾次「結束」的標記。

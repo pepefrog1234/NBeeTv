@@ -32,6 +32,12 @@ const char* layout_key(VoiceLayout layout) {
         case VoiceLayout::voice_only_v1: return "voice-only-v1";
         case VoiceLayout::voice_only_v2: return "voice-only-v2";
         case VoiceLayout::hf_split_v2: return "hf-split-v2";
+        case VoiceLayout::hf_split_nora_v2: return "hf-split-nora-v2";
+        case VoiceLayout::standard_nora_v2: return "standard-nora-v2";
+        case VoiceLayout::narrow_nora_v2: return "narrow-nora-v2";
+        case VoiceLayout::nora_v1: return "nora-v1";
+        case VoiceLayout::nora_v2: return "nora-v2";
+        case VoiceLayout::mondrian: return "mondrian";
     }
     return "standard";
 }
@@ -47,11 +53,17 @@ VoiceLayout layout_from_key(std::string_view key) {
 
 std::string layout_title(VoiceLayout layout) {
     switch (layout) {
-        case VoiceLayout::standard: return L("標準");
-        case VoiceLayout::narrow: return L("窄");
-        case VoiceLayout::voice_only_v1: return L("純語音 V1");
-        case VoiceLayout::voice_only_v2: return L("純語音 V2");
+        case VoiceLayout::standard: return "RADE V2 · " + L("標準");
+        case VoiceLayout::narrow: return "RADE V2 · " + L("窄");
+        case VoiceLayout::standard_nora_v2: return "NORA V2 · " + L("標準");
+        case VoiceLayout::narrow_nora_v2: return "NORA V2 · " + L("窄");
+        case VoiceLayout::hf_split_nora_v2: return L("短波分頻 NORA V2");
+        case VoiceLayout::voice_only_v1: return "RADE V1";
+        case VoiceLayout::voice_only_v2: return "RADE V2";
         case VoiceLayout::hf_split_v2: return L("短波分頻 V2");
+        case VoiceLayout::nora_v1: return "NORA V1";
+        case VoiceLayout::nora_v2: return "NORA V2";
+        case VoiceLayout::mondrian: return "Mondrian";
     }
     return {};
 }
@@ -59,7 +71,14 @@ std::string layout_title(VoiceLayout layout) {
 bool supports(const ModeInfo* mode, VoiceLayout layout) {
     if (voice_only(layout)) return true;
     if (!mode) return false;
-    return layout == VoiceLayout::hf_split_v2 ? !mode->fm() : mode->fm();
+    return hf_split(layout) ? !mode->fm() : mode->fm();
+}
+
+VoiceLayout picture_layout(const ModeInfo* mode, VoiceLayout preferred) {
+    if (!voice_only(preferred) && supports(mode, preferred)) return preferred;
+    // 切換短波與 FM 時沿用語音編解碼器，舊設定維持 RADE V2。
+    if (mode && mode->fm()) return split_nora(preferred) ? VoiceLayout::standard_nora_v2 : VoiceLayout::standard;
+    return split_nora(preferred) ? VoiceLayout::hf_split_nora_v2 : VoiceLayout::hf_split_v2;
 }
 
 double slow_factor(VoiceLayout layout) { return nbtv_duplex_slow_factor(duplex_code(layout)); }
@@ -82,7 +101,13 @@ int pause_mode(VoiceLayout layout) {
         case VoiceLayout::narrow: return NBTV_PAUSE_MODE_SPLIT_V2;
         case VoiceLayout::voice_only_v2: return NBTV_PAUSE_MODE_STANDARD_V2;
         case VoiceLayout::standard: return NBTV_PAUSE_MODE_FM_STANDARD_V2;
+        case VoiceLayout::standard_nora_v2: return NBTV_PAUSE_MODE_FM_STANDARD_NORA_V2;
+        case VoiceLayout::hf_split_nora_v2:
+        case VoiceLayout::narrow_nora_v2: return NBTV_PAUSE_MODE_SPLIT_NORA_V2;
         case VoiceLayout::voice_only_v1: return NBTV_PAUSE_MODE_PURE_V1;
+        case VoiceLayout::nora_v1: return NBTV_PAUSE_MODE_NORA_V1;
+        case VoiceLayout::nora_v2: return NBTV_PAUSE_MODE_NORA_V2;
+        case VoiceLayout::mondrian: return NBTV_PAUSE_MODE_MONDRIAN;
     }
     return NBTV_PAUSE_MODE_SPLIT_V2;
 }
@@ -279,27 +304,53 @@ nbtv_voice_tuning VoiceReceiver::tuning() const {
 }
 
 std::optional<VoiceReceiver::Report> VoiceReceiver::report() const {
-    if (!follower_) return std::nullopt;
+    if (!follower_) {
+        const auto decoded = status();
+        if (!voice_only(layout_) || !decoded.synced || !std::isfinite(decoded.snr_db)) return std::nullopt;
+        const char* call = nbtv_voice_rx_callsign(decoder_);
+        return Report{layout_, decoded.snr_db, call ? call : ""};
+    }
     float db = 0;
     const int band = nbtv_voice_follow_rx_report(follower_, &db);
-    if (band == NBTV_VOICE_REPORT_NONE || !std::isfinite(db)) return std::nullopt;
-    const auto layout = band == NBTV_VOICE_REPORT_V1 ? VoiceLayout::voice_only_v1 :
-                        band == NBTV_VOICE_REPORT_STANDARD ? VoiceLayout::voice_only_v2 : VoiceLayout::standard;
-    return Report{layout, db};
+    if (!std::isfinite(db)) return std::nullopt;
+    const char* call = nbtv_voice_follow_rx_callsign(follower_);
+    switch (band) {
+        case NBTV_VOICE_REPORT_SPLIT: return Report{VoiceLayout::standard, db};
+        case NBTV_VOICE_REPORT_SPLIT_NORA_V2: return Report{VoiceLayout::standard_nora_v2, db};
+        case NBTV_VOICE_REPORT_V1: return Report{VoiceLayout::voice_only_v1, db};
+        case NBTV_VOICE_REPORT_STANDARD: return Report{VoiceLayout::voice_only_v2, db};
+        case NBTV_VOICE_REPORT_NORA_V1: return Report{VoiceLayout::nora_v1, db, call ? call : ""};
+        case NBTV_VOICE_REPORT_NORA_V2: return Report{VoiceLayout::nora_v2, db, call ? call : ""};
+        case NBTV_VOICE_REPORT_MONDRIAN: return Report{VoiceLayout::mondrian, db, call ? call : ""};
+        default: return std::nullopt;
+    }
 }
 
-void VoiceSnrHistory::append(int samples, VoiceReceiver::Status status, bool split) {
+std::optional<VoiceReceiver::Report> VoiceReceiver::ending_report() const {
+    // NORA V2 的最後一塊可能在失去同步時才解出呼號。
+    if (!follower_ && layout_ != VoiceLayout::nora_v2) return std::nullopt;
+    float db = 0;
+    const char* call = follower_ ? nbtv_voice_follow_rx_ended_callsign(follower_, &db)
+                                 : nbtv_voice_rx_ended_callsign(decoder_, &db);
+    if (!call || !*call || !std::isfinite(db)) return std::nullopt;
+    return Report{VoiceLayout::nora_v2, db, call};
+}
+
+void VoiceSnrHistory::append(int samples, VoiceReceiver::Status status, Band band) {
     const std::int64_t first = input_;
     input_ += samples;
-    if (status.synced && std::isfinite(status.snr_db)) intervals_.push_back({first, input_, status.snr_db, split});
+    if (status.synced && std::isfinite(status.snr_db)) intervals_.push_back({first, input_, status.snr_db, band});
 }
 
 VoiceSnrHistory::Observation VoiceSnrHistory::observe(std::int64_t first, std::int64_t end, bool split_only) const {
     Observation result;
     for (auto it = intervals_.rbegin(); it != intervals_.rend() && it->end > first; ++it) {
-        if (split_only && !it->split) continue;
+        if (split_only && it->band == Band::pure) continue;
         const auto overlap = std::min(end, it->end) - std::max(first, it->first);
         if (overlap > 0) {
+            // 切換編解碼器的邊界可能落在同一張圖內，不能合併不同波形的 SNR 或送出錯誤通報。
+            if (split_only && result.samples && result.band != it->band) return {};
+            result.band = it->band;
             result.sum += it->db * static_cast<double>(overlap);
             result.samples += overlap;
         }
@@ -307,8 +358,9 @@ VoiceSnrHistory::Observation VoiceSnrHistory::observe(std::int64_t first, std::i
     return result;
 }
 
-std::optional<double> VoiceSnrHistory::average(std::int64_t first, std::int64_t end) const {
+std::optional<double> VoiceSnrHistory::average(std::int64_t first, std::int64_t end, bool* nora) const {
     const auto result = observe(first, end, true);
+    if (nora) *nora = result.band == Band::split_nora;
     if (!result.samples) return std::nullopt;
     return result.sum / static_cast<double>(result.samples);
 }

@@ -713,8 +713,7 @@ bool Receiver::step() {
             // 上一幀沒解出來（或沒送完）的話，還要用酬載開頭的導頻驗證（和捕獲時一樣），所以多等幾個符號
             const int symbols = last_complete_ ? kPreambleSymbols : kPreambleSymbols + kVerifySymbols;
             if (end() < t0_ + static_cast<std::int64_t>(symbols) * kSymbolSamples + kConfirmMargin) return false;
-            confirm_next();
-            return true;
+            return confirm_next();
         }
     }
     return false;
@@ -3197,18 +3196,25 @@ bool Receiver::retime_hq(const PreambleCheck& expected) {
     return true;
 }
 
-void Receiver::confirm_next() {
+bool Receiver::confirm_next() {
     static const std::array<int, 1> no_shift = {0};
     // 追蹤時先測試預定位置，第一條路徑在視窗起點之後 kTrackBackoff 個取樣，其餘路徑在它之後 4 ms 內。
     // 延遲的範圍取得比捕獲時窄，超出範圍的前導符號需要重新對時或捕獲。
     const PreambleCheck chk = check_preamble(t0_ + kCyclicPrefix - kTrackBackoff, cfo_, no_shift, mode_->id, kTrackDetectFirst, kTrackDetectLast);
+    // 窄分頻暫停送圖、NORA V2 持續送語音時，漏入的載波可能讓另一模式的總分很高，
+    // 但代表模式的 S1 很弱。此時先等足驗證所需的酬載，避免誤鎖長幀而延遲恢復的圖片。
+    const bool weak_switch = chk.mode_id != mode_->id && chk.score >= tuning_.switch_score &&
+                             chk.score > 1.3 * chk.score_mode && chk.score_s1 < tuning_.acquire_score &&
+                             is_narrow_split(tuning_);
+    if (weak_switch && end() < t0_ + (kPreambleSymbols + kVerifySymbols) * kSymbolSamples + kConfirmMargin)
+        return false;
     sync_quality_ = std::max(chk.score_mode, chk.score);
     if (trace_) {
         std::fprintf(stderr, "[rx] 下一幀 @%lld 的前導符號：目前模式分數 %.2f，最佳模式 %d 分數 %.2f（S1 %.2f）\n",
                      static_cast<long long>(t0_), chk.score_mode, chk.mode_id, chk.score, chk.score_s1);
     }
 
-    if (retime_hq(chk)) return;
+    if (retime_hq(chk)) return true;
 
     // 上一幀解出來了、導頻也一直到幀尾都在，對方多半還在送，門檻可以低；上一幀沒解出來，或是後面一截
     // 沒有導頻（對方中途停了），就要和捕獲時一樣確定才算數——否則在別人的酬載或雜訊裡偶爾超過低門檻，
@@ -3232,11 +3238,11 @@ void Receiver::confirm_next() {
         }
     }
 
-    if (confirmed && !last_complete_) {
-        // 上一幀沒解出來（或沒送完）：頻偏與定時都不那麼可靠了，前導符號的分數也可能是別的訊號湊巧造成的。
+    if (confirmed && (!last_complete_ || (weak_switch && mode_ != previous_mode))) {
+        // 上一幀不完整或切換模式的 S1 較弱時，前導符號的分數可能是別的訊號湊巧造成的。
         // 和捕獲時一樣，再用酬載開頭的導頻驗證一次，順便把頻偏校正回來。
         const PilotCheck pilots = verify_frame_start(t0_, cfo_, *mode_);
-        if (trace_) std::fprintf(stderr, "[rx]   上一幀不完整，導頻驗證：相關 %.2f、頻偏修正 %+.2f Hz\n", pilots.rho, pilots.cfo_delta * kSampleRate);
+        if (trace_) std::fprintf(stderr, "[rx]   接續幀導頻驗證：相關 %.2f、頻偏修正 %+.2f Hz\n", pilots.rho, pilots.cfo_delta * kSampleRate);
         if (pilots.rho >= (mode_->scattered_pilots ? tuning_.verify_pilots : tuning_.verify_cyclic)) {
             cfo_ += pilots.cfo_delta;
         } else {
@@ -3256,7 +3262,7 @@ void Receiver::confirm_next() {
         frame_evidence_ = std::max(chk.score_mode, chk.mode_id == mode_->id ? chk.score : 0.0);
         state_ = State::Receive;
         start_scan(rescan_from_, t0_ + mode_->frame_samples() - kSymbolSamples);
-        return;
+        return true;
     }
     // 沒看到前導符號。上一幀的導頻從頭到尾都很清楚（last_clear_）的話，對方多半還在送、只是前導符號淹在雜訊裡：
     // 照幀長繼續收，收到的那一幀要導頻同樣清楚、S1 也對得上才算數（process_frame），所以訊號一停就會停下來，
@@ -3269,12 +3275,13 @@ void Receiver::confirm_next() {
         frame_evidence_ = 0.0;
         state_ = State::Receive;
         start_scan(rescan_from_, t0_ + mode_->frame_samples() - kSymbolSamples);
-        return;
+        return true;
     }
     mode_ = nullptr;
     // 上一幀沒解出來、後面也沒有前導符號：對方可能在那一幀的中途就停了（或者那一幀根本是誤判），
     // 另一次發射可能就在那段時間裡開始，所以從 rescan_from_ 重新搜尋，而不是從這裡。
     enter_search(rescan_from_);
+    return true;
 }
 
 }  // namespace nbtv

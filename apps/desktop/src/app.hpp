@@ -56,6 +56,9 @@ struct RxUpdate {
     double voice_snr_db = 0;
     std::optional<nbtv_voice_tuning> voice_tuning;  // 只跟隨即時 V2 收聽的頻帶，與通報及圖片頻偏各自獨立
     std::optional<VoiceReceiver::Report> voice_report;
+    // 同一批最後一個有效的通報，NORA V2 在失鎖前一個區塊才可能解到呼號。
+    std::optional<VoiceReceiver::Report> hamdv_report;
+    double hamdv_at = 0;
     double received_at = 0;   // 輸入裝置收到這批取樣的單調時鐘，包含解碼和介面佇列的等待時間
     /// 這一份來自錄音檔（App::decode_recordings），不是輸入裝置
     bool recording = false;
@@ -66,6 +69,7 @@ struct RxUpdate {
         bool operator==(const Spot&) const = default;
     };
     std::vector<Spot> voice_spots(VoiceLayout layout, double now) const;
+    std::optional<Spot> hamdv_spot(double now) const;
 };
 
 class App {
@@ -92,7 +96,8 @@ public:
         std::optional<double> air_start;  // seconds on this session’s RF input clock
         std::shared_ptr<const SpeechWindow> speech;
         nbtv_contact_tag contact_tag{};
-        std::optional<double> voice_snr_db;  // 這張圖傳送期間已同步的 RADE V2 語音訊雜比
+        std::optional<double> voice_snr_db;  // 這張圖傳送期間已同步的分頻語音訊雜比
+        bool voice_nora = false;
     };
 
     /// live 是 false 時不碰任何裝置（算示範圖用）。
@@ -188,7 +193,14 @@ public:
     bool can_select_receive_mode() const;
     void select_receive_mode(ReceiveMode mode);
     bool can_switch_voice() const;
-    enum class TransmitMode { picture, voice_v1, voice_v2 };
+    enum class TransmitMode { picture, voice_v1, voice_v2, nora_v1, nora_v2, mondrian };
+    inline static constexpr std::array kVoiceTargets{
+        std::pair{TransmitMode::voice_v1, VoiceLayout::voice_only_v1},
+        std::pair{TransmitMode::voice_v2, VoiceLayout::voice_only_v2},
+        std::pair{TransmitMode::nora_v1, VoiceLayout::nora_v1},
+        std::pair{TransmitMode::nora_v2, VoiceLayout::nora_v2},
+        std::pair{TransmitMode::mondrian, VoiceLayout::mondrian},
+    };
     enum class PicturePause { off, pending, entering_standard, paused, resuming };
     PicturePause picture_pause() const { return picture_pause_; }
     bool switching_pause_voice() const { return picture_pause_ == PicturePause::entering_standard || picture_pause_ == PicturePause::resuming; }
@@ -218,12 +230,16 @@ public:
     // FreeDV Reporter。通報的頻率只用來標示自己的電台，不會調整電台。
     enum class ReporterActivity { off, receiving, transmitting };
     ReporterActivity reporter_activity(bool receiving) const;
+    ReporterActivity hamdv_activity(bool receiving) const;
+    std::optional<int> hamdv_mode() const;
+    int hamdv_status() const;
     bool reporter_editing = false;
     bool reporter_settings_open = false;
     bool reporter_suspended = false;
     int reporter_status() const;
-    int reporter_mode() const;
+    std::optional<int> reporter_mode() const;
     const char* reporter_mode_label() const;
+    static std::string format_khz(std::int64_t hz);
     std::string reporter_frequency() const;
     void set_reporter_frequency(std::string khz);
     bool reporter_uses_cat() const;
@@ -231,15 +247,17 @@ public:
     const std::string& reporter_message() const { return reporter_message_; }
     bool set_reporter_message(const std::string& draft);
 
-    // 公開電台列表只在 Spots 視窗開啟時匿名讀取，與自行通報的開關分開。
+    // 兩個清單只在各自的視窗開啟時匿名讀取，與自行通報的開關分開。
+    enum class SpotSource { freedv, hamdv };
     struct SpotList {
         int status = NBTV_REPORTER_OFF;
         std::span<const nbtv_spot> rows;
     };
-    void set_spots_open(bool open);
-    SpotList spot_list();
-    void tune_spot(std::uint64_t id, std::int64_t hz);
-    std::string spot_notice;
+    void set_spots_open(bool open, SpotSource source = SpotSource::freedv);
+    SpotList spot_list(SpotSource source = SpotSource::freedv);
+    bool can_tune_spot() const;
+    void tune_spot(std::uint64_t id, std::int64_t hz, SpotSource source = SpotSource::freedv);
+    const std::string& spot_notice(SpotSource source = SpotSource::freedv) const;
     /// Spots 右鍵點擊呼號直接開啟 QRZ.com（保留可攜呼號的斜線，例如 W1AW/4）。
     static std::optional<std::string> qrz_url(const std::string& callsign);
     static std::function<bool(const std::string&)> open_external_url;
@@ -270,6 +288,12 @@ public:
     bool ptt_testing = false;
     std::optional<std::string> ptt_test_status;
     bool cat_busy = false;
+    struct CatTarget {
+        int model, baud;
+        std::string port, host;
+        bool operator==(const CatTarget&) const = default;
+    };
+    std::optional<CatTarget> cat_target() const;
     struct CatReading {
         nbtv_cat_state state{};
         std::string message;
@@ -470,6 +494,7 @@ public:
     int debug_reporter_cat_port = 0;
     /// 離屏測試用，正式連線不讀取這份列表。
     std::vector<nbtv_spot> debug_spots;
+    std::vector<nbtv_spot> debug_hamdv_spots;
     /// 測試用：正在和語音一起送時，當成麥克風收到了這一段語音（48 kHz）。
     void debug_speak(std::vector<float> samples);
     /// 測試用：最近這一次發射，語音中途停下來又接回去幾次（電腦忙不過來的時候才會有）。
@@ -523,7 +548,7 @@ public:
     static double level_fraction(double db, double floor = -50);
     static std::string snr_text(double db);                // 「12.3 dB」
     static std::string offset_text(double hz);             // 「+12 Hz」
-    static std::string spot_snr_text(const nbtv_spot& row); // Spots 的語音 SNR，單位標在欄名
+    static std::string spot_snr_text(const nbtv_spot& row, SpotSource source = SpotSource::freedv);
     static std::string db_text(double db);                 // 「−18 dB」
 
 private:
@@ -689,12 +714,6 @@ private:
     std::shared_ptr<PTTDriver> ptt_driver_;
     std::optional<std::promise<void>> ptt_test_cancel_;
     int pending_ptt_releases_ = 0;
-    struct CatTarget {
-        int model, baud;
-        std::string port, host;
-        bool operator==(const CatTarget&) const = default;
-    };
-    std::optional<CatTarget> cat_target() const;
     std::optional<CatTarget> last_cat_target_;
     CatReading cat_reading_;
     std::optional<CatTarget> cat_mode_target_;
@@ -710,7 +729,8 @@ private:
     bool reporter_voice_ = false;
     double reporter_next_read_ = 0;
     std::shared_ptr<std::atomic_bool> reporter_read_;
-    bool needs_dial_frequency() const { return settings.reporter_enabled || spots_open_; }
+    bool viewing_spots() const { return spots_.open || hamdv_spots_.open; }
+    bool needs_dial_frequency() const { return settings.reporter_enabled || settings.hamdv_enabled || viewing_spots(); }
     void cancel_reporter_read();
     void poll_reporter_frequency();
     void reporter_read_done(const CatTarget& target, std::int64_t hz);
@@ -720,13 +740,27 @@ private:
     // 僅啟動時帶入目前版本。自訂或清除後，本次執行都沿用已套用的訊息。
     std::string reporter_message_ = nbtv_reporter_default_message();
     std::unique_ptr<nbtv_reporter, decltype(&nbtv_reporter_destroy)> reporter_{nullptr, nbtv_reporter_destroy};
+    std::unique_ptr<nbtv_reporter, decltype(&nbtv_reporter_destroy)> hamdv_{nullptr, nbtv_reporter_destroy};
+    int hamdv_status_ = NBTV_REPORTER_OFF;
+    // 自動模式只短暫保留收到的波形，不快取對方的呼號或 SNR。
+    std::optional<VoiceLayout> hamdv_recent_;
+    double hamdv_since_ = 0, hamdv_until_ = 0;
+    void clear_hamdv_reception();
+    void update_hamdv(bool enabled);
+    void report_hamdv_reception(const RxUpdate& update);
     void update_reporter();
-    std::unique_ptr<nbtv_spots, decltype(&nbtv_spots_destroy)> spots_{nullptr, nbtv_spots_destroy};
-    bool spots_open_ = false;
-    double spots_next_read_ = 0;
-    SpotList spot_list_;
+    struct SpotViewer {
+        std::unique_ptr<nbtv_spots, decltype(&nbtv_spots_destroy)> client{nullptr, nbtv_spots_destroy};
+        bool open = false;
+        double next_read = 0;
+        SpotList list;
+        std::string notice;
+        std::uint64_t generation = 0;
+    };
+    SpotViewer spots_, hamdv_spots_;
     void update_spot_tx();
-    bool spot_current(std::uint64_t id, std::int64_t hz) const;
+    void update_spot_tx(SpotViewer& viewer);
+    bool spot_current(SpotSource source, std::uint64_t id, std::int64_t hz) const;
     std::deque<OnAirFrame> on_air_;
     int tx_session_ = 0;            // 每次開始或結束發射就加一；晚到的非同步結果靠它認出自己已經過期
     std::int64_t tx_lead_ = 0;      // 開頭的靜音（等電台切到發射）

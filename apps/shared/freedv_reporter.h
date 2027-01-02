@@ -20,12 +20,18 @@ enum {
 enum {
     NBTV_REPORTER_MODE_NBEETV = 0, // mode="RADEV2", containing_mode="NBeeTV" -> "RADEV2 (NBeeTV)"
     NBTV_REPORTER_MODE_RADEV2 = 1, // mode="RADEV2" (no containing_mode)
-    NBTV_REPORTER_MODE_RADEV1 = 2  // mode="RADEV1" (no containing_mode)
+    NBTV_REPORTER_MODE_RADEV1 = 2, // mode="RADEV1" (no containing_mode)
+    NBTV_REPORTER_MODE_NORA_V1 = 3,
+    NBTV_REPORTER_MODE_NORA_V2 = 4,
+    NBTV_REPORTER_MODE_MONDRIAN = 5
 };
 
 // No connection until explicitly activated with a valid station and dial frequency.
 // update() returns immediately. Only the background worker touches the network.
 nbtv_reporter* nbtv_reporter_create(void);
+// Independent, opt-in write-only HamDV map connection. Reuse update/destroy
+// with a pure voice mode. This handle never sends FreeDV status messages.
+nbtv_reporter* nbtv_hamdv_create(void);
 void nbtv_reporter_destroy(nbtv_reporter* reporter);
 int nbtv_reporter_validate(const char* callsign, const char* grid, int64_t hz);
 const char* nbtv_reporter_mode_label(int mode);
@@ -35,6 +41,8 @@ void nbtv_reporter_rx(nbtv_reporter* reporter, const char* callsign, double snr_
 // Pure FreeDV RADE V2 / V1 have no containing_mode and no picture header callsign.
 void nbtv_reporter_rx_radev2(nbtv_reporter* reporter, double snr_db);
 void nbtv_reporter_rx_radev1(nbtv_reporter* reporter, double snr_db);
+// A confirmed live reception only. Use "" until the remote callsign is decoded.
+void nbtv_hamdv_rx(nbtv_reporter* reporter, const char* callsign, int mode, double snr_db);
 
 // Public station status, separate from chat and RX spots. Only committed text
 // should be passed here. UTF-8, single line, counted in Unicode scalar values.
@@ -57,16 +65,21 @@ typedef struct nbtv_spot {
     const char* message;
     int receiving; // A recent RX report, not just an idle transmitter.
     int related;   // Recent RX on our dial frequency during this transmission.
-    int has_snr;   // Zero dB is a valid measurement.
+    int has_snr;   // Zero dB is valid. HamDV retains the last SNR for five minutes.
     double snr_db; // Voice SNR measured by this remote receiver.
+    const char* mode;  // HamDV display name, e.g. "NORA V2". Empty when unknown.
+    const char* heard; // HamDV callsign heard in the last five minutes, if reported.
 } nbtv_spot;
 nbtv_spots* nbtv_spots_create(void);
+// Separate, read-only public station list. This never logs in as a reporting station.
+nbtv_spots* nbtv_hamdv_spots_create(void);
 void nbtv_spots_destroy(nbtv_spots* viewer);
 void nbtv_spots_set_open(nbtv_spots* viewer, int open);
 // Local display context only. Never sent to the server. Supply zero for unknown Hz.
 void nbtv_spots_set_local(nbtv_spots* viewer, int transmitting, int64_t hz, const char* callsign);
 // Returns NBTV_REPORTER_OFF/CONNECTING/ONLINE/RETRY/REFUSED. The array and strings
-// remain valid until the next snapshot or destruction. Only NBeeTV TX modes appear.
+// remain valid until the next snapshot or destruction. FreeDV Spots lists NBeeTV
+// stations only. The HamDV viewer lists all modes on the public map.
 int nbtv_spots_snapshot(nbtv_spots* viewer, const nbtv_spot** rows, int* count);
 // Recheck before initiating CAT and again after the async capability read.
 int nbtv_spots_current(nbtv_spots* viewer, uint64_t id, int64_t hz);

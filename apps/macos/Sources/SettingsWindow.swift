@@ -192,12 +192,26 @@ struct SettingsView: View {
             }), title: L("啟用 FreeDV Reporter"))
             Text(L("開啟語音時，在 qso.freedv.org 公開呼號、網格、頻率、收發狀態、收訊報告與自訂訊息。"))
                 .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                CheckBox(isOn: Binding(get: { settings.hamDVEnabled }, set: {
+                    endReporterEditing()
+                    settings.hamDVEnabled = $0
+                }), title: L("啟用 HamDV 地圖通報"))
+                Spacer(minLength: 4)
+                Link(L("開啟 HamDV 地圖"), destination: URL(string: "https://hamdv.rfcake.com/")!)
+                    .font(Theme.ui(12)).foregroundColor(Theme.rx)
+            }
+            .padding(.top, 6)
+            Text(L("使用 RADE V1／V2、NORA V1／V2 或 Mondrian 純語音時，hamdv.rfcake.com 會公開本台呼號、網格、頻率、模式、收發狀態、訊雜比及解出的對方呼號，供回放約 24 小時。連線時也會傳送作業系統與 NBeeTV 版本。不傳語音或圖片。"))
+                .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(L("兩項通報可分別啟用，共用本台呼號、網格與頻率。"))
+                .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .overlay(alignment: .top) { Rectangle().fill(Theme.separator).frame(height: 1) }
-        if settings.reporterEnabled {
+        if settings.reporterEnabled || settings.hamDVEnabled {
             row(L("網格（4 或 6 碼）")) {
                 field(Binding(get: { settings.reporterGrid }, set: {
                     let next = $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -221,10 +235,14 @@ struct SettingsView: View {
                         .onSubmit { endReporterEditing() }
                 }
             }
-            Text(model.reporterMessage).font(Theme.ui(12)).foregroundColor(Theme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14).padding(.bottom, 10)
+            VStack(alignment: .leading, spacing: 4) {
+                if settings.reporterEnabled { Text("FreeDV · " + model.reporterMessage) }
+                if settings.hamDVEnabled { Text(model.hamDVMessage) }
+            }
+            .font(Theme.ui(12)).foregroundColor(Theme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.bottom, 10)
         }
     }
 
@@ -381,8 +399,10 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 CheckBox(isOn: Binding(get: { settings.standardV2OnPause }, set: { settings.standardV2OnPause = $0 }),
                          title: L("暫停影像時切換標準 RADE V2"))
-                    .disabled(model.txPhase != .idle)
-                Text(L("短波分頻 V2 使用麥克風時，暫停影像可讓其他 RADE V2 軟體接收。切換需重新同步。關閉可維持分頻語音。"))
+                    .disabled(model.txPhase != .idle || settings.voiceLayout.splitNora)
+                Text(settings.voiceLayout.splitNora
+                     ? L("此設定只適用於短波分頻 RADE V2。NORA V2 暫停影像時維持原分頻。")
+                     : L("短波分頻 V2 使用麥克風時，暫停影像可讓其他 RADE V2 軟體接收。切換需重新同步。關閉可維持分頻語音。"))
                     .font(Theme.ui(12)).foregroundColor(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

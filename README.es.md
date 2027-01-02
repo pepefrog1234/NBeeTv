@@ -16,7 +16,7 @@ NBeeTV es un programa de televisión de banda estrecha (NBTV) para radioaficiona
 - **Probado con equipos reales.** Ocho grabaciones en HF de 7 y 14 MHz recibidas con KiwiSDR públicos (13 minutos en total) recuperaron 734 imágenes; dos horas en FM con la estación receptora en movimiento dieron más de 1200.
 - **Rapidez o nitidez, tú eliges.** En HF llega una imagen de 96×72 cada 0,67 s, ideal para cámara y vídeo. Los modos 8, 9 y 10 envían fotos de 192×144 o 288×216 por grupos: el primero ofrece una vista previa, los siguientes suman detalle y, si se pierden algunos, se reconstruye con los recibidos.
 - **Nuevos modelos de imagen GPL-3.0 y transición fluida.** Los paquetes incluyen a la vez los nuevos modelos libres de derechos y los anteriores para compatibilidad; el receptor identifica y decodifica ambas generaciones automáticamente y el transmisor puede cambiar cuando quieras en **Ajustes → Modelo de imagen**.
-- **Voz e imagen juntas, o llamadas de solo voz.** Al marcar «Añadir voz», la voz digital RADE V2 de FreeDV y la imagen comparten un canal en bandas separadas, con opción de pausar la imagen y seguir hablando; para solo voz admite RADE V1 y V2.
+- **Voz e imagen juntas, o llamadas de solo voz.** Al marcar «Añadir voz», la voz digital RADE V2 de FreeDV o NORA V2 y la imagen comparten un canal en bandas separadas. Puedes pausar la imagen y seguir hablando. Para solo voz se admiten RADE V1 y RADE V2. La versión en desarrollo también admite NORA V1, NORA V2 y Mondrian.
 - **Graba señales y decodifica grabaciones al instante.** Graba la señal de RX o TX en WAV de 48 kHz, o arrastra a la ventana grabaciones de la tarjeta SD del equipo o de un Web SDR para decodificarlas detectando automáticamente el modo, la voz y la frecuencia de muestreo.
 - **Todo lo necesario para operar al aire.** Incluye asistente de configuración, sintonía CAT con aviso automático si el equipo está en LSB/LSB-D, atajo de transmisión personalizable, lienzo de texto, etiquetas de contacto (CQ/QSY/73), TX programada, FreeDV Reporter y NBeeTV Spots (doble clic para sintonizar, clic derecho para abrir QRZ.com), más proceso vigilante de PTT para CAT y `rigctld`.
 - **Tres plataformas, cinco idiomas y totalmente abierto.** La app de macOS está notarizada por Apple; Windows (x64, Arm64) y Linux (x86_64, arm64) ofrecen la misma interfaz y herramientas CLI. Interfaz en 5 idiomas, actualizaciones verificadas con SHA-256, y código junto con los nuevos modelos bajo GPL-3.0.
@@ -40,7 +40,7 @@ En la [página de versiones](https://github.com/pepefrog1234/NBeeTv/releases/lat
 Al abrir una instalación nueva, el **Asistente de radio** te guía para conectar tu equipo (admite USB/puerto serie y equipos en red como Icom LAN nativo o `rigctld`), elegir los dispositivos de audio y comprobar el modo del transceptor; también puedes abrirlo cuando quieras desde **Ajustes**.
 
 1. **Conecta el audio del equipo.** Introduce tu indicativo en **Ajustes → Estación** y asigna por separado en **Ajustes → Audio** los cuatro dispositivos: entrada del equipo, salida hacia el equipo, micrófono de voz y altavoz de recepción (elige **Predeterminado del sistema** solo si debe seguir la configuración del equipo). [Ver los cuatro dispositivos en Ajustes → Audio](docs/images/audio-settings.es.png). En macOS, concede acceso al micrófono al recibir por primera vez. En SSB de HF, [transmite y recibe siempre en banda lateral superior (USB)](docs/HF-SSB.md), incluidas las bandas de 160, 80 y 40 m; en datos usa **USB-D** o **DATA-U**. Abre el filtro para cubrir 352–2648 Hz, desactiva compresión de voz y reducción de ruido, y ajusta el nivel TX sin activar el ALC.
-2. **Empieza recibiendo.** Selecciona la entrada de audio del equipo y deja «Modo de recepción» en «Auto» en el panel derecho. NBeeTV detecta imágenes, imágenes con voz y voz sola en RADE V1 o V2. Las imágenes aparecen en la vista principal y en «Recibidas».
+2. **Empieza recibiendo.** Selecciona la entrada de audio del equipo y deja «Modo de recepción» en «Auto» en el panel derecho. NBeeTV detecta imágenes, imágenes con voz y señales compatibles de solo voz. Las imágenes aparecen en la vista principal y en «Recibidas».
 3. **Configura el PTT.** Para VOX elige «Sin control (VOX)»; también admite RTS/DTR serie, CAT por Hamlib o un `rigctld` ya activo. «Probar PTT por CAT» pulsa el PTT medio segundo para comprobar el enlace; con CAT o `rigctld`, un proceso vigilante libera el PTT si la app se cierra inesperadamente.
 4. **Transmite una imagen.** Selecciona «Imagen» en la fila TX y elige cámara, vídeo o secuencia de imágenes. Comprueba la vista previa y pulsa «Transmitir» (o tu atajo de teclado). Las secuencias preparan la imagen siguiente por adelantado sin cortar la señal. «Lienzo» imprime texto adaptable y «TX programada» programa emisiones.
 
@@ -91,53 +91,71 @@ NBeeTV está en transición desde los modelos anteriores hacia los nuevos modelo
 
 ### Voz e imagen a la vez
 
-En la fila TX, elige «Imagen» y marca «Añadir voz». En HF se usa «Separada HF V2». En FM puedes elegir «Estándar» o «Estrecha». Desmarca «Añadir voz» para enviar solo imágenes.
+En la fila TX, elige «Imagen», marca «Añadir voz» y selecciona **RADE V2** (predeterminado) o **NORA V2** en el menú desplegable. En FM, elige también «Estándar» o «Estrecha». Desmarca «Añadir voz» para enviar solo imágenes.
 
 | Canal | Disposición | Reparto de frecuencias | Tiempo por imagen |
 | --- | --- | --- | --- |
-| HF modos 8–14 | «Separada HF V2» | Voz 360–1220 Hz, imagen 1335–2611 Hz | Modos 11–14: 4,896, 1,872, 4,896 y 1,200 s; modos 8, 9 y 10: un grupo (4,896, 4,608 y 4,896 s) o grupos múltiples |
+| HF modos 8–14 | Bandas separadas en HF | RADE V2 en 360–1220 Hz o NORA V2 en unos 390–1190 Hz, imagen 1335–2611 Hz | Modos 11–14: 4,896, 1,872, 4,896 y 1,200 s; modos 8, 9 y 10: un grupo (4,896, 4,608 y 4,896 s) o grupos múltiples |
 | FM | «Estándar» o «Estrecha» | Bandas independientes para voz e imagen | 1,5 veces (Estándar) o 1,8 veces (Estrecha) la tabla anterior |
 
+**Imágenes con NORA V2.** La voz ocupa unos 800 Hz. La banda y el tiempo de transmisión de la imagen se mantienen. Para recibir, elige «Auto» o «Imagen». Durante la transmisión manual con micrófono, pulsa «NORA V2» en TX para pausar las imágenes y mantener la voz en su banda. Pulsa «Imagen» para reanudar. Esta combinación no envía informes a FreeDV Reporter ni a HamDV.
+
 - **Reglas de fuente de voz.** Con fuente «Vídeo», «Fuente de voz» permite alternar entre «Micrófono» y «Audio del vídeo». En modo «Cámara», la fuente de voz queda bloqueada en «Micrófono», y al cambiar a «Imágenes» (secuencia) también vuelve automáticamente a «Micrófono».
-- **Forma de onda RADE V2 y exportación con audio.** Estas disposiciones usan FreeDV RADE V2 (voz reconstruida a 16 kHz), considerada forma de onda estable en la [documentación oficial de rade_c v2.0.0](https://github.com/freedv/rade_c/blob/9d7a950dd6139d3a054a57a98aa19fae52471f6c/README.md#rade-v2-status). Al exportar MP4 en las tres plataformas se incluye pista AAC si hubo voz sincronizada.
+- **Forma de onda RADE V2 y exportación con audio.** Estas disposiciones usan por defecto FreeDV RADE V2 (voz reconstruida a 16 kHz), considerada forma de onda estable en la [documentación oficial de rade_c v2.0.0](https://github.com/freedv/rade_c/blob/9d7a950dd6139d3a054a57a98aa19fae52471f6c/README.md#rade-v2-status). Al exportar MP4 en las tres plataformas se incluye pista AAC si hubo voz sincronizada.
 
 ### Pausar las imágenes y seguir hablando
 
-Durante una transmisión manual con «Separada HF V2» y «Micrófono», pulsa «Voz V2» en la fila TX para pausar el envío de imágenes. NBeeTV termina primero la imagen en curso, o solo el grupo actual en los modos HQ 8–10 (hasta unos 4,9 s). Pulsa «Imagen» para continuar con la imagen siguiente o «Detener transmisión» para terminar.
+Durante una transmisión manual con «Separada HF V2» y «Micrófono», pulsa «RADE V2» en TX para pausar el envío de imágenes. NBeeTV termina primero la imagen en curso, o solo el grupo actual en los modos HQ 8–10 (hasta unos 4,9 s). Pulsa «Imagen» para continuar con la imagen siguiente o «Detener transmisión» para terminar.
 
 Por defecto, al pausar las imágenes la voz pasa de la banda separada (790 Hz) a RADE V2 estándar (centro 1500 Hz) y vuelve a la banda separada antes de reanudar, manteniendo el PTT y la frecuencia del dial. **Habrá una breve interrupción en cada cambio**; espera a que la otra estación resincronice antes de hablar.
 
 - **En recepción**, «Auto» sigue los cambios en directo y al decodificar grabaciones. Detecta V2 estándar aunque empieces a escuchar durante la pausa. «Imagen» solo sigue los cambios si ya ha recibido voz en banda dividida.
-- **Otros programas** pueden recibir la voz durante la pausa en RADE V2 estándar (**RADEV2** en Horizon). Si la otra estación solo admite V1, elige «Voz V1» en la fila TX.
+- **Otros programas** pueden recibir la voz durante la pausa en RADE V2 estándar (**RADEV2** en Horizon). Si la otra estación solo admite RADE V1, elige «RADE V1» en TX.
 - **Sin interrupciones o con receptores antiguos de banda separada:** desactiva «Cambiar a RADE V2 estándar al pausar la imagen» en **Ajustes → Audio** antes de transmitir.
 
-### Llamadas de solo voz (RADE V1/V2)
+### Llamadas de solo voz
 
 NBeeTV guarda el «Modo de recepción» del panel derecho por separado. Si la otra estación cambia de modo, tu próxima transmisión seguirá usando el modo que elegiste en TX.
 
+**En desarrollo.** NORA V1, NORA V2 y Mondrian permiten llamadas de solo voz. NORA V2 también admite imágenes. Ninguno envía informes a FreeDV Reporter. Estos modos son incompatibles entre sí y con RADE. Puedes dejar la recepción en «Auto» o elegir el modo a mano. Por ejemplo, si recibes NORA V2, selecciona «NORA V2» en TX para responder y di tu indicativo por voz.
+
 - **Auto** (predeterminado) permite empezar a recibir en cualquier modo compatible. Sigue buscando imágenes y reproduce una sola señal de voz a la vez.
-- **Imagen** recibe imágenes con o sin voz en banda dividida. Si sintonizas directamente una transmisión de solo voz V1 o V2 estándar, no oirás la voz.
-- **Solo voz V1** o **Solo voz V2** decodifica únicamente la versión elegida. Se suspende la búsqueda de imágenes para reducir la carga de la CPU y se conservan las imágenes de «Recibidas».
+- **Imagen** recibe imágenes con o sin voz en banda dividida. Si sintonizas directamente una llamada de solo voz, no oirás la voz.
+- **Al elegir un modo de voz concreto**, solo se decodifica ese modo. Se suspende la búsqueda de imágenes para reducir la carga de la CPU y se conservan las imágenes de «Recibidas».
 
-Para responder, elige «Voz V1» o «Voz V2» en la fila TX según lo que pueda recibir la otra estación. Pulsa «Transmitir» para hablar y «Detener transmisión» al terminar. Elegir el modo en reposo no activa el PTT. Al volver a «Imagen» se conservan la fuente, los grupos HQ y los ajustes de voz. La TX programada solo envía imágenes.
+Para responder, elige en TX un modo de voz que pueda recibir la otra estación. Pulsa «Transmitir» para hablar y «Detener transmisión» al terminar. Elegir el modo en reposo no activa el PTT. Al volver a «Imagen» se conservan la fuente, los grupos HQ y los ajustes de voz. La TX programada solo envía imágenes.
 
-### Si no se oye la voz en V2
+### Si no se oye la voz en RADE V2
 
-- Comprueba que «Modo de recepción» esté en «Auto». Para elegir el modo manualmente, usa «Solo voz V2» para RADE V2 estándar o «Imagen» para imágenes con voz en banda dividida. En HF usa USB en ambos extremos.
+- Comprueba que «Modo de recepción» esté en «Auto». Para elegir el modo manualmente, usa «RADE V2» para RADE V2 estándar o «Imagen» para imágenes con voz en banda dividida. En HF usa USB en ambos extremos.
 - El receptor muestra el desvío de frecuencia de la voz y, si está alto o bajo, intenta corregirlo automáticamente en unos dos segundos sin tocar el equipo, CAT ni la imagen.
 - Si sincroniza pero no suena, pulsa el aviso del altavoz o abre **Ajustes → Audio** y asigna dispositivos físicos **distintos** al altavoz y a la salida hacia el equipo (si coinciden, se silencia automáticamente para evitar retransmitir el audio recibido).
 
 ## FreeDV Reporter y NBeeTV Spots
 
+### Informes para el mapa de HamDV
+
+Pulsa **HamDV** junto a **Spots** en la ventana principal para ver las estaciones de todos los modos. La lista solo se conecta mientras la ventana está abierta y no requiere activar el envío de informes. También hay un enlace al mapa de HamDV.
+
+- **Sintonización con doble clic**. Con CAT configurado y en recepción, haz doble clic en el indicativo de la estación o en cualquier punto de su fila. NBeeTV sintoniza la frecuencia indicada en esa fila sin cambiar de modo ni activar el PTT. Haz clic derecho en un indicativo para consultarlo en QRZ.com.
+- **Recepción**. Las estaciones que transmiten aparecen primero. RX indica una recepción en los últimos 5 segundos. Un punto verde indica que otra estación en la misma frecuencia ha notificado una nueva recepción durante tu transmisión. Solo indica coincidencia de tiempo y frecuencia. El indicativo recibido y la SNR corresponden a la última recepción en los últimos 5 minutos.
+
+**Publicar los datos de tu estación**
+
+En **Ajustes → Estación**, introduce tu indicativo, marca **Activar informes para el mapa de HamDV** e indica tu localizador Maidenhead de 4 o 6 caracteres. NBeeTV usa la frecuencia que lee por CAT o, si no está disponible, el valor guardado en kHz. Esta opción está **desactivada de forma predeterminada**. Puedes activar HamDV y FreeDV Reporter por separado o a la vez.
+
+- Se admiten los modos de solo voz RADE V1, RADE V2, NORA V1, NORA V2 y Mondrian. La recepción automática informa del modo detectado y, en espera, del modo de solo voz elegido para transmitir. Al transmitir se informa del modo en uso. Se excluyen las imágenes, la transmisión simultánea de imagen y voz en bandas separadas y la decodificación de grabaciones.
+- El [mapa de HamDV](https://hamdv.rfcake.com/) publica el indicativo, el localizador, la frecuencia, el modo, el estado de transmisión o recepción, la SNR y el indicativo de la otra estación si se decodifica. Permite reproducir unas 24 horas de actividad. Al conectarse, NBeeTV también envía el nombre del sistema operativo y la versión de la aplicación. No envía a HamDV audio, imágenes ni mensajes personalizados de FreeDV.
+
 ### Informes en FreeDV Reporter
 
-**Desactivado por defecto.** Al activarlo mientras usas voz, publica en [qso.freedv.org](https://qso.freedv.org/) tu indicativo, localizador, frecuencia, estado TX/RX, informes de recepción, mensaje público, sistema operativo y versión de NBeeTV.
+**Desactivado por defecto.** Al activarlo mientras usas voz RADE, publica en [qso.freedv.org](https://qso.freedv.org/) tu indicativo, localizador, frecuencia, estado TX/RX, informes de recepción, mensaje público, sistema operativo y versión de NBeeTV.
 
 1. En **Ajustes → Estación**, introduce tu indicativo válido, activa FreeDV Reporter y escribe tu localizador Maidenhead de 4 o 6 caracteres.
 2. Toma automáticamente la frecuencia por CAT (sin abrir el panel CAT ni cambiar la sintonía) o, con VOX/RTS/DTR o sin lectura CAT, el valor manual en **kHz** (p. ej. `7140`). Con `rigctld` consulta cada 2 s en reposo cuando hay voz activa o Ajustes abierto; con Hamlib serie directo lee al activar informes, cambiar de equipo o activar la voz.
-3. Con «Añadir voz» anuncia `RADEV2` con `containing_mode: "NBeeTV"` (**RADEV2 (NBeeTV)**); en solo voz anuncia **RADEV2** o **RADEV1** sin `containing_mode`. Al pausar imágenes mantiene el estado en transmisión.
+3. Con «Añadir voz» en RADE V2 anuncia `RADEV2` con `containing_mode: "NBeeTV"` (**RADEV2 (NBeeTV)**). En llamadas de solo voz RADE anuncia **RADEV2** o **RADEV1** sin `containing_mode`. Al pausar imágenes mantiene el estado en transmisión.
 4. Al arrancar, el mensaje predeterminado es `NBeeTV <versión>` (p. ej. `NBeeTV 0.8.7`). Puedes cambiarlo en «Mensaje público de FreeDV» (una línea, máx. 80 puntos Unicode) con Enter o «Actualizar», y eliminarlo con «Borrar»; no se guarda al cerrar la app.
-5. En voz de banda dividida informa SNR bajo `RADEV2 (NBeeTV)` e incluye el indicativo recibido solo si verifica la cabecera de imagen y sincroniza la voz durante esa trama; en RADE V2 estándar o V1 deja el indicativo vacío. No envía informes durante TX ni al decodificar grabaciones.
+5. En recepción de RADE V2 en banda dividida informa SNR bajo `RADEV2 (NBeeTV)` e incluye el indicativo recibido solo si verifica la cabecera de imagen y sincroniza la voz durante esa trama; en RADE V2 estándar o V1 deja el indicativo vacío. No envía informes durante TX ni al decodificar grabaciones.
 
 ### NBeeTV Spots
 
@@ -155,7 +173,7 @@ Detén la transmisión antes de cambiar ajustes y empareja los modos en el menú
 
 | Contacto | NBeeTV | Horizon FREEDV |
 | --- | --- | --- |
-| Solo voz | «Auto» en recepción y «Voz V2» en TX | **RADEV2** |
+| Solo voz | «Auto» en recepción y «RADE V2» en TX | **RADEV2** |
 | Voz e imagen | «Auto» en recepción. En TX, elige «Imagen», selecciona un modo del 8 al 14 y marca «Añadir voz» | **Voice + image (NBeeTV)** |
 
 Horizon 3.0 recibe los modos 8–14 (incluido el 10) y transmite con los preajustes **Fast** (modo 12), **High quality** (modo 8, un grupo) y **Max detail** (modo 9, cuatro grupos). Ambas configuraciones se probaron bidireccionalmente sin conexión con las bibliotecas de [Horizon FREEDV 3.0](https://github.com/hb9tih/Horizon-FREEDV/releases/tag/v3.0); la prueba real al aire entre ambas apps queda pendiente.
@@ -235,10 +253,11 @@ Los paquetes contienen además los siguientes programas de terceros, con sus lic
 | Programa | Dónde se usa | Licencia |
 | --- | --- | --- |
 | [rade_c](https://github.com/freedv/rade_c) (v2.0.0): implementación en C y pesos del códec RADE de FreeDV, © Peter B Marks, David Rowe, Mooneer Salem, Amazon | Voz (todos los paquetes) | BSD de 2 cláusulas |
+| Código y pesos de [NORA V1/V2](https://github.com/ibelinp/nora-vocoder) y [Mondrian Full](https://github.com/ibelinp/mondrian-vocoder), © Pieter Ibelings (N4IP) | Solo voz e imágenes con NORA V2 (en desarrollo) | MIT |
 | [Opus](https://github.com/xiph/opus) (1.6.1): características de voz (LPCNet) y síntesis (FARGAN), © Xiph.Org y otros | Voz (todos los paquetes) | BSD de 3 cláusulas |
 | [yyjson](https://github.com/ibireme/yyjson) (0.12.0): análisis JSON de FreeDV Reporter/Spots | Apps de macOS, Windows y Linux | MIT |
 | [libcurl](https://curl.se) (8.24.0) y [OpenSSL](https://openssl-library.org/) (TLS estático en Linux) | FreeDV Reporter/Spots en Windows y Linux | Licencia curl, Apache-2.0 |
 | [Dear ImGui](https://github.com/ocornut/imgui) (© Omar Cornut), [SDL 3](https://libsdl.org) (© Sam Lantinga), [stb](https://github.com/nothings/stb) (© Sean Barrett) | App para Windows y Linux | MIT, zlib y dominio público o MIT, respectivamente |
 | [FFmpeg](https://ffmpeg.org), con x264, dav1d y zlib | `ffmpeg.exe` incluido en Windows (programa independiente, no enlazado en NBeeTV) | GPL v2 o posterior; código fuente completo en `windows-ffmpeg-source.tar` en cada [página de versión](https://github.com/pepefrog1234/NBeeTv/releases) |
 
-Consulta las versiones de rade_c y Opus, sus licencias y los cambios de compilación en [voice/LICENSES](voice/LICENSES/README.md).
+Consulta las versiones de rade_c, Opus, NORA y Mondrian, sus licencias y los cambios de integración en [voice/LICENSES](voice/LICENSES/README.md).

@@ -1,4 +1,4 @@
-// 影像模式跟隨暫停、全自動接收 V1 與兩路 V2。各段使用獨立的發射器，接收端不知道切換時間。
+// 影像模式跟隨暫停、分頻 NORA V2 及全自動接收。各段使用獨立的發射器，接收端不知道切換時間。
 #include "check.hpp"
 #include "duplex.hpp"
 #include "nbtv/nbtv.h"
@@ -211,6 +211,67 @@ void test_auto(std::span<const float> v1, std::span<const float> v2, std::span<c
     nbtv_voice_follow_rx_destroy(rx);
 }
 
+void test_split_nora(std::span<const float> speech, std::span<const float> rade) {
+    // 暫停送圖時只剩分頻語音，接收端仍要能直接辨認。
+    auto nora = segment(speech, NBTV_DUPLEX_NARROW_NORA_V2);
+    nora.resize(nora.size() + rate / 4);
+    auto* splitter = nbtv_duplex_rx_create(NBTV_DUPLEX_NARROW_NORA_V2);
+    auto* fixed = nbtv_voice_rx_create(NBTV_VOICE_NORA_V2);
+    CHECK(splitter && fixed);
+    nbtv_duplex_rx_enable(splitter, 0, 1);
+    nbtv_duplex_rx_push(splitter, nora.data(), static_cast<int>(nora.size()));
+    float iq[2 * 160];
+    while (int n = nbtv_duplex_rx_read_voice(splitter, iq, 160)) nbtv_voice_rx_push(fixed, iq, n);
+    const int samples = nbtv_voice_rx_available(fixed);
+    CHECK(samples > 2 * rate);
+    nbtv_voice_rx_destroy(fixed);
+    nbtv_duplex_rx_destroy(splitter);
+
+    constexpr int split_nora = NBTV_VOICE_REPORT_SPLIT_NORA_V2;
+    constexpr int split_rade = NBTV_VOICE_REPORT_SPLIT;
+    // 固定音高經分頻 RADE V2 編碼後，背景 NORA 容易在結束標記旁誤鎖。
+    std::vector<float> sustained(rate * 18 / 10);
+    for (std::size_t i = 0; i < sustained.size(); ++i)
+        sustained[i] = static_cast<float>(0.25 * std::sin(2 * std::numbers::pi * 130 * i / rate));
+    auto held = segment(sustained, NBTV_DUPLEX_NARROW);
+    held.resize(held.size() + rate / 2);
+    for (bool automatic : {false, true}) {
+        auto* rx = automatic ? nbtv_voice_follow_rx_create_auto() : nbtv_voice_follow_rx_create();
+        CHECK(rx);
+        if (!rx) continue;
+        const auto single = receive(rx, held, quantum, automatic);
+        CHECK(single.reports == std::vector<int>{split_rade});
+        CHECK_EQ(single.status.overs_ended, 1);
+        const auto result = receive(rx, nora, 1379, automatic);
+        CHECK(result.reports == std::vector<int>{split_nora});
+        CHECK(result.switches.empty());
+        CHECK_EQ(result.status.overs_ended, 1);
+        // 與固定解碼相比，不能漏掉等待確認的第一批，也不能漏掉結束標記附近的尾音。
+        CHECK_EQ(static_cast<int>(result.pcm.size()), samples);
+        CHECK(std::any_of(result.pcm.begin(), result.pcm.end(), [](float x) { return std::abs(x) > 0.01f; }));
+        if (!automatic) {
+            // 手動「影像」不能跟到標準頻帶的純語音 NORA V2。
+            auto pure = segment(speech, NBTV_DUPLEX_NORA_V2);
+            pure.resize(pure.size() + rate / 4);
+            const auto ignored = receive(rx, pure, quantum);
+            CHECK(ignored.pcm.empty() && ignored.reports.empty());
+            CHECK_EQ(ignored.status.overs_ended, 0);
+        }
+
+        // 兩個數據機共用低頻帶。切換不重設接收器，不能沿用另一種語音的暫停狀態。
+        std::vector<float> radio(rade.begin(), rade.end());
+        radio.insert(radio.end(), nora.begin(), nora.end());
+        radio.insert(radio.end(), rade.begin(), rade.end());
+        radio.resize(radio.size() + rate / 4);
+        const auto mixed = receive(rx, radio, quantum, automatic);
+        CHECK(mixed.reports == (std::vector<int>{split_rade, split_nora, split_rade}));
+        CHECK(mixed.switches.empty());
+        CHECK_EQ(mixed.status.overs_ended, 3);
+        CHECK(mixed.pcm.size() > 6 * rate && mixed.pcm.size() <= 3 * length);
+        nbtv_voice_follow_rx_destroy(rx);
+    }
+}
+
 void test_follow() {
     std::vector<float> file, mic;
     int sr = 0;
@@ -365,6 +426,7 @@ void test_follow() {
     nbtv_voice_follow_rx_destroy(rx);
 
     const auto v1 = segment(speech.subspan(2 * length, length), NBTV_DUPLEX_OVERLAY);
+    test_split_nora(speech.first(length), first);
     test_auto(v1, middle, first, noise, tone);
 }
 
@@ -387,6 +449,12 @@ int main() {
     float snr = 123;
     CHECK_EQ(nbtv_voice_follow_rx_report(nullptr, &snr), NBTV_VOICE_REPORT_NONE);
     CHECK(snr == 0);
+    CHECK(!*nbtv_voice_rx_callsign(nullptr));
+    CHECK(!*nbtv_voice_follow_rx_callsign(nullptr));
+    snr = 123;
+    CHECK(!*nbtv_voice_rx_ended_callsign(nullptr, &snr) && snr == 0);
+    snr = 123;
+    CHECK(!*nbtv_voice_follow_rx_ended_callsign(nullptr, &snr) && snr == 0);
     CHECK_EQ(nbtv_voice_follow_rx_available(nullptr), 0);
     CHECK_EQ(nbtv_voice_follow_rx_read(nullptr, &sample, 1), 0);
     if (!nbtv_voice_available()) {

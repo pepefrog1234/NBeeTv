@@ -28,6 +28,10 @@ runs:
         cp core/tests/data/coffee.ppm core/tests/data/rocket.ppm "$work/"
         cp "$RUNNER_TEMP/voice-sources/input_sample.wav" "$work/說話.wav"
         archive="$PWD/dist/$CHECK_PACKAGE"
+        # 比對完整條文，略過 Windows 簽出檔案和 CMake 合併檔之間的換行差異。
+        nora_notice=$(tr -d '\r' < voice/LICENSES/nora-mondrian-LICENSE.txt)
+        test -n "$nora_notice"
+        project_license="$PWD/LICENSE"
         mv models models.hidden
         trap 'mv "$GITHUB_WORKSPACE/models.hidden" "$GITHUB_WORKSPACE/models"' EXIT
         cd "$work"
@@ -66,6 +70,8 @@ runs:
         "$tools/nbtv-voice" info | tee voice-info.txt
         grep -q "RADE" voice-info.txt
         grep -q "rade_c" "$tools/THIRD-PARTY-LICENSES.txt"
+        cmp "$project_license" "$tools/LICENSE"
+        [[ "$(tr -d '\r' < "$tools/THIRD-PARTY-LICENSES.txt")" == *"$nora_notice"* ]]
         "$tools/nbtv-voice" encode 說話.wav 語音.iq
         "$tools/nbtv-tx" --mode 3 --call N0CALL --rate 12000 --out 畫面.wav 貓.ppm coffee.ppm rocket.ppm
         "$tools/nbtv-duplex" mux --picture 畫面.wav --voice 語音.iq --out 合成.wav

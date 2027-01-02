@@ -1,6 +1,6 @@
 // 同時送語音（實驗性）：一邊送畫面，一邊送即時的語音。對應 macOS 版的 Voice.swift。
 //   標準、窄  給 FM 用的模式。通道的音訊頻帶切成兩段，語音在低的一段（360–1220 Hz），畫面放慢之後搬到高的一段（1335 Hz 起）。
-//             語音的編解碼器是 FreeDV 的 RADE V2。
+//             語音可選 RADE V2 或窄頻 NORA V2。
 //   短波分頻 V2   給短波模式 8–14 使用窄版面的頻帶，畫面放慢 1.8 倍。
 // 以前另有短波的「疊加 V1／V2」（RADE 的語音直接加在畫面的頻帶上），2026-12 拿掉了：實測效果不好。
 // 舊設定檔裡的 overlay、overlay-v2 讀成短波分頻 V2；核心與命令列工具 nbtv-duplex 還留著那兩種版面。
@@ -32,13 +32,17 @@ namespace nbtvgui {
 
 enum class VoiceSource { microphone, video };
 /// 接收選擇與發射版面分開儲存。影像沿用原有的分頻通話與暫停跟隨。
-enum class ReceiveMode { automatic, image, voice_v1, voice_v2 };
+enum class ReceiveMode { automatic, image, voice_v1, voice_v2, nora_v1, nora_v2, mondrian };
 
 namespace voice {
-inline constexpr std::array kReceiveModes{ReceiveMode::automatic, ReceiveMode::image, ReceiveMode::voice_v1, ReceiveMode::voice_v2};
+inline constexpr std::array kReceiveModes{ReceiveMode::automatic, ReceiveMode::image, ReceiveMode::voice_v1, ReceiveMode::voice_v2,
+                                          ReceiveMode::nora_v1, ReceiveMode::nora_v2, ReceiveMode::mondrian};
 constexpr VoiceLayout receive_layout(ReceiveMode mode) {
     if (mode == ReceiveMode::voice_v1) return VoiceLayout::voice_only_v1;
     if (mode == ReceiveMode::voice_v2) return VoiceLayout::voice_only_v2;
+    if (mode == ReceiveMode::nora_v1) return VoiceLayout::nora_v1;
+    if (mode == ReceiveMode::nora_v2) return VoiceLayout::nora_v2;
+    if (mode == ReceiveMode::mondrian) return VoiceLayout::mondrian;
     return VoiceLayout::standard;
 }
 const char* receive_key(ReceiveMode mode);
@@ -48,7 +52,10 @@ bool available();
 /// 編解碼器的名稱與版本，例如「FreeDV RADE V1 + V2 (rade_c 28d4483)」
 std::string codec_name();
 /// 依選單的順序。
-inline constexpr std::array<VoiceLayout, 5> kLayouts{VoiceLayout::standard, VoiceLayout::narrow, VoiceLayout::hf_split_v2, VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2};
+inline constexpr std::array kLayouts{VoiceLayout::standard, VoiceLayout::narrow, VoiceLayout::hf_split_v2,
+                                     VoiceLayout::standard_nora_v2, VoiceLayout::narrow_nora_v2, VoiceLayout::hf_split_nora_v2,
+                                     VoiceLayout::voice_only_v1, VoiceLayout::voice_only_v2,
+                                     VoiceLayout::nora_v1, VoiceLayout::nora_v2, VoiceLayout::mondrian};
 const char* layout_key(VoiceLayout layout);
 /// 設定檔裡的值 → 版面。已經拿掉的短波疊加（overlay、overlay-v2）讀成短波分頻 V2，不認得的讀成標準。
 VoiceLayout layout_from_key(std::string_view key);
@@ -56,6 +63,7 @@ VoiceLayout layout_from_key(std::string_view key);
 std::string layout_title(VoiceLayout layout);
 /// 此版面適用的發射模式。短波分頻 V2 適用短波模式 8–14，標準與窄適用 FM 的模式。
 bool supports(const ModeInfo* mode, VoiceLayout layout);
+VoiceLayout picture_layout(const ModeInfo* mode, VoiceLayout preferred);
 /// 一幀在空中的時間是原來的幾倍
 double slow_factor(VoiceLayout layout);
 /// 放慢最多的那一種是幾倍（輸出佇列照它配置）
@@ -74,6 +82,10 @@ inline constexpr double kStartSeconds = 0.12;
 /// 和語音一起送時，結尾留這麼久的靜音：語音的「結束」標記要在放開 PTT 之前送完。
 /// 要放得下墊著的那些、最後不滿一段補滿的、和標記本身（RADE V2 是 120 毫秒）
 inline constexpr double kEndSeconds = 0.45;
+/// NORA V2 結束時還需送完交錯器殘留的語音和結束標記。
+constexpr double end_seconds(std::optional<VoiceLayout> layout) {
+    return layout && (split_nora(*layout) || *layout == VoiceLayout::nora_v2) ? 1.2 : kEndSeconds;
+}
 /// 喇叭那一頭：解出來的語音墊到這麼多才開始播，積到上限就先不排新的（兩邊音效卡的快慢不會剛好一樣）
 inline constexpr double kSpeakerStartSeconds = 0.15;
 inline constexpr double kSpeakerLimitSeconds = 0.8;
@@ -132,8 +144,10 @@ public:
     struct Report {
         VoiceLayout layout;
         double snr_db;
+        std::string callsign{};
     };
     std::optional<Report> report() const;
+    std::optional<Report> ending_report() const;
 
 private:
     VoiceReceiver(VoiceLayout layout, nbtv_duplex_rx* splitter, nbtv_voice_rx* decoder, nbtv_voice_follow_rx* follower);
@@ -148,14 +162,15 @@ private:
 /// 以 48 kHz 電台輸入取樣計時。純語音同步也可用來排除假畫面，但不計入圖片的語音訊雜比。
 class VoiceSnrHistory {
 public:
+    enum class Band { pure, split_rade, split_nora };
     void reset(std::int64_t start) { intervals_.clear(); input_ = start; }
-    void append(int samples, VoiceReceiver::Status status, bool split = true);
-    std::optional<double> average(std::int64_t first, std::int64_t end) const;
+    void append(int samples, VoiceReceiver::Status status, Band band = Band::split_rade);
+    std::optional<double> average(std::int64_t first, std::int64_t end, bool* nora = nullptr) const;
     bool mostly_synced(std::int64_t first, std::int64_t end) const;
     void trim();
 private:
-    struct Interval { std::int64_t first, end; double db; bool split; };
-    struct Observation { std::int64_t samples = 0; double sum = 0; };
+    struct Interval { std::int64_t first, end; double db; Band band; };
+    struct Observation { std::int64_t samples = 0; double sum = 0; Band band = Band::pure; };
     Observation observe(std::int64_t first, std::int64_t end, bool split_only) const;
     std::deque<Interval> intervals_;
     std::int64_t input_ = 0;

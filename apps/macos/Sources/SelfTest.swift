@@ -286,10 +286,17 @@ enum SelfTest {
         run("cat-control") { testCATControl() }
         run("reporter") { testReporter() }
         run("reporter-cat") { testAutomaticReporterCAT() }
-        run("reporter-spots") { testReporterSpots() }
+        run("hamdv") { testHamDV() }
+        run("hamdv-cat") { testAutomaticReporterCAT(hamDV: true) }
+        run("hamdv-spots") { testHamDVSpots() }
+        run("hamdv-spots-cat") { testSpotTuning(.hamDV) }
+        run("reporter-spots") { testSpotTuning(.nbeeTV) }
         run("reporter-spots-rx") { testSpotIndicators() }
         run("voice-picture") { testVoice(rocket) }
         run("voice-auto") { testAutomaticVoice() }
+        run("voice-nora") { testNoraVoice() }
+        run("voice-nora-split") { testNoraSplit(rocket) }
+        run("voice-nora-split-pause") { testPicturePause(rocket, modeID: 14, nora: true) }
         run("voice-toggle") { testVoiceToggle() }
         run("picture-pause") { testPicturePause(rocket, modeID: 14) }
         run("picture-pause-hq") { testPicturePause(rocket, modeID: 10) }
@@ -2362,7 +2369,7 @@ enum SelfTest {
         history.record(synced: true, snrDb: 6, samples: 1920..<2880)
         history.record(synced: true, snrDb: .nan, samples: 2880..<3840)
         history.record(synced: true, snrDb: .infinity, samples: 3840..<4800)
-        history.record(synced: true, snrDb: 20, samples: 4800..<5760, split: false)
+        history.record(synced: true, snrDb: 20, samples: 4800..<5760, codec: nil)
         if history.average(in: 4800..<5760) != nil || history.average(in: 0..<5760) != 0
             || !history.syncedForMajority(of: 4800..<5760) {
             problems.append("純語音的訊雜比不應出現在分頻圖片上")
@@ -4274,14 +4281,16 @@ enum SelfTest {
     }
 
     /// 同一次 PTT 內送圖、暫停、再送圖，最後在暫停時停止。用實際送往模擬裝置的混音驗證兩次切換。
-    private static func testPicturePause(_ image: Data, modeID: Int, standard: Bool = true) {
-        let name = "模式 \(modeID) 短波分頻 V2：暫停與恢復影像" + (standard ? "（標準 RADE V2）" : "（維持分頻）")
+    private static func testPicturePause(_ image: Data, modeID: Int, standard onPause: Bool = true, nora: Bool = false) {
+        let standard = onPause && !nora
+        let layout: VoiceLayout = nora ? .hfSplitNoraV2 : .hfSplitV2
+        let name = "模式 \(modeID) \(layout.title) 暫停與恢復影像" + (standard ? "（標準 RADE V2）" : "（維持分頻）")
         guard Voice.available else { return report(name, nil, "未編入語音") }
         setenv("NBTV_NO_DEVICES", "1", 1)
         let hq = Modes.find(modeID)?.progressive == true
         let settings = AppSettings(store: nil), ptt = RecordingPTT(), air = SampleCollector()
         guard settings.standardV2OnPause else { return report(name, false, "預設沒有切換到標準語音") }
-        settings.standardV2OnPause = standard
+        settings.standardV2OnPause = onPause
         settings.callsign = "N0CALL"
         settings.txModeID = modeID
         settings.hqGroups = 4
@@ -4289,7 +4298,7 @@ enum SelfTest {
         settings.loopImages = true
         settings.loopVideo = true
         settings.voiceEnabled = true
-        settings.voiceLayout = .hfSplitV2
+        settings.voiceLayout = layout
         settings.voiceSource = .microphone
         settings.reporterEnabled = true  // 只驗證狀態，自測模式不能連網
         settings.debugPTTDriver = { ptt }
@@ -4349,7 +4358,9 @@ enum SelfTest {
         let held = air.take()
         guard model.picturePaused, model.canPausePicture, !model.canSelectReceiveMode, settings.receiveMode == .automatic,
               model.txFramesSent == 1, model.txElapsed > elapsed + 1,
-              model.voiceTxOn, model.reporterActivity(receiving: false) == .transmitting, ptt.take() == [true],
+              model.voiceTxOn, model.reporterActivity(receiving: false) == (nora ? .off : .transmitting), ptt.take() == [true],
+              !nora || (model.txVoiceLayout == layout && model.activeTransmitMode == .voice(.noraV2)
+                        && !model.usesStandardPauseVoice && model.hamDVRoute(receiving: false) == nil),
               hq ? (!model.videoPlaying && abs(model.videoPosition - position) < 0.15) : model.imageIndex == 1 else {
             return report(name, false, "暫停時來源、計時、張數、語音或 PTT 異常")
         }
@@ -4386,7 +4397,7 @@ enum SelfTest {
         }
         let captured = first + held + air.take() + Demo.silence(seconds: 1)
         let picture = CoreReceiver()
-        picture.setDuplex(.hfSplitV2)
+        picture.setDuplex(layout)
         let frames = Demo.receive(captured, receiver: picture).flatMap(\.frames).filter { $0.decoded && $0.headerOK && $0.modeID == modeID }
         guard frames.count == 2, frames[0].sequence != frames[1].sequence else {
             return report(name, false, "應有兩張不同圖號，實收 \(frames.map(\.sequence))")
@@ -4412,7 +4423,7 @@ enum SelfTest {
                 if Double(bin) * NBTV.spectrumMaxHz / Double(NBTV.spectrumBins - 1) >= 1335 { high += power }
             }
         }
-        guard let rx = standard ? VoiceReceiver(mode: .image) : VoiceReceiver(layout: .hfSplitV2),
+        guard let rx = (standard || nora) ? VoiceReceiver(mode: .image) : VoiceReceiver(layout: layout),
               let pure = VoiceReceiver(layout: .voiceOnlyV2)
             else { return report(name, false, "無法建立接收器") }
         var heard = [Float](), pureHeard = [Float](), resumed = [Float]()
@@ -4447,6 +4458,9 @@ enum SelfTest {
         guard model.history.count == 2, model.history.allSatisfy({ $0.modeID == modeID && $0.callsign == settings.callsign }) else {
             let detail = model.history.map { "M\($0.modeID) #\($0.sequence) \($0.callsign) ×\($0.airtimeFactor)" }
             return report(name, false, "App 自動接收預期 2 張，收到 \(detail.count) 張 \(detail)")
+        }
+        if nora && !model.history.allSatisfy({ $0.noraV2SnrDb != nil && $0.radeV2SnrDb == nil && $0.videoSNRStamp.contains("NORA V2") }) {
+            return report(name, false, "分頻 NORA V2 影像的語音 SNR 或匯出標示錯誤")
         }
         guard Demo.power(speaker.take()) > 1e-7 else {
             return report(name, false, "App 自動接收時喇叭沒有聲音")
@@ -4549,9 +4563,136 @@ enum SelfTest {
                 return report(name, false, "接收選擇未保存或改變發射設定")
             }
         }
+        model.selectReceiveMode(.voiceV2)
         model.selectTransmitMode(.picture)
         report(name, settings.receiveMode == .voiceV2 && model.receivedPureVoice == .voiceOnlyV2 && model.activeTransmitMode == .picture,
-               String(format: "V2 → V1 → 分頻 V2 → V2，語音 %.2f 秒，四個接收偏好獨立保存", seconds))
+               String(format: "V2 → V1 → 分頻 V2 → V2，語音 %.2f 秒，所有接收偏好獨立保存", seconds))
+    }
+
+    /// 僅使用合成語音及記憶體裡的訊號，驗證手動、連續自動辨識與錄音解碼。
+    private static func testNoraVoice() {
+        let name = "NORA 與 Mondrian 純語音"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        let suite = "nbtv-selftest-nora-\(UUID())"
+        guard let store = UserDefaults(suiteName: suite), let auto = VoiceReceiver(mode: .automatic) else {
+            return report(name, false, "無法建立測試設定或接收機")
+        }
+        defer { store.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(store: store)
+        let model = AppModel(settings: settings, live: true)
+        defer { model.shutdown() }
+        let speech = speechLike(seconds: 4)
+        let engine = RadioEngine()
+        for mode in [ReceiveMode.noraV1, .noraV2, .mondrian] {
+            guard let layout = mode.fixedVoice, let sender = VoiceSender(layout: layout, modeID: 99),
+                  let fixed = VoiceReceiver(mode: mode) else { return report(name, false, "\(mode.title) 編解碼器失敗") }
+            model.selectTransmitMode(.voice(layout))
+            model.selectReceiveMode(.voiceV1)
+            let saved = AppSettings(store: store)
+            guard saved.voiceOnly, saved.voiceOnlyLayout == layout, saved.receiveMode == .voiceV1,
+                  model.activeTransmitMode == .voice(layout), model.reporterMode == nil,
+                  layout.voiceLowHz < layout.voiceHighHz, layout.gapSamples > 0,
+                  Int((layout.startSeconds * Double(NBTV.sampleRate)).rounded()) == 2 * layout.gapSamples else {
+                return report(name, false, "\(mode.title) 發射設定、頻帶或通報模式不符")
+            }
+            let signal = sender.process(speech, source: .microphone) + sender.finish() + Demo.silence(seconds: 1)
+            var manual = 0, detected = 0
+            var heardMode = false, wrongMode = false, audible = false
+            let ends = auto.status.oversEnded
+            for start in stride(from: 0, to: signal.count, by: 960) {
+                let block = Array(signal[start..<min(start + 960, signal.count)])
+                let a = fixed.process(block), b = auto.process(block)
+                // NORA V2 的最後一幀與結束標記一起送出，這時通報已解除。
+                manual += a.count
+                detected += b.count
+                if let report = auto.monitoredVoice {
+                    if report.pureLayout == layout { heardMode = true } else { wrongMode = true }
+                }
+                if b.contains(where: { abs($0) > 0.001 }) { audible = true }
+            }
+            engine.setReceiveMode(mode)
+            let clip = engine.beginRecording(epoch: Date())
+            _ = engine.pushRecording(signal, generation: clip.generation)
+            engine.finishRecording(generation: clip.generation)
+            let recorded = clip.voice?.spokenSamples ?? 0
+            var update = RxUpdate(voiceSynced: true, voiceSnrDb: 5)
+            update.monitoredVoice = .hamDVOnly(layout, 5)
+            let ok = manual > 3 * NBTV.sampleRate && detected == manual && recorded > 3 * 16000 &&
+                heardMode && !wrongMode && audible && auto.status.oversEnded == ends + 1 && fixed.status.oversEnded == 1 &&
+                AppModel.reporterSpots(update, pure: layout).isEmpty && AppModel.reporterSpots(update, pure: nil).isEmpty
+            report(mode.title, ok, "手動 \(manual)、自動 \(detected) 取樣（48 kHz），錄音 \(recorded) 取樣（16 kHz）")
+        }
+    }
+
+    private static func testNoraSplit(_ image: Data) {
+        let name = "影像搭配 NORA V2"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        let suite = "nbtv-selftest-nora-split-\(UUID())"
+        guard let store = UserDefaults(suiteName: suite), let hq = Modes.find(8), let fm = Modes.find(3) else {
+            return report(name, false, "無法建立測試設定")
+        }
+        defer { store.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(store: store)
+        let model = AppModel(settings: settings, live: false)
+        defer { model.shutdown() }
+        settings.txModeID = hq.id
+        model.setPictureVoiceEnabled(true)
+        guard model.requestedTransmitVoiceLayout == .hfSplitV2 else { return report(name, false, "預設應使用 RADE V2") }
+        model.setPictureVoiceLayout(.hfSplitNoraV2)
+        let layout = model.requestedTransmitVoiceLayout
+        guard layout == .hfSplitNoraV2, layout?.codec == Int32(NBTV_VOICE_NORA_V2), layout?.gapSamples == 5760,
+              layout?.pauseMode == Int32(NBTV_PAUSE_MODE_SPLIT_NORA_V2), model.reporterMode == nil,
+              model.hamDVRoute(receiving: false) == nil,
+              hq.transmitGroups(hqGroups: 6, voice: layout, singleGroup: true) == 1,
+              hq.transmitModelName(voice: layout, singleGroup: true) == hq.transmitModelName(voice: .hfSplitV2, singleGroup: true),
+              hq.secondsText(groups: 6, voice: layout, singleGroup: true) == hq.secondsText(groups: 6, voice: .hfSplitV2, singleGroup: true) else {
+            return report(name, false, "短波語音、通報、單組模型或時間錯誤")
+        }
+        settings.txModeID = fm.id
+        let speech = speechLike(seconds: 4)
+        for split in [VoiceLayout.standardNoraV2, .narrowNoraV2] {
+            model.setPictureVoiceLayout(split)
+            let tx = CoreTransmitter()
+            guard model.requestedTransmitVoiceLayout == split, split.codec == NBTV_VOICE_NORA_V2,
+                  split.slowFactor == (split.fmNarrow ? 1.8 : 1.5), split.hamDVMode == nil, split.reporterMode == nil,
+                  tx.setDuplex(split, modeID: fm.id), tx.setMode(fm.id),
+                  let sender = VoiceSender(layout: split, modeID: fm.id), let rgb = Demo.enlarge(image, to: fm.pictureSize) else {
+                return report(name, false, "無法啟動 FM \(split.title)")
+            }
+            tx.setCallsign("N0CALL")
+            var signal = sender.process(speech, source: split.fmNarrow ? .microphone : .video) + sender.finish()
+            var picture = Demo.silence(seconds: 1)
+            for _ in 0..<2 {
+                guard let frame = tx.encode(rgb: rgb) else { return report(name, false, "FM 圖片編碼失敗") }
+                picture += frame.samples
+            }
+            picture += tx.finish()
+            guard signal.count >= picture.count else { return report(name, false, "測試語音太短") }
+            for i in picture.indices { signal[i] += picture[i] }
+            signal += Demo.silence(seconds: 1)
+            let engine = RadioEngine()
+            var frames: [DecodedFrame] = []
+            engine.onRxUpdate = { frames += $0.frames }
+            let clip = engine.beginRecording(epoch: Date())
+            _ = engine.pushRecording(signal, generation: clip.generation)
+            engine.finishRecording(generation: clip.generation)
+            guard Demo.wait(timeout: 2, until: { frames.count >= 2 }),
+                  frames.count == 2, frames.allSatisfy({ $0.modeID == fm.id && $0.decoded && $0.callsign == "N0CALL"
+                      && $0.noraV2SnrDb != nil && $0.radeV2SnrDb == nil && $0.airtimeFactor == split.slowFactor }),
+                  (clip.voice?.spokenSamples ?? 0) > 3 * 16_000,
+                  AppModel.reporterSpots(RxUpdate(frames: frames), pure: nil).isEmpty else {
+                return report(name, false, "\(split.title) 自動接收 \(frames.count) 張，錄音 \(clip.voice?.spokenSamples ?? 0) 取樣")
+            }
+        }
+        settings.txModeID = hq.id
+        model.setPictureVoiceLayout(.hfSplitV2)
+        model.setPictureVoiceLayout(.hfSplitNoraV2)
+        model.selectPureVoice(.voiceOnlyV1)
+        model.selectTransmitMode(.picture)
+        let saved = AppSettings(store: store)
+        let ok = saved.voiceLayout == .hfSplitNoraV2 && saved.voiceOnlyLayout == .voiceOnlyV1 && saved.fmNarrow
+            && model.compatiblePictureVoiceLayout(for: fm) == .narrowNoraV2 && saved.receiveMode == .automatic
+        report(name, ok, "短波單組與偏好保存，FM 標準及窄版面各收回兩張與語音")
     }
 
     private static func testVoiceToggle() {
@@ -4654,6 +4795,13 @@ enum SelfTest {
         }
         let pttV1 = ptt.take()
         if !pttV1.isEmpty { problems.append("熱切純語音 V1 時 PTT 異動 \(pttV1)") }
+        for layout in [VoiceLayout.noraV1, .noraV2, .mondrian] {
+            model.selectTransmitMode(.voice(layout))
+            if !talkUntil(6, { model.activeTransmitMode == .voice(layout) && model.txVoiceLayout == layout && model.canHotSwitch }) {
+                problems.append("熱切 \(layout.title) 逾時")
+            }
+            if !ptt.take().isEmpty { problems.append("熱切 \(layout.title) 時 PTT 異動") }
+        }
         model.selectTransmitMode(.voiceV2)
         if !talkUntil(10, { model.activeTransmitMode == .voiceV2 && model.txVoiceLayout == .voiceOnlyV2 && model.canHotSwitch }) {
             problems.append("熱切純語音 V2 逾時")
@@ -5531,8 +5679,7 @@ enum SelfTest {
             output.simulated = true
             output.simulatedSink = { played.append($0) }
             output.gain = 1
-            output.voiceStartLevel = Int(layout.startSeconds * rate)
-            output.voiceGapStep = frameSamples
+            output.setVoiceTiming(layout)
             if (try? output.start(deviceID: 0)) != nil {
                 let piece = Int(0.3 * rate)
                 /// 等語音的佇列播完（最多等五秒），再多等一下
@@ -7271,6 +7418,12 @@ enum SelfTest {
             ok = ok && model.reporterActivity(receiving: true) == .receiving && model.reporterActivity(receiving: false) == .off
                 && model.reporterModeLabel == expectedLabel
         }
+        for mode in [ReceiveMode.noraV1, .noraV2, .mondrian] {
+            settings.receiveMode = mode
+            ok = ok && model.reporterActivity(receiving: true) == .off
+        }
+        settings.receiveMode = .automatic
+        ok = ok && model.reporterActivity(receiving: true) == .receiving
         settings.voiceOnly = false
         settings.txModeID = 10
         ok = ok && model.reporterActivity(receiving: true) == .off
@@ -7345,9 +7498,88 @@ enum SelfTest {
         report(name, ok, "預設關閉、預設訊息「\(defaultMessage)」、自訂與清除、語音與影像、離線錄音排除、已同步的語音 SNR 與呼號")
     }
 
+    /// 不建立通報連線，只核對離線的模式選擇、過期條件及設定保存。
+    private static func testHamDV() {
+        let name = "HamDV 純語音通報"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        let suite = "nbtv-hamdv-test-\(UUID())"
+        guard let store = UserDefaults(suiteName: suite) else { return report(name, false, "無法建立測試設定") }
+        defer { store.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(store: store)
+        let model = AppModel(settings: settings, live: false)
+        settings.callsign = "W1AW"
+        settings.reporterGrid = "FN31"
+        model.reporterFrequency = "7140.125"
+        settings.voiceOnly = true
+        settings.voiceOnlyLayout = .voiceOnlyV1
+        settings.receiveMode = .automatic
+        var ok = !settings.hamDVEnabled && model.hamDVRoute(receiving: true) == nil
+        settings.hamDVEnabled = true
+        let loaded = AppSettings(store: store)
+        ok = ok && loaded.hamDVEnabled && !loaded.reporterEnabled && model.reporterActivity(receiving: true) == .off
+            && model.hamDVRoute(receiving: true)?.layout == .voiceOnlyV1 && model.hamDVRoute(receiving: false) == nil
+        let cases: [(ReceiveMode, VoiceLayout, Int)] = [
+            (.voiceV1, .voiceOnlyV1, NBTV_REPORTER_MODE_RADEV1), (.voiceV2, .voiceOnlyV2, NBTV_REPORTER_MODE_RADEV2),
+            (.noraV1, .noraV1, NBTV_REPORTER_MODE_NORA_V1), (.noraV2, .noraV2, NBTV_REPORTER_MODE_NORA_V2),
+            (.mondrian, .mondrian, NBTV_REPORTER_MODE_MONDRIAN),
+        ]
+        for (mode, expected, code) in cases {
+            settings.receiveMode = mode
+            let route = model.hamDVRoute(receiving: true)
+            ok = ok && route?.layout == expected && route?.layout.hamDVMode == Int32(code) && route?.activity == .receiving
+        }
+        settings.receiveMode = .image
+        ok = ok && model.hamDVRoute(receiving: true) == nil && VoiceLayout.hfSplitV2.hamDVMode == nil
+        settings.receiveMode = .automatic
+        var rx = RxUpdate(voiceSynced: true, hamDVSpot: .init(layout: .noraV2, callsign: "K1ABC", snr: 0, inputTime: .now()))
+        model.apply(rx)
+        ok = ok && model.hamDVRoute(receiving: true)?.layout == .noraV2 && settings.voiceOnlyLayout == .voiceOnlyV1
+            && model.hamDVRoute(receiving: true, now: rx.inputTime + .seconds(2))?.layout == .voiceOnlyV1
+        model.apply(rx)
+        model.reporterFrequency = "14236"
+        model.apply(rx)  // 換頻前已排入等候的舊資料
+        ok = ok && model.hamDVRoute(receiving: true)?.layout == .voiceOnlyV1
+        rx = RxUpdate(voiceSynced: true, hamDVSpot: .init(layout: .noraV2, callsign: "K1ABC", snr: 0, inputTime: .now()))
+        model.apply(rx)
+        settings.voiceOnly = false
+        ok = ok && model.hamDVRoute(receiving: true) == nil
+        rx.recording = true
+        model.apply(rx)
+        ok = ok && model.hamDVRoute(receiving: true) == nil
+        rx.recording = false
+        let fresh = rx.hamDVSpot
+        rx.hamDVSpot = .init(layout: .noraV2, callsign: "K1ABC", snr: 0, inputTime: .now() - .seconds(3))
+        model.apply(rx)
+        ok = ok && model.hamDVRoute(receiving: true) == nil
+        rx.hamDVSpot = fresh
+        rx.voiceSynced = false  // NORA V2 結尾才解出呼號
+        model.apply(rx)
+        ok = ok && model.hamDVRoute(receiving: true)?.layout == .noraV2
+        settings.voiceOnly = true
+        model.apply(RxUpdate(voiceSynced: true, monitoredVoice: .nbeeTV("", 2)))
+        ok = ok && model.hamDVRoute(receiving: true) == nil
+        model.apply(RxUpdate(synced: true))
+        ok = ok && model.hamDVRoute(receiving: true) == nil
+        settings.receiveMode = .voiceV1
+        model.debugSetPureVoiceTransmit(layout: .mondrian, speech: [], elapsed: 1, levelDb: -12)
+        let tx = model.hamDVRoute(receiving: false)
+        ok = ok && tx?.activity == .transmitting && tx?.layout == .mondrian
+        model.setupWizardOpen = true
+        ok = ok && model.hamDVRoute(receiving: false) == nil
+        model.setupWizardOpen = false
+        model.reporterEditing = true
+        ok = ok && model.hamDVRoute(receiving: false) == nil
+        model.reporterEditing = false
+        model.voiceTxOn = false
+        ok = ok && model.hamDVRoute(receiving: false) == nil
+        settings.hamDVEnabled = false
+        ok = ok && !AppSettings(store: store).hamDVEnabled
+        report(name, ok, "獨立開關、五種純語音、收發切換、自動偵測、排除分頻影像、錄音、過期資料與設定中狀態")
+    }
+
     /// 不開 CAT 面板，不建立 Reporter 連線。只向本機模擬的 rigctld 查頻率。
-    private static func testAutomaticReporterCAT() {
-        let name = "FreeDV Reporter 自動帶入 CAT 頻率"
+    private static func testAutomaticReporterCAT(hamDV: Bool = false) {
+        let name = (hamDV ? "HamDV" : "FreeDV Reporter") + " 自動帶入 CAT 頻率"
         guard Voice.available else { return report(name, nil, "未編入語音") }
         var query = 0
         guard let rig = FakeRigctld(dropFirst: 0, reply: nil, respond: { command in
@@ -7369,7 +7601,12 @@ enum SelfTest {
         let now = ProcessInfo.processInfo.systemUptime
         func tick(_ delta: Double) -> Bool { model.pollReporterCAT(now: now + delta) }
         var ok = tick(0)
-        settings.reporterEnabled = true
+        if hamDV {
+            settings.receiveMode = .image
+            settings.hamDVEnabled = true
+        } else {
+            settings.reporterEnabled = true
+        }
         model.reporterSettingsOpen = true
         ok = ok && !tick(0) && !tick(0.1) && rig.commands.isEmpty
         ok = ok && !tick(1) && !tick(1) && !model.catBusy
@@ -7391,7 +7628,8 @@ enum SelfTest {
         _ = tick(5)
         Demo.spin(0.1)
         ok = ok && rig.commands == ["+f", "+f"]
-        settings.voiceOnly = true
+        if hamDV { settings.receiveMode = .automatic }
+        else { settings.voiceOnly = true }
         _ = tick(6)
         ok = ok && Demo.wait(timeout: 3) { !model.reporterUsingCAT && model.reporterFrequency == "7100" }
         ok = ok && tick(7) && rig.commands == ["+f", "+f", "+f", "f"]
@@ -7407,6 +7645,51 @@ enum SelfTest {
         ok = ok && !model.reporterUsingCAT && model.reporterFrequency == "7100"
             && rig.commands == ["+f", "+f", "+f", "f", "+f", "+f"]
         report(name, ok, "免開面板、跟隨轉台、發射與編輯時停止查詢、手動備援、恢復、丟棄過期讀值，指令 \(rig.commands)")
+    }
+
+    /// 兩個視窗各自使用離線示範資料。尚未雙擊時不應改動任何 CAT 或通報設定。
+    private static func testHamDVSpots() {
+        let name = "HamDV 公開回報視窗"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
+        let settings = AppSettings(store: nil)
+        let model = AppModel(settings: settings, live: false)
+        let ham = SpotFeed(source: .hamDV, demo: true)
+        let spots = SpotFeed(source: .nbeeTV, demo: true)
+        spots.open(model.spotLocal)
+        ham.open(model.spotLocal)
+        defer { spots.close(); ham.close() }
+        guard let first = ham.rows.first, let active = ham.rows.first(where: { $0.indicator == .rx }),
+              let idle = ham.rows.first(where: { $0.indicator == .idle && $0.snrDB != nil }) else {
+            return report(name, false, "缺少示範回報")
+        }
+        let target = CATTarget.rigctld(host: "127.0.0.1", port: "4532")
+        let selection = SpotSelection(first, index: 0, target: target)
+        var ok = first.indicator == .tx && active.heard == first.callsign && active.mode == "NORA V2"
+            && ham.current(selection, target: target) && !ham.current(SpotSelection(first, index: 1, target: target), target: target)
+            && !ham.current(selection, target: .rigctld(host: "127.0.0.1", port: "4533"))
+            && active.indicator.voiceSNR(active.snrDB, includeLast: true) == "0"
+            && idle.indicator.voiceSNR(idle.snrDB, includeLast: true) == "-3"
+            && idle.indicator.voiceSNR(idle.snrDB) == "—"
+        var row = nbtv_spot()
+        row.has_snr = 1
+        row.snr_db = -4.5
+        let copy = "M17".withCString { mode in
+            "K1ABC".withCString { heard in
+                row.mode = mode
+                row.heard = heard
+                return StationSpot(row)
+            }
+        }
+        ok = ok && copy.mode == "M17" && copy.heard == "K1ABC" && copy.snrDB == -4.5 && copy.indicator == .idle
+        let controller = NSHostingController(rootView: SpotWindow(feed: ham).environmentObject(model))
+        for size in [CGSize(width: 850, height: 230), CGSize(width: 980, height: 390)] {
+            let actual = controller.sizeThatFits(in: size)
+            guard actual == size else { return report(name, false, "視窗可用 \(size)，實際版面需要 \(actual)") }
+        }
+        ham.close()
+        ok = ok && ham.rows.isEmpty && ham.status == NBTV_REPORTER_OFF && !ham.current(selection, target: target)
+            && spots.status == NBTV_REPORTER_ONLINE && !spots.rows.isEmpty && !settings.reporterEnabled && !settings.hamDVEnabled
+        report(name, ok, "離線清單、視窗尺寸、獨立連線、列與電台變更保護、最近收到的呼號與 SNR")
     }
 
     private static func testSpotIndicators() {
@@ -7436,7 +7719,7 @@ enum SelfTest {
         defer { model.shutdown() }
         let now = ProcessInfo.processInfo.systemUptime
         valid = valid && model.pollReporterCAT(now: now) && rig.commands.isEmpty
-        model.spotsOpen = true
+        model.openSpotSources.insert(.nbeeTV)
         model.pollReporterCAT(now: now)
         model.pollReporterCAT(now: now + 1)
         guard Demo.wait(timeout: 3, until: { model.spotLocal.hz == 7_140_125 }) else {
@@ -7451,15 +7734,21 @@ enum SelfTest {
         valid = valid && model.spotLocal.transmitting
         model.txPhase = .idle
         valid = valid && !model.spotLocal.transmitting && model.reporterActivity(receiving: true) == .off
-        model.spotsOpen = false
+        model.openSpotSources.insert(.hamDV)
+        model.openSpotSources.remove(.nbeeTV)
         model.pollReporterCAT(now: now + 6)
-        valid = valid && model.spotLocal.hz == 7_100_000 && rig.commands == ["+f"] && !settings.reporterEnabled
-        report(name, valid, "灰點、RX、綠點、TX、對方的語音 SNR、未公開通報時的 CAT 頻率和手動備援")
+        valid = valid && model.spotsOpen && model.spotLocal.hz == 7_140_125 && Demo.wait(timeout: 3) { rig.commands.count == 2 }
+        model.openSpotSources.remove(.hamDV)
+        model.pollReporterCAT(now: now + 7)
+        valid = valid && !model.spotsOpen && model.spotLocal.hz == 7_100_000 && rig.commands == ["+f", "+f"]
+            && !settings.reporterEnabled && !settings.hamDVEnabled
+        report(name, valid, "灰點、RX、綠點、TX、對方的語音 SNR、兩個視窗獨立開關、未公開通報時的 CAT 頻率和手動備援")
     }
 
     /// 整條雙擊調頻路徑只接本機的假 rigctld，不開啟公開通報或瀏覽連線。
-    private static func testReporterSpots() {
-        let name = "NBeeTV Spots 雙擊調頻"
+    private static func testSpotTuning(_ source: SpotSource) {
+        let name = source.title + " 雙擊調頻"
+        guard Voice.available else { return report(name, nil, "未編入語音") }
         var hz = 7_100_000, writable = false, transmitting = false
         guard let rig = FakeRigctld(dropFirst: 0, reply: nil, respond: { command in
             switch command {
@@ -7481,10 +7770,16 @@ enum SelfTest {
         settings.rigPort = String(rig.port)
         let model = AppModel(settings: settings, live: true)
         defer { model.shutdown() }
+        let feed = SpotFeed(source: source, demo: true)
+        feed.open(model.spotLocal)
+        defer { feed.close() }
+        guard let station = feed.rows.first, station.hz == 7_140_125 else { return report(name, false, "缺少示範回報") }
+        let target = CATTarget.rigctld(host: "127.0.0.1", port: settings.rigPort)
         var reply: CATReply?
-        func tune(_ hz: Int64 = 7_140_125, current: @escaping () -> Bool = { true }) {
+        func tune(_ row: StationSpot? = nil, index: Int = 0) {
             reply = nil
-            model.tuneSpot(hz: hz, current: { _ in current() }) { reply = $0 }
+            let selection = SpotSelection(row ?? station, index: index, target: target)
+            model.tuneSpot(selection, in: feed) { reply = $0 }
         }
         func finished() -> Bool { Demo.wait(timeout: 12) { !model.catBusy && reply != nil } }
         settings.pttMode = .none
@@ -7493,16 +7788,26 @@ enum SelfTest {
         model.txPhase = .transmitting
         tune()
         model.txPhase = .idle
-        tune(0)
-        tune(current: { false })
+        model.reporterEditing = true
+        tune()
+        model.reporterEditing = false
+        tune(index: 1)
+        for staleHz: Int64 in [0, 14_236_000] {
+            tune(StationSpot(id: station.id, callsign: station.callsign, grid: station.grid, hz: staleHz,
+                             indicator: .tx, snrDB: nil, message: ""))
+        }
         var valid = !model.catBusy && rig.connections == 0
         tune() // 唯讀電台
         valid = finished() && reply?.state == nil && valid
         writable = true
-        var online = true
-        tune(current: { online })
-        online = false   // 第一輪能力讀取尚未完成，電台已下線
+        tune()
+        feed.close()   // 第一輪能力讀取尚未完成，清單已關閉
         valid = finished() && reply?.state == nil && valid
+        feed.open(model.spotLocal)
+        tune()
+        settings.rigHost = "localhost"   // 非同步查詢期間切換電台，不採用先前電台回覆
+        valid = Demo.wait(timeout: 12) { !model.catBusy } && reply == nil && valid
+        settings.rigHost = "127.0.0.1"
         transmitting = true
         tune() // 電台由外部按住 PTT
         valid = finished() && reply?.state == nil && valid
@@ -7512,8 +7817,9 @@ enum SelfTest {
         valid = finished() && reply?.state?.hz == 7_140_125 && valid
         tune() // 已經在該頻率，讀回即可
         valid = finished() && reply?.state?.hz == 7_140_125 && valid
-        valid = valid && !settings.reporterEnabled && rig.commands.filter { !["+1", "+f", "+m", "+t"].contains($0) } == ["+F 7140125"]
-        report(name, valid, "免公開通報、VOX、發射、唯讀及過期資料保護、僅調頻並讀回 7140.125 kHz")
+        valid = valid && !settings.reporterEnabled && !settings.hamDVEnabled
+            && rig.commands.filter { !["+1", "+f", "+m", "+t"].contains($0) } == ["+F 7140125"]
+        report(name, valid, "免公開通報、VOX、發射、唯讀、換台及過期資料保護、僅調頻並讀回 7140.125 kHz")
     }
 
     private static func testCATControl() {

@@ -372,13 +372,17 @@ final class AudioOutput {
     private let voiceRing = FloatRing(capacity: NBTV.sampleRate * 3)
     private let voiceScratchCapacity = 16384
     private let voiceScratch: UnsafeMutablePointer<Float>
-    /// 語音的佇列墊到這麼多個取樣才開始加（語音是一段一段編出來的）；中途空掉之後也一樣。要在 start 之前設定。
-    var voiceStartLevel = 0
+    /// 切換模式時一起更新開始播放的門檻和中途斷音後接回的幀長，避免音訊執行緒讀到兩種模式的設定。
+    private let voiceTiming = OSAllocatedUnfairLock(initialState: (startLevel: 0, gapStep: 0))
+
+    func setVoiceTiming(_ layout: VoiceLayout) {
+        let startLevel = Int((layout.startSeconds * Double(NBTV.sampleRate)).rounded())
+        let gapStep = layout.gapSamples
+        voiceTiming.withLock { $0 = (startLevel, gapStep) }
+    }
+
     private var voiceFlowing = false
     private var voiceWaited = 0   // 同上，語音的佇列
-    /// 語音的佇列中途空掉（電腦一時忙不過來，語音還沒編出來）之後，要等到停的長度是這麼多個取樣的整數倍才接回去；
-    /// 0 是墊夠了就接。發射端設為整個數據幀的長度（VoiceLayout.gapSamples），讓短暫的停頓保留接收端的幀邊界。要在 start 之前設定。
-    var voiceGapStep = 0
     private var voiceBegun = false   // 這一次（start 之後）語音開始送過了
     private var voiceGap = 0         // 語音停下來到現在幾個取樣了
     /// 語音中途停下來、後來又接回去的次數（除錯用；即時執行緒寫、其他執行緒只讀）
@@ -518,7 +522,7 @@ final class AudioOutput {
         return count == tail.count ? voiceRing.endPosition : nil
     }
 
-    /// 語音收尾：把剩下的語音、結束標記與保護靜音排進保留空間，且不必再等湊滿 voiceStartLevel 就直接播出。
+    /// 語音收尾：把剩下的語音、結束標記與保護靜音排進保留空間，且不必等到播放門檻就直接播出。
     func finishVoice(_ tail: [Float]) {
         voiceRing.finish(tail, padZeros: NBTV.sampleRate / 50)
     }
@@ -572,14 +576,14 @@ final class AudioOutput {
         var start = 0   // 這一批從第幾個取樣開始加語音
         if !voiceFlowing {
             let (ready, finished) = voiceRing.state
+            let (voiceStartLevel, step) = voiceTiming.withLock { $0 }
             guard ready > 0 && (finished || ready >= max(voiceStartLevel, 1) || voiceWaited >= waitLimit) else {
                 // 還沒墊夠：先不加
                 if ready > 0 { voiceWaited += count }
                 if voiceBegun { voiceGap += count }
                 return
             }
-            // 中途停過：停的長度要是 voiceGapStep 的整數倍才接回去（這一批裡輪不到的話，下一批再看）
-            let step = voiceGapStep
+            // 中途停過：停的長度要是語音幀長的整數倍才接回去（這一批裡輪不到的話，下一批再看）
             if voiceBegun, step > 0 {
                 let pad = (step - voiceGap % step) % step
                 if pad >= count {

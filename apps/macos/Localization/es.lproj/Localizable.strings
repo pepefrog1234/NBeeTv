@@ -385,7 +385,6 @@
 "無法讀取影片音軌：%@" = "No se pudo leer la pista de audio del vídeo: %@";
 "語音發射中 · 影片編碼輸入峰值 %.0f dBFS" = "Transmitiendo voz · pico del audio del vídeo a la entrada del codificador %.0f dBFS";
 "窄" = "Estrecha";
-"模式 8–14 可選短波分頻 V2，語音與畫面分開傳送，畫面放慢 1.8 倍。FM 標準、窄版面分別將畫面放慢 1.5、1.8 倍。" = "En los modos 8–14, Separada HF V2 transmite voz e imagen en bandas distintas y multiplica el tiempo por imagen por 1,8. En FM, Estándar y Estrecha lo multiplican por 1,5 y 1,8, respectivamente.";
 "%.3f 秒" = "%.3f s";
 "每張 %@ · %@ · 模型 %@" = "%@ por imagen · %@ · modelo %@";
 "單組（微調）" = "Un grupo (ajustado)";
@@ -505,11 +504,10 @@
 "套用" = "Aplicar";
 "每張畫面都會重送選定的標記。再按一次即可取消。" = "Cada imagen repite la etiqueta seleccionada. Haz clic en ella de nuevo para quitarla.";
 "發射時將所選語音來源與畫面一起送。接收會自動辨識語音。" = "Envía la fuente de voz seleccionada con la imagen. La voz se detecta automáticamente al recibir.";
-"語音 360–1220 Hz，畫面 1335–2611 Hz，每張 %@。" = "Voz de 360 a 1220 Hz, imagen de 1335 a 2611 Hz, %@ por imagen.";
 "接收模式" = "Modo de recepción";
 "自動" = "Auto";
 "影像＋語音" = "Imagen + voz";
-"自動辨識影像、影像＋語音及純語音 V1／V2。接收模式不影響發射。" = "Detecta automáticamente imagen, imagen con voz y solo voz V1 o V2. El modo de recepción no afecta a la transmisión.";
+"自動辨識影像、影像＋語音、RADE V1／V2、NORA V1／V2 及 Mondrian。接收模式不影響發射。" = "Detecta imágenes, imágenes con voz, RADE V1/V2, NORA V1/V2 y Mondrian automáticamente. El modo de recepción es independiente del de transmisión.";
 "發射模式" = "Modo de transmisión";
 "選擇發射模式：%@" = "Seleccionar modo de transmisión: %@";
 "發射模式：%@，發射中不能更換" = "Modo de transmisión: %@. No se puede cambiar durante la transmisión";
@@ -652,8 +650,7 @@
 "用來傳送你說的話" = "Para transmitir tu voz";
 "用來聆聽收到的語音" = "Para escuchar la voz recibida";
 "每一項可分別選擇裝置，或選「系統預設」使用電腦的設定。" = "Elige cada dispositivo aquí, o selecciona «Predeterminado del sistema» para usar la configuración del equipo.";
-"純語音 V1" = "Solo voz V1";
-"純語音 V2" = "Solo voz V2";
+"此模式不支援 FreeDV Reporter" = "FreeDV Reporter no está disponible en este modo";
 "訊號錄音" = "Grabación de señal";
 "錄製接收訊號 WAV…" = "Grabar señal de recepción en WAV…";
 "錄製發射訊號 WAV…" = "Grabar señal de transmisión en WAV…";
@@ -669,10 +666,8 @@
 "訊號錄音中" = "Grabando señal";
 "訊號錄音已提早結束，已保留 %@（%@）" = "La grabación terminó antes de tiempo. Se conservó %@ (%@).";
 "影像" = "Imagen";
-"語音 V1" = "Voz V1";
-"語音 V2" = "Voz V2";
 "音訊設定…" = "Ajustes de audio…";
-"以 %@ 發射（%@），停止後自動回到接收" = "Transmite como %@ (%@); al detener vuelve a recepción";
+"%@ 純語音，請用語音報呼號" = "Solo voz %@. Diga su indicativo al transmitir.";
 "發射中可直接切換，不斷開 PTT" = "Cambia en vivo durante la transmisión sin soltar el PTT";
 "影像已暫停，語音持續發射" = "Imagen en pausa. Se sigue transmitiendo la voz.";
 "送完目前這一組後暫停影像" = "La imagen se pausará al terminar este grupo";
@@ -702,6 +697,12 @@
 "伺服器拒絕通報，請檢查呼號與網格" = "El servidor rechazó el informe. Comprueba tu indicativo y localizador.";
 
 /* NBeeTV Spots */
+"HamDV 公開回報" = "Informes públicos de HamDV";
+"收到的呼號" = "Escuchado";
+"待機" = "Espera";
+"目前沒有 HamDV 電台回報。" = "No hay estaciones que estén enviando informes a HamDV en este momento.";
+"伺服器拒絕連線，請重新開啟 HamDV。" = "El servidor rechazó la conexión. Vuelve a abrir HamDV para intentarlo de nuevo.";
+"RX 表示最近 5 秒有收訊，呼號與 SNR 顯示最近 5 分鐘內的最後一次收訊。" = "RX indica recepción en los últimos 5 segundos. Escuchado y SNR muestran el último informe de los últimos 5 minutos.";
 "語音 SNR（dB）" = "SNR de voz (dB)";
 "無近期收訊回報" = "Sin informes de recepción recientes";
 "同頻電台在本台發射期間回報收訊（最近 5 秒）" = "Una estación en esta frecuencia informó de recepción durante nuestra transmisión (últimos 5 segundos)";
@@ -977,3 +978,16 @@
 "收起預覽" = "Ocultar instrucciones";
 "已複製，請貼到你的 AI 對話。" = "Instrucciones copiadas. Pégalas en el chat de tu IA.";
 "我想做什麼？" = "¿Qué quiero hacer?";
+"啟用 HamDV 地圖通報" = "Activar informes para el mapa de HamDV";
+"開啟 HamDV 地圖" = "Abrir mapa de HamDV";
+"使用 RADE V1／V2、NORA V1／V2 或 Mondrian 純語音時，hamdv.rfcake.com 會公開本台呼號、網格、頻率、模式、收發狀態、訊雜比及解出的對方呼號，供回放約 24 小時。連線時也會傳送作業系統與 NBeeTV 版本。不傳語音或圖片。" = "En modo de solo voz RADE V1/V2, NORA V1/V2 o Mondrian, hamdv.rfcake.com publica tu indicativo, cuadrícula, frecuencia, modo, estado de TX/RX, SNR y los indicativos decodificados. Los informes se pueden consultar durante unas 24 horas. Al conectarse, NBeeTV también envía el sistema operativo y la versión de la aplicación. No se envían audio ni imágenes.";
+"正在連線到 HamDV…" = "Conectando a HamDV…";
+"HamDV 已連線 · %@" = "Conectado a HamDV · %@";
+"等待使用純語音模式" = "Esperando el modo de solo voz";
+"兩項通報可分別啟用，共用本台呼號、網格與頻率。" = "Puedes activar uno o ambos servicios. Comparten indicativo, cuadrícula y frecuencia.";
+
+"短波分頻 NORA V2" = "NORA V2 en HF dividida";
+"影像可搭配 RADE V2 或窄頻 NORA V2。短波與 FM 窄版面將畫面放慢 1.8 倍，FM 標準版面放慢 1.5 倍。" = "Envía imágenes con RADE V2 o con NORA V2 de banda estrecha. Cada imagen tarda 1,8 veces más en HF y FM estrecha, y 1,5 veces más en FM estándar.";
+"語音 %@，畫面 %@，每張 %@。" = "Voz %@, imagen %@, %@ por imagen.";
+"暫停影像時繼續傳送分頻 NORA V2 語音。" = "Pausa las imágenes y sigue transmitiendo voz NORA V2 en la misma banda.";
+"此設定只適用於短波分頻 RADE V2。NORA V2 暫停影像時維持原分頻。" = "Este ajuste solo se aplica a RADE V2 en HF dividida. NORA V2 conserva su banda al pausar las imágenes.";
