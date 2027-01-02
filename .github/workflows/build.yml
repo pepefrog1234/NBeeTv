@@ -516,12 +516,23 @@ jobs:
           file "$gui" | grep -i -E -q "${{ matrix.gui_says }}"
           if [ "$RUNNER_OS" = Linux ]; then
             # 只能直接相依 glibc：視窗、音訊的函式庫都是執行時才載入的，系統上沒有也要開得起來
-            objdump -p "$gui" | grep NEEDED
-            if objdump -p "$gui" | grep NEEDED | grep -v -E 'lib(c|m|dl|pthread|rt)\.so\.|ld-linux'; then
+            needed=$(objdump -p "$gui" | awk '$1 == "NEEDED" {print $2}')
+            test -n "$needed"
+            echo "$needed"
+            glibc='libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1'
+            if [ "${{ matrix.target }}" = linux-x86_64 ]; then
+              # GCC 會將 NORA 的數學函式向量化。libmvec 隨 x86-64 glibc 一起提供。
+              glibc+='|libmvec\.so\.1|ld-linux-x86-64\.so\.2'
+            else
+              glibc+='|ld-linux-aarch64\.so\.1'
+            fi
+            if grep -Ev "^($glibc)$" <<< "$needed"; then
               echo "::error::nbtv-gui 直接相依了 glibc 以外的函式庫"
               exit 1
             fi
-            echo "需要的 glibc 版本：$(objdump -T "$gui" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)"
+            required=$(objdump -T "$gui" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)
+            echo "需要的 glibc 版本：$required"
+            dpkg --compare-versions "${required#GLIBC_}" le 2.35
           fi
           # 執行一次，把它寫進 --report 的內容印出來（沒有寫的話印標準輸出），結束碼照它的
           run() {
