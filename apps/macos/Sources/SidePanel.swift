@@ -42,8 +42,9 @@ struct SidePanel: View {
     }
 
     private var sourceAndModeControls: some View {
-        // 預留上方接收選單的高度，保持預覽與各按鈕的最小尺寸。
-        VStack(alignment: .leading, spacing: 10) {
+        // 影像模式上方固定兩排 TX 按鈕與分頻選單。縮小設定列的間距，保留預覽與按鈕的最小尺寸。
+        let compact = Voice.available && model.activeTransmitMode == .picture
+        return VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             if model.activeTransmitMode != .picture {
                 SectionTitle(L("發射來源"))
                 Label(L("語音用的麥克風：%@", model.microphoneName), systemImage: "mic")

@@ -40,6 +40,7 @@ struct Band {
     std::int64_t last_signal = -1;
     std::int64_t first_block = -1;
     std::int64_t last_block = -1;
+    bool awaiting_live_frame = false;
     bool interrupted = false;
     bool ended = false;
     bool speech = false;
@@ -60,7 +61,7 @@ struct Band {
         status = {};
         dot = cross = power = 0;
         acquired = last_signal = first_block = last_block = -1;
-        interrupted = ended = speech = false;
+        awaiting_live_frame = interrupted = ended = speech = false;
         pending.clear();
     }
 
@@ -109,7 +110,8 @@ struct Band {
             } else acquired = tick;
         }
         ended = status.overs_ended > before.overs_ended;
-        speech = nbtv_voice_rx_available(decoder.get()) > 0;
+        const int available = nbtv_voice_rx_available(decoder.get());
+        speech = available > 0;
         if (status.synced && nbtv_voice_rx_tracking(decoder.get())) last_signal = tick;
 
         // 依解碼器實際送出的新語音累積證據，不能用 UI 查詢次數或喇叭佇列長度。
@@ -124,14 +126,21 @@ struct Band {
         // V1 每 120 ms 才解出一批，另留兩個符號給時脈調整。
         if (tick - last_block > (long_frame ? kV1Window : kConfirm)) first_block = last_block = -1;
         if (speech) {
-            if (first_block < 0) first_block = tick;
+            if (first_block < 0) {
+                first_block = tick;
+                // 長搜尋後補出的多幀可能來自分頻 RADE 起頭或收訊結束時的假鎖。
+                // 先暫存開頭，等數據機在新收到的訊號上仍能解出語音。
+                constexpr int one_frame = NBTV_VOICE_SPEECH_RATE * 120 / 1000;
+                awaiting_live_frame = (codec == NBTV_VOICE_MONDRIAN || codec == NBTV_VOICE_NORA_V1) &&
+                                      available > one_frame;
+            }
             last_block = tick;
             if (tick - first_block >= kResume) interrupted = false;
         }
     }
 
     bool confirmed(std::int64_t tick) const {
-        return !interrupted && first_block >= 0 && first_block != last_block && tick - acquired >= kConfirm;
+        return !awaiting_live_frame && !interrupted && first_block >= 0 && first_block != last_block && tick - acquired >= kConfirm;
     }
 };
 
@@ -254,6 +263,13 @@ struct nbtv_voice_follow_rx {
         }
         if (band.confirmed(now) || band.interrupted || pending.size() > (band.codec >= NBTV_VOICE_NORA_V1 ? 150 : 12) * kQuantum)
             pending.clear();
+        else if (band.awaiting_live_frame && band.speech && now - band.first_block > kV1Window &&
+                 pending.size() >= kQuantum) {
+            // 越過首幀搜尋視窗後，檢查最新一幀末段。兩種數據機在失去導頻後
+            // 仍會送出全零的靜噪幀，不應靠這些幀確認通話。下次選路再一起播放。
+            if (std::any_of(pending.end() - kQuantum, pending.end(), [](float v) { return v != 0; }))
+                band.awaiting_live_frame = false;
+        }
     }
 
     void route_auto() {

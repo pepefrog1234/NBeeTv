@@ -408,7 +408,12 @@ enum SelfTest {
     }
 
     private static func testWindowResize(_ rgb: Data) {
-        let name = "主視窗：影片與語音控制項展開時縮小再放大"
+        testWindowResize(rgb, layout: .hfSplitV2)
+        if Voice.available { testWindowResize(rgb, layout: .hfSplitNoraV2) }
+    }
+
+    private static func testWindowResize(_ rgb: Data, layout: VoiceLayout) {
+        let name = "主視窗：影片與語音控制項展開時縮小再放大" + (layout.splitNora ? "（NORA V2）" : "")
         guard let picture = NBTV.image(fromRGB: rgb),
               let url = Bundle.main.url(forResource: "voice-track", withExtension: "mp4") else {
             return report(name, false, "缺少測試圖或影片")
@@ -418,7 +423,7 @@ enum SelfTest {
         settings.txModeID = 13
         settings.voiceEnabled = true
         settings.voiceSource = .video
-        settings.voiceLayout = .hfSplitV2
+        settings.voiceLayout = layout
         settings.reporterEnabled = true
         let model = AppModel(settings: settings, live: false)
         defer { model.shutdown() }
@@ -426,6 +431,9 @@ enum SelfTest {
         model.openVideo(url, autoplay: false) { opened = $0 }
         guard Demo.wait(timeout: 5, until: { opened != nil }), opened == true else {
             return report(name, false, "無法載入影片控制項")
+        }
+        if Voice.available && model.compatiblePictureVoiceLayout() != layout {
+            return report(name, false, "影片搭配的語音模式與設定不符")
         }
         model.history = (0..<5).map {
             AppModel.ReceivedFrame(image: picture, modeID: 13, callsign: "N0CALL", sequence: $0, time: Date(), snrDb: 5)

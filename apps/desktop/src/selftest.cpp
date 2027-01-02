@@ -1385,10 +1385,18 @@ void test_cat_pulse(Check& c) {
         app.set_schedule_armed(false);
         const double began = uptime_seconds();
         if (scenario == "success") {
-            OffscreenUI screen(app, 1280, 1100, 1.0f);
+            constexpr int width = 1280, height = 1100;
+            OffscreenUI screen(app, width, height, 1.0f);
             if (!screen.ok()) return c.expect(false, screen.error());
             screen.ui().show_settings = true;
             screen.frames();
+            // HamDV 通報說明的換行數取決於字型。按鈕在對話框外也會登記座標，先捲到視窗中央區域。
+            screen.move_mouse(width / 2, height / 2);
+            for (int step = 0; step < 12; ++step) {
+                const auto button = screen.ui().rect_of("##testcatptt");
+                if (!button || button->y + button->h <= height * 0.75f) break;
+                screen.scroll(-2);
+            }
             c.expect(screen.click("##testcatptt") && app.ptt_testing, "按設定內的 CAT 測試按鈕");
         } else {
             app.test_ptt();
