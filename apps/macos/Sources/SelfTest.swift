@@ -4314,9 +4314,13 @@ enum SelfTest {
         let rate = NBTV.sampleRate
         // 麥克風跟著模擬輸出的取樣數走，預墊半秒，避免 CI 計時器延遲被當成切換造成的斷音。
         let speech = speechLike(seconds: 20)
+        // 模擬輸出會先於語音編碼器啟動。等錄音路徑就緒才送出第一批，
+        // 否則慢速機器可能在編碼器開始收資料之前就丟掉整段預墊。
+        let microphoneReady = DispatchSemaphore(value: 0)
         var spoken = 0
         model.debugUseSimulatedOutput { [weak model] block in
             air.append(block)
+            if spoken == 0 && microphoneReady.wait(timeout: .now()) != .success { return }
             let end = min(speech.count, spoken + block.count + (spoken == 0 ? rate / 2 : 0))
             if end > spoken { model?.debugSpeak(Array(speech[spoken..<end])) }
             spoken = end
@@ -4344,6 +4348,10 @@ enum SelfTest {
             return report(name, false, "來源未就緒，或待機時可暫停")
         }
         model.startTransmit()
+        guard Demo.wait(timeout: 10, until: { model.voiceTxOn }) else {
+            return report(name, false, "發射語音未就緒")
+        }
+        microphoneReady.signal()
         func pause(_ number: Int, stopWhileDraining: Bool = false) -> Bool {
             guard Demo.wait(timeout: 10, until: {
                 model.txFrameNumber == number && model.txFrameProgress > 0.25 && model.voiceTxOn && model.canPausePicture
